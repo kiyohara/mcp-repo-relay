@@ -1,0 +1,594 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/version"
+)
+
+// The two paths the hub answers. Every other path is 404: the upstream may
+// select tools by URL path, so forwarding arbitrary paths would bypass the
+// injected tool allowlist (README §10 D21).
+const (
+	mcpPath    = "/mcp"
+	healthPath = "/_relay/health"
+)
+
+// relayErrorHeader marks a response that the hub produced itself, as opposed
+// to one it passed on from the upstream. Its value is one of the code*
+// constants. The name is outside the "Mcp-" prefix on purpose.
+const relayErrorHeader = "X-Relay-Error"
+
+// Values of [relayErrorHeader] and of "code" in the error body.
+const (
+	codeNotFound            = "not_found"
+	codeMethodNotAllowed    = "method_not_allowed"
+	codeUnsupportedEncoding = "unsupported_content_encoding"
+	codeUpstreamUnreachable = "upstream_unreachable"
+	codeShuttingDown        = "shutting_down"
+	codeUpstreamExited      = "upstream_exited"
+)
+
+// Values of [Health.Status].
+const (
+	healthOK             = "ok"
+	healthStopping       = "stopping"
+	healthUpstreamExited = "upstream_exited"
+)
+
+const (
+	// defaultAccept is sent when the client has no Accept header. The
+	// upstream answers 400 unless both media types are listed, and Go's
+	// HTTP client sends no Accept header on its own.
+	defaultAccept = "application/json, text/event-stream"
+
+	readHeaderTimeout = 10 * time.Second
+	dialTimeout       = 10 * time.Second
+	idleConnTimeout   = 90 * time.Second
+	maxIdleConns      = 32
+
+	// drainGrace is how long a request that Drain had to cancel may take to
+	// write its last bytes to the client. After that, reads and writes on
+	// the client's connection fail, so that a client that has stopped
+	// reading cannot keep Drain from returning.
+	drainGrace = time.Second
+)
+
+var (
+	// errUpstreamExited is what the transport's dial returns once
+	// UpstreamDone is closed.
+	errUpstreamExited = errors.New("upstream has exited")
+	// errDraining is the cancellation cause of requests that Drain cut off.
+	errDraining = errors.New("hub is shutting down")
+)
+
+// ServerOptions configures a [Server].
+type ServerOptions struct {
+	// Upstream is the base URL of the upstream (the value of
+	// upstream.URL()): http://127.0.0.1:<port>, no path. Required.
+	Upstream *url.URL
+	// UpstreamPath is the path on the upstream that /mcp is forwarded to
+	// (the config's path). It is never derived from the request. Required,
+	// and starts with "/".
+	UpstreamPath string
+	// UpstreamDone is closed when the upstream has exited (the value of
+	// upstream.Done()). From then on nothing is forwarded and nothing is
+	// dialed. Nil means the upstream is never considered gone.
+	UpstreamDone <-chan struct{}
+	// Inject is called just before a request is forwarded, with the headers
+	// that will be sent. It sets (Set, not Add) the headers to inject. It
+	// runs after the client's headers have been filtered, so the client
+	// cannot override or remove what it sets. It may be called from several
+	// goroutines at once. Nil injects nothing.
+	Inject func(h http.Header)
+	// Health is the body of GET /_relay/health. The caller fills in
+	// everything but Status.
+	Health Health
+	// Logger receives the Server's log. Header values, queries and bodies
+	// are never logged. Nil discards the log.
+	Logger *slog.Logger
+}
+
+// Health is the body of GET /_relay/health. It never contains a secret or a
+// secret reference.
+type Health struct {
+	// Status is set by the Server: "ok", "stopping" (after Drain or
+	// Shutdown) or "upstream_exited" (after UpstreamDone is closed).
+	Status   string         `json:"status"`
+	Name     string         `json:"name"`
+	Version  string         `json:"version"`
+	PID      int            `json:"pid"`
+	Upstream HealthUpstream `json:"upstream"`
+}
+
+// HealthUpstream describes the upstream in [Health].
+type HealthUpstream struct {
+	// Kind is "docker" or "exec".
+	Kind string `json:"kind"`
+}
+
+// Server is the HTTP side of the hub: it serves /mcp and /_relay/health on a
+// listener (a unix socket, see [ListenUnix]) and forwards /mcp to the
+// upstream with the injected headers.
+type Server struct {
+	opts      ServerOptions
+	log       *slog.Logger
+	userAgent string
+	transport *http.Transport
+	proxy     *httputil.ReverseProxy
+	http      *http.Server
+
+	mu       sync.Mutex
+	draining bool                 // set by Drain and Shutdown, never cleared
+	last     time.Time            // when the latest forwarded request arrived
+	flights  map[*flight]struct{} // the /mcp requests being forwarded
+
+	watchOnce sync.Once
+	stopOnce  sync.Once
+	stop      chan struct{} // closed when Shutdown is done
+}
+
+// flight is one /mcp request that is being forwarded.
+type flight struct {
+	cancel context.CancelCauseFunc  // cancels the request to the upstream
+	client *http.ResponseController // the client's connection, for deadlines
+	done   chan struct{}            // closed when the handler has returned
+}
+
+// NewServer returns a Server for o. It panics if o.Upstream is nil or
+// o.UpstreamPath does not start with "/": both are mistakes of the caller,
+// and a Server that forwards to a wrong place must not come into being.
+func NewServer(o ServerOptions) *Server {
+	if o.Upstream == nil {
+		panic("hub: ServerOptions.Upstream is required")
+	}
+	if !strings.HasPrefix(o.UpstreamPath, "/") {
+		panic("hub: ServerOptions.UpstreamPath must start with \"/\"")
+	}
+	upstream := *o.Upstream
+	o.Upstream = &upstream
+
+	logger := o.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	s := &Server{
+		opts:      o,
+		log:       logger,
+		userAgent: "mcp-repo-relay/" + version.String(),
+		flights:   map[*flight]struct{}{},
+		stop:      make(chan struct{}),
+	}
+
+	// A transport of its own: no proxy from the environment, no transparent
+	// gzip (the Accept-Encoding it would add is not on the allowlist), and
+	// no response header timeout (a tool call may take long).
+	dialer := &net.Dialer{Timeout: dialTimeout}
+	s.transport = &http.Transport{
+		Proxy:              nil,
+		DisableCompression: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// Second look at UpstreamDone, between the check on entry and
+			// the dial. Once the upstream is gone another process may own
+			// its port, and the injected headers must not reach it.
+			if s.upstreamExited() {
+				return nil, errUpstreamExited
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		MaxIdleConns:        maxIdleConns,
+		MaxIdleConnsPerHost: maxIdleConns,
+		IdleConnTimeout:     idleConnTimeout,
+	}
+
+	// The standard library's own messages (a panic in a handler, a failed
+	// copy) go to the same logger, never to the default "log" output.
+	errorLog := slog.NewLogLogger(logger.Handler(), slog.LevelWarn)
+	s.proxy = &httputil.ReverseProxy{
+		// Rewrite, not Director: Rewrite runs after the hop-by-hop headers
+		// are removed. Headers injected in Director could be removed again
+		// by a client that names them in its Connection header.
+		Rewrite:        s.rewrite,
+		Transport:      s.transport,
+		FlushInterval:  -1, // flush after every write: SSE must not be held back
+		ErrorLog:       errorLog,
+		ModifyResponse: stripRelayError,
+		ErrorHandler:   s.proxyError,
+	}
+	s.http = &http.Server{
+		Handler:           http.HandlerFunc(s.handle),
+		ReadHeaderTimeout: readHeaderTimeout,
+		ErrorLog:          errorLog,
+	}
+	return s
+}
+
+// Serve accepts connections on l until [Server.Shutdown] is called, and then
+// returns nil. Any other reason to stop is returned as an error. Serve closes
+// l before it returns. It may be called once.
+func (s *Server) Serve(l net.Listener) error {
+	s.watchOnce.Do(func() {
+		if s.opts.UpstreamDone != nil {
+			go s.watchUpstream()
+		}
+	})
+	err := s.http.Serve(l)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// watchUpstream closes the idle connections to the upstream when it exits.
+// New connections are refused by the dial; this removes the ones kept alive.
+func (s *Server) watchUpstream() {
+	select {
+	case <-s.opts.UpstreamDone:
+		s.transport.CloseIdleConnections()
+	case <-s.stop:
+	}
+}
+
+// Drain puts the Server into the stopping state and returns when no request
+// is being forwarded any more.
+//
+// From the call on, /mcp is answered with 503 (shutting_down) and health with
+// 503 ("stopping"). Drain then waits for the /mcp requests in flight until
+// ctx is done. The ones still running then have their upstream requests
+// canceled; a client that is waiting for response headers gets 503
+// (shutting_down), and a response that is already streaming is cut off. Drain
+// waits for those handlers to return as well, which takes at most about a
+// second more: after that grace period, reads and writes on the client's
+// connection fail, so that a client that no longer reads cannot hold up the
+// handler.
+//
+// When Drain returns, the Server sends nothing to the upstream: the caller
+// can stop the upstream. Drain may be called more than once.
+func (s *Server) Drain(ctx context.Context) {
+	s.mu.Lock()
+	s.draining = true
+	waiting := make([]*flight, 0, len(s.flights))
+	for f := range s.flights {
+		waiting = append(waiting, f)
+	}
+	s.mu.Unlock()
+
+	if waitFlights(ctx.Done(), waiting) {
+		return
+	}
+
+	deadline := time.Now().Add(drainGrace)
+	s.mu.Lock()
+	// A flight is in the map until its handler is about to return, and it
+	// leaves the map under this lock, so the ResponseController is not used
+	// after its handler has returned.
+	canceled := len(s.flights)
+	for f := range s.flights {
+		f.cancel(errDraining)
+		if err := errors.Join(f.client.SetReadDeadline(deadline), f.client.SetWriteDeadline(deadline)); err != nil {
+			s.log.Warn("cannot set a deadline on a client connection while draining", "error", err.Error())
+		}
+	}
+	s.mu.Unlock()
+	if canceled > 0 {
+		s.log.Info("canceled requests that were still in flight while draining", "count", canceled)
+	}
+	waitFlights(nil, waiting)
+}
+
+// waitFlights waits until every flight is done and returns true, or returns
+// false as soon as stop is closed. A nil stop waits without limit.
+func waitFlights(stop <-chan struct{}, flights []*flight) bool {
+	for _, f := range flights {
+		select {
+		case <-f.done:
+		case <-stop:
+			return false
+		}
+	}
+	return true
+}
+
+// Shutdown closes the listener, waits until ctx is done for the connections
+// to finish, and closes the ones that are left. [Server.Serve] then returns
+// nil. Closing a listener made by [ListenUnix] removes the socket file.
+//
+// Having to close connections after ctx is done is not an error; the result
+// is non-nil only if closing the listener or a connection failed. Shutdown
+// also puts the Server into the stopping state, like [Server.Drain], but it
+// does not cancel requests to the upstream itself: call Drain first.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.mu.Lock()
+	s.draining = true
+	s.mu.Unlock()
+
+	err := s.http.Shutdown(ctx)
+	if err != nil && ctx.Err() != nil {
+		err = s.http.Close()
+	}
+	s.stopOnce.Do(func() { close(s.stop) })
+	s.transport.CloseIdleConnections()
+	return err
+}
+
+// Activity reports when the latest /mcp request that was forwarded to the
+// upstream arrived (the zero time if there was none) and how many of them are
+// in flight. A request is in flight until its handler returns, which for an
+// SSE response is when the stream ends. Health requests and requests the hub
+// refused itself (404, 405, 415, 503) do not count.
+func (s *Server) Activity() (last time.Time, inFlight int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last, len(s.flights)
+}
+
+func (s *Server) upstreamExited() bool {
+	if s.opts.UpstreamDone == nil {
+		return false
+	}
+	select {
+	case <-s.opts.UpstreamDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// handle routes by exact path. http.ServeMux is not used because it cleans
+// paths and redirects (//mcp would end up at /mcp).
+func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	rec := &statusRecorder{ResponseWriter: w}
+	// Also runs when the proxy aborts a response that was cut off (it
+	// panics with http.ErrAbortHandler, which the HTTP server expects).
+	defer s.logRequest(r, rec, start)
+
+	switch r.URL.Path {
+	case healthPath:
+		if r.Method != http.MethodGet {
+			rec.Header().Set("Allow", http.MethodGet)
+			refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the health endpoint accepts GET only")
+			return
+		}
+		s.serveHealth(rec)
+	case mcpPath:
+		switch r.Method {
+		case http.MethodPost, http.MethodGet, http.MethodDelete:
+			s.forward(rec, r)
+		default:
+			rec.Header().Set("Allow", "POST, GET, DELETE")
+			refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the MCP endpoint accepts POST, GET and DELETE only")
+		}
+	default:
+		refuse(rec, http.StatusNotFound, codeNotFound, "the hub serves "+mcpPath+" and "+healthPath+" only")
+	}
+	rec.finished = true
+}
+
+func (s *Server) serveHealth(w http.ResponseWriter) {
+	health := s.opts.Health
+	health.Status = healthOK
+	status := http.StatusOK
+
+	s.mu.Lock()
+	draining := s.draining
+	s.mu.Unlock()
+	switch {
+	case draining:
+		health.Status, status = healthStopping, http.StatusServiceUnavailable
+	case s.upstreamExited():
+		health.Status, status = healthUpstreamExited, http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, health)
+}
+
+// forward hands a /mcp request to the reverse proxy, unless the hub is
+// stopping, the upstream is gone or the body is encoded.
+func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
+	// Dropping Content-Encoding silently (it is not on the allowlist) would
+	// deliver a compressed body as if it were plain.
+	encoded := len(r.Header.Values("Content-Encoding")) > 0
+
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	f := &flight{cancel: cancel, client: http.NewResponseController(w), done: make(chan struct{})}
+
+	// One critical section for "not stopping" and "now in flight": a request
+	// cannot slip in after Drain has looked at the flights.
+	s.mu.Lock()
+	var status int
+	var code, message string
+	switch {
+	case s.draining:
+		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
+	case s.upstreamExited():
+		// First look at UpstreamDone. The second one is in the dial.
+		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
+	case encoded:
+		status, code, message = http.StatusUnsupportedMediaType, codeUnsupportedEncoding, "requests with a Content-Encoding are not supported"
+	default:
+		s.last = time.Now()
+		s.flights[f] = struct{}{}
+	}
+	s.mu.Unlock()
+	if code != "" {
+		refuse(w, status, code, message)
+		return
+	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.flights, f)
+		s.mu.Unlock()
+		close(f.done)
+		if s.upstreamExited() {
+			// The connection this request used may have gone back to the
+			// idle pool after the watcher emptied it.
+			s.transport.CloseIdleConnections()
+		}
+	}()
+
+	s.proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// rewrite builds the request to the upstream. The order matters (design
+// notes §6.2): fix the URL, drop everything the client sent that is not on
+// the allowlist, add the defaults, and inject last.
+func (s *Server) rewrite(pr *httputil.ProxyRequest) {
+	// SetURL also makes the Host header the upstream's host:port. The
+	// upstream rejects loopback requests with any other Host.
+	pr.SetURL(s.opts.Upstream)
+	pr.Out.URL.Path = s.opts.UpstreamPath
+	pr.Out.URL.RawPath = ""
+	pr.Out.URL.RawQuery = ""
+	// Trailer values would not get through the proxy, but the names the
+	// client announces would.
+	pr.Out.Trailer = nil
+
+	for name := range pr.Out.Header {
+		if !forwardedHeader(name) {
+			delete(pr.Out.Header, name)
+		}
+	}
+	if len(pr.Out.Header.Values("Accept")) == 0 {
+		pr.Out.Header.Set("Accept", defaultAccept)
+	}
+	pr.Out.Header.Set("User-Agent", s.userAgent)
+
+	if s.opts.Inject != nil {
+		s.opts.Inject(pr.Out.Header)
+	}
+}
+
+// forwardedHeader reports whether a client header is passed on to the
+// upstream. Everything else is dropped, in particular Authorization, X-MCP-*,
+// Cookie, Accept-Encoding, User-Agent, and the Connection, Upgrade and Te
+// that the reverse proxy puts back after removing the hop-by-hop headers.
+func forwardedHeader(name string) bool {
+	switch http.CanonicalHeaderKey(name) {
+	case "Content-Type", "Accept", "Last-Event-Id":
+		return true
+	}
+	// Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, ...
+	return len(name) >= 4 && strings.EqualFold(name[:4], "Mcp-")
+}
+
+// stripRelayError removes the hub's own marker from an upstream response, so
+// that the upstream cannot pass its response off as one made by the hub.
+func stripRelayError(res *http.Response) error {
+	res.Header.Del(relayErrorHeader)
+	return nil
+}
+
+// proxyError answers a request that could not be forwarded: the upstream did
+// not accept the connection or broke it before the response headers.
+func (s *Server) proxyError(w http.ResponseWriter, r *http.Request, err error) {
+	level := slog.LevelWarn
+	status, code, message := http.StatusBadGateway, codeUpstreamUnreachable, "the upstream could not be reached"
+	switch {
+	case errors.Is(err, errUpstreamExited):
+		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
+	case errors.Is(context.Cause(r.Context()), errDraining):
+		level = slog.LevelDebug
+		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
+	case r.Context().Err() != nil:
+		// The client went away; nobody reads this response.
+		level = slog.LevelDebug
+	}
+	// The error is from net or net/http: addresses and header names, never
+	// header values.
+	s.log.Log(r.Context(), level, "forwarding to the upstream failed", "code", code, "error", err.Error())
+	refuse(w, status, code, message)
+}
+
+// logRequest writes one debug line per request: method, path on the hub,
+// status, duration and the X-Relay-Error code. Never header values, the query
+// or the body (README §7).
+func (s *Server) logRequest(r *http.Request, rec *statusRecorder, start time.Time) {
+	if !s.log.Enabled(r.Context(), slog.LevelDebug) {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
+		slog.Int("status", rec.status),
+		slog.Duration("duration", time.Since(start)),
+	}
+	if rec.relayError != "" {
+		attrs = append(attrs, slog.String("relay_error", rec.relayError))
+	}
+	if !rec.finished {
+		attrs = append(attrs, slog.Bool("aborted", true))
+	}
+	s.log.LogAttrs(r.Context(), slog.LevelDebug, "request", attrs...)
+}
+
+// statusRecorder remembers the status of a response for the log. The
+// reverse proxy reaches Flush and the deadlines through Unwrap.
+type statusRecorder struct {
+	http.ResponseWriter
+	status     int    // 0 until the final header is written
+	relayError string // code of a response made by the hub
+	finished   bool   // the handler returned normally
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	if code < 200 {
+		// An informational response of the upstream is passed on with its
+		// headers, without going through ModifyResponse.
+		w.Header().Del(relayErrorHeader)
+	} else if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusRecorder) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// Unwrap lets http.ResponseController find the underlying writer.
+func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// errorBody is the JSON body of a response made by the hub.
+type errorBody struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// refuse writes a response of the hub's own: the status, X-Relay-Error with
+// the code, and the JSON error body.
+func refuse(w http.ResponseWriter, status int, code, message string) {
+	if rec, ok := w.(*statusRecorder); ok {
+		rec.relayError = code
+	}
+	w.Header().Set(relayErrorHeader, code)
+	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: message}})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		// Health and errorBody hold strings and numbers only.
+		panic("hub: cannot encode a response: " + err.Error())
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(append(body, '\n'))
+}
