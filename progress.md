@@ -201,6 +201,12 @@
 - **PR #4（`m0-test-doubles`、C）は draft**。base を `main` に付け替えた。CI は成功。レビュー中。残りは、レビュー指摘への対応と、README の追随（op のモックの置き場所、`Accept` ヘッダ、`docs/test-doubles.md` への案内、CLAUDE.md のレイアウトに `internal/testutil`）。その後にユーザーへ merge の確認を求める。
 - PR #4 の merge で M0 は完了。その後に、このファイルの整理（終わった経緯を要約するか `docs/` に移す）と、M1 の依頼文の作成を行う。M1 の前に、各 MCP host が stdio で使うプロトコルバージョンの確認（D14）を別のワーカーに切り出す。
 
+- **PR #4 のレビュー（2026-11-27）: 結論は「直してから merge」。直すのは文書だけで、コードとテストはそのままでよい。** 詳細は PR #4 のコメント。修正と README の追随をワーカー3に戻した。
+  - 実測: テストとスクリプトから本物の `op` に届く経路はない。`Accept` ヘッダは `application/json` と `text/event-stream` の両方が要る（調査メモ §3.1 の誤り。README §11-1 と調査メモを直させている）。
+  - **`ghp_` と16進40桁の形のダミー token を本物の image に送ると、image が GitHub API（`HEAD https://api.github.com/`）に問い合わせる。** これまでのワーカーの確認で、ダミー token が GitHub に届いていた可能性が高い（secret ではない。ユーザーに報告する）。以後、本物に送るダミーは `github_pat_` で始めるか、外向きの通信を止める。
+  - **ユーザーの確認が要る設計判断（PR #4 に入れて、merge の確認のときに明示する）:** PATH の補完（README §5.1）は、`/opt/homebrew/bin` と `/usr/local/bin` を PATH の**末尾**に足す。先頭に足すと、この Mac ではテスト中に本物の `op` がモックより先に見つかる。
+  - M1 の依頼文に入れる注意は、PR #4 のレビューのコメントの末尾にある（`Accept` と `Host` の付け方、ダミー token、`TestMain` の hook、`op` のメッセージの文字列で分岐しない、など）。
+
 以下の表と箇条書きは、ここまでの経過の記録。
 
 | 作業 | ブランチ | 担当 | 状態 |
