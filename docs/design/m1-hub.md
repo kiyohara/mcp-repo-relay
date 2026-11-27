@@ -475,7 +475,7 @@ func (e *Error) Unwrap() error
 - **`StartExec` と `StartDocker` の `ctx` は、起動と ready 待ちだけを区切る。** 戻った後、子は `Stop` が呼ばれるか、自分で終わるまで生きる。`ctx` を後から取り消しても子には何も起きない（`exec.CommandContext` にこの `ctx` を渡さない）。
 - 起動の途中で `ctx` が取り消されたら、子を止めてから、`ctx.Err()` を包んだエラー（`errors.Is(err, context.Canceled)` が真）を返す。
 - **エラーで戻るときは、子を残さない。** exec は group に SIGTERM、`StopGrace` 後に SIGKILL して、終了を待つ。docker は `docker stop`、だめなら `docker rm -f` でコンテナを消してから、`docker run` のプロセスの終了を待つ（CLI を kill するだけでは、コンテナが残る）。後始末は、渡された `ctx` とは別の、`StopGrace` + 10s の期限で行う。docker の後始末は、コンテナができる前にも走る（`docker stop` も `rm -f` も「ない」で成功し、その後で `docker run` がコンテナを作る、という順番がありうる）。そのため、**`docker run` のプロセスが終わるまで `rm -f` を繰り返し、終わった後にもう一度呼ぶ。** 片づけても残りがないことを確かめられなかったときは、返すエラー（`*StartError` など）に `ErrLeftBehind` も包む（`errors.Join`。`errors.Is(err, ErrLeftBehind)` が真になる）。
-- `Stop(ctx)`: graceful に止め、`StopGrace` で強制に進み、**残りがないこと**を確かめてから nil を返す。`ctx` は呼ぶ側が待てる上限で、切れたら、すぐ強制に進む（それでも、残りがないことを確かめてから戻る）。確かめられなかったときだけエラーを返し、そのエラーは `ErrLeftBehind` を包む（docker の `rm -f` が、やり直しても 0 以外で終わる。プロセスの終了を待ちきれない、など）。`Run` の `ctx` は停止の時点で取り消し済みなので、`Run` は別の `ctx` を作って渡す。
+- `Stop(ctx)`: graceful に止め、`StopGrace` で強制に進み、**残りがないこと**を確かめてから nil を返す。`ctx` は呼ぶ側が待てる上限で、切れたら、すぐ強制に進む（それでも、残りがないことを確かめてから戻る）。確かめられなかったときだけエラーを返し、そのエラーは `ErrLeftBehind` を包む（docker の `rm -f` が、やり直しても 0 以外で終わる。プロセスの終了を待ちきれない、など）。**`ErrLeftBehind` を包むエラーの文言には、残っているかもしれないものの手がかりを入れる**（exec は pid、docker はコンテナ名。起動の失敗の後の片づけでも同じ。secret は含まない）。`hub.Run` は pid を知らないので、手がかりを運ぶのは `upstream` のエラーで、`Run` はそれをログに出す。`Run` の `ctx` は停止の時点で取り消し済みなので、`Run` は別の `ctx` を作って渡す。
 - **`Stop` は、`Done` が閉じた後（子が自分で終わった後）に呼ばれても、残りがないことを確かめる。** `Done` が示すのは「起動したプロセスが終わった」ことで、「何も残っていない」ことではない。
   - docker: `docker run` の CLI だけが死ぬと、コンテナは port を公開したまま動き続ける【レビューの実測: CLI を SIGKILL すると、コンテナは Up のまま】。`Stop` は、どの経路でも最後に `docker rm -f <name>` を呼び、終了コード 0 を「いない」の確認に使う（いない名前でも、`docker stop` の直後でも 0。daemon に届かないときは 1【レビューの実測】。文言を読まずに済む）。0 以外のときに短く待ってもう一度呼ぶかどうかは、F に任せる。
   - exec: 子の process group に残りがあれば、SIGKILL する。やり方は C に任せる（決まりは「残りがないこと」）。
@@ -762,7 +762,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - **後始末に失敗したら、hub は 0 以外で終わり、ログに残す（ユーザーの決定、2026-11-28。D30）。** `Upstream.Stop` がエラーを返したとき（残りがないことを確かめられなかった）と、起動の失敗のエラーが `upstream.ErrLeftBehind` を包んでいるときが当たる。
   - `Run` は、残りの手順（`Shutdown`、`Close`、socket を消す）を最後まで進めてから、`*Error`（**`PhaseCleanup`**）を返す。`Err` は、元の原因（あれば。`*upstream.ExitError` や起動の失敗）と後始末のエラーを `errors.Join` したもの。
   - **`PhaseCleanup` は、ほかの結果より優先する。** 取り消しの経路でも nil にせず、`Done` の経路でも `PhaseRuntime` にせず、起動の失敗でも `PhaseUpstream` や `PhaseListen` にしない。終了コードは 4（§7）。
-  - ログ（error）には、何が残っているかもしれないかを出す: docker はコンテナ名（`docker rm -f <name>` で消せる、と分かる形）、exec は pid。secret は含まれない。
+  - ログ（error）には、何が残っているかもしれないかを出す: docker はコンテナ名（`docker rm -f <name>` で消せる、と分かる形）、exec は pid。どちらも、`upstream` が返すエラーの文言に入っている（§2.4）ので、`Run` はそのエラーをログに出せば足りる。secret は含まれない。
   - 理由: fail-loud。コンテナが port を公開したまま残ったかもしれないのに、終了コード 0 で静かに終わると、利用者も M2 の relay も気づけない。
 - **`ctx` の取り消しを優先する。** `ctx.Done()` と `Done()` の両方が見えたら、取り消しとして扱う（停止の途中で upstream が先に終わっても、`PhaseRuntime` にしない）。
 - **upstream が終わっても、hub は起動し直さない**（J6）。次の relay が新しい hub を起動する（README §6.3）。
@@ -795,7 +795,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - 起動の途中（4〜8）で `ctx` が取り消されたら、作ったものを止めて nil で戻る（後始末に失敗したら `PhaseCleanup`）。
 - 4 の時点の `DockerSpec` は、`DockerPath`、`CLIEnv`、`Image`、`Name`、`Labels` だけが入っている（`Args` と `ContainerEnv` は 6 で入る）。`CheckDockerImage` が使うのは、最初の3つだけ。
 - 4 が失敗したときの案内文（「image が手元にないか、Docker が動いていない。`docker pull <image>` を実行する」の英語）を持つのは `hub.Run`（H）。`upstream` は `*StartError`（`StagePreflight`）を返すだけ。
-- 子の出力を slog に流す writer と、そのレベルは G に任せる（`Redactor.Writer` の先に置く）。CLI のログの形（text か JSON か、既定のレベル）は I に任せる。
+- 子の出力を slog に流す writer と、そのレベルは G に任せる（`Redactor.Writer` の先に置く）。CLI のログの形（text か JSON か）は I に任せる。**CLI の既定のレベルは、warn と error が stderr に出るもの（info か warn）にする**（除いた PATH の1行は warn、後始末の失敗は error。既定で出ないと、U1 と U2 の「ログに残す」が成り立たない）。
 - 7 と 8 で、起動の失敗のエラーが `upstream.ErrLeftBehind` を包んでいるか、`Listen` の失敗の後の `Stop` がエラーを返したら、`PhaseCleanup` で返す（§6.3）。
 - 終了コード（CLI）。3 と 4 は README §8 への追加:
 
@@ -808,6 +808,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | 4 | `Cleanup` | **upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない** |
 
 - **4 にした理由:** (1) 既存の割り当て（1、2、3）は「なぜ止まったか」を表す。後始末の失敗は「止まった後に、何かが残っているかもしれない」という別の種類の事実で、利用者が次にすること（残りを確かめて消す）も違うので、同じ番号に混ぜない。(2) 0〜3 の意味は変えずに、番号を1つ足すだけで済む（3 の次の空き番号）。(3) 元の原因が何であっても 4 を優先するのは、手で片づける必要があるのが、この場合だけだから。元の原因は、ログと `Err`（`errors.Join`）に残る。M2 の relay と M3 の `stop` は、4 を「残りを探して消す」きっかけに使える。
+- **採らなかった案:** 4 にするのを、後始末の失敗がなければ 0 になる場合（取り消しによる停止）だけに限り、起動の失敗（2）と運転中の終了（3）は、後始末に失敗しても番号を変えずに、ログにだけ残す。ユーザーの決定の文言（停止の途中の後始末）には、こちらのほうが近い。採らなかったのは、2 や 3 で終わったときに「残っているかもしれない」ことが終了コードから分からなくなるため。2 と 3 の意味そのもの（後始末が済んでいる場合の番号）は、どちらの案でも変わらない。こちらに変える場合に直すのは、§6.3 の「優先する」の1行と、この表の注記、§8 の H のテストの期待値（`rm_fails,crash_after` が `PhaseRuntime` になる）だけで、宣言は変わらない。
 - CLI（J1）: `mcp-repo-relay hub --config <file> --socket <path> [--name <n>]`。`cmd/mcp-repo-relay/main.go` が `signal.NotifyContext`（SIGINT、SIGTERM）で `ctx` を作り、`cli.Run` に渡す（`cli.Run` の引数に `ctx` が増える）。
 
 ## 8. テストの計画
@@ -900,7 +901,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - 決まり:
   - `Options` や spec が不正なとき（`ReadyPath` が空、`ReadyTimeout` が 0 以下、`Port` が 0、`Path` が絶対パスでない）は、何も起動せずに `*StartError`（`StageSpawn`）を返す。
   - `ExitError.Signal` は、`syscall.Signal` の `String()` の値（`syscall.SIGKILL.String()` など。テストも、この式と比べる）。
-  - `Output` の書き方、`cmd.WaitDelay` と、そのときの `Err()`、`Done` の後の `Stop`、`ErrLeftBehind` は、§2.4。`ErrLeftBehind` の宣言は `upstream.go` に置く（F も使う）。
+  - `Output` の書き方、`cmd.WaitDelay` と、そのときの `Err()`、`Done` の後の `Stop`、`ErrLeftBehind` は、§2.4。`ErrLeftBehind` の宣言は `upstream.go` に置く（F も使う）。`ErrLeftBehind` を包むエラーの文言に、pid を入れる。
   - 偽 upstream にない動きのテスト（環境を返す、redirect を返す、出力を持ったままの孫を残す）は、`main_test.go` に自前の子の役を足して行う（§8）。偽 upstream は変えない。
 - 任せる: ready の確認の実装、group に残りがないことの確かめ方、`WaitDelay` の値（F が同じ値を使えるように、package の中の定数にする）、ログの項目（§2.4 の「出してよいもの」の中で）。
 
@@ -927,15 +928,16 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
   - `CheckDockerImage` が使う field（§2.2）。`docker stop -t` の秒（§5）。失敗の後始末で `rm -f` を繰り返すこと（§2.4）。`Stop` は、どの経路でも最後に `rm -f`（§2.4）。
   - `docker run` が ready の前に終わったとき: 終了コード 125 は `StageSpawn`、それ以外は `StageExited`。どちらも `Err` は `*ExitError`。
   - image がないときの案内文は持たない（H が持つ。§7）。
-  - `rm -f` の終了コードを必ず見る。やり直しても 0 にならなければ、`Stop` と、起動の失敗のエラーは `ErrLeftBehind` を包む（§2.4）。`rm_fails` のテストを置く（§8）。`docker run` の CLI にも、C と同じ `cmd.WaitDelay` を設定する。
+  - `rm -f` の終了コードを必ず見る。やり直しても 0 にならなければ、`Stop` と、起動の失敗のエラーは `ErrLeftBehind` を包み、文言にコンテナ名を入れる（§2.4）。`rm_fails` のテストを置く（§8）。`docker run` の CLI にも、C と同じ `cmd.WaitDelay` を設定する。
 - 任せる: `rm -f` が 0 以外のときの待ち方と回数、`docker port` を繰り返す実装。
 
 **G（`m1-hub-run`）、H（`m1-hub-run-docker`）、I（`m1-hub-cli`）、K（`m1-readme`）**
 - 決まり: §7 と §8（G、H）。§7 の CLI（I）。§10.2（K）。G と H は README の本文を触らない（H は、M1 の状態の行だけ）。
   - G: `CleanPath` の `removed` のログ（§2.1。メッセージと属性の名前は、書いてあるとおり）。`PhaseCleanup` への振り分けと、そのログ（§6.3）。exec では後始末の失敗を作れないので、このテストは H が持つ。
   - H: 後始末の失敗のテスト（§8。`rm_fails`）。
-  - I: Phase から終了コードへの対応は §7 の表（0〜4）。
-- 任せる: 子の出力を slog に流す writer とレベル（G）。CLI のログの形（I）。README の文面の細部（K。§10.2 の内容の中で）。
+  - G: `main_test.go` に、自前の子の役（環境を返す exec の upstream）を足してよい（§8 の PATH のテスト。偽 upstream は変えない）。
+  - I: Phase から終了コードへの対応は §7 の表（0〜4）。既定のログのレベルは、warn と error が stderr に出るもの（§7）。
+- 任せる: 子の出力を slog に流す writer とレベル（G）。CLI のログの形（I。text か JSON か）。README の文面の細部（K。§10.2 の内容の中で）。
 
 ## 10. ユーザーが決めた点と、README への反映
 
