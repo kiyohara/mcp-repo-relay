@@ -199,7 +199,19 @@
 |---|---|---|---|
 | 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | **draft PR #3 を作成済み**（HEAD `e300a8a`、CI は成功）。レビュー中。merge はユーザーの確認待ち（CI の workflow の変更を含む） |
 | 上の PR のレビュー | — | ワーカー2（レビュー役） | **済（2026-11-27）。結論は「直してから merge」。** 詳細は PR #3 のコメント。開発環境は手順どおりに動き、作業範囲は網羅、CLAUDE.md は §7.1 の7項目を弱めていない。直す点は下の「PR #3 のレビューで出た判断待ち」 |
-| C: op のモックと偽 upstream | `m0-test-doubles`（`origin/local-dev-switch` から切り、PR の base も `local-dev-switch`） | ワーカー3 | 実行中（2026-11-27） |
+| C: op のモックと偽 upstream | `m0-test-doubles`（`origin/local-dev-switch` から切り、PR の base も `local-dev-switch`） | ワーカー3 | **draft PR #4 を作成済み**（HEAD `5a871c4`、CI は成功）。レビュー中。詳細は PR #4 の本文と `docs/test-doubles.md`、`docs/manual-test.md`（同ブランチ） |
+| PR #3 の修正と再レビュー | `local-dev-switch` | ワーカー1、再レビュー役 | 修正は済（HEAD `c46bfdb`、CI は成功。README §10 に D18 = doctor と `op`、D19 = PAT の原則）。修正分の再レビューを実行中 |
+| PR #4 のレビュー | — | レビュー役 | 実行中（2026-11-27） |
+
+PR #4 で分かったこと、決めること:
+
+- **調査メモ §3.1 と実測が違う:** `Accept` ヘッダは `application/json` と `text/event-stream` の両方が要る（片方だけ、またはなしは 400）。relay / hub の設計に効く。レビュー役に実測させている。確定したら調査メモと README を直し、M1 の依頼文に入れる。
+- op のモックの置き場所は `internal/testutil/opmock/testdata/bin/op`（README §12 / §14.3 の `testdata/bin/op` と違う）。オーケストレーターの判断: 実装に README を合わせる（package のフォルダで実行するテスト用バイナリから参照しやすいため）。PR #3 の merge 後に、PR #4 の中で README を直させる。
+- `op inject` / `op run` はモック未対応。M1 で `op read` か `op inject` かを決めてから足す。
+- 代役の設計判断（T1〜T13）は `docs/test-doubles.md` に置き、README §10 からは場所を指すだけにする。
+- M1 のワーカーは `docs/test-doubles.md` を読む（PATH の補完と本物の `op` の注意、`TestMain` の hook、`Host` の検査、`Accept`）。
+- **本物の `op --version` が、ワーカーの作業中に計2回動いた**（1回目はレビュー役の stub の入れ忘れ、2回目はワーカー3が修正前の doctor を実行。どちらもバージョンの表示だけ）。D18 の修正後は通常の doctor が `op` を呼ばない。以後の依頼文には「ホストで実行する前に stub の `op` を PATH の先頭に置く」を入れる。
+- scratchpad はワーカー間で共有されている。依頼文に「自分専用のサブフォルダを使う」を入れる。
 
 **2026-11-27: 下の4点は、すべて推奨どおりにユーザーが決定した。** 1 は案B、2 は強い原則に統一、3 は承認、4 は足す（`.claude/settings.local.json` に追記済み）。修正はワーカー1に戻した（`.gitignore` への `.claude/worktrees/` の追加と、merge 後でよいとされた改善点3件も含む）。修正後に、ユーザーへ PR #3 の merge の確認を求める。
 
