@@ -366,6 +366,7 @@ mcp-repo-relay version
 | D8 | v1 は HTTP 対応の upstream に限る | stdio の多重化は難所。github-mcp-server は HTTP モードがあるので v1 で十分 |
 | D9 | 言語は Go | 起動が速い（relay はセッションごとに起動する）、単一バイナリ、GoReleaser と Homebrew で配布しやすい、標準ライブラリで unix socket / プロセス管理 / flock / reverse proxy が揃う、公式 MCP Go SDK がある、github-mcp-server も Go。slapex に Go と GoReleaser と Homebrew の知見がある |
 | D10 | 名前は `mcp-repo-relay` | 公式の `github-mcp-server` と誤認されにくく、機能が名前から伝わる。`repomux` は既存の別プロジェクトがあるため避けた。**公開前に GitHub / Homebrew / npm / Go module の名前衝突を最終確認する** |
+| D11 | E2E は専用リポジトリ `kiyohara/mcp-repo-relay-e2e` を対象にする（fork ではない独立したリポジトリ） | E2E が作る issue / PR で本体の履歴を汚さないため（issue は削除できず、公開時に見える）。token が漏れた場合の影響もテスト用リポジトリに限られる |
 
 ## 11. 未決事項・要調査
 
@@ -434,7 +435,7 @@ mcp-repo-relay version
 
 - `init github` と `github.toml.example`（slapex の allowlist、除外方針、PAT 権限の注記を移植）。
 - cloud 環境で、本物の github-mcp-server（`exec` 方式と `docker` 方式の両方）に対し、op のモックが返すテスト用 PAT（§14.4）で e2e を回す。
-  - 対象はテスト専用のリポジトリ。issue の作成とコメント、PR の read、CI の read を一通り行う。
+  - 対象はテスト専用リポジトリ `kiyohara/mcp-repo-relay-e2e`。issue の作成とコメント、PR の read、CI の read を一通り行う。
   - allowlist 外の tool（例: `merge_pull_request`）が見えないことを確認する。
 - **完了条件:** relay を並列に起動した複数セッションから、1つの hub 経由で上記の操作が成功する。e2e は環境変数でオンオフでき、PAT がない CI では skip される。
 
@@ -466,16 +467,68 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 
 - **言語とツールチェーン:** Go（slapex に合わせて `go 1.26.x`、`GOTOOLCHAIN=auto`）。`CGO_ENABLED=0`。
 - **依存:** 最小限にする。TOML parser（例: `github.com/BurntSushi/toml` か `github.com/pelletier/go-toml/v2`）。CLI は標準の `flag` か軽量なライブラリ。MCP の Go SDK はテスト用の偽 upstream で使う。
-- **テスト:**
-  - 単体テスト（config、key の計算、ヘッダ展開、lock）。
-  - 結合テスト（偽 upstream + hub + relay を並列に起動）。1Password と Docker は不要で、`env` provider と `exec` upstream で回す。
-  - 実機テスト（1Password + Docker + github-mcp-server）は手動の手順書にして、ローカルの Mac で行う。
 - **配布:** GoReleaser + GitHub Releases + `kiyohara/homebrew-tap`（slapex の release 基盤を流用）。
-- **開発環境:** 実装は Claude Code の cloud 環境で進める前提。cloud 環境には `op` も Docker もないので、M1〜M3 は `env` / `exec` だけで完結させ、M4 だけローカルで行う。
+
+### 14.1 テストの層
+
+| 層 | 内容 | 実行場所 | 必要なもの |
+|---|---|---|---|
+| 単体 | config、key の計算、ヘッダ展開、lock、op provider（モック） | cloud / CI | Go のみ |
+| 結合 | 偽 upstream + hub + relay を並列に起動 | cloud / CI | Go + op のモック |
+| e2e（upstream） | 本物の github-mcp-server（`exec` / `docker`）+ op のモック + テスト用 PAT | cloud（CI は任意） | github-mcp-server、Docker（任意）、テスト用 PAT |
+| 実機 | 本物の 1Password、MCP host ごとの挙動 | ローカルの Mac | 1Password、Docker、各 MCP host |
+
+### 14.2 cloud 開発環境の作り方（Claude Code の cloud 環境）
+
+1. **ネットワーク許可リスト:** 既定の許可先（Go module proxy、GitHub）に加えて、`ghcr.io` と `pkg-containers.githubusercontent.com` を追加する（Docker image を pull する場合）。
+2. **Docker:** セッション開始時（setup script か SessionStart hook）に `dockerd` をバックグラウンドで起動し、`docker info` が通るまで待つ。proxy 経由の pull で TLS エラーになる場合は、proxy の CA を Docker daemon に信頼させる（`/etc/docker/certs.d/` か、システムの CA ストア）。
+3. **github-mcp-server（Docker なしでも動かす）:** `go install github.com/github/github-mcp-server/cmd/github-mcp-server@<固定バージョン>` でバイナリを用意し、`exec` 方式で使う。Docker が使えない場合でも e2e を回せる。
+4. **op のモック:** リポジトリの `testdata/bin/op` を PATH の先頭に置く（テストハーネスが自動で設定する。手動確認では `export PATH=$PWD/testdata/bin:$PATH`）。
+5. **テスト用 PAT:** cloud 環境の秘密情報（環境変数）に `MCP_RELAY_E2E_GITHUB_TOKEN` として登録する（§14.4）。
+
+### 14.3 op のモック（`testdata/bin/op`）
+
+本物の `op` の代わりに PATH の先頭に置く小さな実行ファイル（シェルスクリプトか、テスト用の Go バイナリ）。hub は本番と同じ `op` provider のコードを通る。
+
+- 対応するサブコマンド（hub が実際に使うものだけ）: `op read <ref>`、必要なら `op inject`、`op run --env-file`。
+- 値の解決: `op://VAULT/ITEM/FIELD` を、fixture ファイル（`OP_MOCK_FIXTURES=path/to/fixtures.env`。`op://...=value` 形式）か、環境変数（例: `OP_MOCK_VALUE__VAULT__ITEM__FIELD`）から引く。
+- 失敗の再現（環境変数で切り替え）:
+  - `OP_MOCK_DELAY=<秒>`: 承認待ちの遅延
+  - `OP_MOCK_FAIL=denied|timeout|not_found|locked`: 本物の `op` に近いメッセージと終了コードで失敗する
+  - `OP_MOCK_CALL_LOG=<path>`: 呼び出し回数を記録する。「2セッション目では `op` が呼ばれない」ことの検証に使う
+- 本物の `op` の出力形式や終了コードは、実装時にローカルで確認して合わせる（差があれば M4b で調整する）。
+- モックでは「TTY のない常駐プロセスから呼んだときに承認ダイアログが本当に出るか」は確認できない。これは M4b に残す。
+
+### 14.4 E2E の対象リポジトリとテスト用 PAT
+
+- E2E の対象はテスト専用リポジトリ **`kiyohara/mcp-repo-relay-e2e`**（private。2026-11-27 作成）。本体とはコードを共有しない独立したリポジトリで、fork ではない（D11）。
+- PAT は fine-grained で、Repository access をこのリポジトリだけに絞る。権限は本番で推奨する組み合わせと同じにする（E2E が通ることが、推奨権限で足りることの確認になる）。
+  - Metadata: Read（必須）、Issues: Read and write、Pull requests: Read and write、Actions: Read、Checks: Read、Commit statuses: Read
+  - Contents は No access から始める。tool が 403 になったら Read を足し、本番の推奨権限にも反映する。
+  - Contents: write、Actions: write、Administration、Secrets、Workflows などは付与しない。
+  - 有効期限は 30〜90 日程度にし、期限が来たら再発行する。
+- PAT は cloud 環境の秘密情報 `MCP_RELAY_E2E_GITHUB_TOKEN` として登録し、op のモックの fixture（`op://e2e/github/token` など）から参照させる。実リポジトリの PAT は使わない。
+- PAT が未設定なら、e2e テストは skip する（CI が赤くならないように）。
+- PAT の値を log、テスト出力、コミットに出さない。テストの失敗メッセージでもマスクする。
+
+テスト専用リポジトリに事前に用意してあるもの（PAT に Contents: write がないため、E2E の中では作れない）:
+
+- `main`: README と `.github/workflows/e2e-ci.yml`（push / pull_request / workflow_dispatch で echo するだけ。Actions / Checks の read 系 tool が読む run を作る）
+- `e2e-fixture` branch: `main` との差分として `fixture.txt` を1行だけ持つ。PR 作成テストに使う
+- `e2e` ラベル
+
+E2E の運用ルール:
+
+- E2E が作る issue / PR には必ず `e2e` ラベルを付け、テストの最後に close する（issue は admin 権限がないと削除できないため、削除はしない）。
+- PR は `e2e-fixture` → `main` で作り、**merge せずに close する**。fixture branch を使い回すため。
+- `main` と `e2e-fixture` の内容を E2E から変更しない。
 
 ## 15. 実装担当セッションへの申し送り
 
-- **最初にやること:** §11 の調査。特に github-mcp-server の HTTP モードで token をどう受け渡すかが D6 に影響する。結果は README に追記してから実装に入る。
+- **最初にやること:**
+  1. §14.2 の手順で cloud 開発環境を整える（`dockerd`、github-mcp-server のバイナリ、op のモック）。
+  2. §11 の調査。特に github-mcp-server の HTTP モードで token をどう受け渡すかが D6 に影響する。実物を cloud 上で起動して確かめ、結果を README に追記してから実装に入る。
+- **ローカルでしか確認できないこと**（M4b）は、手順書にしてユーザーに依頼する。cloud 上で無理に再現しようとしない。
 - **守ること:**
   - secret を log、引数、ファイルに出さない（§7）。
   - relay の stdout は MCP の JSON-RPC 専用。診断メッセージはすべて stderr へ出す。
