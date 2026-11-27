@@ -1,0 +1,219 @@
+#!/bin/bash
+# Mock of the 1Password CLI (`op`) for automated tests (README §14.3).
+#
+# Tests put the directory of this file at the front of PATH, so the hub runs
+# its real `op` provider code against this script instead of 1Password. Use it
+# through the Go helper in internal/testutil/opmock; docs/test-doubles.md has
+# the full description.
+#
+# It must run without Go, in the Linux development container and on macOS with
+# the stock bash 3.2: no associative arrays, no `${var,,}`, no `printf %(...)T`,
+# no `read -t` with fractions.
+#
+# Supported commands (only what the hub needs so far):
+#   op read [-n|--no-newline] <op://VAULT/ITEM/FIELD>
+#   op --version
+# Anything else, including `op inject` and `op run`, fails with exit status 64
+# so that a test notices at once that the mock has to be extended.
+#
+# Environment:
+#   OP_MOCK_FIXTURES=<file>   Lines of `op://VAULT/ITEM/FIELD=value`. The first
+#                             line that starts with `<ref>=` wins; the value is
+#                             the rest of the line. Other lines are ignored.
+#   OP_MOCK_VALUE__VAULT__ITEM__FIELD=<value>
+#                             Value for one reference. The name is the
+#                             reference without `op://`, with every `/`
+#                             replaced by `__` and every other byte outside
+#                             [A-Za-z0-9_] replaced by `_` (a non-ASCII
+#                             character becomes several `_`). Takes
+#                             precedence over the fixtures file.
+#   OP_MOCK_DELAY=<seconds>   Wait before answering `op read` (fractions are
+#                             allowed). Stands in for the approval dialog.
+#   OP_MOCK_FAIL=denied|timeout|not_found|locked
+#                             Make `op read` fail like the real CLI (after the
+#                             delay, if any).
+#   OP_MOCK_CALL_LOG=<file>   Append one line per invocation: `op` and the
+#                             arguments, separated by tabs. Inside an argument
+#                             `%`, tab, newline and carriage return are
+#                             written as %25, %09, %0A and %0D. Written before
+#                             the delay. Never contains a resolved value.
+# OP_MOCK_DELAY and OP_MOCK_FAIL affect `op read` only.
+#
+# ASSUMED behaviour of the real CLI. None of this has been compared with a
+# real `op` yet; docs/manual-test.md lists what to check (README §12, M4).
+#   - `op read` prints the value and a newline on stdout and exits 0;
+#     `-n`/`--no-newline` drops the newline.
+#   - Every failure prints one line `[ERROR] YYYY/MM/DD HH:MM:SS <message>` on
+#     stderr, prints nothing on stdout and exits 1.
+#   - The messages are the ones in the functions below. Keep them in sync with
+#     the constants in internal/testutil/opmock/opmock.go.
+#
+# Exit status: 0 success, 1 simulated `op` failure, 64 misuse of the mock
+# itself (always reported with the prefix "op mock:").
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+# `sleep` and `date` are external commands. Append the standard locations so
+# the mock still works under a narrow PATH; the caller's entries keep priority.
+PATH="${PATH:+${PATH}:}/usr/bin:/bin"
+
+mock_die() {
+  printf 'op mock: %s\n' "$*" >&2
+  exit 64
+}
+
+# Fail the way the real CLI is assumed to fail.
+op_error() {
+  printf '[ERROR] %s %s\n' "$(date '+%Y/%m/%d %H:%M:%S')" "$*" >&2
+  exit 1
+}
+
+not_found() {
+  local ref="$1" rest vault item
+  rest="${ref#op://}"
+  vault="${rest%%/*}"
+  rest="${rest#*/}"
+  item="${rest%%/*}"
+  op_error "could not read secret '${ref}': \"${item}\" isn't an item in the \"${vault}\" vault"
+}
+
+# Record the invocation first, so that a caller can see it while the mock is
+# still waiting. One short write in append mode keeps concurrent calls intact.
+# Characters that would break the one-line, tab-separated format are
+# percent-encoded. The replacements hold no backslash and no `&`, which bash
+# 3.2 and bash 5.2 treat differently in `${var//pattern/replacement}`.
+tab=$'\t'
+nl=$'\n'
+cr=$'\r'
+if [ -n "${OP_MOCK_CALL_LOG:-}" ]; then
+  log_line="op"
+  for arg in "$@"; do
+    arg="${arg//[%]/%25}"
+    arg="${arg//${tab}/%09}"
+    arg="${arg//${nl}/%0A}"
+    arg="${arg//${cr}/%0D}"
+    log_line="${log_line}${tab}${arg}"
+  done
+  printf '%s\n' "${log_line}" >>"${OP_MOCK_CALL_LOG}" ||
+    mock_die "cannot append to OP_MOCK_CALL_LOG: ${OP_MOCK_CALL_LOG}"
+fi
+
+# Look up a reference. Prints nothing; sets `value` and returns 0 when found.
+value=""
+lookup() {
+  local ref="$1" name line
+  name="${ref#op://}"
+  name="${name//\//__}"
+  name="OP_MOCK_VALUE__${name//[^A-Za-z0-9_]/_}"
+  if [ -n "${!name+set}" ]; then
+    value="${!name}"
+    return 0
+  fi
+  if [ -n "${OP_MOCK_FIXTURES:-}" ]; then
+    [ -r "${OP_MOCK_FIXTURES}" ] ||
+      mock_die "cannot read OP_MOCK_FIXTURES: ${OP_MOCK_FIXTURES}"
+    while IFS= read -r line || [ -n "${line}" ]; do
+      case "${line}" in
+        "${ref}="*)
+          value="${line#"${ref}="}"
+          return 0
+          ;;
+      esac
+    done <"${OP_MOCK_FIXTURES}"
+  fi
+  return 1
+}
+
+# Stand in for the time the user takes to answer the approval dialog. `sleep`
+# runs in the background with its standard streams detached: when the caller
+# kills this script (SIGKILL included), no leftover process keeps the caller's
+# stdout/stderr pipes open. SIGTERM and SIGINT stop the sleep and then end this
+# script with the same signal, as an unmocked process would.
+sleep_pid=""
+on_signal() {
+  if [ -n "${sleep_pid}" ]; then
+    kill "${sleep_pid}" 2>/dev/null
+  fi
+  trap - "$1"
+  kill -s "$1" "$$"
+}
+
+wait_for_approval() {
+  local delay="${OP_MOCK_DELAY:-}"
+  if [ -z "${delay}" ]; then
+    return 0
+  fi
+  sleep "${delay}" </dev/null >/dev/null 2>&1 &
+  sleep_pid=$!
+  trap 'on_signal TERM' TERM
+  trap 'on_signal INT' INT
+  wait "${sleep_pid}"
+  trap - TERM INT
+  sleep_pid=""
+}
+
+cmd_read() {
+  local newline=1 ref=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -n | --no-newline) newline=0 ;;
+      -*) mock_die "unsupported flag for 'op read': $1" ;;
+      *)
+        [ -z "${ref}" ] || mock_die "'op read' takes exactly one reference"
+        ref="$1"
+        ;;
+    esac
+    shift
+  done
+  [ -n "${ref}" ] || mock_die "'op read' takes exactly one reference"
+
+  # Reject a broken test setup before waiting.
+  case "${OP_MOCK_DELAY:-}" in
+    *[!0-9.]* | *.*.* | .) mock_die "invalid OP_MOCK_DELAY: ${OP_MOCK_DELAY}" ;;
+  esac
+  case "${OP_MOCK_FAIL:-}" in
+    '' | denied | timeout | not_found | locked) ;;
+    *) mock_die "invalid OP_MOCK_FAIL: ${OP_MOCK_FAIL} (want denied, timeout, not_found or locked)" ;;
+  esac
+
+  # A malformed reference fails before the CLI asks for approval.
+  case "${ref}" in
+    op://?*/?*/?*) ;;
+    *) op_error "could not read secret '${ref}': invalid secret reference '${ref}': secret references should match op://<vault>/<item>[/<section>]/<field>" ;;
+  esac
+
+  wait_for_approval
+
+  case "${OP_MOCK_FAIL:-}" in
+    denied) op_error "authorization prompt dismissed, please try again" ;;
+    timeout) op_error "authorization timeout" ;;
+    not_found) not_found "${ref}" ;;
+    locked) op_error "connecting to desktop app: read: connection reset, make sure the CLI is correctly installed and Settings > Developer > Integrate with 1Password CLI is enabled in the 1Password app" ;;
+  esac
+
+  lookup "${ref}" || not_found "${ref}"
+  if [ "${newline}" -eq 1 ]; then
+    printf '%s\n' "${value}"
+  else
+    printf '%s' "${value}"
+  fi
+}
+
+if [ "$#" -eq 0 ]; then
+  mock_die "no command given (supported: read, --version)"
+fi
+
+case "$1" in
+  read)
+    shift
+    cmd_read "$@"
+    ;;
+  --version)
+    printf '%s\n' "2.42.0"
+    ;;
+  *)
+    mock_die "unsupported command: $1 (supported: read, --version)"
+    ;;
+esac

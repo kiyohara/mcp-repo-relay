@@ -7,6 +7,12 @@ README §11-1、§11-3、§11-8（GraphQL の影響範囲）の調査結果。�
 > - 「M4a（cloud の E2E）」「M4b（ローカル）」は当時の区分。いまは1つの M4（README §12）。
 > - 「ユーザーの判断が必要」とした点は決定済み。プロトコル 2026-07-28 の扱いは D14、バージョンの固定は D13（digest 指定の Docker image だけを使い、バイナリは入れない）。
 > - cloud の GitHub proxy や setup script に関する記述は、経緯の記録。ローカルでは当てはまらない。
+>
+> **訂正（2026-11-27、PR #4）:** ローカルで digest 指定の image を測り直したところ、本文と違う点と、本文にない点があった。主なものは下の3つ。本文は書き換えず、該当の箇所（§3.1、§3.2）に注記を足した。まとめは README §11-1 と [docs/test-doubles.md](../test-doubles.md) の §2.3。
+>
+> - §3.1 の「`Accept: application/json` だけを送っても SSE で返る」は誤り。`Accept` に `application/json` と `text/event-stream` の両方がないと 400 になる。
+> - loopback で受けたリクエストは、`Host` が loopback の名前でないと 403 になる（`exec` 方式に関係する）。
+> - classic PAT の形の token（`ghp_`、16進40桁）では、認証を通ったリクエストのたびに、GitHub へ scope を取りに行く。
 
 - 対象: `github/github-mcp-server` **v2.3.0**（commit `c6b62954c062b3ad779f4e208716e09cb4a723e0`、2026-11-24 リリース）
 - 確かめ方: ソースを読み、v2.3.0 をビルドしたバイナリ（`exec`）と公式 Docker image を cloud 上で起動して `curl` で叩いた。GitHub への呼び出しは `kiyohara/mcp-repo-relay-e2e` に対する read だけ。write 系 tool は、GitHub の手前に置いた記録用 proxy で止めて、GitHub には届かせていない（§5）。
@@ -98,6 +104,13 @@ handler は `/` に mount されている。`/mcp` に限らず、下の表に�
 
 リクエスト本文の上限は 5 MiB。
 
+> **訂正（2026-11-27、PR #4。ローカルの Docker Desktop、digest 指定の image での実測）**
+>
+> - 上の表の「`Accept: application/json` だけを送っても SSE で返る」は誤り。`Accept` が `application/json` だけ、`text/event-stream` だけ、またはヘッダなしのときは、400（`Accept must contain both 'application/json' and 'text/event-stream'`）になる。両方を並べたもの（順番と `q` は問わない）と `*/*` は通る。`initialize`、`tools/list`、通知のどれでも同じ。当時どう測ってこの記述になったかは、分かっていない（`curl` は既定で `Accept: */*` を送る）。
+> - `/.well-known/oauth-protected-resource` への `GET`、`OPTIONS` 以外のメソッドは、認証の有無によらず 405（`Method not allowed`）。
+> - loopback（`127.0.0.1`、`[::1]`）で受けたリクエストは、`Host` が loopback の名前でないと 403（`Forbidden: invalid Host header`）になる。`Host: example.com` は 403、`localhost:8082` と `127.0.0.1:1` は 200（PR #4 のレビューで、コンテナの network namespace の中から送って測った）。Docker の port 公開ごしのリクエストでは、`Host` は見られない。
+> - 本文の上限は、5,242,880 バイト（5 MiB）ちょうどの本文が 200、5,242,881 バイトの本文が 413（`request body too large`）だった（PR #4 の再レビューでの実測）。
+
 ### 3.2 token
 
 - `ExtractUserToken` middleware が、リクエストごとに `Authorization` ヘッダから token を取り出す。HTTP モードの起動処理は `personal_access_token` を読まない。（ソース `pkg/http/middleware/token.go`、`cmd/github-mcp-server/main.go` の `httpCmd`）
@@ -105,6 +118,8 @@ handler は `/` に mount されている。`/mcp` に限らず、下の表に�
 - 受け取った token は、そのまま GitHub API への `Authorization: Bearer` になる。記録用 proxy で、upstream が送る値が注入した PAT と一致することを、REST と GraphQL の両方で確かめた（比較結果だけを記録し、値は記録していない）。（実測）
 - token の検証は GitHub API を呼ぶときまで行われない。`tools/list` は無効な token でも 200 を返す。classic PAT（`ghp_`）のときだけ、scope を取得して tool を絞り込む。fine-grained PAT では絞り込まない。（ソース + 実測）
 - したがって、`127.0.0.1` の port に直接来たリクエストは、token を自分で持っていない限り何もできない。README §7 の「port に直接来たリクエストは認証されない」は成立する。
+
+> **補足（2026-11-27、PR #4 のレビューでの実測）:** 上の「classic PAT のときだけ、scope を取得して tool を絞り込む」の取得は、`tools/list` のときだけではなく、認証を通ったリクエストのたびに試みられた。proxy と名前の上書きで GitHub への接続を失敗させたコンテナ（`HTTPS_PROXY` を閉じた port に向け、`--add-host` で `api.github.com` を `127.0.0.1` に向けた。ネットワークそのものは切っていない）で、`ghp_` で始まる値か16進40桁の値を付けて `initialize`、`ping`、通知、`tools/list`、405 になる `GET` を送ると、どれでも1回ずつ `HEAD https://api.github.com/` を試みた（ログの `failed to fetch PAT scopes`）。`github_pat_`、`gho_`、`ghs_` で始まる値では試みない。取得が成功したときに結果が使い回されるかどうかは確かめていない。このため、本物の image に送るダミーの token は `github_pat_` で始める（[docs/test-doubles.md](../test-doubles.md) の §3）。
 
 ### 3.3 tool の絞り込み（ヘッダと env の関係）
 
