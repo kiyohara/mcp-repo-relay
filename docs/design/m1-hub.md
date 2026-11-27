@@ -124,9 +124,10 @@ type ServerOptions struct {
 	Upstream     *url.URL
 	UpstreamPath string
 	Inject       func(h http.Header) // 転送の直前に呼ぶ。注入するヘッダを Set する
-	Health       Health              // name、version、pid、upstream の kind
+	Health       Health              // GET /_relay/health がそのまま JSON で返す
 	Logger       *slog.Logger
 }
+type Health struct{ Name, Version, UpstreamKind string; PID int } // secret と、その参照は入れない
 func NewServer(o ServerOptions) *Server // Serve(net.Listener) error、Shutdown(ctx) error を持つ
 func (s *Server) Activity() (last time.Time, inFlight int)
 func ListenUnix(path string) (net.Listener, error) // 0600。ErrSocketExists、ErrSocketPathTooLong
@@ -172,7 +173,7 @@ parser は **`github.com/BurntSushi/toml` v1.6.0**。`go-toml/v2` v2.4.3 と同�
 | `upstream.ready_timeout` | string（duration） | `"30s"` | 1s〜5m |
 | `secrets.<NAME>` | string | - | NAME は `[A-Za-z_][A-Za-z0-9_]*`。値は `op://...` か `env:<NAME>`。どこからも参照されない secret はエラー |
 | `inject.headers.<Name>` | string | - | Name は HTTP の token。大文字小文字を無視して重複なし。下の予約名は書けない |
-| `inject.env.<NAME>` | string | - | NAME は `[A-Za-z_][A-Za-z0-9_]*` |
+| `inject.env.<NAME>` | string | - | NAME は `[A-Za-z_][A-Za-z0-9_]*`。docker では `PATH`、`HOME`、`DOCKER_` で始まる名前は書けない（§5） |
 | `lifecycle.idle_timeout` | string（duration） | `"30m"` | 正の値。M1 は読むだけ |
 
 - 未知のキーと table はエラー。型は厳密に見る（`"X-MCP-Readonly" = true` はエラーで、`"true"` と書くよう案内する）。
@@ -247,6 +248,7 @@ GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
 | 期限切れ / hub の停止 | `Timeout` / `Canceled` | Secrets / - |
 | 終了コードが 0 でない（拒否、時間切れ、参照なし、lock のどれも） | `Failed`（`ExitCode` と `Detail`） | Secrets |
 | 終了コード 0 で、stdout が空か上限超え | `InvalidValue` | Secrets |
+| `env:` の変数が未設定か空 | `NotSet` | Precondition |
 
 - `Detail` は stderr の最後の1行を、制御文字を除いて 300 文字に切ったもの。表示専用。テストは `Kind` と `ExitCode == 1` を見て、`Detail` は `opmock.Msg*` を含むことだけを確かめる（モックの使い方の誤りは終了コード 64 なので、ここで見つかる）。bizdate のトラブルシュート表との突き合わせは、このリポジトリからは読めないので M4 に残す。
 - secret を出さないための作り:
@@ -266,11 +268,9 @@ GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
 | 異常終了の検知 | `cmd.Wait` | `docker run` の終了【実測: `docker stop` で、attached の `docker run` はコンテナの終了コードで終わり、`--rm` でコンテナが消える】。125 は docker 自身の失敗【実測: image がない】 |
 | ログ | stdout と stderr を `Options.Output` へ | 同じ（コンテナの出力と、docker のエラー） |
 
-- attached にする理由: 1つのプロセスで、終了の検知、終了コード、ログが揃う（`docker wait` と `docker logs -f` が要らない）。
-- `--pull=never`（J4）: image がなければ、すぐに 125 で失敗する【実測】。`docker pull <image>` を案内する。
-- コンテナ名は `mcp-repo-relay-<name>-<乱数8桁の16進>`。label は、M3 が孤児を探すための受け口。
-- exec で子の環境を絞る理由: hub は共有で、その環境は最初に起動した host のもの。`GITHUB_TOOLS` などが紛れ込むと、tool が黙って減る（調査メモ §3.3）。
-- **exec の port の取り合い:** 空きを取ってから upstream が bind するまでに、ほかのプロセスが同じ port を取ると、hub はその相手に token を注入しうる。ready の条件に「子が生きていること」を入れ、子の終了を検知したら転送をやめる（§6）。再試行はしない（bind の失敗とほかの失敗を、文言を読まずに区別できない）。残る危険は §10.2。
+- attached にする理由: 1つのプロセスで、終了の検知、終了コード、ログが揃う（`docker wait` と `docker logs -f` が要らない）。コンテナ名は `mcp-repo-relay-<name>-<乱数8桁の16進>`。label は、M3 が孤児を探すための受け口。
+- **docker の環境変数の受け持ち:** `hub.Run` は `CLIEnv`（`RunOptions.Env` のまま）と `ContainerEnv`（`[inject.env]` を展開したもの）を分けて渡す。`upstream` が、`docker run` のプロセスの環境を `CLIEnv` に `ContainerEnv` を重ねて作り、名前ごとに `-e NAME` を付ける。重ねた名前は docker コマンド自身にも見えるので、`config` が、`kind = "docker"` の `[inject.env]` で `PATH`、`HOME`、`DOCKER_` で始まる名前を断る（docker コマンドの接続先や設定を、config から変えさせない）。`docker port`、`docker stop`、`docker rm` は `CLIEnv` だけで動かす。
+- **exec の port の取り合い:** 空きを取ってから upstream が bind するまでに、ほかのプロセスが同じ port を取ると、hub はその相手に token を注入しうる。ready の条件に「子が生きていること」を入れ、子の終了を検知したら転送をやめる（§6）。再試行はしない（bind の失敗とほかの失敗を、文言を読まずに区別できない）。子が生きたまま bind に失敗し、別のプロセスが ready の URL に応答する、という重なりは防げない。GitHub のプリセットは docker（port は Docker が取る）なので当たらない。
 
 ### 5.1 偽の `docker` コマンド（`internal/testutil/fakedocker`）
 
@@ -338,12 +338,10 @@ hub が自分で返すエラーには、`X-Relay-Error: <code>` と、JSON の�
 - `op read` の呼び出しが1回。ログとエラーの全文に、ダミーの token がない。
 - `ctx` を取り消すと、upstream のプロセスが終わってから `Run` が戻る。
 
-制約の守り方:
+制約の守り方（別プロセスは、テスト用バイナリの起動し直しと固定のスクリプトだけで、`go` を呼ばない）:
 
-- `go` を呼ばない: 別プロセスは、テスト用バイナリの起動し直しと、固定のスクリプトだけ。
 - `op` と `docker` の解決先: `hub.Run` のテストは、実行の前に `RunOptions.Env` の PATH を `opmock` と `fakedocker` の `RequireFirstInPath` に渡す。「`op` が見つからない」テストは、PATH を空のフォルダだけにして、`opmock.Resolve` の `ok` が false であることを確かめてから実行する（M1 は PATH を補わないので、これで本物に届かない。M3 で補完を入れるときに、差し替えの口を足す）。
 - ダミーの token は `github_pat_dummy` で始める。socket は `t.TempDir()` の下。`ListenUnix` は、長すぎるパスを `ErrSocketPathTooLong` で断る。この Mac の `$TMPDIR` は 49 文字【実測】で、`t.TempDir()` はその下に `<テスト名><乱数>/001/` を足す。macOS の上限は 103 バイト【推測: 未実測。Linux は 107 バイトまで通った】なので、socket を使うテストは名前を短くし、socket 名は `h.sock` にする。helper が長さを見て、超えていたら理由つきで失敗させる。
-- `secret`、`upstream`、`hub`、`procenv` を変えた PR は、`scripts/test-darwin.sh` も通す。
 
 代役に足すもの: 偽の `docker`（§5.1）だけ。op のモックは変えない（`op read` を選ぶ場合）。偽 upstream も変えない（SSE を小出しにする tool は、上の handler で足りるので M1 では作らない）。`docs/test-doubles.md` には、偽の `docker` の節と、§5 の更新を入れる。
 
@@ -361,7 +359,7 @@ hub が自分で返すエラーには、`X-Relay-Error: <code>` と、JSON の�
 
 - **第1波: A、B、C、D、E を並行**（触るファイルが重ならない。`go.mod` を触るのは A だけ）。**第2波: F と G を並行。** G は exec で完了条件を満たし、F の merge 後に docker の分を足す。
 - J1 で「ライブラリだけ」を選んだ場合は、G から `internal/cli/` を外す。ほかは変わらない。
-- どの PR も、`scripts/dev.sh check` を通し、作者とは別のワーカーがレビューする。§2.2 の宣言を変えたくなったら、実装の前に報告する。README を触るのは G だけにする（衝突を避ける）。
+- どの PR も、`scripts/dev.sh check` と、A 以外は `scripts/test-darwin.sh` を通し、作者とは別のワーカーがレビューする。§2.2 の宣言を変えたくなったら、実装の前に報告する。README を触るのは G だけにする（衝突を避ける）。
 
 ## 9. ユーザーの判断が要る点
 
@@ -392,14 +390,11 @@ README §10 の既存の判断（D1〜D20）を覆すものはない。
 
 ### 10.2 リスクと未確認
 
-- **本物の `op`:** 承認の回数（#12）、TTY のない hub からの承認（#13）、`--no-newline` と終了コードの想定（#1〜#4）は、すべて M4。hub は文言で分岐しないので、想定が外れても直すのは `Detail` の表示とモックに留まる見込み。
-- **exec の port の取り合い（§5）:** 子が生きたまま bind に失敗し、同じ port の別のプロセスが ready の URL に応答する、という重なりでは、token がその相手に届く。v1 の GitHub のプリセットは docker（port は Docker が取る）なので当たらない。
-- **URL の toolset との和集合（§6）は推測。** 本物の image で測っていない。J5 の (a) なら、どちらでも安全。
+- **本物の `op`:** 承認の回数（#12）、TTY のない hub からの承認（#13）、`--no-newline` と終了コードの想定（#1〜#4）は、すべて M4。hub は文言で分岐しないので、想定が外れても直すのは `Detail` の表示とモックに留まる見込み。`SecretTimeout`（90s）と `ready_timeout`（30s）の既定値は仮で、承認の時間切れ（#6）を測ってから見直す。
+- **本文で推測とした点:** exec の port の取り合いで残る危険（§5）、URL の toolset との和集合（§6。J5 の (a) なら、どちらでも安全）。
 - **macOS:** socket のパス長の上限、`Setpgid` と group への kill は、Mac では試していない。C と D の PR が `scripts/test-darwin.sh` で確かめる。
 - **Docker Desktop 以外（colima、podman など）:** `docker port` が複数行や `0.0.0.0` を返すかもしれない。`127.0.0.1:<p>` の1行以外は失敗にする。
 - **偽の `docker` と本物の差:** 実物の Docker を hub 経由で動かすのは M4。§10.1 の Docker の項目は、G の PR で `docs/manual-test.md` に照合項目として足す。
 - **hub が kill -9 されたとき:** exec の子も、コンテナも残る。M3 で扱う（label とコンテナ名が手がかり）。
 - **止まった upstream:** 応答ヘッダの timeout を置かないので、応答しない upstream へのリクエストは、クライアントが切るまで残る。
-- **secret はメモリの中の Go の string。** 消去はしない。`[inject.env]` に入れた secret は、コンテナの環境として `docker inspect` で見える（README §7 の「必要な upstream を除く」の範囲）。
-- **`SecretTimeout`（90s）と `ready_timeout`（30s）の既定値は仮。** 本物の `op` の承認の時間切れ（#6）を測ってから見直す。
-- **並行する PR の契約のずれ:** §2.2 の宣言は、コンパイルして確かめたものではない。G で噛み合わない箇所が出たら、小さな修正の PR で合わせる。
+- **secret はメモリの中の Go の string。** 消去はしない。`[inject.env]` に入れた secret は、コンテナの環境として `docker inspect` で見える（README §7 の「必要な upstream を除く」の範囲）。- **並行する PR の契約のずれ:** §2.2 の宣言は、コンパイルして確かめたものではない。G で噛み合わない箇所が出たら、小さな修正の PR で合わせる。
