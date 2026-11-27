@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -284,6 +285,18 @@ func exitErrorFromState(state *os.ProcessState) *ExitError {
 		return &ExitError{Code: -1, Signal: status.Signal().String()}
 	}
 	return &ExitError{Code: state.ExitCode()}
+}
+
+// spawnError takes the path out of the error of exec.Cmd.Start. The path of
+// the executable and the working directory come from the configuration, and
+// error messages carry no such values; the operation ("fork/exec", "chdir")
+// and the cause stay. The caller knows the paths and may log them.
+func spawnError(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+	}
+	return err
 }
 
 // outputWriter passes the output of the supervised process on to

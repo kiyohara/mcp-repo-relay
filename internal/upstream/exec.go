@@ -116,7 +116,8 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 		cmd.Stderr = output
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, &StartError{Stage: StageSpawn, Err: err}
+		log.Debug("upstream process could not be started", "path", s.Path, "error", spawnError(err).Error())
+		return nil, &StartError{Stage: StageSpawn, Err: spawnError(err)}
 	}
 
 	u := &execUpstream{

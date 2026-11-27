@@ -954,17 +954,37 @@ func TestInvalidSpecAndOptions(t *testing.T) {
 
 func TestSpawnFailure(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	spec := h.childSpec(true)
-	spec.Path = filepath.Join(t.TempDir(), "missing")
-	up, err := StartExec(context.Background(), spec, h.opts())
-	if err == nil {
-		h.stopAtCleanup(up)
-		t.Fatal("StartExec succeeded")
+	missing := filepath.Join(t.TempDir(), "missing")
+	tests := []struct {
+		name   string
+		change func(s *ExecSpec)
+	}{
+		{"executable does not exist", func(s *ExecSpec) { s.Path = missing }},
+		// Go names this "chdir" on some systems and "fork/exec" on others.
+		{"working directory does not exist", func(s *ExecSpec) { s.Dir = missing }},
 	}
-	_ = requireStartError(t, err, StageSpawn)
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("error = %v, want one that wraps fs.ErrNotExist", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			spec := h.childSpec(true)
+			tt.change(&spec)
+			up, err := StartExec(context.Background(), spec, h.opts())
+			if err == nil {
+				h.stopAtCleanup(up)
+				t.Fatal("StartExec succeeded")
+			}
+			_ = requireStartError(t, err, StageSpawn)
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("error = %v, want one that wraps fs.ErrNotExist", err)
+			}
+			if !strings.Contains(err.Error(), "fork/exec: ") && !strings.Contains(err.Error(), "chdir: ") {
+				t.Errorf("the error does not name the operation: %v", err)
+			}
+			if strings.Contains(err.Error(), missing) {
+				t.Errorf("the error contains the path: %v", err)
+			}
+		})
 	}
 }
 
