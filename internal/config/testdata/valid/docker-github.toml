@@ -1,0 +1,15 @@
+# The GitHub preset of docs/design/m1-hub.md §3.2 (the op:// reference is a made-up one).
+[upstream]
+kind       = "docker"
+image      = "ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6" # v2.3.0
+args       = ["http"]
+port       = 8082
+ready_path = "/.well-known/oauth-protected-resource"
+
+[secrets]
+GITHUB_TOKEN = "op://Vault/Item/token"
+
+[inject.headers]
+"Authorization" = "Bearer ${secrets.GITHUB_TOKEN}"
+"X-MCP-Tools"   = "list_pull_requests,search_pull_requests,pull_request_read,create_pull_request,update_pull_request,issue_read,list_issues,search_issues,issue_write,add_issue_comment,add_reply_to_pull_request_comment,pull_request_review_write,add_comment_to_pending_review,actions_get,actions_list,get_job_logs"
+# "X-MCP-Readonly" = "true"

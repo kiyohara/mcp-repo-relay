@@ -1,0 +1,5 @@
+# upstream.kind is required. Without it, keys of both kinds are only checked for their form.
+[upstream]
+image   = "example.test/server:1"
+command = "server"
+port    = 8082
