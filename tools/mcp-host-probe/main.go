@@ -43,7 +43,9 @@ const usage = `Usage:
       --discover-error-data <json>     optional "data" member of that error
       --initialize-version <version>   always answer "initialize" with this protocol version
                                        (default: echo 2024-11-05 .. 2025-11-25, otherwise 2025-11-25)
-      --record-env <NAME>              also record the value of this environment variable (repeatable)
+      --record-env <NAME>              also record the value of this environment variable (repeatable);
+                                       names that look like credentials are refused, and a value is
+                                       kept only when it is a path or a short word
 
   mcp-host-probe summary <log file>
       Print one block per recorded process: first message, versions, reaction to
@@ -79,6 +81,10 @@ func main() {
 // realProcess wires the probe to the real process. args are the program name
 // and its arguments.
 func realProcess(args []string) *process {
+	// Without this, Go ends the process with SIGPIPE when stdout (or stderr)
+	// is a pipe whose reader has gone, and the log would get no exit record.
+	// Ignored, the write fails with EPIPE and serve mode records why it ends.
+	signal.Ignore(syscall.SIGPIPE)
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	return &process{

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -130,7 +131,8 @@ type exitInfo struct {
 // envValueAllowlist names the variables whose values are recorded. They are
 // paths and identifiers that decide where the relay would look for the
 // repository, its state directory and its helper commands; none of them
-// carries a credential. Everything else is recorded by name only.
+// carries a credential. Everything else is recorded by name only, unless
+// --record-env names it and its value passes recordableValue.
 var envValueAllowlist = []string{
 	"PATH",
 	"PWD",
@@ -147,25 +149,124 @@ var envValueAllowlist = []string{
 	"CLAUDE_PROJECT_DIR",
 }
 
-// secretNameParts makes --record-env refuse names that look like credentials.
-// The match is deliberately broad: a refused harmless name costs nothing, a
-// recorded token does.
-var secretNameParts = []string{"TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "CREDENTIAL", "AUTH", "COOKIE"}
+// --record-env is guarded twice, because a value that reaches the log cannot
+// be taken back: the name must not look like a credential (looksSecret), and
+// the value must look like a path or a short word (recordableValue). Both
+// rules are deliberately broad. A refused harmless value costs one more look
+// at the name list; a recorded token does not have a cheap fix.
+
+// secretNameParts are refused anywhere in the upper-cased name. They cover
+// credentials (TOKEN, PASS as in PASSWORD and PGPASS, KEY, SESSION as in
+// OP_SESSION_*) and values that often embed one (URL and DSN as in
+// DATABASE_URL, CONN as in a connection string).
+var secretNameParts = []string{
+	"TOKEN", "SECRET", "PASS", "KEY", "CRED", "AUTH", "COOKIE", "SESSION",
+	"PRIVATE", "CERT", "SIGN", "JWT", "BEARER", "OTP", "NONCE", "SALT", "SEED",
+	"URL", "URI", "DSN", "CONN", "LOGIN", "API", "WEBHOOK",
+}
+
+// secretNameWords are refused only as a whole word of the name, where words
+// are separated by anything that is not a letter or a digit. They are too
+// short to match anywhere: PAT (GITHUB_PAT, GH_PAT) is also the start of PATH.
+var secretNameWords = []string{"PAT", "PIN", "PW", "PWD", "PSK", "SAS", "SIG"}
 
 // looksSecret reports whether an environment variable name suggests that its
-// value is a credential.
+// value is, or contains, a credential.
 func looksSecret(name string) bool {
+	if name == "PWD" { // the working directory, not a password (MYSQL_PWD is one)
+		return false
+	}
 	upper := strings.ToUpper(name)
 	for _, part := range secretNameParts {
 		if strings.Contains(upper, part) {
 			return true
 		}
 	}
+	words := strings.FieldsFunc(upper, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+	})
+	for _, word := range words {
+		if slices.Contains(secretNameWords, word) {
+			return true
+		}
+	}
 	return false
+}
+
+// credentialValuePrefixes start well-known token formats.
+var credentialValuePrefixes = []string{
+	"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-",
+	"xox", "AKIA", "ASIA", "ops_", "eyJ", "AIza", "npm_", "pypi-", "hf_",
+}
+
+// maxShortWordBytes bounds what recordableValue accepts as a short word.
+const maxShortWordBytes = 12
+
+// recordableValue reports whether a value named by --record-env may be
+// copied into the log. What the probe is after are directories (a workspace
+// or project folder) and switches ("1", "auto", "v2"), so only those shapes
+// pass:
+//
+//   - a path, or a list of paths separated by ":", in which every element is
+//     absolute and starts with a top-level directory that exists on this
+//     machine (so that an opaque string that merely begins with "/" fails);
+//   - a word of at most maxShortWordBytes letters, digits, ".", and "-".
+//
+// Anything else, and anything that starts like a known token format, is
+// withheld.
+func recordableValue(value string) bool {
+	if value == "" {
+		return true
+	}
+	for _, prefix := range credentialValuePrefixes {
+		if strings.HasPrefix(value, prefix) {
+			return false
+		}
+	}
+	if strings.HasPrefix(value, "/") {
+		for _, element := range strings.Split(value, ":") {
+			if !startsWithExistingTopLevelDir(element) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(value) > maxShortWordBytes {
+		return false
+	}
+	for _, r := range value {
+		isWordRune := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-'
+		if !isWordRune {
+			return false
+		}
+	}
+	return true
+}
+
+// startsWithExistingTopLevelDir reports whether path is "/" or begins with
+// "/<name>" where /<name> exists. It only looks at file metadata.
+func startsWithExistingTopLevelDir(path string) bool {
+	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\n\r\x00") {
+		return false
+	}
+	first, _, _ := strings.Cut(strings.TrimLeft(path, "/"), "/")
+	if first == "" {
+		return true
+	}
+	_, err := os.Lstat("/" + first)
+	return err == nil
 }
 
 // maxEnvValueBytes bounds a recorded environment value.
 const maxEnvValueBytes = 8 * 1024
+
+// boundedValue replaces an oversized value with a placeholder.
+func boundedValue(value string) string {
+	if len(value) > maxEnvValueBytes {
+		return fmt.Sprintf("<omitted: %d bytes>", len(value))
+	}
+	return value
+}
 
 // lookupNames are the commands whose resolution is recorded: the relay
 // itself, and what the relay and the hub start (README §5.1).
@@ -259,16 +360,21 @@ func collectStart(p *process, opts *serveOptions) *startInfo {
 		info.EnvNames = append(info.EnvNames, name)
 	}
 	sort.Strings(info.EnvNames)
-	recorded := append(append([]string{}, envValueAllowlist...), opts.recordEnv...)
-	for _, name := range recorded {
+	for _, name := range envValueAllowlist {
+		if value, ok := env[name]; ok {
+			info.Env[name] = boundedValue(value)
+		}
+	}
+	for _, name := range opts.recordEnv {
 		value, ok := env[name]
-		if !ok {
+		if !ok || slices.Contains(envValueAllowlist, name) {
 			continue
 		}
-		if len(value) > maxEnvValueBytes {
-			value = fmt.Sprintf("<omitted: %d bytes>", len(value))
+		if !recordableValue(value) {
+			info.Env[name] = fmt.Sprintf("<withheld: %d bytes; --record-env keeps only paths and short words>", len(value))
+			continue
 		}
-		info.Env[name] = value
+		info.Env[name] = boundedValue(value)
 	}
 
 	pathList := env["PATH"]

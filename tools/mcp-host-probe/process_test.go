@@ -36,12 +36,15 @@ func childCommand(t *testing.T, dir string, env []string, flags ...string) (*exe
 
 // child is a probe process driven through its stdio.
 type child struct {
-	t       *testing.T
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	stdout  *bufio.Reader
-	stderr  *bytes.Buffer
-	logPath string
+	t      *testing.T
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	// stdoutPipe is the read end behind stdout; closing it makes the next
+	// write of the probe fail.
+	stdoutPipe io.Closer
+	stderr     *bytes.Buffer
+	logPath    string
 }
 
 func startChild(t *testing.T, dir string, env []string, flags ...string) *child {
@@ -64,7 +67,7 @@ func startChild(t *testing.T, dir string, env []string, flags ...string) *child 
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
-	return &child{t: t, cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout), stderr: stderr, logPath: logPath}
+	return &child{t: t, cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout), stdoutPipe: stdout, stderr: stderr, logPath: logPath}
 }
 
 // initialize performs the initialize request and returns the raw reply line.
@@ -248,6 +251,43 @@ func TestChildKilled(t *testing.T) {
 	}
 	code, stdout, stderr := runOnce(t, "summary", c.logPath)
 	if code != exitOK || !strings.Contains(stdout, "(no exit record") || !strings.Contains(stdout, "requested 2025-11-25, ") {
+		t.Errorf("summary: code = %d, stderr = %q, stdout:\n%s", code, stderr, stdout)
+	}
+}
+
+// TestChildStdoutClosed checks the end of a probe whose reader has gone: the
+// host closed its end of stdout but still writes requests. The write fails,
+// and the probe must say so in the log instead of dying silently of SIGPIPE.
+func TestChildStdoutClosed(t *testing.T) {
+	c := startChild(t, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
+	c.initialize()
+	if err := c.stdoutPipe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(c.stdin, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if code := c.wait(); code != exitFailure {
+		t.Fatalf("exit code = %d, want %d (not a signal); stderr: %s", code, exitFailure, c.stderr)
+	}
+	const wantReason = "error: cannot write to stdout"
+	events := readLog(t, c.logPath)
+	last := events[len(events)-1]
+	if last.Event != eventExit || !strings.HasPrefix(last.Exit.Reason, wantReason) {
+		t.Errorf("last event = %+v, exit = %+v", last, last.Exit)
+	}
+	// The ping was received and recorded; its reply was never written.
+	if got := methodsOf(received(events)); !slices.Equal(got, []string{"initialize", "ping"}) {
+		t.Errorf("recorded methods = %v", got)
+	}
+	if replies := sent(events); len(replies) != 1 || replies[0].Method != "initialize" {
+		t.Errorf("recorded replies = %+v, want only the initialize reply", replies)
+	}
+	if !strings.Contains(c.stderr.String(), wantReason) {
+		t.Errorf("stderr = %q", c.stderr)
+	}
+	code, stdout, stderr := runOnce(t, "summary", c.logPath)
+	if code != exitOK || !strings.Contains(stdout, wantReason) {
 		t.Errorf("summary: code = %d, stderr = %q, stdout:\n%s", code, stderr, stdout)
 	}
 }

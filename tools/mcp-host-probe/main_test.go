@@ -544,29 +544,78 @@ func TestNoValuesRecorded(t *testing.T) {
 }
 
 func TestRecordEnv(t *testing.T) {
+	workspace := t.TempDir()
 	s := startSessionWith(t, sessionConfig{
-		environ: []string{"PATH=/usr/bin:/bin", "WORKSPACE_DIR=/somewhere", "UNLISTED=value"},
-		flags:   []string{"--record-env", "WORKSPACE_DIR", "--record-env", "NOT_SET"},
+		environ: []string{
+			"PATH=/usr/bin:/bin",
+			"WORKSPACE_DIR=" + workspace,
+			"NEGOTIATION_MODE=auto",
+			"EMPTY_VALUE=",
+			"UNLISTED=value",
+			// Harmless names whose values are not paths or short words.
+			"OPAQUE_VALUE=" + dummySecret + "RECORDENV",
+			"LONG_WORD=abcdefghijklmnopqrstuvwxyz0123456789",
+			"ENDPOINT=https://user:" + dummySecret + "@example.invalid/db",
+		},
+		flags: []string{
+			"--record-env", "WORKSPACE_DIR", "--record-env", "NEGOTIATION_MODE", "--record-env", "EMPTY_VALUE",
+			"--record-env", "NOT_SET", "--record-env", "PATH",
+			"--record-env", "OPAQUE_VALUE", "--record-env", "LONG_WORD", "--record-env", "ENDPOINT",
+		},
 	})
 	if code := s.close(); code != exitOK {
 		t.Fatalf("exit code = %d, stderr: %s", code, s.stderr)
 	}
 	start := s.events()[0].Start
-	if len(start.Env) != 2 || start.Env["WORKSPACE_DIR"] != "/somewhere" || start.Env["PATH"] != "/usr/bin:/bin" {
+	want := map[string]string{
+		"PATH":             "/usr/bin:/bin",
+		"WORKSPACE_DIR":    workspace,
+		"NEGOTIATION_MODE": "auto",
+		"EMPTY_VALUE":      "",
+	}
+	for name, value := range want {
+		if got, ok := start.Env[name]; !ok || got != value {
+			t.Errorf("env[%s] = %q (recorded: %v), want %q", name, got, ok, value)
+		}
+	}
+	for _, name := range []string{"OPAQUE_VALUE", "LONG_WORD", "ENDPOINT"} {
+		if got := start.Env[name]; !strings.HasPrefix(got, "<withheld: ") {
+			t.Errorf("env[%s] = %q, want it withheld", name, got)
+		}
+	}
+	if len(start.Env) != len(want)+3 {
 		t.Errorf("env = %v", start.Env)
 	}
-	if !slices.Equal(start.Options.RecordEnv, []string{"WORKSPACE_DIR", "NOT_SET"}) {
-		t.Errorf("options.record_env = %v", start.Options.RecordEnv)
+	log, err := os.ReadFile(s.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(log), dummySecret) || strings.Contains(string(log), "abcdefghijklmnopqrstuvwxyz") {
+		t.Errorf("the log contains a withheld value:\n%s", log)
 	}
 }
 
 func TestLooksSecret(t *testing.T) {
-	for _, name := range []string{"GITHUB_TOKEN", "github_token", "OP_SERVICE_ACCOUNT_TOKEN", "AWS_SECRET_ACCESS_KEY", "API_KEY", "DB_PASSWORD", "SSH_AUTH_SOCK", "SESSION_COOKIE", "GOOGLE_APPLICATION_CREDENTIALS"} {
+	secret := []string{
+		"GITHUB_TOKEN", "github_token", "OP_SERVICE_ACCOUNT_TOKEN", "AWS_SECRET_ACCESS_KEY", "API_KEY",
+		"DB_PASSWORD", "SSH_AUTH_SOCK", "SESSION_COOKIE", "GOOGLE_APPLICATION_CREDENTIALS",
+		// Reported in the review of PR #5.
+		"GITHUB_PAT", "GH_PAT", "gh-pat", "OP_SESSION_my", "OP_SESSION_abcdef", "DATABASE_URL", "PGPASS",
+		// More of the same kinds.
+		"PGPASSWORD", "MYSQL_PWD", "REDIS_URL", "SENTRY_DSN", "DB_CONNECTION_STRING", "SIGNING_CERT",
+		"TLS_PRIVATE", "ID_JWT", "NPM_CONFIG__AUTH", "ADMIN_PW", "UNLOCK_PIN", "ANTHROPIC_BASE_URL", "OPENAI_API_BASE",
+		"SLACK_WEBHOOK", "HMAC_SIG", "AZURE_SAS", "WIFI_PSK",
+	}
+	for _, name := range secret {
 		if !looksSecret(name) {
 			t.Errorf("looksSecret(%q) = false", name)
 		}
 	}
-	for _, name := range []string{"PATH", "PWD", "HOME", "CLAUDE_PROJECT_DIR", "CODEX_HOME", "CURSOR_TRACE_ID", "TERM_PROGRAM"} {
+	harmless := []string{
+		"PATH", "PWD", "OLDPWD", "HOME", "CLAUDE_PROJECT_DIR", "CODEX_HOME", "CURSOR_TRACE_ID", "TERM_PROGRAM",
+		"MCP_PROTOCOL_NEGOTIATION", "MCP_SDK_GENERATION", "WORKSPACE_DIR", "VSCODE_CWD",
+	}
+	for _, name := range harmless {
 		if looksSecret(name) {
 			t.Errorf("looksSecret(%q) = true", name)
 		}
@@ -575,6 +624,32 @@ func TestLooksSecret(t *testing.T) {
 	for _, name := range envValueAllowlist {
 		if looksSecret(name) {
 			t.Errorf("allowlisted name %q looks like a secret", name)
+		}
+	}
+}
+
+func TestRecordableValue(t *testing.T) {
+	dir := t.TempDir()
+	recordable := []string{
+		"", "1", "true", "auto", "legacy", "v2", "vscode", "2.1.300", "en-US",
+		"/", dir, dir + "/sub/dir with space", dir + ":" + dir + "/bin", "/" + strings.TrimLeft(dir, "/") + "//x",
+	}
+	for _, value := range recordable {
+		if !recordableValue(value) {
+			t.Errorf("recordableValue(%q) = false", value)
+		}
+	}
+	withheld := []string{
+		dummySecret, "ghp_dummy", "gho_dummy", "sk-dummy", "xoxb-dummy", "eyJhbGciOi", "AKIADUMMY", "ops_dummy",
+		"thirteenchars", "abcdefghijklmnopqrstuvwxyz0123456789", "two words", "a=b", "user@host", "a_b",
+		"https://example.invalid/", "postgres://u:p@example.invalid/db", "relative/path", "~/path",
+		// Opaque strings that merely begin with "/" (base64 can).
+		"/Zm9vYmFyYmF6cXV4", "/no-such-top-level-dir-for-the-probe/x", dir + ":relative", dir + "::" + dir,
+		dir + "\nsecond line",
+	}
+	for _, value := range withheld {
+		if recordableValue(value) {
+			t.Errorf("recordableValue(%q) = true", value)
 		}
 	}
 }
@@ -611,6 +686,8 @@ func TestUsageErrors(t *testing.T) {
 		{"error code is not a number", []string{"serve", "--log", logPath, "--discover-error-code", "abc"}, "invalid value"},
 		{"error data is not JSON", []string{"serve", "--log", logPath, "--discover-error-data", "{oops"}, "--discover-error-data is not valid JSON"},
 		{"--record-env with a secret-looking name", []string{"serve", "--log", logPath, "--record-env", "GITHUB_TOKEN"}, "looks like a credential"},
+		{"--record-env with a personal access token name", []string{"serve", "--log", logPath, "--record-env", "GH_PAT"}, "looks like a credential"},
+		{"--record-env with a URL name", []string{"serve", "--log", logPath, "--record-env", "DATABASE_URL"}, "looks like a credential"},
 		{"summary without a file", []string{"summary"}, "summary takes exactly one log file"},
 	}
 	for _, tt := range tests {
