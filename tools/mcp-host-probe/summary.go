@@ -93,34 +93,42 @@ func summarizeRun(out *strings.Builder, run string, events []event) {
 		field("first message", "%s", describeMessage(received[0]))
 	}
 
-	// What followed each "server/discover" error, and each "initialize".
+	// What followed each "server/discover" and each "initialize". The lines are
+	// keyed on the received message: when the host kills the probe right
+	// after reading a reply, the record of that reply may be missing.
 	for i, e := range events {
-		if e.Event != eventSend || e.Reply == nil {
+		if e.Event != eventRecv || e.Message == nil {
 			continue
 		}
-		switch e.Reply.Method {
+		// The reply and the next message, if they were recorded.
+		var reply *replyInfo
+		var next *messageInfo
+		for _, later := range events[i+1:] {
+			if later.Event == eventRecv && later.Message != nil {
+				next = later.Message
+				break
+			}
+			if later.Event == eventSend && later.Reply != nil && reply == nil {
+				reply = later.Reply
+			}
+		}
+		switch e.Message.Method {
 		case methodDiscover:
-			code := "?"
-			if e.Reply.ErrorCode != nil {
-				code = fmt.Sprint(*e.Reply.ErrorCode)
+			answer := "the reply was not recorded"
+			if reply != nil && reply.ErrorCode != nil {
+				answer = fmt.Sprintf("answered with error %d", *reply.ErrorCode)
 			}
-			next := "nothing (no further message in this run)"
-			for _, later := range events[i+1:] {
-				if later.Event == eventRecv && later.Message != nil {
-					next = describeMessage(later.Message)
-					break
-				}
+			following := "nothing (no further message in this run)"
+			if next != nil {
+				following = describeMessage(next)
 			}
-			field("server/discover", "answered with error %s; next: %s", code, next)
+			field("server/discover", "%s; next: %s", answer, following)
 		case methodInitialize:
-			requested := "?"
-			for j := i - 1; j >= 0; j-- {
-				if m := events[j].Message; events[j].Event == eventRecv && m != nil && m.Method == methodInitialize {
-					requested = m.ProtocolVersion
-					break
-				}
+			answer := "the reply was not recorded"
+			if reply != nil {
+				answer = "answered " + orNone(reply.ProtocolVersion)
 			}
-			field("initialize", "requested %s, answered %s", orNone(requested), e.Reply.ProtocolVersion)
+			field("initialize", "requested %s, %s", orNone(e.Message.ProtocolVersion), answer)
 		}
 	}
 

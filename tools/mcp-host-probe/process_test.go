@@ -235,12 +235,19 @@ func TestChildKilled(t *testing.T) {
 	if code := c.wait(); code != -1 {
 		t.Fatalf("exit code = %d, want -1 (killed by a signal)", code)
 	}
+	// The kill can land between the reply on stdout and its record, so the
+	// reply may or may not be in the log. The request is, the exit is not.
 	events := readLog(t, c.logPath)
-	if last := events[len(events)-1]; last.Event != eventSend {
-		t.Errorf("last event = %s, want the initialize reply", last.Event)
+	if got := methodsOf(received(events)); !slices.Equal(got, []string{"initialize"}) {
+		t.Errorf("recorded methods = %v, want the initialize request", got)
+	}
+	for _, e := range events {
+		if e.Event == eventExit {
+			t.Errorf("a killed process left an exit record: %+v", e.Exit)
+		}
 	}
 	code, stdout, stderr := runOnce(t, "summary", c.logPath)
-	if code != exitOK || !strings.Contains(stdout, "(no exit record") {
+	if code != exitOK || !strings.Contains(stdout, "(no exit record") || !strings.Contains(stdout, "requested 2025-11-25, ") {
 		t.Errorf("summary: code = %d, stderr = %q, stdout:\n%s", code, stderr, stdout)
 	}
 }

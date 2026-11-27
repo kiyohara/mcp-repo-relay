@@ -160,20 +160,27 @@ args = ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "codex 32603",
 {
   "mcpServers": {
     "probe": {
+      "type": "stdio",
       "command": "<PROBE>",
       "args": ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "cursor"]
+    },
+    "probe-notype": {
+      "command": "<PROBE>",
+      "args": ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "cursor notype"]
     }
   }
 }
 ```
 
-変種は、Claude Code の例と同じ形で足す（label を `cursor 32022` などにする）。IDE と cursor-agent は同じファイルを読むので、label では見分けられない。片方ずつ実行し、要約の `client` の行と時刻で見分ける（確実にするなら、片方を終えた時点でログを別名に移す）。
+- Cursor のドキュメントは、stdio の server に `type: "stdio"` を必須としている。`probe` は `type` を付け、`probe-notype` は README §5.1 と同じ形（`type` なし）にしてある。`probe-notype` の記録も増えれば、§5.1 の形のままで動く。`probe` だけが増えるなら、README §5.1 の Cursor の例に `type` を足す必要がある。2つを分けておかないと、「`type` がなくて読み込まれなかった」のか「起動されたが何も送られなかった」のかを区別できない。
+- 変種は、Claude Code の例と同じフラグで足す（`type` を付け、label を `cursor 32022` などにする）。
+- IDE と cursor-agent は同じファイルを読むので、label では見分けられない。片方ずつ実行し、要約の `client` の行と時刻で見分ける（確実にするなら、片方を終えた時点でログを別名に移す）。
 
 ## 4. host ごとの手順と、起動に伴うこと
 
 **ここから先は、ユーザーの確認を得てから行う。** 下の表の「出典」は、2026-11-27 に公式ドキュメントを取得して要約させたもの（原文を一字ずつ確かめてはいない）。「推測」は、ドキュメントに書かれていないことを補ったもので、実行して確かめる。host のバイナリは、この文書を書くときには一度も起動していない（`--help` も実行していない）。
 
-どの host でも、probe が起動されたかどうかは、ログが増えたかで分かる（`bin/mcp-host-probe summary <LOGDIR>/probe.jsonl`）。**MCP の接続と `tools/list` まではモデルを呼ばずに進むはず**（推測）で、D14、cwd、PATH の確認はそこまでで足りる。`tools/call` を見たい場合だけ、host に「`probe_ping` という tool を呼んで」と頼む（モデルを呼ぶ。任意）。
+どの host でも、probe が起動されたかどうかは、ログが増えたかで分かる（`bin/mcp-host-probe summary <LOGDIR>/probe.jsonl`）。**ログが増えないときは、host が probe を起動していない**（承認や trust がまだ、server が無効、設定ファイルが読まれていない、`command` のパスの誤り）か、起動に失敗している（`--log` のフォルダがない、など）。host 側の MCP のログ（各節の「ログ」）で、probe が stderr に出す `mcp-host-probe: recording to ...` の行か、エラーの行を探す。**MCP の接続と `tools/list` まではモデルを呼ばずに進むはず**（推測）で、D14、cwd、PATH の確認はそこまでで足りる。`tools/call` を見たい場合だけ、host に「`probe_ping` という tool を呼んで」と頼む（モデルを呼ぶ。任意）。
 
 ### 4.1 Claude Code（CLI）
 
@@ -273,7 +280,7 @@ run 38624@2026-11-27T10:22:38.132243Z
 |---|---|
 | `client` | host が名乗った名前と版（`initialize` の `clientInfo`、または `_meta` の `clientInfo`） |
 | `first message` | 最初に届いたメッセージ。`initialize (protocolVersion X)` なら従来の方式、`server/discover (_meta protocolVersion X)` なら 2026-07-28 の方式。`(none ...)` は、起動しただけで何も送らなかった |
-| `server/discover` | probe が返した error の code と、**その次に届いたメッセージ**。`next: initialize (...)` なら、host は `initialize` に戻った。`next: nothing` なら、戻らなかった（`exit` の行で、stdin を閉じたのか、signal で止めたのかを見る。別のかたまりが続いていれば、host は probe を起動し直している） |
+| `server/discover` | probe が返した error の code と、**その次に届いたメッセージ**。`next: initialize (...)` なら、host は `initialize` に戻った。`the reply was not recorded` は、応答を stdout に書いた直後に probe が止められて、応答の記録が残らなかった場合（応答そのものは送っている）。`next: nothing` なら、戻らなかった（`exit` の行で、stdin を閉じたのか、signal で止めたのかを見る。別のかたまりが続いていれば、host は probe を起動し直している） |
 | `initialize` | host が要求した版と、probe が答えた版 |
 | `messages` | 届いたメッセージの順番 |
 | `cwd`、`repo root from cwd` | 起動時の cwd と、そこから上にたどって最初に `.git` があるフォルダ（`git rev-parse --show-toplevel` の近似。git は実行しない）。`$CHECK` と一致すれば、relay は cwd から repo root を求められる |

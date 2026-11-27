@@ -874,6 +874,28 @@ func TestSummary(t *testing.T) {
 	}
 }
 
+// TestSummaryWithoutReplyRecord covers a host that kills the probe right
+// after reading a reply: the request is recorded, the reply may not be.
+func TestSummaryWithoutReplyRecord(t *testing.T) {
+	events := []event{
+		{Run: "1@t", Seq: 1, Event: eventStart, Start: &startInfo{}},
+		{Run: "1@t", Seq: 2, Event: eventRecv, Message: &messageInfo{Kind: kindRequest, Method: methodDiscover, MetaProtocolVersion: "2026-07-28"}},
+	}
+	var out strings.Builder
+	if err := writeSummary(&out, events); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(strings.Fields(out.String()), " ")
+	for _, want := range []string{
+		"server/discover: the reply was not recorded; next: nothing (no further message in this run)",
+		"exit: (no exit record",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestSummaryErrors(t *testing.T) {
 	dir := t.TempDir()
 	empty := filepath.Join(dir, "empty.jsonl")
