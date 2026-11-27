@@ -1,0 +1,28 @@
+#!/bin/bash
+# Fake `docker` command for automated tests (docs/design/m1-hub.md §5.3).
+#
+# Tests put the directory of this file at the front of PATH, so the hub runs
+# its real `kind = "docker"` code against this file instead of Docker. Use it
+# through the Go helper in internal/testutil/fakedocker; docs/test-doubles.md
+# §6 has the full description.
+#
+# This file only hands over to the Go implementation: the test binary named by
+# FAKE_DOCKER_BIN, started again in the role "fake-docker". That binary must
+# call fakedocker.RunIfChild() at the top of its TestMain. Nothing here needs
+# Go at run time, and it works with the stock bash 3.2 of macOS.
+#
+# Exit status 64 and a message that starts with "docker mock:" mean that the
+# mock itself was misused; every other status comes from the Go implementation.
+
+case "${FAKE_DOCKER_BIN:-}" in
+  /*) ;;
+  *)
+    printf 'docker mock: FAKE_DOCKER_BIN must be the absolute path of a test binary whose TestMain calls fakedocker.RunIfChild()\n' >&2
+    exit 64
+    ;;
+esac
+if [ ! -x "${FAKE_DOCKER_BIN}" ]; then
+  printf 'docker mock: FAKE_DOCKER_BIN is not an executable file: %s\n' "${FAKE_DOCKER_BIN}" >&2
+  exit 64
+fi
+exec "${FAKE_DOCKER_BIN}" fake-docker "$@"
