@@ -4,8 +4,9 @@
 
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する。リポジトリが違えば別の MCP server が起動する。
 
-> **Status: 構想・設計段階（実装前）**
+> **Status: M0（調査と雛形）の途中。relay と hub は未実装**
 > この README は、実装を担当するセッションへの仕様書・申し送りも兼ねている。実装中に判断が変わった場合は、この README と「設計判断の記録」節を更新すること。
+> 開発はユーザーの Mac 上で行い、Go は Docker コンテナの中で動かす（§14.2）。作業ルールは [CLAUDE.md](CLAUDE.md)。
 
 ---
 
@@ -131,13 +132,13 @@ slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決
 - config の secret reference を解決して、プロセスのメモリに保持する（v1 は 1Password CLI。§5.3）。
 - upstream を起動して監視する（v1 は Docker コンテナか、ローカルバイナリの HTTP モード）。
 - unix socket で Streamable HTTP を受け、upstream へ reverse proxy する。このとき認証ヘッダ（`Authorization: Bearer <token>`）や設定ヘッダ（例: `X-MCP-Tools`）を注入する。
-- 接続中のクライアント数を数え、idle timeout 後に upstream ごと終了する。
+- 最後にリクエストを受けた時刻と、応答中のリクエストの数を追跡し、idle timeout 後に upstream ごと終了する（§6.3）。
 - 構造化ログを state dir に書く。
 
 **upstream**
 
 - v1 は HTTP（Streamable HTTP）で話せる MCP server に限る。
-- github-mcp-server は HTTP server モードを持ち、token を request ごとに `Authorization` ヘッダで受け取れる（要検証。§11）。その場合 upstream 自身は secret を持たず、hub が注入する。
+- github-mcp-server は HTTP server モードを持ち、token を request ごとの `Authorization` ヘッダだけで受け取る（v2.3.0 で確認済み。§11-1）。upstream 自身は secret を持たず、hub が注入する。
 
 ### 4.3 起動シーケンス
 
@@ -160,9 +161,10 @@ MCP host        relay                         hub                       upstream
 
 ### 4.4 MCP セッションの扱い
 
-- MCP の Streamable HTTP では、クライアントごとに `Mcp-Session-Id` が払い出される。relay 1つが MCP クライアント1つに当たる。
-- hub は `Mcp-Session-Id` を素通しする。セッションを混ぜたり付け替えたりはしない。
-- 1つの upstream に複数のセッションが同時につながる。upstream が HTTP モードで複数クライアントに対応していることが前提（github-mcp-server はこの用途を想定している）。
+- MCP の Streamable HTTP では、upstream がクライアントごとに `Mcp-Session-Id` を払い出すことがある。relay 1つが MCP クライアント1つに当たる。
+- hub は `Mcp-Session-Id` を素通しする。セッションを混ぜたり付け替えたりはしない。relay は、受け取った `Mcp-Session-Id` を覚えて以後のリクエストに付ける。
+- **github-mcp-server（v2.3.0）は stateless** で、`Mcp-Session-Id` を発行せず、受け取っても無視する（§11-1）。そのため hub は、`Mcp-Session-Id` をクライアント数や idle の判定に使わない。idle は最終リクエスト時刻で判定する（§6.3）。
+- 1つの upstream に複数のクライアントが同時につながる。upstream が HTTP モードで複数クライアントに対応していることが前提。github-mcp-server では、ヘッダの違う 30 クライアントを並列に走らせても設定が混ざらないことを確認した（§11-1）。
 
 ## 5. 設定
 
@@ -218,9 +220,10 @@ args = ["github"]
 [upstream]
 # upstream の起動方法。v1 は "docker" または "exec"
 kind   = "docker"
-image  = "ghcr.io/github/github-mcp-server"   # tag / digest 固定を推奨
-args   = ["http"]                              # HTTP モードの起動引数（要検証）
-port   = 8082                                  # コンテナ内の listen port。host 側は 127.0.0.1 のランダム port に bind
+# digest で固定する（下は v2.3.0。D13）。tool 名が1つでも変わると全リクエストが 400 になる（§11-1）
+image  = "ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6"
+args   = ["http"]                              # HTTP モードの起動引数（v2.3.0 で確認済み）
+port   = 8082                                  # コンテナ内の listen port（v2.3.0 の既定値）。host 側は 127.0.0.1 のランダム port に bind
 path   = "/mcp"
 
 [secrets]
@@ -238,11 +241,13 @@ GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
 # GITHUB_HOST = "github.example.com"
 
 [lifecycle]
-idle_timeout = "30m"       # 接続 0 の状態がこの時間続いたら停止
+idle_timeout = "30m"       # 応答中のリクエストがなく、最後のリクエストからこの時間が過ぎたら停止
 ```
 
 - allowlist の方針（`merge_pull_request`、push 系、`create_release`、`actions_run_trigger`、repository / secrets 設定を除外）は、slapex の `github-op-integrated` README の「tool allowlist の方針」をそのまま引き継ぐ。プリセットの example に注記として残す。
 - `${secrets.X}` の展開は、hub 内で文字列置換するだけにとどめる。テンプレート言語は入れない。
+- `kind = "exec"` の場合、hub は upstream を `127.0.0.1` のランダムな port で listen させる。github-mcp-server なら `http --listen-host 127.0.0.1 --port <port>` になる（`--listen-host` を省くと全インターフェイスに bind する）。port を引数に渡す書式は M1 で決める。
+- upstream は、絞り込みの env やフラグを付けずに起動する。tool の絞り込みは `[inject.headers]` だけで行う。起動時の設定と混ぜると、tool が黙って減ったり増えたりする。GitHub プリセットでは `X-MCP-Toolsets` を注入しない（`X-MCP-Tools` との和集合になり、allowlist にない write tool が混ざる。§11-1）。
 
 ### 5.3 secret の解決
 
@@ -276,7 +281,7 @@ idle_timeout = "30m"       # 接続 0 の状態がこの時間続いたら停止
 
 ### 6.3 終了
 
-- hub は接続中のクライアント数（またはアクティブな `Mcp-Session-Id` 数と最終アクセス時刻）を追跡する。`idle_timeout` を超えたら upstream を止めてから自分も終了する。
+- hub は、最後にリクエストを受けた時刻と、応答中のリクエスト（開いている SSE ストリーム）の数を追跡する。応答中のリクエストがなく、最後のリクエストから `idle_timeout` を超えたら、upstream を止めてから自分も終了する。`Mcp-Session-Id` は数えない（github-mcp-server は stateless で、発行しない。§4.4）。
 - SIGTERM と SIGINT を受けたら upstream を確実に止める（Docker なら `docker stop`、exec なら process group ごと kill）。
 - hub が異常終了しても、次の relay が stale を検知して起動し直す。
 
@@ -304,7 +309,7 @@ mcp-repo-relay <name> [--root <dir>] [--config <file>]
     MCP host から呼ばれる relay モード（既定）。stdio で MCP を話す。
 
 mcp-repo-relay ps
-    稼働中の hub を一覧表示（key / repo / server 名 / 起動時刻 / 接続数 / upstream）。
+    稼働中の hub を一覧表示（key / repo / server 名 / 起動時刻 / 最終リクエスト時刻 / upstream）。
 
 mcp-repo-relay stop [<name>] [--root <dir>] [--all]
     hub を停止する。引数なしなら cwd の repo の全 hub。
@@ -367,10 +372,16 @@ mcp-repo-relay version
 | D9 | 言語は Go | 起動が速い（relay はセッションごとに起動する）、単一バイナリ、GoReleaser と Homebrew で配布しやすい、標準ライブラリで unix socket / プロセス管理 / flock / reverse proxy が揃う、公式 MCP Go SDK がある、github-mcp-server も Go。slapex に Go と GoReleaser と Homebrew の知見がある |
 | D10 | 名前は `mcp-repo-relay` | 公式の `github-mcp-server` と誤認されにくく、機能が名前から伝わる。`repomux` は既存の別プロジェクトがあるため避けた。**公開前に GitHub / Homebrew / npm / Go module の名前衝突を最終確認する** |
 | D11 | E2E は専用リポジトリ `kiyohara/mcp-repo-relay-e2e` を対象にする（fork ではない独立したリポジトリ） | E2E が作る issue / PR で本体の履歴を汚さないため（issue は削除できず、公開時に見える）。token が漏れた場合の影響もテスト用リポジトリに限られる |
+| D12 | 開発は全面的にローカル環境で行う（2026-11-27）。取りまとめ役も実装役も、ユーザーの Mac 上の Claude Code セッションで動かす。Claude Code の cloud セッションは使わない。これに合わせて、M4a（cloud）と M4b（ローカル）を1つの M4 にまとめる（§12） | cloud では制約が多すぎた（§11-8）。GitHub proxy が `Authorization` を差し替えるので、PAT の権限を検証できない。GraphQL が常に 403 で、allowlist の 16 tool のうち 8 tool しか検証できない。log 系 API の redirect を proxy がたどる。Docker の bridge network から外へ出られない。ローカルなら、本物の GitHub API、1Password、Docker、MCP host を同じ環境で確かめられる |
+| D13 | upstream の github-mcp-server は **v2.3.0** に固定し、digest 指定の Docker image（§5.2）だけを使う。バイナリ（release、`go install`）はホストに入れない（2026-11-27） | M0 の調査はすべて v2.3.0 で行った。tool 名が1つでも変わると全リクエストが 400 になるので、tag ではなく digest で固定する。`exec` 方式は偽 upstream で検証する。E2E（M4）の前に patch（v2.3.x）が出ていないかを確かめ、上げる場合は調査メモ §3 と §5 の実測をやり直す |
+| D14 | MCP プロトコル 2026-07-28 への対応は、host の実際の挙動を確かめてから決める（2026-11-27）。当面は、v1 を 2025-11-25 までに限る形で実装する（relay は `server/discover` を upstream に送らず、「未対応」の JSON-RPC error を自分で返して、host を `initialize` に戻らせる）。各 MCP host が stdio で実際に使うバージョンを **M2 の前に**確かめ、relay か hub が本文から `Mcp-Method` などのヘッダを作るかどうかを決める | 2026-07-28 では、HTTP 側に本文と一致するヘッダが必須で、「中継は中身を解釈しない」原則と両立しない（§11-3。調査メモ §4.3 の案3）。小さく作り、必要が確認できてから広げる。ローカルなら host の挙動をすぐ確かめられる。host がどの error code で `initialize` に戻るかは、実装時に確かめる |
+| D15 | Go と golangci-lint はホストに入れず、Docker の `dev` コンテナで動かす（§14.2）。compose の project 名は `mcp-repo-relay` に固定する。Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` と同じものに固定し、`scripts/dev-doctor.sh` でずれを検査する。Docker の socket はコンテナに渡さない | slapex と同じやり方で、ホストに入れるものを増やさない。project 名を固定すると、git worktree が違っても image と cache を共有できる。版を固定するのは、手元と CI で結果を揃えるため（`golang:1.26` の tag は手元では 1.26.4 を指していて、CI の 1.26.11 とずれていた）。socket を渡さないのは、コンテナからホストの Docker を操作させないため |
+| D16 | macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）は、コンテナで `GOOS=darwin` 向けにクロスビルドしたテスト用バイナリを Mac で実行して確かめる（`scripts/test-darwin.sh`）。CI は Linux だけ。macOS のランナーを足すかは M2 で検討する | ホストに Go を入れずに、配布先の OS で同じテストを走らせられる。その代わり、テストは実行時に `go` を呼べない（§14.1 の制約） |
+| D17 | gitignore 対象の local 設定（`.claude/settings.local.json` など）は、`.worktreeinclude` に列挙し、`scripts/worktree-setup.sh` で main worktree から worktree へコピーする | 作業ごとに git worktree を切るので、local 設定（追加フォルダ、ほかのリポジトリへの書き込み禁止）が worktree に引き継がれない。slapex の decision log 0051 と同じ方式で、コピーする対象を allowlist で明示する。raw secret を含むファイルは載せない |
 
 ## 11. 未決事項・要調査
 
-実装の初期（M0）で解消すること。
+当初は M0 で解消する予定だった項目と、その後に出た未決事項。各項目に、いまの状態と、いつ確かめるかを書く。
 
 1. **github-mcp-server の HTTP モードの実際** — **調査済み（2026-11-27、v2.3.0）。** 詳細: [docs/investigation/m0-github-mcp-server.md](docs/investigation/m0-github-mcp-server.md)
    - 起動: `github-mcp-server http --listen-host 127.0.0.1 --port <port>`（既定の port は 8082。`--listen-host` を省くと全インターフェイスに bind する）。Docker image は引数に `http` を渡す（§5.2 の `args = ["http"]`、`port = 8082` のとおり）。
@@ -378,34 +389,41 @@ mcp-repo-relay version
    - tool の絞り込み: `X-MCP-Tools` / `X-MCP-Readonly` は request ごとに効く。§5.2 の 16 tool を `X-MCP-Tools` で渡すと、ちょうどその 16 tool になる。起動時の env / フラグ（`GITHUB_TOOLS`、`GITHUB_READ_ONLY` など）は上限として働き、ヘッダと混ぜると tool が黙って減る（例: `GITHUB_READ_ONLY=1` だと `actions_*` が消える）。**upstream は絞り込みなしで起動し、絞り込みはヘッダ注入だけで行う。** 存在しない tool 名を `X-MCP-Tools` に入れると、全リクエストが 400 になる。
    - セッション: **stateless**。`Mcp-Session-Id` は発行されず、送っても無視される。30 並列で、ヘッダの違うクライアントが混ざらないことを確認した。`GET /mcp` は 405 で、サーバーからの通知用の SSE はない。
    - health check: 専用の endpoint はない。認証なしで 200 を返す `GET /.well-known/oauth-protected-resource` を ready 判定に使う。handler は `/` に mount されていて、`/mcp` 以外のパスも MCP として受ける。
-   - 固定するバージョン: **v2.3.0**（Docker は `ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`）。`go install` の module path には `/v2` が要る。§14.2 の `go install .../cmd/github-mcp-server@latest` は v1.14.0 を入れてしまう。
-2. **MCP host ごとの起動時の cwd**
+   - 固定するバージョン: **v2.3.0**（Docker は `ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`）。ローカルではこの image だけを使い、バイナリは入れない（D13）。参考: `go install` で入れる場合は module path に `/v2` が要る（`/v2` なしで `@latest` を指定すると、v1 系の v1.14.0 が入る）。
+   - ローカルでの追加確認（2026-11-27、Docker Desktop）: この image は `docker run -p 127.0.0.1::8082 <image> http` で起動でき、ホストから `GET /.well-known/oauth-protected-resource` が 200、`Authorization` なしの `POST` が 401 になった（cloud で必要だった `--network host` は付けていない）。`Authorization: Bearer` の値が GitHub の token の形式でないと、400（`Authorization header is badly formatted`）になる（`Bearer dummy-...` は 400、`Bearer ghp_dummy` は 200）。テストでダミーの token を使うときは、形式を合わせる。コンテナから GitHub API に届くかどうかは、まだ確かめていない（M4）。
+2. **MCP host ごとの起動時の cwd**（M4 で確かめる）
    - Claude Code / Codex / Cursor（IDE と cursor-agent）がプロジェクト単位の stdio server を起動するとき、cwd が repo root（または worktree root）になるか。ならない host があれば、環境変数や `--root` での回避策を README に書く。
 3. **MCP の Go SDK を使う範囲** — **判断材料を整理済み。** 詳細: [docs/investigation/m0-github-mcp-server.md §4](docs/investigation/m0-github-mcp-server.md#4-relay-の中継を-mcp-go-sdk-でやるか自前でやるか11-3)
    - 推奨は自前（`net/http` と行単位の読み書き）。SDK の transport を直接使っても、エラー処理が relay の要求と合わず、下記のヘッダも作ってくれない。SDK はテスト用の偽 upstream で使う。
-   - **未決（ユーザーの判断が必要）:** プロトコル 2026-07-28 では、HTTP 側に `Mcp-Method` / `Mcp-Name` / `Mcp-Param-owner` / `Mcp-Param-repo` ヘッダが必須で、本文と一致しないと upstream が 400 を返す。stdio の host はヘッダを送らないので、relay か hub が JSON-RPC の本文を読んで作る必要があり、「中継は中身を解釈しない」方針と両立しない。v1 を 2025-11-25 までに限るか、ヘッダを作るかを決める。各 host が stdio でどのバージョンを使うかは M4b で確認する。
+   - プロトコル 2026-07-28 では、HTTP 側に `Mcp-Method` / `Mcp-Name` / `Mcp-Param-owner` / `Mcp-Param-repo` ヘッダが必須で、本文と一致しないと upstream が 400 を返す。stdio の host はヘッダを送らないので、relay か hub が JSON-RPC の本文を読んで作る必要があり、「中継は中身を解釈しない」方針と両立しない。
+   - **決定（2026-11-27、D14）:** 当面は、v1 を 2025-11-25 までに限る形で実装する。各 host が stdio でどのバージョンを使うかを M2 の前にローカルで確かめ、ヘッダを作るかどうかはその結果で決める。
 4. **`op` を非対話の detach プロセスから起動したときの挙動**
-   - TTY がない hub から `op read` を呼んだとき、1Password デスクトップアプリ連携の承認ダイアログが正しく出るか。これはローカルの Mac でしか確認できない（M4）。
-   - 承認待ちの遅延、拒否、timeout、存在しない参照に対する hub のエラー処理は、op のモックで cloud 上で自動テストする（§14.3）。メッセージの読み分けは bizdate README のトラブルシュート表を参照。
-5. **idle の判定基準**
-   - Streamable HTTP はリクエストごとの接続なので、「接続数」ではなく「最終アクティビティ時刻 + 生きている SSE ストリーム数」で判定する必要がありそう。
+   - TTY がない hub から `op read` を呼んだとき、1Password デスクトップアプリ連携の承認ダイアログが正しく出るか。本物の 1Password で確かめる（M4）。
+   - 承認待ちの遅延、拒否、timeout、存在しない参照に対する hub のエラー処理は、op のモックで自動テストする（§14.3）。メッセージの読み分けは bizdate README のトラブルシュート表を参照。
+5. **idle の判定基準** — **方針は決まった（M0 の調査）。** 実装は M3
+   - Streamable HTTP はリクエストごとの接続で、github-mcp-server は stateless（`Mcp-Session-Id` を発行しない）なので、接続数やセッション数では判定できない。最後にリクエストを受けた時刻と、応答中のリクエスト（開いている SSE ストリーム）の数で判定する（§6.3）。
 6. **socket パスの長さと配置**（§6.1）。
 7. **ライセンス**（MIT 想定）。
-8. **Claude Code の cloud 環境の制約**（公式ドキュメント「Configure cloud environments」で確認、2026-11-27）
-   - Docker（`docker` / `dockerd` / `docker compose`）は導入済み。既定の Trusted 許可リストに `ghcr.io` も含まれる。ただし image の実体は `pkg-containers.githubusercontent.com` から取得されるはずで、これは既定のリストにない（要確認）。
-   - 環境のキャッシュはファイルシステムのスナップショットなので、`dockerd` などの常駐プロセスは残らない。セッションごとに起動し直す必要がある。
-   - **GitHub への通信はすべて GitHub proxy を通る。** proxy は次の制約を課す。
-     - **リポジトリの範囲:** セッションに添付したリポジトリ以外への API リクエストは 403 になる。E2E のセッションには `mcp-repo-relay-e2e` も添付する必要がある。
-     - **GraphQL 不可:** GraphQL endpoint へのリクエストは、どの認証情報でも 403 になる。github-mcp-server の tool の一部は GraphQL を使うので、それらは cloud 上の E2E で検証できない。**洗い出し済み（2026-11-27）。** tool とメソッドごとの表: [docs/investigation/m0-github-mcp-server.md §5](docs/investigation/m0-github-mcp-server.md#5-allowlist-の各-tool-が使う-apireadme-11-8)
+8. **Claude Code の cloud 環境の制約（経緯の記録）**
+   - **2026-11-27 に、開発を全面的にローカル環境へ移した（D12）。この項目は、cloud セッションで開発していたときに分かった制約で、移した理由の記録として残す。現行の開発手順ではない（現行は §14.2）。** 出典は、公式ドキュメント「Configure cloud environments」と、M0 の調査での実測（2026-11-27）。
+   - Docker（`docker` / `dockerd` / `docker compose`）は導入済みで、`ghcr.io` からの image の pull もできた。image の実体を配る `pkg-containers.githubusercontent.com` を許可リストに足す必要がある、という当初の推測は、本当に必要だったかを確かめていない（足す前から pull できていた可能性がある）。
+   - 環境のキャッシュはファイルシステムのスナップショットなので、`dockerd` などの常駐プロセスは残らない。セッションごとに起動し直す必要があった。
+   - GitHub への通信はすべて GitHub proxy を通る。proxy は次の制約を課す。
+     - **リポジトリの範囲:** セッションに添付したリポジトリ以外への API リクエストは 403 になる。
+     - **GraphQL 不可:** GraphQL endpoint へのリクエストは、どの認証情報でも 403 になる。github-mcp-server の tool の一部は GraphQL を使うので、cloud では検証できなかった。tool とメソッドごとの表: [docs/investigation/m0-github-mcp-server.md §5](docs/investigation/m0-github-mcp-server.md#5-allowlist-の各-tool-が使う-apireadme-11-8)
        - REST だけで完結（8）: `list_pull_requests`、`search_pull_requests`、`create_pull_request`、`add_issue_comment`、`add_reply_to_pull_request_comment`、`actions_list`、`actions_get`、`get_job_logs`
        - 一部が GraphQL（5）: `issue_read`（`get_parent`、`get_labels`）、`issue_write`（**`state` の更新 = close / reopen**、親 issue 付きの作成）、`search_issues`（結果が 1 件以上あると失敗）、`pull_request_read`（`get_review_comments`）、`update_pull_request`（`draft` の切り替え）
        - 全部が GraphQL（3）: `list_issues`、`pull_request_review_write`、`add_comment_to_pending_review`
-       - M4a への影響: issue の close は `issue_write` ではできないので、テストハーネスから REST で行う。review 系、`list_issues`、draft の切り替えは M4b に回す。
-     - **redirect を proxy がたどる:** log 系の API（`.../actions/jobs/{id}/logs` など）は本来 302 を返すが、proxy 経由では 200 と本文が返る。github-mcp-server は 302 を期待するので、`get_job_logs`（`job_id` 指定）と `actions_get` の `get_workflow_run_logs_url` は cloud では失敗する。M4b に回す。
-     - **token は proxy が差し替える（2026-11-27 の実測。以前の「自分で設定した token はそのまま通る」という記述は誤り）:** E2E 用 PAT、でたらめな token、token なしのどれで `api.github.com` を叩いても、同じ認証情報（admin 相当）で通る。**cloud の E2E では PAT の権限を検証できない**ので、§14.4 の「E2E が通ることが、推奨権限で足りることの確認になる」は cloud では成り立たない。権限の確認（Checks、Contents）は M4b に回す必要がある。詳細: [docs/investigation/m0-github-mcp-server.md §6](docs/investigation/m0-github-mcp-server.md#6-cloud-の-github-proxy-は-token-を差し替える)
-   - Docker の bridge network のコンテナからは cloud の外向き proxy（host の `127.0.0.1`）に届かない。`docker` 方式の E2E では `--network host` と、`HTTPS_PROXY`、CA bundle の受け渡しが要る（調査結果の §2.2）。
-   - network secret（セッションから見えない形で proxy が認証情報を付与する機能）は GitHub 宛てには使えない。そのため E2E 用 PAT は環境変数で渡す（環境の利用者からは読める。個人用の環境で、権限をテスト用リポジトリに絞った PAT なので許容する）。
-   - 複数のリポジトリを添付したセッションでは、リポジトリの `.claude/settings.json` の hook（SessionStart など）が読み込まれない。セッションごとの準備はスクリプトにして、セッションの冒頭で明示的に実行する。
+       - このため cloud では、issue の close、review 系、`list_issues`、draft の切り替えを tool で検証できなかった。**ローカルでは GraphQL も通るので、16 tool すべてを E2E で検証する（M4）。**
+     - **redirect を proxy がたどる:** log 系の API（`.../actions/jobs/{id}/logs` など）は本来 302 を返すが、proxy 経由では 200 と本文が返る。github-mcp-server は 302 を期待するので、`get_job_logs`（`job_id` 指定）と `actions_get` の `get_workflow_run_logs_url` は cloud では失敗した。
+     - **token は proxy が差し替える:** E2E 用 PAT、でたらめな token、token なしのどれで `api.github.com` を叩いても、同じ認証情報（admin 相当）で通った。そのため cloud の E2E では、PAT の権限を検証できなかった。以前この項目にあった「自分で設定した token（`GH_TOKEN` など）は、そのまま通る」という記述は誤りで、公式ドキュメントの記述と実測が違っていた。詳細: [docs/investigation/m0-github-mcp-server.md §6](docs/investigation/m0-github-mcp-server.md#6-cloud-の-github-proxy-は-token-を差し替える)
+   - Docker の bridge network のコンテナからは、cloud の外向き proxy（host の `127.0.0.1`）に届かなかった。`docker` 方式で GitHub API まで通すには、`--network host` と、`HTTPS_PROXY`、CA bundle の受け渡しが要った（調査メモ §2.2）。ローカルの Docker Desktop では不要の見込みで、追加の指定手段（`[upstream] docker_args` など）が要るかどうかは M1 で決める。
+   - network secret（セッションから見えない形で proxy が認証情報を付与する機能）は GitHub 宛てには使えない。そのため cloud では、E2E 用 PAT を環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` で渡していた。この環境変数は廃止した。PAT は 1Password に保管する（§14.4）。
+   - 複数のリポジトリを添付したセッションでは、リポジトリの `.claude/settings.json` の hook（SessionStart など）が読み込まれなかった。
+9. **ローカルの E2E が PAT を受け取る経路**（M4 で決める）
+   - 本物の `op` で読むか、op のモックの fixture に渡すか。どちらの場合も §14.4 の原則（raw の値を環境変数やファイルに置かない）を守る。
+10. **CI に macOS のランナーを足すか**（M2 で検討する。D16）
+    - 課金の倍率は、そのときに確かめる。
 
 ## 12. 実装計画
 
@@ -413,12 +431,12 @@ mcp-repo-relay version
 
 ### M0: 調査と雛形
 
-- §11 の 1〜4 を調査し、結果をこの README に反映する。
+- §11 の 1〜4 を調査し、結果をこの README に反映する。1 と 3 は調査済み（3 のうち、host が使うプロトコルバージョンの確認は M2 の前。D14）。2 と 4 は、本物の MCP host と 1Password が要るので M4 で確かめる。
 - `go mod init github.com/kiyohara/mcp-repo-relay`、`cmd/mcp-repo-relay`、`internal/...` の骨組み。
 - CI（`go test`、`go vet`、`golangci-lint`）。
-- cloud 開発環境の整備（§14.2）: `dockerd` の起動、github-mcp-server のバイナリの用意（`go install` と Docker image の両方）、op のモックの配置。
+- ローカル開発環境の整備（§14.2）: Docker の `dev` コンテナ、前提条件を確認するスクリプト、macOS 向けのクロスビルドとテスト用バイナリの実行、worktree への local 設定の配布。
 - op のモック（`testdata/bin/op`。§14.3）と、テスト用の偽 upstream の雛形。
-- **完了条件:** 調査結果が README に反映されている。`go build` が通り、CI が緑。cloud 環境で github-mcp-server を HTTP モードで起動できる（少なくとも `exec` 方式で）。
+- **完了条件:** 調査結果が README に反映されている。`dev` コンテナでビルド、vet、テスト、lint が通り、CI が緑。macOS 向けにクロスビルドしたバイナリとテスト用バイナリが、ホストの Mac で動く。github-mcp-server を HTTP モードで起動できる（`exec` 方式は cloud での調査で確認済み。ローカルでは、digest 指定の image が起動して ready になることを確認済み。§11-1）。
 
 ### M1: hub 単体（upstream の起動、中継、ヘッダ注入）
 
@@ -430,7 +448,9 @@ mcp-repo-relay version
 
 ### M2: relay（stdio ⇔ hub、起動と再利用）
 
+- **着手の前に:** 各 MCP host（Claude Code / Codex / Cursor）が stdio で使う MCP プロトコルバージョンをローカルで確かめ、2026-07-28 のヘッダを relay か hub で作るかどうかを決める（D14）。
 - repo root と key の計算、state dir、flock、hub の spawn と ready 待ち、stale の掃除。
+- macOS 固有の挙動（socket のパス長、flock、プロセスの切り離し）は `scripts/test-darwin.sh` で確かめる。CI に macOS のランナーを足すかを検討する（D16）。
 - stdio ⇔ Streamable HTTP の中継（`Mcp-Session-Id` の保持、SSE の応答と通知の stdout への書き出し）。
 - **完了条件:** relay を並列に N 個起動しても hub は1つだけ立ち、すべてのセッションで tool 呼び出しが成功する。別の repo root では別の hub が立つ。config を変えると別の key になる。これらを自動テストにする。
 
@@ -441,22 +461,21 @@ mcp-repo-relay version
 - PATH の補完（`/opt/homebrew/bin`、`/usr/local/bin`）。
 - **完了条件:** idle 後に hub と upstream が消える。hub を kill -9 しても次の relay が復旧する。
 
-### M4: GitHub プリセットと e2e
+### M4: GitHub プリセットと E2E（ローカルの Mac）
 
-**M4a（cloud）: 本物の github-mcp-server と GitHub API での e2e**
+以前は M4a（cloud）と M4b（ローカル）に分けていた。開発をローカルへ移したので、1つにまとめた（D12）。本物の `op` を呼ぶ操作と、E2E リポジトリへの write は、ユーザーの確認を得てから行う（CLAUDE.md）。
 
 - `init github` と `github.toml.example`（slapex の allowlist、除外方針、PAT 権限の注記を移植）。
-- cloud 環境で、本物の github-mcp-server（`exec` 方式と `docker` 方式の両方）に対し、op のモックが返すテスト用 PAT（§14.4）で e2e を回す。
-  - 対象はテスト専用リポジトリ `kiyohara/mcp-repo-relay-e2e`。issue の作成とコメント、PR の read、CI の read を一通り行う。
-  - allowlist 外の tool（例: `merge_pull_request`）が見えないことを確認する。
-- **完了条件:** relay を並列に起動した複数セッションから、1つの hub 経由で上記の操作が成功する。e2e は環境変数でオンオフでき、PAT がない CI では skip される。
-
-**M4b（ローカルの Mac）: cloud で確認できない部分だけ**
-
-- 本物の 1Password: TTY のない hub からの承認ダイアログ、承認後の動作、2セッション目で承認が出ないこと。
+- 本物の github-mcp-server（digest 指定の Docker image。D13）と本物の GitHub API での E2E。対象はテスト専用リポジトリ `kiyohara/mcp-repo-relay-e2e`、token は 1Password に保管したテスト用 PAT（§14.4）。
+  - allowlist の 16 tool すべてを一通り呼ぶ。issue の作成、コメント、close。PR の作成、更新、close。review 系。CI の read と log の取得。
+  - allowlist 外の tool（例: `merge_pull_request`）が一覧に出ず、呼び出しも拒否されることを確認する。
+  - **PAT の権限の検証:** 推奨する権限（Checks なし、Contents: No access）で、各 tool とメソッドが通るかを確かめる。403 になるものを洗い出し、推奨する権限と README に反映する。
+  - `exec` 方式は偽 upstream で検証する（github-mcp-server のバイナリは入れない。D13）。
+  - Docker Desktop のコンテナから GitHub API に届くこと、追加の `docker` 引数が要らないことを確かめる（§11-8）。
+- 本物の 1Password: TTY のない hub からの承認ダイアログ、承認後の動作、2セッション目で承認が出ないこと。op のモックが想定した出力形式と終了コードを、本物の `op` と照合する（§14.3）。
 - MCP host ごとの起動時の cwd（Claude Code / Codex / Cursor の IDE と cursor-agent）。
 - GUI 経由で起動した host での PATH の補完。
-- **完了条件:** slapex で既存の `github-op-integrated` を置き換え、各 host から PR や issue の操作と CI の read ができる。同じリポジトリの2セッション目で 1Password の承認が出ない。手順は `docs/manual-test.md` に残す。
+- **完了条件:** relay を並列に起動した複数セッションから、1つの hub 経由で上記の操作が成功する。E2E は、環境変数で明示的に有効にしたときだけ動き、CI と通常の `go test` では skip される。slapex で既存の `github-op-integrated` を置き換え、各 host から PR や issue の操作と CI の read ができる。同じリポジトリの2セッション目で 1Password の承認が出ない。手動で行う手順は `docs/manual-test.md` に残す。
 
 ### M5: 配布
 
@@ -477,52 +496,79 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 
 ## 14. 開発・配布
 
-- **言語とツールチェーン:** Go（slapex に合わせて `go 1.26.x`、`GOTOOLCHAIN=auto`）。`CGO_ENABLED=0`。
-- **依存:** 最小限にする。TOML parser（例: `github.com/BurntSushi/toml` か `github.com/pelletier/go-toml/v2`）。CLI は標準の `flag` か軽量なライブラリ。MCP の Go SDK はテスト用の偽 upstream で使う。
+- **言語とツールチェーン:** Go（`go.mod` の `go 1.26.0` / `toolchain go1.26.11`）。`CGO_ENABLED=0`。Go はホストに入れず、Docker の `dev` コンテナで動かす（§14.2、D15）。
+- **依存:** 最小限にする。TOML parser（例: `github.com/BurntSushi/toml` か `github.com/pelletier/go-toml/v2`）。CLI は標準の `flag` か軽量なライブラリ。MCP の Go SDK はテスト用の偽 upstream で使う（relay 本体の中継は自前で書く。§11-3）。
 - **配布:** GoReleaser + GitHub Releases + `kiyohara/homebrew-tap`（slapex の release 基盤を流用）。
 
 ### 14.1 テストの層
 
 | 層 | 内容 | 実行場所 | 必要なもの |
 |---|---|---|---|
-| 単体 | config、key の計算、ヘッダ展開、lock、op provider（モック） | cloud / CI | Go のみ |
-| 結合 | 偽 upstream + hub + relay を並列に起動 | cloud / CI | Go + op のモック |
-| e2e（upstream） | 本物の github-mcp-server（`exec` / `docker`）+ op のモック + テスト用 PAT | cloud（CI は任意） | github-mcp-server、Docker（任意）、テスト用 PAT |
-| 実機 | 本物の 1Password、MCP host ごとの挙動 | ローカルの Mac | 1Password、Docker、各 MCP host |
+| 単体 | config、key の計算、ヘッダ展開、lock、op provider（モック） | `dev` コンテナ（Linux）と CI | Docker |
+| 結合 | 偽 upstream + hub + relay を並列に起動。secret は op のモック、`kind = "docker"` は偽の `docker` コマンド | `dev` コンテナ（Linux）と CI | Docker |
+| macOS | 上の単体と結合のテストを、macOS 向けのテスト用バイナリにして Mac で実行する（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`。D16） | ホストの Mac（`scripts/test-darwin.sh`） | Docker（ビルド用） |
+| E2E | 本物の github-mcp-server（digest 指定の image）+ 本物の `op` + GitHub API + テスト用 PAT（§14.4） | ホストの Mac。明示的に有効にしたときだけ | Docker Desktop、1Password、テスト用 PAT |
+| 実機 | MCP host ごとの挙動（cwd、PATH、プロトコルバージョン） | ホストの Mac（手動。`docs/manual-test.md`） | 各 MCP host |
 
-### 14.2 cloud 開発環境の作り方（Claude Code の cloud 環境）
+手元で確かめられる OS は macOS と、コンテナの Linux。CI は Linux だけ（macOS のランナーは §11-10）。
 
-環境の設定（claude.ai/code で作成）:
+**テストの書き方の制約**（macOS のテストを、Go のない Mac で動かすため。D16）
 
-| 項目 | 値 |
+- テストの実行中に `go` コマンドを呼ばない（`go build`、`go run` など）。Mac には Go がない。
+- テスト対象のバイナリ、偽 upstream、op のモックは、Go がなくても Mac 上で動く形にする（例: シェルスクリプトにする。または、テスト用バイナリ自身を別の役割で起動し直す）。
+- テスト用バイナリは、そのパッケージのフォルダを cwd にして実行する（`go test` と同じ。`scripts/test-darwin.sh` がそうする）。`testdata/` は相対パスで読む。
+- socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。macOS では `t.TempDir()` のパスが長く、unix socket のパス長の制限（§6.1）に当たりうるので、それもテストで確かめる（M2）。
+- `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンドで引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する（`dev` コンテナには Docker の socket を渡していない）。
+- 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（§14.3）を使う。本物の `op` は承認ダイアログが出るので、手動の確認と、明示的に有効にした E2E に限る。
+
+### 14.2 ローカル開発環境の準備
+
+開発はユーザーの Mac で行う（D12）。Go と golangci-lint はホストに入れず、Docker の `dev` コンテナ（`compose.yaml`、`tools/dev/Dockerfile`）で動かす（D15）。以前の cloud 環境の作り方（環境の設定、setup script、`scripts/cloud-session-setup.sh`）は廃止した。
+
+**ホストに必要なもの**
+
+| もの | 用途 | ない場合の `scripts/dev-doctor.sh` |
+|---|---|---|
+| Docker Desktop（`docker`、`docker compose`） | `dev` コンテナ、E2E の github-mcp-server | 失敗 |
+| `gh` | PR と CI の操作 | 警告 |
+| 1Password アプリと CLI（`op`） | コミットの署名、手動の確認、E2E | 警告（`--e2e` を付けると失敗） |
+| github-mcp-server v2.3.0 の digest 指定の image（D13） | E2E | 警告（`--e2e` を付けると失敗） |
+
+Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れない。`scripts/dev-doctor.sh` は確認するだけで、何も入れず、pull もしない。
+
+**コマンド**
+
+| やること | コマンド |
 |---|---|
-| 名前 | `mcp-repo-relay` |
-| Network access | **Custom**。Allowed domains に `pkg-containers.githubusercontent.com` を追加し、「Also include default list of common package managers」にチェック（既定の Trusted のリストも残す） |
-| Environment variables | `MCP_RELAY_E2E_GITHUB_TOKEN=<E2E 用 PAT>`（§14.4） |
-| Setup script | 下記（github-mcp-server のバイナリと Docker image を用意してキャッシュに載せる） |
+| 前提条件の確認 | `scripts/dev-doctor.sh`（E2E の前は `scripts/dev-doctor.sh --e2e`） |
+| コンテナでコマンドを実行する | `scripts/dev.sh <command...>`（例: `scripts/dev.sh go test ./...`、`scripts/dev.sh golangci-lint run`） |
+| push の前の確認（CI と同じ内容: build、vet、test、lint） | `scripts/dev.sh check` |
+| macOS 向けのバイナリを作る | `scripts/build-darwin.sh`（`bin/mcp-repo-relay` に出力。`bin/mcp-repo-relay version` で動作を確認できる） |
+| macOS でテストを実行する | `scripts/test-darwin.sh [パッケージ...] [-- -test.v など]`（テスト用バイナリは `bin/darwin-test/` に出力） |
+| `dev` の image を作り直す | `docker compose build dev`（`tools/dev/Dockerfile` を変えたとき） |
+| worktree に local 設定を配る | `scripts/worktree-setup.sh` |
 
-```bash
-#!/bin/bash
-set -uo pipefail
-# exec 方式の E2E 用: github-mcp-server のバイナリ
-GOBIN=/usr/local/bin go install github.com/github/github-mcp-server/cmd/github-mcp-server@latest &
-# docker 方式の E2E 用: image を pull してキャッシュに載せる（失敗しても環境作成は止めない）
-(
-  dockerd >/tmp/dockerd-setup.log 2>&1 &
-  for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
-  docker pull ghcr.io/github/github-mcp-server:latest || echo "docker pull failed" >&2
-) &
-wait
-```
+**構成と、実測で確かめたこと**（2026-11-27。Docker Desktop 29.9.2、arm64）
 
-- github-mcp-server のバージョンは M0 で固定する（`@latest` と `:latest` は仮）。
-- セッションには `kiyohara/mcp-repo-relay` と `kiyohara/mcp-repo-relay-e2e` の両方を添付する（GitHub proxy のリポジトリ範囲の制約。§11-8）。
-- セッションごとの準備（`dockerd` の起動など）は `scripts/cloud-session-setup.sh` のようなスクリプトにして、セッションの冒頭で実行する。複数リポジトリのセッションでは SessionStart hook が使えないため。
-- op のモック: `testdata/bin/op` を PATH の先頭に置く（テストハーネスが自動で設定する。手動確認では `export PATH=$PWD/testdata/bin:$PATH`）。
+- **project 名は `mcp-repo-relay` に固定している。** 別のフォルダ（別の worktree に相当）から実行しても、同じ image（作り直しなし）と同じ cache の volume が使われ、マウントされるのは実行したフォルダになることを確かめた。2つのフォルダから同時に実行しても動く。
+  - 使うのは `docker compose run --rm` だけにする（`scripts/dev.sh` はこれを使う）。`docker compose down` は全 worktree のコンテナを消し、`down -v` は共有の cache も消す。
+  - image は共有なので、`tools/dev/Dockerfile` が違うブランチが混ざると、古い image が使われうる。`scripts/dev-doctor.sh` は、image の中の Go と golangci-lint の版を `go.mod` と `ci.yml` に照らして検査する。ずれていたら `docker compose build dev` で作り直す。
+- **Go:** 土台は `golang:1.26.11`（`go.mod` の `toolchain` と同じ）。この image の既定は `GOTOOLCHAIN=local` で、compose で `auto` に上書きしている。image の Go が `go.mod` の要求と同じなので、何もダウンロードされない（`go version` は 1.26.11 で、module cache に toolchain は入らなかった）。`go.mod` の `toolchain` を上げて image を作り直していない間は、`auto` が新しい toolchain の取得を試みる（存在しない版を指定すると、ダウンロードを試みて失敗することを確かめた）。
+- **golangci-lint:** 公式 image `golangci/golangci-lint:v2.15.0` の `/usr/bin/golangci-lint` をコピーしている。linux/arm64 版と linux/amd64 版がある。Go 1.27.0 でビルドされていて、「対象の Go（1.26）以上でビルドされたもの」という条件を満たす。
+- **`GOFLAGS=-buildvcs=false`:** git worktree では `.git` がファイルで、指す先がコンテナから見えない。Go 1.26.11 はこれを repository とみなさず、`GOFLAGS` を外してもビルドは成功し、VCS の情報は埋め込まれなかった（`-buildvcs=true` でも同じ）。worktree でのビルドに必須ではないが、main の checkout（`.git` がフォルダ）では VCS の情報が埋め込まれうるので（未実測）、どの checkout でも同じ結果になるように付けたままにする。release の version は ldflags で入れる（M5）。
+- **cache:** module、build、golangci-lint の cache を、名前付き volume（`go-mod-cache`、`go-build-cache`、`golangci-lint-cache`）に持つ。
+- **Docker の socket は渡さない**（コンテナからホストの Docker を操作させない）。`CGO_ENABLED=0`。
+- **macOS 向けの成果物:** コンテナでクロスビルドした `bin/mcp-repo-relay` が Mac で `version` を実行でき、`go test -c` で作ったテスト用バイナリ（`internal/cli`）が Mac で通ることを確かめた。
+
+**git worktree**
+
+- 並行する作業は git worktree で分ける。worktree には gitignore 対象のファイルが入らないので、`.worktreeinclude` に列挙した local 設定（いまは `.claude/settings.local.json`）を、`scripts/worktree-setup.sh` で main worktree からコピーする（D17）。既定では既存のファイルを上書きしない（`--force` で上書き、`--dry-run` で確認だけ）。
+- `.worktreeinclude` には、raw secret を含むファイルを載せない。1Password の secret reference（`op://...`）だけを書いた設定は載せてよい。
+- `bin/` は worktree ごと、Docker の image と cache は全 worktree で共有になる。
 
 ### 14.3 op のモック（`testdata/bin/op`）
 
-本物の `op` の代わりに PATH の先頭に置く小さな実行ファイル（シェルスクリプトか、テスト用の Go バイナリ）。hub は本番と同じ `op` provider のコードを通る。
+本物の `op` の代わりに PATH の先頭に置く小さな実行ファイル。hub は本番と同じ `op` provider のコードを通る。`dev` コンテナ（Linux）と Mac の両方で、Go なしで動く形にする（§14.1 の制約）。テストハーネスが PATH を設定する。
 
 - 対応するサブコマンド（hub が実際に使うものだけ）: `op read <ref>`、必要なら `op inject`、`op run --env-file`。
 - 値の解決: `op://VAULT/ITEM/FIELD` を、fixture ファイル（`OP_MOCK_FIXTURES=path/to/fixtures.env`。`op://...=value` 形式）か、環境変数（例: `OP_MOCK_VALUE__VAULT__ITEM__FIELD`）から引く。
@@ -530,20 +576,20 @@ wait
   - `OP_MOCK_DELAY=<秒>`: 承認待ちの遅延
   - `OP_MOCK_FAIL=denied|timeout|not_found|locked`: 本物の `op` に近いメッセージと終了コードで失敗する
   - `OP_MOCK_CALL_LOG=<path>`: 呼び出し回数を記録する。「2セッション目では `op` が呼ばれない」ことの検証に使う
-- 本物の `op` の出力形式や終了コードは、実装時にローカルで確認して合わせる（差があれば M4b で調整する）。
-- モックでは「TTY のない常駐プロセスから呼んだときに承認ダイアログが本当に出るか」は確認できない。これは M4b に残す。
+- 本物の `op` の出力形式や終了コードは、想定した形式をテストに明記しておき、M4 で本物と照合する（本物の `op` を呼ぶので、ユーザーの確認を得てから行う）。
+- モックでは「TTY のない常駐プロセスから呼んだときに承認ダイアログが本当に出るか」は確認できない。これは M4 に残す。
 
 ### 14.4 E2E の対象リポジトリとテスト用 PAT
 
 - E2E の対象はテスト専用リポジトリ **`kiyohara/mcp-repo-relay-e2e`**（private。2026-11-27 作成）。本体とはコードを共有しない独立したリポジトリで、fork ではない（D11）。
-- PAT は fine-grained で、Repository access をこのリポジトリだけに絞る。権限は本番で推奨する組み合わせと同じにする（E2E が通ることが、推奨権限で足りることの確認になる）。
+- PAT は fine-grained で、Repository access をこのリポジトリだけに絞る。権限は本番で推奨する組み合わせと同じにする。ローカルの E2E は PAT をそのまま GitHub に送るので、E2E が通ることが、推奨権限で足りることの確認になる（cloud では proxy が token を差し替えるため、これが成り立たなかった。§11-8）。
   - Metadata: Read（必須）、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read
-  - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4a で確認し、本番の推奨権限と README に反映する。slapex や bizdate の README にある「Checks: read」の記述も同じ理由で不正確。
+  - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4 で確認し、本番の推奨権限と README に反映する。slapex や bizdate の README にある「Checks: read」の記述も同じ理由で不正確。
   - Contents は No access から始める。tool が 403 になったら Read を足し、本番の推奨権限にも反映する。
   - Contents: write、Actions: write、Administration、Secrets、Workflows などは付与しない。
   - 有効期限は 30〜90 日程度にし、期限が来たら再発行する。
-- PAT は cloud 環境の秘密情報 `MCP_RELAY_E2E_GITHUB_TOKEN` として登録し、op のモックの fixture（`op://e2e/github/token` など）から参照させる。実リポジトリの PAT は使わない。
-- PAT が未設定なら、e2e テストは skip する（CI が赤くならないように）。
+- **PAT は 1Password に保管し、`op://` の secret reference で参照する。** raw の値を、環境変数、ファイル、コマンドライン引数に置かない。E2E が PAT を受け取る具体的な経路は M4 で決める（§11-9）。実リポジトリの PAT は使わない。
+- E2E は、環境変数で明示的に有効にしたときだけ動く。有効にしていなければ skip する（CI と通常の `go test` が赤くならないように）。本物の `op` を呼ぶと承認ダイアログが出るので、ユーザーが在席しているときに、確認を得てから実行する。
 - PAT の値を log、テスト出力、コミットに出さない。テストの失敗メッセージでもマスクする。
 
 テスト専用リポジトリに事前に用意してあるもの（PAT に Contents: write がないため、E2E の中では作れない）:
@@ -554,21 +600,23 @@ wait
 
 E2E の運用ルール:
 
-- E2E が作る issue / PR には必ず `e2e` ラベルを付け、テストの最後に close する（issue は admin 権限がないと削除できないため、削除はしない）。
+- E2E が作る issue / PR には必ず `e2e` ラベルを付け、テストの最後に close する（issue は admin 権限がないと削除できないため、削除はしない）。close は E2E の tool（`issue_write`、`update_pull_request`）で行う。
 - PR は `e2e-fixture` → `main` で作り、**merge せずに close する**。fixture branch を使い回すため。
 - `main` と `e2e-fixture` の内容を E2E から変更しない。
 
 ## 15. 実装担当セッションへの申し送り
 
 - **最初にやること:**
-  1. §14.2 の手順で cloud 開発環境を整える（`dockerd`、github-mcp-server のバイナリ、op のモック）。
-  2. §11 の調査。特に github-mcp-server の HTTP モードで token をどう受け渡すかが D6 に影響する。実物を cloud 上で起動して確かめ、結果を README に追記してから実装に入る。
-- **ローカルでしか確認できないこと**（M4b）は、手順書にしてユーザーに依頼する。cloud 上で無理に再現しようとしない。
+  1. [CLAUDE.md](CLAUDE.md)（作業ルール）と、担当するマイルストーンに関係する節を読む。
+  2. `scripts/dev-doctor.sh` で前提条件を確かめる。git worktree で作業する場合は、`scripts/worktree-setup.sh` で local 設定を配る（§14.2）。
+  3. `scripts/dev.sh check` が通ることを確かめてから、変更を始める。
+- **ユーザーの確認が要ること:** 本物の `op` を呼ぶ操作、E2E リポジトリへの write、ホストの Mac へのインストールや設定変更など（CLAUDE.md）。MCP host ごとの挙動のように手動でしか確かめられないことは、手順を `docs/manual-test.md` にまとめる。
 - **守ること:**
   - secret を log、引数、ファイルに出さない（§7）。
   - relay の stdout は MCP の JSON-RPC 専用。診断メッセージはすべて stderr へ出す。
-  - 中継は JSON-RPC の中身を解釈せず、バイト列またはメッセージ単位で素通しする（v1）。
+  - 中継は JSON-RPC の中身を解釈せず、バイト列またはメッセージ単位で素通しする（v1。`server/discover` の扱いは D14）。
   - fail-loud。暗黙の別手段への切り替えはしない。
+  - テストの書き方の制約（§14.1）。
 - **参考にするもの:**
   - slapex `.agents/mcp/github-op-integrated/`（README、wrapper、config-examples）と `.config/github-op-integrated.conf.example`。allowlist の方針、PAT の権限、`--no-masking` の理由。
   - slapex `doc/design/decision-log/0023-project-mcp-config.md`、`0051-worktree-local-config-provisioning.md`、`0053-cursor-mcp-config-path.md`。

@@ -1,56 +1,95 @@
 # CLAUDE.md
 
-このリポジトリで作業するエージェント向けのルール。cloud セッションでもローカルでも適用する。
+このリポジトリで作業するエージェント向けのルール。
 
-> **2026-11-27 方針転換: 開発は全面的にローカル環境（ユーザーの Mac 上の Claude Code セッション）で行う。** このファイルと README のうち cloud セッションを前提にした記述（GitHub proxy、setup スクリプト、hook の制約など）は、`progress.md` の ★節に従って読み替えること。書き換えは別途行う（branch `local-dev-switch`）。
->
-> **`local-dev-switch` が main に入るまでの暫定ルール（下の記述より優先する）:**
->
-> - push は、ユーザーの了承を得てから行う（「区切りごとに commit して push する」より優先）。
-> - `scripts/cloud-session-setup.sh` は実行しない。
-> - ワーカーは起動しない。
+開発は、ユーザーの Mac 上のローカルの Claude Code セッションで行う（README §10 の D12）。Go と golangci-lint はホストになく、Docker の `dev` コンテナで動かす（「ビルドとテスト」節）。
 
 ## 仕様と目的
 
-- 開発の現在の状態、未決事項、次の手順は `progress.md` にある（オーケストレーター用の引き継ぎノート）。ワーカーとして作業する場合も、依頼文で指示された節は必ず読むこと。
+- 開発の現在の状態、未決事項、次の手順は `progress.md` にある（オーケストレーター用の引き継ぎノート）。ワーカーとして作業する場合も、依頼文で指示された節は必ず読むこと。**`progress.md` を変更するのはオーケストレーターだけ。** ワーカーは、直すべき点を見つけたら報告に書く。
 - README.md が仕様書。作業前に、担当範囲に関係する節（特に §3, §4, §10, §11, §12 の該当マイルストーン, §14, §15）を読むこと。
 - 設計判断を変える必要が出たら、README §10 に変更内容と理由を追記する。大きな方針変更（例: D6 の「secret は hub が保持してヘッダで注入する」を崩す）は、実装を進める前に報告してユーザーの判断を仰ぐこと。
+
+## 役割
+
+- **オーケストレーター**（取りまとめ役のセッション）: 計画、作業の切り出しと割り振り、成果の確認、判断事項の整理、`progress.md` の更新。
+- **ワーカー**（git worktree で分けたサブエージェント、または別のローカルセッション）: 実装、調査、文書の書き換え、テストの実行、レビュー。依頼文の担当範囲と「触ってはいけないもの」を守る。1つの作業 = 1ブランチ = 1つの draft PR。
+
+## 自分の判断で進めてよいこと
+
+- 作業ブランチの作成、そのブランチへのコミットと push、draft PR の作成と更新。
+- 自分が作った git worktree の作成と削除。
+- 合意済みの Docker image の pull: `golang:1.26.11`、`golangci/golangci-lint:v2.15.0`、github-mcp-server v2.3.0 の digest 指定の image（README §5.2）。
+- 合意済みの方針（README §10）の範囲内での細かな設計判断。決めた内容と理由を、README §10 か該当の文書に書く。
+- `progress.md` だけを変えるコミットを、main に直接 push すること（オーケストレーターだけ）。
+
+## 必ずユーザーに確認すること
+
+- **main への merge。** CI の workflow の変更を含む PR は、PR の本文と報告でその旨を明示する。
+- **force-push。**
+- **設計の方針を変える判断。** README §10 の既存の判断を覆すもの、マイルストーンの順番や範囲の変更、選択肢があってユーザーの好みが関わるもの。
+- **本物の `op` を呼ぶ操作**と、**E2E リポジトリへの write**。
+- 外部に影響する操作と、取り消せない操作: release や tag、リポジトリの公開、Homebrew tap への push、GitHub の設定変更、PAT や secret に関わる操作、課金が増えるもの。
+- このリポジトリと E2E リポジトリ以外への変更（slapex などは参照のみ）。
+- ホストの Mac へのツールのインストールや設定変更。
+- ユーザーに別のローカルセッションを起動してもらうとき（依頼文と起動の手順を添える）。
+
+確認が要ることに当たったら、そこで止まって相談する。選択肢と、推奨とその理由を添え、複数あればまとめて聞く。それ以外は、区切り（PR ができたとき、マイルストーンの区切り）でまとめて短く報告する。
 
 ## リポジトリ
 
 - `kiyohara/mcp-repo-relay`（このリポジトリ）: 実装はすべてここ。
 - `kiyohara/mcp-repo-relay-e2e`: E2E の操作対象専用。**コードを push しない。`main` と `e2e-fixture` branch を変更しない。**
-  - M4a より前は read のみ。M4a 以降に issue / PR を作る場合は必ず `e2e` ラベルを付け、テストの最後に close する。PR は `e2e-fixture` → `main` で作り、merge しない。
-  - cloud セッションでは、このリポジトリもセッションに添付されていないと GitHub proxy が 403 を返す。
+  - M4 より前は read のみ。M4 で issue / PR を作る場合は、ユーザーの確認を得たうえで、必ず `e2e` ラベルを付け、テストの最後に close する。PR は `e2e-fixture` → `main` で作り、merge しない。
+
+## git worktree
+
+- **並行する作業は git worktree で分ける。** 同じフォルダで複数のセッションが作業すると、互いの変更を上書きしうる。
+- worktree には gitignore 対象のファイルが入らない。worktree で作業を始めるときは、`scripts/worktree-setup.sh` で local 設定（`.worktreeinclude` に列挙したもの。いまは `.claude/settings.local.json`）を main worktree からコピーする。
+- Docker の image と cache は、全 worktree で共有している（compose の project 名を固定しているため）。コンテナは `scripts/dev.sh`（`docker compose run --rm`）だけで動かす。**`docker compose down` は使わない**（ほかの worktree のコンテナも消える。`down -v` は共有の cache も消す）。
 
 ## ブランチと PR
 
 - `main` から作業ブランチを切る（名前の例: `m0-scaffold`、`m1-hub-proxy`）。1セッションにつき PR は1つ、draft で作る。PR タイトルの先頭にマイルストーンを付ける（例: `[M0] Scaffold Go module and CI`）。
-- **merge、force-push、作成済みの CI workflow の変更は、ユーザーに確認してから行う。**
-- `gh pr` / `gh issue` は GraphQL を使うため、cloud の GitHub proxy では 403 になる。組み込みの GitHub tool か `gh api` の REST endpoint を使う。
-- 作業途中でも、区切りごとに commit して push する（cloud の sandbox が再開できない場合に未コミットの変更が失われるため）。
-- コミットメッセージ、コードのコメント、エラーメッセージは英語。ユーザーへの報告は日本語。
+- 作業途中でも、区切りごとに commit して push する（途中で止まっても成果が残るように）。
+- merge は、ユーザーの確認を得てから merge commit で行い、merge 後にブランチを削除する。
+- PR と CI の確認や操作には `gh` を使う。
+- コミットメッセージ、コードのコメント、エラーメッセージ、スクリプトの出力は英語。ユーザーへの報告は日本語。
+- **コミットは 1Password 経由の SSH 署名。** Claude Code のプロセスごとに、最初の署名で承認ダイアログが出る。承認が得られないとき（ユーザーが不在のとき）は、署名を外さない（`--no-gpg-sign` などを使わない）。その時点の状態を報告して待つ。
 
 ## セッション開始時
 
-- `scripts/cloud-session-setup.sh` があれば最初に実行する（`dockerd` の起動など。冪等）。
-- 複数リポジトリを添付した cloud セッションでは `.claude/settings.json` の hook が動かないので、hook に頼らない。
+- `scripts/dev-doctor.sh` で前提条件を確かめる（Docker、`dev` の image の中の Go と golangci-lint の版、`op`、`gh`、github-mcp-server の image）。何も入れず、pull もしないスクリプトなので、いつ実行してもよい。
+- git worktree で作業する場合は `scripts/worktree-setup.sh` を実行する。
 
 ## secret の扱い
 
-- E2E 用 PAT は環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN`。**値を表示、ログ出力、テスト出力、コミットしない。** 存在確認は `[ -n "$MCP_RELAY_E2E_GITHUB_TOKEN" ]` で行う。
+- E2E 用 PAT は 1Password に保管し、`op://` の secret reference で参照する（README §14.4）。**raw の値を、環境変数、ファイル、コマンドライン引数に置かない。値を表示、ログ出力、テスト出力、コミットしない。** cloud で使っていた環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` は廃止した。
+- 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（README §14.3）を使う。本物の `op` は、手動の確認と、明示的に有効にした E2E に限り、ユーザーの確認を得てから呼ぶ。
 - 実装でも secret を log、コマンドライン引数、ファイル、エラーメッセージに出さない（README §7）。
+- `.worktreeinclude` には、raw secret を含むファイルを載せない。
 
 ## 実装上の原則（README §15）
 
 - relay の stdout は MCP の JSON-RPC 専用。診断メッセージは stderr へ出す。
-- 中継は JSON-RPC の中身を解釈せず素通しする（v1）。
+- 中継は JSON-RPC の中身を解釈せず素通しする（v1。`server/discover` の扱いは README §10 の D14）。
 - fail-loud。失敗時に暗黙の代替手段へ切り替えない。
+
+## テストの書き方の制約（README §14.1）
+
+macOS 固有の挙動は、コンテナでクロスビルドしたテスト用バイナリを、Go のない Mac で実行して確かめる。そのため、次を守る。
+
+- テストの実行中に `go` コマンドを呼ばない（`go build`、`go run` など）。
+- テスト対象のバイナリ、偽 upstream、op のモックは、Go がなくても Mac 上で動く形にする。
+- テスト用バイナリは、そのパッケージのフォルダを cwd にして実行される（`scripts/test-darwin.sh` がそうする）。`testdata/` は相対パスで読む。
+- socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。
+- `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンドで引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する。
 
 ## できないことに当たったとき
 
-- 必要なもの（リポジトリ、secret、API、ツール、ネットワーク）に届かない場合は、何が足りないかを具体的に報告して止まる。勝手に代用、モック化、推測で進めない（ただし README §14.3 の op のモックは、設計上のテスト用の代役なので使ってよい）。
-- 本物の 1Password、MCP host ごとの挙動、GUI 経由の PATH など、ローカルの Mac でしか確認できないこと（README の M4b）は cloud で再現しようとしない。手順書（`docs/manual-test.md`）にまとめて報告する。
+- 必要なもの（リポジトリ、secret、API、ツール、ネットワーク）に届かない場合は、何が足りないかを具体的に報告して止まる。勝手に代用、モック化、推測で進めない。ただし、op のモック、偽 upstream、偽の `docker` コマンドは、設計上のテスト用の代役なので使ってよい（README §14.1、§14.3）。
+- ツールの呼び出しが拒否された場合も、別の手段で回避せずに報告する。
+- MCP host ごとの挙動のように、手動でしか確かめられないことは、手順書（`docs/manual-test.md`）にまとめて報告する。
 
 ## 完了時の報告
 
@@ -58,12 +97,16 @@
 
 ## ビルドとテスト
 
-- Go は `go.mod` の `go` / `toolchain` 行に従う（Go 1.26 系）。`GOTOOLCHAIN=auto`（既定値）のままにしておけば、手元の Go が古くても必要な toolchain が自動で取得される。`CGO_ENABLED=0`。
-- ビルド: `go build ./...`（バイナリを作る場合は `go build -o bin/mcp-repo-relay ./cmd/mcp-repo-relay`。`bin/` は `.gitignore` 済み）
-- 動作確認: `go run ./cmd/mcp-repo-relay version`
-- テスト: `go test ./...`
-- vet: `go vet ./...`
-- lint: `golangci-lint run`（設定は `.golangci.yml`。v2 系）
-  - golangci-lint は、対象の Go バージョン以上の Go でビルドされたものが必要。CI は `.github/workflows/ci.yml` で固定したバージョンを使う。cloud 環境に入っているものが古くて `the Go language version ... is lower than the targeted Go version` で失敗する場合は、CI と同じバージョンを入れる: `GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`
-- push の前に `go build ./... && go vet ./... && go test ./... && golangci-lint run` を通す。CI（`.github/workflows/ci.yml`）も同じ内容を実行する。
-- レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,state,secret,upstream,hub,relay}`（M1 以降で実装）。
+Go と golangci-lint は `dev` コンテナの中にだけある。ホストで `go` を直接呼ばない。構成と、実測で確かめたことは README §14.2。
+
+- コンテナでコマンドを実行する: `scripts/dev.sh <command...>`（image は最初の実行で作られる）
+  - ビルド: `scripts/dev.sh go build ./...`
+  - テスト: `scripts/dev.sh go test ./...`
+  - vet: `scripts/dev.sh go vet ./...`
+  - lint: `scripts/dev.sh golangci-lint run`（設定は `.golangci.yml`。v2 系）
+- **push の前に `scripts/dev.sh check` を通す**（build、vet、test、lint。CI の `.github/workflows/ci.yml` と同じ内容）。
+- macOS 向けのバイナリ: `scripts/build-darwin.sh` で `bin/mcp-repo-relay` を作り、`bin/mcp-repo-relay version` などで動作を確かめる（`bin/` は `.gitignore` 済み）。
+- macOS でのテスト: `scripts/test-darwin.sh [パッケージ...] [-- -test.v など]`。socket、lock、プロセスの起動、`$TMPDIR`、パスに関わる変更をしたときは、必ず実行する。
+- Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` で決まり、`tools/dev/Dockerfile` はそれに合わせてある。版を上げるときは、Go なら `go.mod` と `tools/dev/Dockerfile`、golangci-lint なら `ci.yml` と `tools/dev/Dockerfile` を揃え、`docker compose build dev` で image を作り直し、`scripts/dev-doctor.sh` で確かめる。
+- CI は Linux だけ。macOS は手元の `scripts/test-darwin.sh` で担保する。
+- レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,state,secret,upstream,hub,relay}`（M1 以降で実装）、`tools/dev`（開発用の image）、`scripts/`（開発用のスクリプト）。
