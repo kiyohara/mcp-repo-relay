@@ -1,0 +1,15 @@
+# Allowlist of gitignored local files that scripts/worktree-setup.sh copies
+# from the main worktree into a linked git worktree (README §14.2).
+#
+# One path per line, relative to the repository root. Lines starting with '#'
+# and empty lines are ignored. Entries that start with '/' or contain a '..'
+# segment are rejected.
+#
+# Rules:
+#   - Never list a file that contains a raw secret. Files that only hold
+#     1Password secret references (op://...) are fine.
+#   - Only the files listed here are copied, never everything in .gitignore.
+
+# Claude Code personal settings: the extra directories a session may read and
+# the deny rules that keep it from writing to other repositories.
+.claude/settings.local.json

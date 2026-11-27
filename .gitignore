@@ -9,3 +9,9 @@ coverage.out
 
 # Claude Code personal settings
 .claude/settings.local.json
+
+# git worktrees of Claude Code subagents
+.claude/worktrees/
+
+# 1Password shell plugin
+.op/
