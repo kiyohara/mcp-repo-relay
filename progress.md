@@ -17,7 +17,9 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | M2（relay）〜 M5（配布） | 未着手 |
 
 - main の HEAD は PR #4 の merge commit `28211ae`（とこのファイルの更新）。CI は成功。
-- open の PR、作業ブランチ、worktree はない。
+- 実行中のワーカー（2026-11-27 に起動。どちらも draft PR を作るところまで）:
+  - `m2-host-protocol-probe`: D14 の確認に使う記録用の stdio MCP server（probe）と手順書。host は起動させていない（host の起動はユーザーの確認が要る）。
+  - `m1-design`: M1 の設計メモ（`docs/design/m1-hub.md`）。package の境界、config のスキーマの確定案、secret の解決方法、実装の分け方、ユーザーの判断が要る点。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
