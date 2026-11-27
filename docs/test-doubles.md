@@ -6,12 +6,13 @@ M1（hub）と M2（relay）の自動テストで使う代役の使い方と、�
 |---|---|---|
 | op のモック | `internal/testutil/opmock/testdata/bin/op` と、Go の helper `internal/testutil/opmock` | bash のスクリプト（macOS 標準の bash 3.2 で動く） |
 | 偽 upstream | `internal/testutil/fakeupstream` | Go の package。テストのプロセスの中でも、別プロセスでも動く |
+| 偽の `docker` コマンド | `internal/testutil/fakedocker/testdata/bin/docker` と、Go の package `internal/testutil/fakedocker` | bash の shim が、テスト用バイナリ自身を `fake-docker` の役で起動し直す（§6） |
 
 どちらも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
 
 `internal/testutil` を import してよいのは `_test.go` だけ（`testing` と MCP Go SDK が relay のバイナリに入らないように、`.golangci.yml` の depguard で検査している）。
 
-`kind = "docker"` 用の偽の `docker` コマンドは、ここにはない（M1 で作る）。
+`kind = "docker"` 用の偽の `docker` コマンドは、§6 にある。これも Go のないホストの Mac で動き、`scripts/dev.sh go test` と `scripts/test-darwin.sh` の両方で通る。
 
 ## 1. op のモック
 
@@ -270,3 +271,152 @@ README §10 には、ここへの参照だけを置いている。
 - SSE を小出しに流す tool（hub が応答をバッファしないことのテスト用）。いまの `echo_headers` は、1つの event を返して閉じるだけ。
 - hub 自身もテスト用バイナリの起動し直しで動かす場合は、`TestMain` の中で `fakeupstream.RunIfChild()` と hub 用の hook を呼ぶ順番を決める。
 - `exec` 方式で hub が port を選んで upstream に渡す場合、選んでから upstream が bind するまでの間に、ほかのプロセスに port を取られることがある。偽 upstream の `--port 0` は使えない（本物にない仕組み）。
+
+## 6. 偽の `docker` コマンド
+
+`kind = "docker"` の upstream を、実物の Docker なしで検証するための代役。仕様の出どころは設計メモ [m1-hub.md](design/m1-hub.md) の §5.3。hub が使う5つのコマンド（`run`、`port`、`stop`、`rm -f`、`image inspect`）だけに対応する。実物の Docker は、ホストの E2E だけで検証する（README §14.1）。
+
+- **コンテナは、`docker run` のプロセスそのもの。** そのプロセスが、`127.0.0.1` の空いている port で偽 upstream（`fakeupstream.NewHandler`）を動かし、自分のことを状態のフォルダに書く。ほかのコマンドは、そこからコンテナを見つける。
+- **終了コード 64 と、`docker mock:` で始まる stderr は、偽物の使い方の誤り**（hub が組み立ててはいけない引数、未対応のコマンド、`FAKE_DOCKER_*` の不正な値）。それ以外の終了コードは、本物の `docker` に合わせてある。
+
+### 6.1 使い方
+
+偽物は、固定の bash の shim（`testdata/bin/docker`）と、Go の実装からなる。別のバイナリは作らない。shim が、**テスト用バイナリ自身を `fake-docker` の役で起動し直す**（偽 upstream の §2.2 と同じ流儀）。そのため、偽の `docker` を使うテストの package は、`TestMain` で hook を呼ぶ。
+
+```go
+func TestMain(m *testing.M) {
+	fakeupstream.RunIfChild() // 順番は問わない（第1引数の役の名前が違う）
+	fakedocker.RunIfChild()   // 第1引数が "fake-docker" なら、偽の docker として動いて終了する
+	os.Exit(m.Run())
+}
+```
+
+```go
+f := fakedocker.New(t)                       // 状態のフォルダと呼び出しの記録を t.TempDir() に作る
+f.SetFail(fakedocker.FailRmFails)            // 失敗の再現（任意。§6.3）
+f.SetCrashAfter(2 * time.Second)             // crash_after（任意）
+f.SetReadyDelay(time.Second)                 // ready を遅らせる（任意）
+
+// 土台の環境変数は、必要なものだけにする。os.Environ() をそのまま渡さない
+env := f.Env([]string{"PATH=/usr/bin:/bin"}) // PATH の先頭に shim のフォルダ、FAKE_DOCKER_* を設定
+f.RequireFirstInPath(t, pathOf(env))         // `docker` の解決先が偽物であることを、実行の前に確かめる
+...                                          // env を、hub の RunOptions.Env（upstream の DockerSpec.CLIEnv）に渡す
+calls := f.Calls()                           // テスト対象が実行したコマンド（順番どおり）
+if len(f.Containers()) != 0 { ... }          // コンテナ（プロセス）が残っていないこと
+```
+
+**本物の `docker` に届かせないための決まり**
+
+開発機の Mac には本物の `docker` が入っている（この Mac では `/usr/local/bin/docker`）。コンテナと CI にはないので、届いてしまう誤りは Mac でしか表に出ない。op のモック（§1.1）と同じ考え方で防ぐ。
+
+- **テストは、`docker` を名前で実行する前に、解決先が偽物であることを確かめる。** `f.RequireFirstInPath(t, pathList)` は、PATH の値を渡すと、`docker` の解決先がこの偽物でなければテストを失敗させる。`fakedocker.Resolve(pathList)` は、解決先のパスを返すだけ。どちらも、何も実行しない。
+- 土台の環境変数に `os.Environ()` をそのまま使わない。
+- 偽物を直接実行するときは `f.Path()`（絶対パス）を使う。`exec.Command("docker")` は、テストのプロセスの PATH で名前を解決する。
+- `f.BinDir()` と `f.Path()` は絶対パスを返す。相対パスだと、`RequireFirstInPath` は通るのに、hub の `procenv.LookPath` と `CleanPath` はその要素を無視するので、Mac では本物に届く。
+- op のモックと一緒に使うときは、`f.Env(m.Env(base))` のように重ねる（順番は問わない）。どちらも PATH の先頭に自分のフォルダを足すだけなので、`op` と `docker` の両方が代役に届く。両方の `RequireFirstInPath` で確かめる。
+
+helper の一覧（`_test.go` から使う）
+
+| 名前 | 内容 |
+|---|---|
+| `New(t)` | `TestMain` が `RunIfChild` を呼んでいなければ、テストを失敗させる（呼び忘れると、shim が起動したテスト用バイナリが、テストをもう一度走らせる）。cwd から上にたどって shim を探すので、cwd を変える前に呼ぶ。**テストの終わりに、残っているコンテナを kill する** |
+| `Env(base)` | `base` の写しに、PATH（先頭に shim のフォルダ）と `FAKE_DOCKER_*` を入れて返す。`base` にあった `FAKE_DOCKER_*` は捨てる |
+| `Path()`、`BinDir()`、`StatePath()`、`CallLogPath()` | shim、そのフォルダ、状態のフォルダ、呼び出しの記録の絶対パス |
+| `SetFail(kinds...)` | 失敗の再現。複数を渡すと重なる。引数なしで解除 |
+| `SetCrashAfter(d)` | `crash_after=<d>`。`SetFail` とは別に持ち、`Env` が1つの `FAKE_DOCKER_FAIL` にまとめる。0 で解除 |
+| `SetReadyDelay(d)` | `FAKE_DOCKER_READY_DELAY`。0 で解除 |
+| `Calls()` | 呼び出しごとの引数（`docker` の後ろ）。順番どおり |
+| `RunCalls()` | `docker run` の呼び出しだけ。`Env` に、`-e` の名前ごとの「docker コマンドの環境にあったかどうか」が入る |
+| `Containers()` | いま動いているコンテナ（名前、pid、host の port、コンテナの port、image）。名前順 |
+| `RequireFirstInPath(t, pathList)`、`Resolve(pathList)` | 上の決まりのとおり |
+
+- `SetFail`、`SetCrashAfter`、`SetReadyDelay` は、その後に作った `Env` に効く。設定は docker コマンドの環境で渡るので、**起動した後のコンテナには効かない**（hub では `CLIEnv` で渡るので、起動の後で切り替えることはできない）。
+- `FAKE_DOCKER_MAX_LIFETIME` を変えるときは、`Env` の結果に足す（`append(f.Env(base), fakedocker.EnvMaxLifetime+"=300ms")`）。
+
+### 6.2 対応するコマンド
+
+| コマンド | 動き | 終了コード |
+|---|---|---|
+| `docker run --rm --pull=never --name <n> [--label k=v]... -p 127.0.0.1::<port> [-e NAME]... <image> [<arg>...]` | 偽 upstream を `127.0.0.1` の空いている port で動かし、状態を書く。stdout には何も出さず、stderr に、コンテナの出力に当たる行（リクエストごとのメソッドとパスなど）を出す。SIGTERM と SIGINT で graceful に止まる | SIGTERM で 0。ほかは下と §6.3 |
+| `docker port <n> <port>/tcp` | `127.0.0.1:<p>` の1行を出す | コンテナがない、またはその port を公開していなければ 1 |
+| `docker stop [-t <秒>] <n>` | SIGTERM を送り、`-t` の秒数（既定は 10）まで終了を待つ。残っていれば SIGKILL する。プロセスが消えたことを確かめてから、名前を出して戻る | コンテナがなければ 1 |
+| `docker rm -f <n>` | SIGKILL して、プロセスが消えたことを確かめ、状態を消して、名前を出す。**コンテナがなければ、何も出さずに 0**（本物も、いない名前と `stop` の直後で 0。設計メモ §5.3） | 0 |
+| `docker image inspect <image>` | 短い JSON を出す（中身に意味はない） | 0 |
+| それ以外 | 未対応 | 64 |
+
+`docker run` の決まり
+
+- **受け付けるのは、上の形と綴りだけ。** フラグの順番は問わない。`-e NAME=value`、`-d`、`-i`、`-t`、loopback 以外の `-p`、host の port を決めた `-p`、`--rm` なし、`--pull=never` なし、`--name` なし、知らないフラグは 64。本物が受け付ける別の綴り（`--name=<n>`、`--pull never`、`--env`、`--publish` など）も 64。hub が設計メモ §5 の形から外れたら、テストで分かるようにするため。
+- **コンテナの環境は、`-e` で名前が渡された変数だけ。** 偽 upstream の `ExpectedAuthorization` は、`-e FAKE_UPSTREAM_EXPECT_AUTHORIZATION` があるときだけ、docker コマンドの環境のその値になる（テストは `[inject.env]` で渡す）。`-e` のない変数は、docker コマンドの環境にあっても使わない。`-e` で渡しても、`FAKE_UPSTREAM_MAX_LIFETIME` は読まない（寿命は `FAKE_DOCKER_MAX_LIFETIME`）。
+- **image の後ろの引数は、偽 upstream の `Main` と同じ規則で読む**（§2.2。最初が `http`、フラグは `--listen-host` と `--port` だけ）。違うのは2点: `--listen-host` は省略でき、`--port` を付けるなら `-p` のコンテナの port と同じ値にする。合わなければ、本物の upstream と同じく起動に失敗して、終了コード 2（偽物の使い方の誤りではないので、64 ではない）。このとき、コンテナはできない。
+- 同じ名前のコンテナが動いていれば、終了コード 125（本物の「名前が使われている」に当たる）。
+
+### 6.3 環境変数と、失敗の再現
+
+| 環境変数 | 内容 |
+|---|---|
+| `FAKE_DOCKER_BIN` | shim が起動するテスト用バイナリの絶対パス。`Env` が、いま動いているテスト用バイナリを入れる |
+| `FAKE_DOCKER_STATE` | 状態のフォルダ（絶対パス。必須） |
+| `FAKE_DOCKER_CALL_LOG` | 呼び出しの記録のファイル（§6.4）。なければ記録しない |
+| `FAKE_DOCKER_FAIL` | 失敗の再現。下の名前を、カンマで区切って複数書ける（`rm_fails,crash_after=2s`、`rm_fails,exit_early` など） |
+| `FAKE_DOCKER_READY_DELAY` | `docker run` が接続を受け付け始めるまでの時間（Go の duration） |
+| `FAKE_DOCKER_MAX_LIFETIME` | `docker run` は、この時間が過ぎると終了コード 3 で終わる（既定は `10m`、`0` で無効）。テスト用バイナリごと kill されたときなどに、プロセスを開発機に残さないため |
+
+| `FAKE_DOCKER_FAIL` | helper | 動き |
+|---|---|---|
+| `daemon_down` | `FailDaemonDown` | 全コマンドが、何もせずに終了コード 1（`run` も 1） |
+| `image_missing` | `FailImageMissing` | `run` が 125、`image inspect` が 1 |
+| `exit_early` | `FailExitEarly` | `run` が、ready の前に終了コード 1 で終わる。コンテナはできない（`docker port` は一度も成功しない） |
+| `crash_after=<duration>` | `SetCrashAfter(d)` | `run` が、**接続を受け付け始めてから**（`FAKE_DOCKER_READY_DELAY` があれば、その後から）`<duration>` が過ぎると、終了コード 1 で終わる。状態は消える（`--rm`） |
+| `stop_fails` | `FailStopFails` | `stop` が、何もせずに終了コード 1。`rm -f` に進む経路を試す |
+| `rm_fails` | `FailRmFails` | `rm -f` が、何もせずに終了コード 1（コンテナがなくても 1）。起動には成功した後で、後始末だけを失敗させる。`rm -f` の終了コードを見ない実装を、テストで見つけるため |
+| `port_wildcard` | `FailPortWildcard` | `port` が `0.0.0.0:<p>` を出す |
+| `port_multiline` | `FailPortMultiline` | `port` が `0.0.0.0:<p>` と `[::]:<p>` の2行を出す |
+
+- **`FAKE_DOCKER_READY_DELAY` の間:** 状態はすぐに書かれ、`docker port` は成功する。port は bind してあるが、接続を受け付けない。クライアントの接続は成立する（OS が受ける）が、応答が返らないので、ready の `GET` は1回ごとの期限で失敗する。遅延が過ぎると、待っていた接続にも応答する。この間の SIGTERM（`docker stop`）でも、終了コードは 0。
+- **`crash_after` の時間は、ready を見てからではなく、接続を受け付け始めてから数える。** hub が ready を確かめて戻るより前に切れる短い値にすると、「運転中の終了」ではなく「ready の前の終了」になる。運転中の終了を試すテストは、余裕のある値にする（ready の確認は 100ms おきで、`docker port` の起動にも時間がかかる）。
+- **`rm_fails` や `stop_fails` を使うテストでは、正しい実装でもコンテナが残る。** `New` が登録した後始末が、テストの終わりに kill する（`docker rm` を通さない）。
+
+**検査の順番**は、どのコマンドでも同じ: (1) 呼び出しを記録する、(2) `FAKE_DOCKER_*` の値を見る（不正は 64）、(3) 引数の形を見る（不正は 64）、(4) 失敗の再現、(5) 本来の動き。`daemon_down` を設定していても、引数の誤りは 64 で出る。
+
+### 6.4 呼び出しの記録と、状態
+
+**呼び出しの記録**（`FAKE_DOCKER_CALL_LOG`）: 呼び出しごとに1行を、ほかの何よりも先に、1回の追記で書く。行は、`docker` と引数をタブで区切ったもの。引数の中の `%`、タブ、改行、復帰は `%25`、`%09`、`%0A`、`%0D` と書く（op のモックと同じ書式。`Calls()` が元に戻す）。
+
+- 受け付けた `docker run` の行には、引数の後ろに `%env` という欄と、`-e` の名前ごとの `NAME=set` か `NAME=unset`（docker コマンドの環境にあったかどうか）が続く。引数の `%` は必ず `%25` になるので、`%env` が引数と重なることはない。`Calls()` は引数だけを返し、`RunCalls()` がこの欄を `Env` に入れる。
+- **値は書かない。** `-e NAME=value`（64 で断る形）が渡された場合も、記録には `NAME=[REDACTED]` と書き、stderr にも値を出さない（§3 の 4）。
+
+**状態**（`FAKE_DOCKER_STATE`）: コンテナごとに `<名前>.json`（名前、pid、host の port、コンテナの port、image）。`docker run` のプロセスは、生きている間、このファイルの排他の lock（`flock`）を持ち続ける。ほかのコマンドと `Containers()` は、lock が取れるかどうかで、コンテナが動いているかを見る。
+
+- `docker run` が自分で終わるとき（SIGTERM、`crash_after`、寿命の上限）は、`--rm` に合わせて、自分の状態を消す。
+- SIGKILL されたプロセスの状態のファイルは残るが、lock が外れているので、コンテナとしては扱わない（`port` と `stop` は 1、`rm -f` は 0、`Containers()` には出ない。同じ名前の `run` は通る）。
+- テストは、このファイルを直接読まずに、`Containers()` を使う。
+
+### 6.5 本物の Docker と違うところ、確かめられないこと
+
+- **「`docker run` の CLI だけが終わって、コンテナが残る」場面は作れない**（コンテナが `docker run` のプロセスそのものなので）。本物では、CLI を SIGKILL してもコンテナは動き続ける（設計メモ §2.4）。`Done` の後の `Stop` が `rm -f` を呼ぶことは、`crash_after` の後で `Calls()` の最後を見て確かめる（設計メモ §8）。
+- `docker run` の引数の綴りは、本物より厳しい（§6.2）。
+- **`--listen-host` の扱いは、本物のコンテナと逆。** 偽物は、偽 upstream の規則を写しているので、`--listen-host 127.0.0.1` を通し、`0.0.0.0` を終了コード 2 で断る。本物のコンテナでは、loopback に bind すると port の公開ごしに届かず、全インターフェイスに bind するのが正しい。GitHub のプリセットは `args = ["http"]` で、`--listen-host` を付けないので、当たらない。
+- `--port` を省略したときは、コンテナの port を問わずに受け付ける。本物は、`--port` なしでは 8082 で listen するので、`-p` のコンテナの port が 8082 でなければ届かない。
+- メッセージ（`Cannot connect to the Docker daemon ...`、`Error response from daemon: No such container: ...` など）は、本物に似せた近似。hub は、docker の文言で分岐しない。
+- `docker image inspect` の出力は、本物の項目を持たない（JSON の配列ではある）。
+- `exit_early` では、コンテナができる前に `docker run` が終わる。本物では、コンテナができて `docker port` が成功した後に終わることもある。
+- 同じ名前の `docker run` を同時に起動したときの勝ち負けは、厳密ではない（hub は、名前に乱数を入れる）。
+- image の pull、network、volume、`docker logs`、`docker wait`、`docker ps` などは、ない。
+
+### 6.6 設計判断と理由
+
+§4 の表の続き。
+
+| # | 判断 | 理由 |
+|---|---|---|
+| T17 | 偽の `docker` は、固定の bash の shim（`exec "$FAKE_DOCKER_BIN" fake-docker "$@"`）と、テスト用バイナリの起動し直しにする。役の切り替えは第1引数（`fake-docker`） | `docker` という名前で PATH に置く必要があり、テストの実行中に `go build` はできない（README §14.1）。引数の検査を bash 3.2 で書くより Go のほうが確かで、偽 upstream を同じプロセスの中で動かせる。shim を固定のファイルにするのは、op のモックと同じ理由（T2）。shim は `exec` するので、`docker run` の pid は Go のプロセスの pid になり、シグナルがそのまま届く |
+| T18 | shim は、`FAKE_DOCKER_BIN` が絶対パスの実行ファイルでなければ、64 で断る。`New` は、`RunIfChild` が呼ばれていなければテストを失敗させる | 設定の抜けを、bash の「command not found」（127）や、テストの再帰（hook のないテスト用バイナリが、テストをもう一度走らせる）ではなく、偽物の使い方の誤りとして見せる（T4、T8 と同じ） |
+| T19 | `docker run` は、hub が組み立てる形と綴りだけを受け付け、ほかは 64 にする | hub の誤り（値を引数に出す `-e NAME=value`、`-d`、全インターフェイスへの公開、`--pull=never` の付け忘れ）を、Docker のない場所で見つけるため（T9 と同じ考え方）。本物が受け付ける別の綴りまで断るのは、設計メモ §5 の形からのずれを、テストで見せるため |
+| T20 | コンテナが動いているかどうかは、pid ではなく、状態のファイルの `flock` で見る。シグナルを送るのは、lock を持っている pid だけ。1 以下の pid には送らない | pid は、プロセスが終わった後で、関係のないプロセスに使い回される。開発機で、その相手を SIGKILL しないため。終わったが親に回収されていないプロセス（zombie）も pid を持つので、pid では「まだ動いている」に見える。lock は、プロセスがどう終わっても kernel が外す |
+| T21 | `docker stop` と `docker rm -f` は、プロセスが消えたことを確かめてから戻る | 戻った直後に「残っていない」を確かめるテスト（`Containers()`）が、競合しないようにする。本物の `rm -f` の「終了コード 0 は、いないことの確認」（設計メモ §2.4）にも合う |
+| T22 | 検査の順番を、記録、設定、引数の形、失敗の再現に固定する | 失敗を再現するテストでも、hub の引数の誤りが 64 で出る。記録が最初なので、断った呼び出しも `Calls()` に残る |
+| T23 | 記録は1回1行のままにし、`-e` の有無は、同じ行の `%env` の欄に書く。`Calls()` は引数だけを返す | 設計メモ §5.3 の「1回1行」と、「`Calls()` の最後が `rm -f <name>`」のような見方（設計メモ §8）を崩さない。`-e NAME=value` の値を伏せるのは、ダミーでも値を記録に出さない決まり（§3 の 4）のため |
+| T24 | `FAKE_DOCKER_READY_DELAY` の間は、listen したまま、accept しない | 設計メモ §9.3 の「port は bind してあるが、接続を受け付けない。ready の `GET` は、1回ごとの期限で失敗する」を、そのまま作る。bind しただけで listen しない形（接続が拒否される）では、`GET` はすぐに失敗し、1回ごとの期限に当たらない |
+| T25 | `crash_after` は、接続を受け付け始めた時点から数える | 「運転中に終了」（設計メモ §5.3）なので、ready の遅延の分は数えない。最初のリクエストに応答した時点から数える案もある（ready の確認と競合しない）が、設計メモに書かれていないので採っていない |
+| T26 | 残ったコンテナは、`New` が登録した後始末で kill する。それとは別に、`docker run` は既定で 10 分後に自分で終わる | `rm_fails,stop_fails` では、正しい実装でもコンテナが残る。後始末が走らない場合（テスト用バイナリごと kill された）の備えが、寿命の上限（T12 と同じ） |

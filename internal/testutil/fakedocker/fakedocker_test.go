@@ -550,6 +550,47 @@ func TestImageArguments(t *testing.T) {
 		got := docker(t, f, f.Env(baseEnv), args[:len(args)-1]...)
 		wantDockerError(t, got, fakedocker.ExitUpstreamUsage)
 	})
+
+	// Another container port: --port has to follow it, and may be left out.
+	for _, args := range [][]string{{"http"}, {"http", "--port", "9000"}} {
+		t.Run("container port 9000: "+strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			f := fakedocker.New(t)
+			env := f.Env(baseEnv)
+			run := append([]string{"run", "--pull=never", "--rm", "-p", "127.0.0.1::9000", "--name", "c1", image}, args...)
+			start(t, f, env, run...)
+			info := waitContainer(t, f, "c1")
+			if info.ContainerPort != 9000 {
+				t.Errorf("container port = %d, want 9000", info.ContainerPort)
+			}
+			got := docker(t, f, env, "port", "c1", "9000/tcp")
+			if want := (result{stdout: fmt.Sprintf("127.0.0.1:%d\n", info.HostPort)}); got != want {
+				t.Errorf("port: got %+v, want %+v", got, want)
+			}
+			wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
+		})
+	}
+	t.Run("container port 9000: http --port 8082", func(t *testing.T) {
+		t.Parallel()
+		f := fakedocker.New(t)
+		got := docker(t, f, f.Env(baseEnv), "run", "--rm", "--pull=never", "--name", "c1", "-p", "127.0.0.1::9000", image, "http", "--port", "8082")
+		wantDockerError(t, got, fakedocker.ExitUpstreamUsage)
+	})
+}
+
+// SIGINT stops the container like SIGTERM does.
+func TestRunStopsOnSIGINT(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	c := start(t, f, f.Env(baseEnv), runArgs("c1", nil)...)
+	waitReady(t, waitContainer(t, f, "c1"))
+	if err := c.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if code := c.wait(t); code != 0 {
+		t.Errorf("exit code after SIGINT = %d, want 0; stderr: %s", code, c.stderr.String())
+	}
+	wantNoContainers(t, f)
 }
 
 // ---- docker port ----
