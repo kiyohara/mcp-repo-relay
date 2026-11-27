@@ -381,7 +381,7 @@ mcp-repo-relay version
    - 固定するバージョン: **v2.3.0**（Docker は `ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`）。`go install` の module path には `/v2` が要る。§14.2 の `go install .../cmd/github-mcp-server@latest` は v1.14.0 を入れてしまう。
 2. **MCP host ごとの起動時の cwd**
    - Claude Code / Codex / Cursor（IDE と cursor-agent）がプロジェクト単位の stdio server を起動するとき、cwd が repo root（または worktree root）になるか。ならない host があれば、環境変数や `--root` での回避策を README に書く。
-3. **MCP の Go SDK を使う範囲** — **判断材料を整理済み。** 詳細: [docs/investigation/m0-github-mcp-server.md §4](docs/investigation/m0-github-mcp-server.md#4-relay-の中継を-mcp-go-sdk-でやるか自前でやるか113)
+3. **MCP の Go SDK を使う範囲** — **判断材料を整理済み。** 詳細: [docs/investigation/m0-github-mcp-server.md §4](docs/investigation/m0-github-mcp-server.md#4-relay-の中継を-mcp-go-sdk-でやるか自前でやるか11-3)
    - 推奨は自前（`net/http` と行単位の読み書き）。SDK の transport を直接使っても、エラー処理が relay の要求と合わず、下記のヘッダも作ってくれない。SDK はテスト用の偽 upstream で使う。
    - **未決（ユーザーの判断が必要）:** プロトコル 2026-07-28 では、HTTP 側に `Mcp-Method` / `Mcp-Name` / `Mcp-Param-owner` / `Mcp-Param-repo` ヘッダが必須で、本文と一致しないと upstream が 400 を返す。stdio の host はヘッダを送らないので、relay か hub が JSON-RPC の本文を読んで作る必要があり、「中継は中身を解釈しない」方針と両立しない。v1 を 2025-11-25 までに限るか、ヘッダを作るかを決める。各 host が stdio でどのバージョンを使うかは M4b で確認する。
 4. **`op` を非対話の detach プロセスから起動したときの挙動**
@@ -396,7 +396,7 @@ mcp-repo-relay version
    - 環境のキャッシュはファイルシステムのスナップショットなので、`dockerd` などの常駐プロセスは残らない。セッションごとに起動し直す必要がある。
    - **GitHub への通信はすべて GitHub proxy を通る。** proxy は次の制約を課す。
      - **リポジトリの範囲:** セッションに添付したリポジトリ以外への API リクエストは 403 になる。E2E のセッションには `mcp-repo-relay-e2e` も添付する必要がある。
-     - **GraphQL 不可:** GraphQL endpoint へのリクエストは、どの認証情報でも 403 になる。github-mcp-server の tool の一部は GraphQL を使うので、それらは cloud 上の E2E で検証できない。**洗い出し済み（2026-11-27）。** tool とメソッドごとの表: [docs/investigation/m0-github-mcp-server.md §5](docs/investigation/m0-github-mcp-server.md#5-allowlist-の各-tool-が使う-apireadme-118)
+     - **GraphQL 不可:** GraphQL endpoint へのリクエストは、どの認証情報でも 403 になる。github-mcp-server の tool の一部は GraphQL を使うので、それらは cloud 上の E2E で検証できない。**洗い出し済み（2026-11-27）。** tool とメソッドごとの表: [docs/investigation/m0-github-mcp-server.md §5](docs/investigation/m0-github-mcp-server.md#5-allowlist-の各-tool-が使う-apireadme-11-8)
        - REST だけで完結（8）: `list_pull_requests`、`search_pull_requests`、`create_pull_request`、`add_issue_comment`、`add_reply_to_pull_request_comment`、`actions_list`、`actions_get`、`get_job_logs`
        - 一部が GraphQL（5）: `issue_read`（`get_parent`、`get_labels`）、`issue_write`（**`state` の更新 = close / reopen**、親 issue 付きの作成）、`search_issues`（結果が 1 件以上あると失敗）、`pull_request_read`（`get_review_comments`）、`update_pull_request`（`draft` の切り替え）
        - 全部が GraphQL（3）: `list_issues`、`pull_request_review_write`、`add_comment_to_pending_review`
