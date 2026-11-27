@@ -18,6 +18,10 @@
 // scripts/test-darwin.sh set to the package directory. Call [New] before
 // changing the working directory.
 //
+// Only fake values belong in the fixtures. A real secret such as the E2E token
+// is never handed to the mock; the E2E tests read it with the real CLI
+// (README §10, D19).
+//
 // The output format and exit codes of the real `op` are assumptions until they
 // are compared with the real CLI (docs/manual-test.md). docs/test-doubles.md
 // describes the mock and the reasons behind its design.

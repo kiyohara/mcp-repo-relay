@@ -34,7 +34,7 @@ if n := len(m.ReadCalls()); n != 1 { ... }       // op read が何回呼ばれ�
 - モックを直接実行するときは `m.Path()`（絶対パス）を使う。`exec.Command("op")` は、テストのプロセスの PATH で名前を解決するので、開発機では本物の `op` に届きうる。
 - **PATH の順番に注意する。** モックが効くのは、テスト対象が実際に使う PATH の先頭にモックのフォルダがあるときだけ。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（README §5.1）が、これを先頭に足す実装にすると、Mac では本物の `op`（Homebrew が入れたもの）がモックより先に見つかり、`scripts/test-darwin.sh` で本物の承認ダイアログが出る。コンテナと CI には本物の `op` がないので、そこでは気づけない。補うフォルダは PATH の後ろに足すか、テストで「解決された `op` のパスがモックである」ことを確かめてから実行する。
 - `opmock.New` は、cwd から上にたどってリポジトリの中のスクリプトを探す。cwd を変える前に呼ぶ。
-- ダミーの値は、GitHub の token の形式に見える短い文字列にする（例: `ghp_dummy`）。本物の upstream は、形式が違う値を 400 で拒否する（§2.3）。
+- fixture と `OP_MOCK_VALUE__*` に入れるのは、テスト用の偽の値だけ。E2E 用 PAT などの本物の secret は入れない（README §10 の D19。E2E は本物の `op` で読む）。偽の値は、GitHub の token の形式に見える短い文字列にする（例: `ghp_dummy`）。本物の upstream は、形式が違う値を 400 で拒否する（§2.3）。
 
 ### 1.2 対応するコマンドと環境変数
 
