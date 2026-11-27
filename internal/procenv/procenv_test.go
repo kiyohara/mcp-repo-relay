@@ -7,7 +7,8 @@ package procenv_test
 // the files it finds are dummies under t.TempDir() or the op mock of the
 // repository. No test reads the PATH of the test process: every PATH is built
 // from temporary directories, so a lookup cannot reach a real `op` or
-// `docker` on a developer machine (README §10, D20).
+// `docker` on a developer machine (README §10, D20). The one test that touches
+// the PATH of the test process sets it to a temporary directory.
 
 import (
 	"errors"
@@ -394,6 +395,25 @@ func TestLookPathEmptyNameAndMissingPath(t *testing.T) {
 	t.Run("the same name is found once PATH has the folder", func(t *testing.T) {
 		wantFound(t, "op", pathEnv(dir), filepath.Join(dir, "op"))
 	})
+}
+
+// §2.1: names are resolved only with the environment that is passed in.
+// LookPath must never fall back to the PATH of its own process.
+//
+// The test sets the PATH of the test process (it does not read it) to a
+// temporary directory that holds a dummy, so a fallback would find the dummy
+// on every machine, also where no real `op` is installed (the container and
+// CI). The dummy is not named `op` or `docker`.
+func TestLookPathIgnoresProcessPath(t *testing.T) {
+	dir := t.TempDir()
+	writeExecutable(t, filepath.Join(dir, "tool"))
+	t.Setenv("PATH", dir)
+
+	for _, env := range [][]string{nil, {}, {"HOME=/nonexistent"}, {"PATH="}, {"PATH"}} {
+		wantError(t, "tool", env, procenv.ErrNotFound)
+	}
+	// Control: the dummy is reachable once the argument names the folder.
+	wantFound(t, "tool", []string{"PATH=" + dir}, filepath.Join(dir, "tool"))
 }
 
 // §2.3, rule 7: with a PATH made only of absolute entries, LookPath agrees
