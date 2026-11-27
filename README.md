@@ -378,6 +378,8 @@ mcp-repo-relay version
 | D15 | Go と golangci-lint はホストに入れず、Docker の `dev` コンテナで動かす（§14.2）。compose の project 名は `mcp-repo-relay` に固定する。Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` と同じものに固定し、`scripts/dev-doctor.sh` でずれを検査する。Docker の socket はコンテナに渡さない | slapex と同じやり方で、ホストに入れるものを増やさない。project 名を固定すると、git worktree が違っても image と cache を共有できる。版を固定するのは、手元と CI で結果を揃えるため（`golang:1.26` の tag は手元では 1.26.4 を指していて、CI の 1.26.11 とずれていた）。socket を渡さないのは、コンテナからホストの Docker を操作させないため |
 | D16 | macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）は、コンテナで `GOOS=darwin` 向けにクロスビルドしたテスト用バイナリを Mac で実行して確かめる（`scripts/test-darwin.sh`）。CI は Linux だけ。macOS のランナーを足すかは M2 で検討する | ホストに Go を入れずに、配布先の OS で同じテストを走らせられる。その代わり、テストは実行時に `go` を呼べない（§14.1 の制約） |
 | D17 | gitignore 対象の local 設定（`.claude/settings.local.json` など）は、`.worktreeinclude` に列挙し、`scripts/worktree-setup.sh` で main worktree から worktree へコピーする | 作業ごとに git worktree を切るので、local 設定（追加フォルダ、ほかのリポジトリへの書き込み禁止）が worktree に引き継がれない。slapex の decision log 0051 と同じ方式で、コピーする対象を allowlist で明示する。raw secret を含むファイルは載せない |
+| D18 | 通常の `scripts/dev-doctor.sh` は本物の `op` を実行しない。PATH にあるかどうかだけを見る。`op` のバージョンの確認（`op --version`）は `--e2e` を付けたときだけ行い、`--e2e` の実行にはユーザーの確認が要る。「本物の `op` を呼ぶ操作は必ずユーザーに確認する」という規則に、例外は作らない（2026-11-27） | `op --version` は sign-in も承認ダイアログも伴わないが、例外を認めると規則の線引きが曖昧になる。doctor はセッションの開始時に毎回実行するものなので、確認なしで実行できる内容に留める。PR #3 のレビューで、規則と手順の食い違いとして指摘された |
+| D19 | E2E 用 PAT は 1Password だけに置き、E2E は本物の `op` で読む。raw の値を、環境変数、ファイル、コマンドライン引数に置かない。op のモックの fixture にも渡さない（2026-11-27）。ハーネスが本物の `op` をどう呼ぶかの細部は M4 で決める（§11-9） | op のモックの fixture はファイルか環境変数なので、PAT を渡すと raw の値を置くことになる。本物の `op` で読めば、E2E は本番と同じ経路（1Password → hub → upstream）を通る。値の置き場所を1つに絞ると、漏れる経路も減る |
 
 ## 11. 未決事項・要調査
 
@@ -420,8 +422,9 @@ mcp-repo-relay version
    - Docker の bridge network のコンテナからは、cloud の外向き proxy（host の `127.0.0.1`）に届かなかった。`docker` 方式で GitHub API まで通すには、`--network host` と、`HTTPS_PROXY`、CA bundle の受け渡しが要った（調査メモ §2.2）。ローカルの Docker Desktop では不要の見込みで、追加の指定手段（`[upstream] docker_args` など）が要るかどうかは M1 で決める。
    - network secret（セッションから見えない形で proxy が認証情報を付与する機能）は GitHub 宛てには使えない。そのため cloud では、E2E 用 PAT を環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` で渡していた。この環境変数は、ローカルの開発では使わない（cloud 環境に登録した値は、ユーザーが削除する）。PAT は 1Password に保管する（§14.4）。
    - 複数のリポジトリを添付したセッションでは、リポジトリの `.claude/settings.json` の hook（SessionStart など）が読み込まれなかった。
-9. **ローカルの E2E が PAT を受け取る経路**（M4 で決める）
-   - 本物の `op` で読むか、op のモックの fixture に渡すか。どちらの場合も §14.4 の原則（raw の値を環境変数やファイルに置かない）を守る。
+9. **ローカルの E2E が PAT を受け取る経路** — **決定（2026-11-27、D19）:** 本物の `op` で読む
+   - PAT は 1Password だけに置く。op のモックの fixture には渡さない（fixture はファイルか環境変数なので、raw の値を置くことになる）。
+   - 残り（M4 で決める）: E2E のハーネスが本物の `op` をどう呼ぶか。secret reference（`op://...`）をどこに書くか、op のモックを PATH の先頭に置く通常のテストとどう切り替えるか、など。
 10. **CI に macOS のランナーを足すか**（M2 で検討する。D16）
     - 課金の倍率は、そのときに確かめる。
 
@@ -466,7 +469,7 @@ mcp-repo-relay version
 以前は M4a（cloud）と M4b（ローカル）に分けていた。開発をローカルへ移したので、1つにまとめた（D12）。本物の `op` を呼ぶ操作と、E2E リポジトリへの write は、ユーザーの確認を得てから行う（CLAUDE.md）。
 
 - `init github` と `github.toml.example`（slapex の allowlist、除外方針、PAT 権限の注記を移植）。
-- 本物の github-mcp-server（digest 指定の Docker image。D13）と本物の GitHub API での E2E。対象はテスト専用リポジトリ `kiyohara/mcp-repo-relay-e2e`、token は 1Password に保管したテスト用 PAT（§14.4）。
+- 本物の github-mcp-server（digest 指定の Docker image。D13）と本物の GitHub API での E2E。対象はテスト専用リポジトリ `kiyohara/mcp-repo-relay-e2e`。token は、1Password に保管したテスト用 PAT を本物の `op` で読む（§14.4、D19）。
   - allowlist の 16 tool すべてを一通り呼ぶ。issue の作成、コメント、close。PR の作成、更新、close。review 系。CI の read と log の取得。
   - allowlist 外の tool（例: `merge_pull_request`）が一覧に出ず、呼び出しも拒否されることを確認する。
   - **PAT の権限の検証:** 推奨する権限（Checks なし、Contents: No access）で、各 tool とメソッドが通るかを確かめる。403 になるものを洗い出し、推奨する権限と README に反映する。
@@ -531,16 +534,16 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 |---|---|---|
 | Docker Desktop（`docker`、`docker compose`） | `dev` コンテナ、E2E の github-mcp-server | 失敗 |
 | `gh` | PR と CI の操作 | 警告 |
-| 1Password アプリと CLI（`op`） | コミットの署名、手動の確認、E2E | 警告（`--e2e` を付けると失敗） |
+| 1Password アプリと CLI（`op`） | コミットの署名、手動の確認、E2E | 警告（`--e2e` を付けると失敗）。通常の実行では PATH にあるかどうかだけを見て、`op` を実行しない |
 | github-mcp-server v2.3.0 の digest 指定の image（D13） | E2E | 警告（`--e2e` を付けると失敗） |
 
-Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れない。`scripts/dev-doctor.sh` は確認するだけで、何も入れず、pull もしない。
+Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れない。`scripts/dev-doctor.sh` は確認するだけで、何も入れず、pull もしない。通常の実行では本物の `op` も実行しないので、いつ実行してもよい。**`--e2e` を付けると、バージョンの確認のために本物の `op`（`op --version`）を実行する。そのため `--e2e` の実行には、ユーザーの確認が要る**（D18）。
 
 **コマンド**
 
 | やること | コマンド |
 |---|---|
-| 前提条件の確認 | `scripts/dev-doctor.sh`（E2E の前は `scripts/dev-doctor.sh --e2e`） |
+| 前提条件の確認 | `scripts/dev-doctor.sh`（E2E の前は `scripts/dev-doctor.sh --e2e`。こちらは本物の `op` を実行するので、ユーザーの確認を得てから） |
 | コンテナでコマンドを実行する | `scripts/dev.sh <command...>`（例: `scripts/dev.sh go test ./...`、`scripts/dev.sh golangci-lint run`） |
 | push の前の確認（CI と同じ内容: build、vet、test、lint） | `scripts/dev.sh check` |
 | macOS 向けのバイナリを作る | `scripts/build-darwin.sh`（`bin/mcp-repo-relay` に出力。`bin/mcp-repo-relay version` で動作を確認できる） |
@@ -552,6 +555,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 
 - **project 名は `mcp-repo-relay` に固定している。** 別のフォルダ（別の worktree に相当）から実行しても、同じ image（作り直しなし）と同じ cache の volume が使われ、マウントされるのは実行したフォルダになることを確かめた。2つのフォルダから同時に実行しても動く。
   - 使うのは `docker compose run --rm` だけにする（`scripts/dev.sh` はこれを使う）。`docker compose down` は全 worktree のコンテナを消し、`down -v` は共有の cache も消す。
+  - `docker compose run` が作る network（`mcp-repo-relay_default`）は、`down` を使わないのでホストに残る。害はない。
   - image は共有なので、`tools/dev/Dockerfile` が違うブランチが混ざると、古い image が使われうる。`scripts/dev-doctor.sh` は、image の中の Go と golangci-lint の版を `go.mod` と `ci.yml` に照らして検査する。ずれていたら `docker compose build dev` で作り直す。
 - **Go:** 土台は `golang:1.26.11`（`go.mod` の `toolchain` と同じ）。この image の既定は `GOTOOLCHAIN=local` で、compose で `auto` に上書きしている。image の Go が `go.mod` の要求と同じなので、何もダウンロードされない（`go version` は 1.26.11 で、module cache に toolchain は入らなかった）。`go.mod` の `toolchain` を上げて image を作り直していない間は、`auto` が新しい toolchain の取得を試みる（存在しない版を指定すると、ダウンロードを試みて失敗することを確かめた）。
 - **golangci-lint:** 公式 image `golangci/golangci-lint:v2.15.0` の `/usr/bin/golangci-lint` をコピーしている。linux/arm64 版と linux/amd64 版がある。Go 1.27.0 でビルドされていて、「対象の Go（1.26）以上でビルドされたもの」という条件を満たす。
@@ -562,7 +566,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 
 **git worktree**
 
-- 並行する作業は git worktree で分ける。worktree には gitignore 対象のファイルが入らないので、`.worktreeinclude` に列挙した local 設定（いまは `.claude/settings.local.json`）を、`scripts/worktree-setup.sh` で main worktree からコピーする（D17）。既定では既存のファイルを上書きしない（`--force` で上書き、`--dry-run` で確認だけ）。
+- 並行する作業は git worktree で分ける。worktree には gitignore 対象のファイルが入らないので、`.worktreeinclude` に列挙した local 設定（いまは `.claude/settings.local.json`）を、`scripts/worktree-setup.sh` で main worktree からコピーする（D17）。既定では既存のファイルを上書きしない（`--force` で上書き、`--dry-run` で確認だけ）。コピー元にファイルがない場合と、コピー先が symlink（またはその先が worktree の外）の場合は、コピーせずに終了コード 1 で終わる。
 - `.worktreeinclude` には、raw secret を含むファイルを載せない。1Password の secret reference（`op://...`）だけを書いた設定は載せてよい。
 - `bin/` は worktree ごと、Docker の image と cache は全 worktree で共有になる。
 
@@ -571,7 +575,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 本物の `op` の代わりに PATH の先頭に置く小さな実行ファイル。hub は本番と同じ `op` provider のコードを通る。`dev` コンテナ（Linux）と Mac の両方で、Go なしで動く形にする（§14.1 の制約）。テストハーネスが PATH を設定する。
 
 - 対応するサブコマンド（hub が実際に使うものだけ）: `op read <ref>`、必要なら `op inject`、`op run --env-file`。
-- 値の解決: `op://VAULT/ITEM/FIELD` を、fixture ファイル（`OP_MOCK_FIXTURES=path/to/fixtures.env`。`op://...=value` 形式）か、環境変数（例: `OP_MOCK_VALUE__VAULT__ITEM__FIELD`）から引く。
+- 値の解決: `op://VAULT/ITEM/FIELD` を、fixture ファイル（`OP_MOCK_FIXTURES=path/to/fixtures.env`。`op://...=value` 形式）か、環境変数（例: `OP_MOCK_VALUE__VAULT__ITEM__FIELD`）から引く。fixture に入れるのは、テスト用の偽の値だけ。E2E 用 PAT などの本物の secret は入れない（D19）。
 - 失敗の再現（環境変数で切り替え）:
   - `OP_MOCK_DELAY=<秒>`: 承認待ちの遅延
   - `OP_MOCK_FAIL=denied|timeout|not_found|locked`: 本物の `op` に近いメッセージと終了コードで失敗する
@@ -588,7 +592,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
   - Contents は No access から始める。tool が 403 になったら Read を足し、本番の推奨権限にも反映する。
   - Contents: write、Actions: write、Administration、Secrets、Workflows などは付与しない。
   - 有効期限は 30〜90 日程度にし、期限が来たら再発行する。
-- **PAT は 1Password に保管し、`op://` の secret reference で参照する。** raw の値を、環境変数、ファイル、コマンドライン引数に置かない。E2E が PAT を受け取る具体的な経路は M4 で決める（§11-9）。実リポジトリの PAT は使わない。
+- **PAT は 1Password だけに置き、`op://` の secret reference で参照する。E2E は本物の `op` で読む（D19）。** raw の値を、環境変数、ファイル、コマンドライン引数に置かない。op のモックの fixture にも渡さない。ハーネスが本物の `op` をどう呼ぶかの細部は M4 で決める（§11-9）。実リポジトリの PAT は使わない。
 - E2E は、環境変数で明示的に有効にしたときだけ動く。有効にしていなければ skip する（CI と通常の `go test` が赤くならないように）。本物の `op` を呼ぶと承認ダイアログが出るので、ユーザーが在席しているときに、確認を得てから実行する。
 - PAT の値を log、テスト出力、コミットに出さない。テストの失敗メッセージでもマスクする。
 
@@ -610,7 +614,7 @@ E2E の運用ルール:
   1. [CLAUDE.md](CLAUDE.md)（作業ルール）と、担当するマイルストーンに関係する節を読む。
   2. `scripts/dev-doctor.sh` で前提条件を確かめる。git worktree で作業する場合は、`scripts/worktree-setup.sh` で local 設定を配る（§14.2）。
   3. `scripts/dev.sh check` が通ることを確かめてから、変更を始める。
-- **ユーザーの確認が要ること:** 本物の `op` を呼ぶ操作、E2E リポジトリへの write、ホストの Mac へのインストールや設定変更など（CLAUDE.md）。MCP host ごとの挙動のように手動でしか確かめられないことは、手順を `docs/manual-test.md` にまとめる。
+- **ユーザーの確認が要ること:** 本物の `op` を呼ぶ操作（`scripts/dev-doctor.sh --e2e` を含む）、E2E リポジトリへの write、ホストの Mac へのインストールや設定変更など（CLAUDE.md）。MCP host ごとの挙動のように手動でしか確かめられないことは、手順を `docs/manual-test.md` にまとめる。
 - **守ること:**
   - secret を log、引数、ファイルに出さない（§7）。
   - relay の stdout は MCP の JSON-RPC 専用。診断メッセージはすべて stderr へ出す。

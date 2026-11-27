@@ -28,7 +28,7 @@
 - **main への merge。** CI の workflow の変更を含む PR は、PR の本文と報告でその旨を明示する。
 - **force-push。**
 - **設計の方針を変える判断。** README §10 の既存の判断を覆すもの、マイルストーンの順番や範囲の変更、選択肢があってユーザーの好みが関わるもの。
-- **本物の `op` を呼ぶ操作**と、**E2E リポジトリへの write**。
+- **本物の `op` を呼ぶ操作**と、**E2E リポジトリへの write**。本物の `op` には例外がない。バージョンを表示するだけの `op --version` も、それを実行する `scripts/dev-doctor.sh --e2e` も、確認が要る（README §10 の D18）。
 - 外部に影響する操作と、取り消せない操作: release や tag、リポジトリの公開、Homebrew tap への push、GitHub の設定変更、PAT や secret に関わる操作、課金が増えるもの。
 - このリポジトリと E2E リポジトリ以外への変更（slapex などは参照のみ）。
 - ホストの Mac へのツールのインストールや設定変更。
@@ -45,7 +45,7 @@
 ## git worktree
 
 - **並行する作業は git worktree で分ける。** 同じフォルダで複数のセッションが作業すると、互いの変更を上書きしうる。
-- worktree には gitignore 対象のファイルが入らない。worktree で作業を始めるときは、`scripts/worktree-setup.sh` で local 設定（`.worktreeinclude` に列挙したもの。いまは `.claude/settings.local.json`）を main worktree からコピーする。
+- worktree には gitignore 対象のファイルが入らない。worktree で作業を始めるときは、`scripts/worktree-setup.sh` で local 設定（`.worktreeinclude` に列挙したもの。いまは `.claude/settings.local.json`）を main worktree からコピーする。終了コードが 0 でなければ、local 設定が入っていない（コピー元にない、など）ので、そのまま作業を始めずに報告する。
 - Docker の image と cache は、全 worktree で共有している（compose の project 名を固定しているため）。コンテナは `scripts/dev.sh`（`docker compose run --rm`）だけで動かす。**`docker compose down` は使わない**（ほかの worktree のコンテナも消える。`down -v` は共有の cache も消す）。
 
 ## ブランチと PR
@@ -55,16 +55,17 @@
 - merge は、ユーザーの確認を得てから merge commit で行い、merge 後にブランチを削除する。
 - PR と CI の確認や操作には `gh` を使う。
 - コミットメッセージ、コードのコメント、エラーメッセージ、スクリプトの出力は英語。ユーザーへの報告は日本語。
-- **コミットは 1Password 経由の SSH 署名。** Claude Code のプロセスごとに、最初の署名で承認ダイアログが出る。承認が得られないとき（ユーザーが不在のとき）は、署名を外さない（`--no-gpg-sign` などを使わない）。その時点の状態を報告して待つ。
+- **コミットは 1Password 経由の SSH 署名。** Claude Code のプロセスごとに、最初の署名で承認ダイアログが出る。そのため、コミットはユーザーが在席しているときに行う。承認が得られないとき（ユーザーが不在のとき）は、署名を外さない（`--no-gpg-sign` などを使わない）。その時点の状態を報告して待つ。
 
 ## セッション開始時
 
-- `scripts/dev-doctor.sh` で前提条件を確かめる（Docker、`dev` の image の中の Go と golangci-lint の版、`op`、`gh`、github-mcp-server の image）。何も入れず、pull もしないスクリプトなので、いつ実行してもよい。
+- `scripts/dev-doctor.sh` で前提条件を確かめる（Docker、`dev` の image の中の Go と golangci-lint の版、`op` と `gh` の有無、github-mcp-server の image）。何も入れず、pull もせず、本物の `op` も実行しないので、いつ実行してもよい。
+- **`scripts/dev-doctor.sh --e2e` は、本物の `op`（`op --version`）を実行する。ユーザーの確認を得てから実行する。**
 - git worktree で作業する場合は `scripts/worktree-setup.sh` を実行する。
 
 ## secret の扱い
 
-- E2E 用 PAT は 1Password に保管し、`op://` の secret reference で参照する（README §14.4）。**raw の値を、環境変数、ファイル、コマンドライン引数に置かない。値を表示、ログ出力、テスト出力、コミットしない。** cloud で使っていた環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` は、もう使わない。
+- E2E 用 PAT は 1Password だけに置き、`op://` の secret reference で参照する。E2E は本物の `op` で読む（README §14.4、§10 の D19）。**raw の値を、環境変数、ファイル、コマンドライン引数に置かない。op のモックの fixture にも渡さない。値を表示、ログ出力、テスト出力、コミットしない。** cloud で使っていた環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` は、もう使わない。
 - 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（README §14.3）を使う。本物の `op` は、手動の確認と、明示的に有効にした E2E に限り、ユーザーの確認を得てから呼ぶ。
 - 実装でも secret を log、コマンドライン引数、ファイル、エラーメッセージに出さない（README §7）。
 - `.worktreeinclude` には、raw secret を含むファイルを載せない。
@@ -107,6 +108,6 @@ Go と golangci-lint は `dev` コンテナの中にだけある。ホストで 
 - **push の前に `scripts/dev.sh check` を通す**（build、vet、test、lint。CI の `.github/workflows/ci.yml` と同じ内容）。
 - macOS 向けのバイナリ: `scripts/build-darwin.sh` で `bin/mcp-repo-relay` を作り、`bin/mcp-repo-relay version` などで動作を確かめる（`bin/` は `.gitignore` 済み）。
 - macOS でのテスト: `scripts/test-darwin.sh [パッケージ...] [-- -test.v など]`。socket、lock、プロセスの起動、`$TMPDIR`、パスに関わる変更をしたときは、必ず実行する。
-- Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` で決まり、`tools/dev/Dockerfile` はそれに合わせてある。版を上げるときは、Go なら `go.mod` と `tools/dev/Dockerfile`、golangci-lint なら `ci.yml` と `tools/dev/Dockerfile` を揃え、`docker compose build dev` で image を作り直し、`scripts/dev-doctor.sh` で確かめる。
+- Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` で決まり、`tools/dev/Dockerfile` はそれに合わせてある。版を上げるときは、Go なら `go.mod` と `tools/dev/Dockerfile`、golangci-lint なら `ci.yml` と `tools/dev/Dockerfile` を揃え、`docker compose build dev` で image を作り直し、`scripts/dev-doctor.sh` で確かめる。版を上げると、合意済みでない Docker image の pull（と、golangci-lint なら CI の workflow の変更）を伴うので、先にユーザーの確認を得る。
 - CI は Linux だけ。macOS は手元の `scripts/test-darwin.sh` で担保する。
 - レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,state,secret,upstream,hub,relay}`（M1 以降で実装）、`tools/dev`（開発用の image）、`scripts/`（開発用のスクリプト）。

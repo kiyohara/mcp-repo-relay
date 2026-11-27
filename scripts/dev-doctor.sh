@@ -14,8 +14,13 @@
 #     (warnings; failures with --e2e)
 #
 # Go and golangci-lint are not expected on the host. This script never
-# installs or pulls anything and never reads a secret: `op --version` and
-# `gh --version` do not sign in and do not open an approval dialog.
+# installs or pulls anything and never reads a secret.
+#
+# The real `op` is never executed without --e2e: the default run only looks
+# for it in PATH. With --e2e the script runs `op --version` (no sign-in, no
+# approval dialog). Because that executes the real 1Password CLI, agents must
+# get the user's confirmation before running with --e2e (CLAUDE.md, README
+# §10 D18).
 #
 # Exit status: 0 if there is no failure (warnings are allowed), 1 otherwise.
 # Compatible with the bash 3.2 that ships with macOS.
@@ -34,7 +39,9 @@ Checks the prerequisites of the local development environment.
 
 options:
   --e2e       treat what the host-side E2E needs (op, the pinned
-              github-mcp-server image) as required instead of optional
+              github-mcp-server image) as required instead of optional,
+              and report the op version. This executes the real `op`
+              (`op --version`); agents need the user's confirmation first
   -h, --help  show this help
 EOF
 }
@@ -149,8 +156,17 @@ if [ "${docker_ready}" -eq 1 ]; then
   fi
 fi
 
-if command -v op >/dev/null 2>&1; then
-  ok "op $(op --version 2>/dev/null | first_line)"
+if op_path="$(command -v op 2>/dev/null)"; then
+  if [ "${e2e}" -eq 1 ]; then
+    # The only place that executes `op`. It does not sign in or read anything.
+    if op_version="$(op --version 2>/dev/null | first_line)" && [ -n "${op_version}" ]; then
+      ok "op ${op_version}"
+    else
+      fail "op is in PATH (${op_path}) but \`op --version\` failed"
+    fi
+  else
+    ok "op found in PATH (not executed; --e2e also checks its version)"
+  fi
 else
   e2e_missing "op (1Password CLI) not found in PATH (needed for manual checks and the E2E, not for the container)"
 fi
