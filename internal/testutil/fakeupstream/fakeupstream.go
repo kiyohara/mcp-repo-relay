@@ -125,9 +125,9 @@ func NewHandler(opts Options) http.Handler {
 }
 
 // maxRequestBodyBytes is the largest request body that is accepted. The real
-// server answered 200 for a body about 800 bytes short of 5 MiB and 413 for
-// one about 60 bytes over it; where exactly the limit lies in between was not
-// measured. The SDK default would be 4 MiB.
+// server has the same limit: a body of exactly 5 MiB (5,242,880 bytes) gets
+// 200 and one byte more gets 413 (measured in the second review of the pull
+// request that added this package). The SDK default would be 4 MiB.
 const maxRequestBodyBytes = 5 << 20
 
 type handler struct {

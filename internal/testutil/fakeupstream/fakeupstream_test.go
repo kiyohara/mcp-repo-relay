@@ -421,18 +421,28 @@ func TestHostMustBeLoopback(t *testing.T) {
 	}
 }
 
-// The real server accepts bodies up to about 5 MiB (the SDK default is 4 MiB).
+// The real server accepts bodies up to exactly 5 MiB (the SDK default is
+// 4 MiB): 5,242,880 bytes get 200 and 5,242,881 bytes get 413.
 func TestRequestBodyLimit(t *testing.T) {
+	const limit = 5 << 20
 	url := start(t)
-	ping := func(pad int) string {
-		return `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", pad) + `"}}`
+	// ping returns a request of exactly size bytes.
+	ping := func(size int) string {
+		const head, tail = `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"`, `"}}`
+		return head + strings.Repeat("x", size-len(head)-len(tail)) + tail
 	}
-	// The sizes that were sent to the real server.
-	if r := do(t, http.MethodPost, url+"/mcp", ping(5242000), "Authorization", dummyAuth); r.status != http.StatusOK {
-		t.Errorf("just under 5 MiB: status = %d, want 200", r.status)
-	}
-	if r := do(t, http.MethodPost, url+"/mcp", ping(5242880), "Authorization", dummyAuth); r.status != http.StatusRequestEntityTooLarge {
-		t.Errorf("just over 5 MiB: status = %d, want 413", r.status)
+	for size, want := range map[int]int{
+		limit - 1: http.StatusOK,
+		limit:     http.StatusOK,
+		limit + 1: http.StatusRequestEntityTooLarge,
+	} {
+		body := ping(size)
+		if len(body) != size {
+			t.Fatalf("built a body of %d bytes, want %d", len(body), size)
+		}
+		if r := do(t, http.MethodPost, url+"/mcp", body, "Authorization", dummyAuth); r.status != want {
+			t.Errorf("body of %d bytes: status = %d, want %d", size, r.status, want)
+		}
 	}
 }
 
