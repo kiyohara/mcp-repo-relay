@@ -470,7 +470,7 @@ func (e *Error) Unwrap() error
   - exec: 子の process group に残りがあれば、SIGKILL する。やり方は C に任せる（決まりは「残りがないこと」）。
 - `Stop`、`Done`、`Err` は、どの goroutine から、何度呼んでもよい。2回目以降の `Stop` は、1回目と同じ結果を返す。
 - `Err()`: `Done` が閉じる前は nil。閉じた後は、`Stop` が**`Done` より先に**呼ばれていれば nil（終了コードによらない）、そうでなければ `*ExitError`（**終了コードが 0 でも**。頼んでいない終了は、すべて異常として扱う）。`Done` の後で `Stop` を呼んでも、`Err()` は `*ExitError` のまま変わらない。
-- **`Options.Output` への書き込み:** `upstream` は、子の stdout と stderr に**同じ writer**（`Output`）を渡し、自分ではそこに書かない。`os/exec` は、`Stdout` と `Stderr` が同じ writer なら `Write` を同時に呼ばない。切れ目は任意でよい。**`Done` が閉じた後は、`Output` に書かない**（`Done` は、出力を書き終えてから閉じる）。`hub.Run` は、これを根拠に、`Stop` が戻った後で `Redactor.Writer` を `Close` する。受け側の `Redactor.Writer` も、同時の `Write` に耐える（§2.2）。両側で守るのは、片方の実装が変わっても、値をまたいだ書き込みが伏せられずに出ることがないようにするため。
+- **`Options.Output` への書き込み:** `upstream` は、子の stdout と stderr に**同じ writer**（`Output`）を渡し、自分ではそこに書かない。`os/exec` は、`Stdout` と `Stderr` が同じ writer なら `Write` を同時に呼ばない。切れ目は任意でよい。**`Done` が閉じた後は、`Output` に書かない**（`Done` は、出力を書き終えてから閉じる）。docker の補助のコマンド（`docker port`、`stop`、`rm`、`image inspect`）の出力は、`Output` に流さない（`Stop` の中の `rm -f` は、`Done` の後に動く）。`hub.Run` は、これを根拠に、`Stop` が戻った後で `Redactor.Writer` を `Close` する。受け側の `Redactor.Writer` も、同時の `Write` に耐える（§2.2）。両側で守るのは、片方の実装が変わっても、値をまたいだ書き込みが伏せられずに出ることがないようにするため。
 - ready の `GET` は、redirect をたどらず、proxy の環境変数を使わない。`ReadyAnyStatus` が false のときは、200 だけを ready とする。子が終わっていたら、その時点で `StageExited` で失敗する。
 - **spec を、ログ、エラー、`%v` に入れない。** `Env` は表示で名前だけになる【実測】が、これは保険で、規則は「渡さない」。ログに出してよいのは、実行ファイルのパス、`Args`、image、コンテナ名、port、`Env` の名前。`Options.Output` に来る子の出力を、`upstream` は自分のログやエラーに写さない（伏せるのは `hub.Run` が渡す writer の役目。§4.2）。
 
@@ -763,7 +763,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 
 | # | やること | 失敗の Phase |
 |---|---|---|
-| 1 | `config.Load`。`Name` の既定値と形の検査 | Config |
+| 1 | `env = procenv.CleanPath(RunOptions.Env)`（以後は、この `env` だけを使う。§2.1）。`config.Load`。`Name` の既定値と形の検査 | Config |
 | 2 | `Resolver.Check`（参照の形、`env:` の有無）。`procenv.LookPath` で `op`（`op://` があるとき）、`docker` か `command` を解決。`hub.CheckSocketPath`（長さ、既にあるか、親フォルダ） | Config / Precondition。**ここまでの問題は、すべて集めて1回で返す**（`Err` は `errors.Join`。Phase は、Config の問題が1つでもあれば Config、なければ Precondition） |
 | 3 | docker のとき、コンテナ名と label を作る | - |
 | 4 | docker のとき、`upstream.CheckDockerImage`（J4） | Precondition |
