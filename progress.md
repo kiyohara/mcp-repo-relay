@@ -200,7 +200,7 @@
 | 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | **draft PR #3 を作成済み**（HEAD `e300a8a`、CI は成功）。レビュー中。merge はユーザーの確認待ち（CI の workflow の変更を含む） |
 | 上の PR のレビュー | — | ワーカー2（レビュー役） | **済（2026-11-27）。結論は「直してから merge」。** 詳細は PR #3 のコメント。開発環境は手順どおりに動き、作業範囲は網羅、CLAUDE.md は §7.1 の7項目を弱めていない。直す点は下の「PR #3 のレビューで出た判断待ち」 |
 | C: op のモックと偽 upstream | `m0-test-doubles`（`origin/local-dev-switch` から切り、PR の base も `local-dev-switch`） | ワーカー3 | **draft PR #4 を作成済み**（HEAD `5a871c4`、CI は成功）。レビュー中。詳細は PR #4 の本文と `docs/test-doubles.md`、`docs/manual-test.md`（同ブランチ） |
-| PR #3 の修正と再レビュー | `local-dev-switch` | ワーカー1、再レビュー役 | 修正は済（HEAD `c46bfdb`、CI は成功。README §10 に D18 = doctor と `op`、D19 = PAT の原則）。修正分の再レビューを実行中 |
+| PR #3 の修正と再レビュー | `local-dev-switch` | ワーカー1、再レビュー役 | 修正は済（HEAD `c46bfdb`、CI は成功。README §10 に D18 = doctor と `op`、D19 = PAT の原則）。**再レビューの結論は「merge してよい」（2026-11-27。PR #3 のコメント）。ユーザーに merge の確認を求めている。** merge 後でよい点: `worktree-setup.sh` の `--dry-run` が、親フォルダのない symlink で `would copy` と表示する |
 | PR #4 のレビュー | — | レビュー役 | 実行中（2026-11-27） |
 
 PR #4 で分かったこと、決めること:
