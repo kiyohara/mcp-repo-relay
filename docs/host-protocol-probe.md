@@ -181,7 +181,7 @@ stdout は JSON-RPC 専用。診断は stderr（起動時に `mcp-host-probe: re
 
 - ブロックは、1行ずつ貼り付けても、まとめて貼り付けてもよい。
 - **ブロックの中にコメント（`#`）は入れていない。** macOS の既定のシェル（対話の zsh）は、既定では `#` 以降をコメントとして扱わず、コマンドの引数にしてしまう。説明は、ブロックの外に書いてある。
-- 変数は `"${CHECK:?}"` の形で使ってある。変数が空のとき（代入を飛ばした、別のターミナルを開いた）、その行は `parameter not set`（bash では `parameter null or not set`）のエラーで止まり、何も実行されない。このエラーが出たら、先に進まずに §3.1 と §3.2 の代入をやり直す。
+- 変数は `"${CHECK:?}"` の形で使ってある。host を起動する行は、`cd "${CHECK:?}" && claude` のように、フォルダへの移動と起動を1行にしてある。変数が空のとき（代入を飛ばした、別のターミナルを開いた）、その行は `parameter not set`（bash では `parameter null or not set`）のエラーで止まり、何も実行されない。このエラーが出たら、先に進まずに §3.1 と §3.2 の代入をやり直す。
 - §3.2 以降のブロックは、§3.1 と §3.2 の変数が入ったままの、同じターミナルで実行する。
 
 ### 3.1 probe を作る
@@ -356,11 +356,10 @@ host は、設定ファイルを変えると、足した server について、�
    claude --version
    ```
 
-2. 確認用のフォルダへ移って、起動する。
+2. 確認用のフォルダへ移って、起動する（移動と起動を1行にしてある。変数が空のときは、移動が止まり、host も起動しない）。
 
    ```sh
-   cd "${CHECK:?}"
-   claude
+   cd "${CHECK:?}" && claude
    ```
 
 3. フォルダを trust するかを聞かれたら、許可する。`.mcp.json` の server を使うかを聞かれたら、`probe` を承認する。
@@ -402,27 +401,24 @@ cat > "${CHECK:?}/.mcp.json" <<EOF
 EOF
 ```
 
-**B、C、D の回**（A の 2 の `claude` の行だけが違う。3〜6 は同じで、承認は `probe-32022` と `probe-32603` についても聞かれる）
+**B、C、D の回**（A の 2 の行だけが違う。3〜6 は同じで、承認は `probe-32022` と `probe-32603` についても聞かれる）
 
 B:
 
 ```sh
-cd "${CHECK:?}"
-MCP_SDK_GENERATION=v2 MCP_PROTOCOL_NEGOTIATION=auto claude
+cd "${CHECK:?}" && MCP_SDK_GENERATION=v2 MCP_PROTOCOL_NEGOTIATION=auto claude
 ```
 
 C:
 
 ```sh
-cd "${CHECK:?}"
-MCP_PROTOCOL_NEGOTIATION=legacy claude
+cd "${CHECK:?}" && MCP_PROTOCOL_NEGOTIATION=legacy claude
 ```
 
 D:
 
 ```sh
-cd "${CHECK:?}"
-MCP_SDK_GENERATION=v2 claude
+cd "${CHECK:?}" && MCP_SDK_GENERATION=v2 claude
 ```
 
 要約では、回ごとに、`label` が `claude-code`、`claude-code 32022`、`claude-code 32603` の3つのかたまりが増える。どの回のかたまりかは、`env values` の行と、生のログの `start.env` の値（`auto`、`legacy`、`v2`）で見分ける。
@@ -446,8 +442,7 @@ MCP_SDK_GENERATION=v2 claude
 2. 確認用のフォルダへ移って、起動する。
 
    ```sh
-   cd "${CHECK:?}"
-   codex
+   cd "${CHECK:?}" && codex
    ```
 
 3. このフォルダを trust するかを聞かれたら、許可する（trust しないと、`.codex/config.toml` は読み込まれない。ドキュメント）。聞かれずに始まり、probe も起動されない場合は、trust の与え方が違う。そこで止めて、Codex のドキュメントで確かめる（user 側の設定を書き換えることになるので）。
@@ -560,8 +555,7 @@ EOF
 2. 確認用のフォルダへ移って、server の一覧を開く。
 
    ```sh
-   cd "${CHECK:?}"
-   agent mcp list
+   cd "${CHECK:?}" && agent mcp list
    ```
 
    **対話メニューが開く。** 状態の一覧を見るだけでなく、server を有効にもできる画面なので、`probe` と `probe-notype` だけを見て（必要なら、この2つだけを有効にして）、ほかの server には触らずに閉じる。
@@ -569,8 +563,8 @@ EOF
 3. tool の一覧を取る。新しい server の確認が出たら、許可する。`probe_ping` が出れば、接続できている。
 
    ```sh
-   agent mcp list-tools probe
-   agent mcp list-tools probe-notype
+   cd "${CHECK:?}" && agent mcp list-tools probe
+   cd "${CHECK:?}" && agent mcp list-tools probe-notype
    ```
 
 4. 要約を見る。`label` が `cursor` と `cursor notype` のかたまりがあるか（IDE の分は、§4.3 の 6 で別の名前にしてある）。
@@ -585,13 +579,29 @@ EOF
 
 `CHECK` で起動した結果が出た host について、起動するフォルダを変えて、`cwd` と `repo root from cwd` の行を比べる。
 
-**サブフォルダ:** 起動するフォルダだけを変えて、§4.1〜§4.4 の起動の手順を繰り返す。
+**サブフォルダ:** §4.1〜§4.4 と同じ手順で、起動する行だけを次のものに変える。握手の形ではなく cwd を見る回なので、Claude Code は環境変数を付けずに起動する（A〜D を済ませた後に行う）。
+
+Claude Code:
 
 ```sh
-cd "${CHECK:?}/sub/dir"
+cd "${CHECK:?}/sub/dir" && claude
 ```
 
-設定ファイルが見つかるか（probe が起動されるか）と、cwd がどこになるか（`CHECK` か、その下の `sub/dir` か）を見る。host が、このフォルダを別のプロジェクトとして扱い、trust や承認をもう一度求めることがある（その記録も user 側に残る。§7）。
+Codex:
+
+```sh
+cd "${CHECK:?}/sub/dir" && codex
+```
+
+cursor-agent:
+
+```sh
+cd "${CHECK:?}/sub/dir" && agent mcp list-tools probe
+```
+
+Cursor（IDE）は、File > Open Folder で、確認用のプロジェクトの下の `sub/dir` を開く。
+
+設定ファイルが見つかるか（probe が起動されるか）と、cwd がどこになるか（`check` か、その下の `sub/dir` か）を見る。要約は、host ごとのログ（§4.1〜§4.4 と同じ `summary` の行）で見る。host が、このフォルダを別のプロジェクトとして扱い、trust や承認をもう一度求めることがある（その記録も user 側に残る。§7）。
 
 **git worktree:** `CHECK` には commit がなく、設定ファイルは追跡されていないので、ふつうの `git worktree add` はできず、できても設定ファイルは worktree に入らない。commit を作ると、コミットの署名の設定によっては 1Password の承認が出る。そのため、commit を作らずに worktree を作り（`--orphan`。git 2.42 以降）、設定ファイルは手で写す。worktree は `BASE` の下の `check-wt` に作る。
 
@@ -602,11 +612,27 @@ cp -R "${CHECK:?}/.codex" "${CHECK:?}/.cursor" "${BASE:?}/check-wt/"
 ls -la "${BASE:?}/check-wt"
 ```
 
-最後の行で、`.git` がフォルダではなくファイルとして出ていれば、worktree になっている。起動するフォルダを変えて、§4.1〜§4.4 の起動の手順を繰り返す。
+最後の行で、`.git` がフォルダではなくファイルとして出ていれば、worktree になっている。サブフォルダのときと同じように、起動する行だけを変える。
+
+Claude Code:
 
 ```sh
-cd "${BASE:?}/check-wt"
+cd "${BASE:?}/check-wt" && claude
 ```
+
+Codex:
+
+```sh
+cd "${BASE:?}/check-wt" && codex
+```
+
+cursor-agent:
+
+```sh
+cd "${BASE:?}/check-wt" && agent mcp list-tools probe
+```
+
+Cursor（IDE）は、File > Open Folder で、`check-wt` のフォルダを開く。
 
 - `--orphan` が使えない git なら、この変種は見送り、M4 で、すでに worktree のある実際のリポジトリで確かめる。
 - 設定ファイルの中の probe とログのパスは絶対パスなので、写すだけで動く。label とログは `CHECK` のときと同じになるので、要約の `cwd` の行で見分ける。
@@ -644,8 +670,8 @@ run 38624@2026-11-27T10:22:38.132243Z
   server/discover:       answered with error -32601; next: initialize (protocolVersion 2025-11-25)
   initialize:            requested 2025-11-25, answered 2025-11-25
   messages:              server/discover, initialize, notifications/initialized, tools/list
-  cwd:                   /Users/<user>/tmp/mcp-host-probe-check
-  repo root from cwd:    /Users/<user>/tmp/mcp-host-probe-check
+  cwd:                   /Users/<user>/mcp-host-probe-check/check
+  repo root from cwd:    /Users/<user>/mcp-host-probe-check/check
   PATH:                  /usr/bin:/bin
   lookup docker:         (none) (with the README §5.1 directories appended: /usr/local/bin/docker)
   lookup git:            /usr/bin/git
@@ -761,7 +787,8 @@ host は起動していない。次の方法で、probe 自体を確かめた。
 | 別プロセスとしての動作（cwd、PATH、環境変数の名前、`lookup`、stdio が pipe であること、SIGTERM / SIGINT / SIGHUP での終了、SIGKILL のときは exit の記録がないこと、**stdout の読み手が閉じた後は、理由を記録して終了コード 1 で終わること**） | テスト用バイナリ自身を probe として起動し直す（`process_test.go`。偽 upstream と同じやり方。テスト中に `go` を呼ばない）。環境変数は必要なものだけを渡す | 同上 |
 | 独立した MCP client が probe と話せること、`server/discover` の error から `initialize` に戻ること | **MCP Go SDK v1.8.0 の client**（github-mcp-server v2.3.0 と同じ SDK）を、stdio で probe につなぐ（`TestSDKClient`）。この client は、既定で 2026-07-28 を使い、`server/discover` を先に送る | 下の表 |
 | macOS 向けのバイナリ | `tools/mcp-host-probe/build-darwin.sh` で作った `bin/mcp-host-probe` に、手で作った入力を流し、`summary` を見る | 動く。本物の `op` は実行されない（PATH の先頭に置いた stub の `op` の呼び出しの記録は 0 件） |
-| §3、§4、§7 のコードブロック | 手順書からブロックを抜き出し、作業用の使い捨てのフォルダで、rc を読まない対話の zsh（`zsh -f -i`）と `bash` の両方に、原文のまま流す。変えたのは2点だけ: `REPO=` と `BASE=` の行のパスを作業用のものに差し替え、ビルドの行に `</dev/null` を足す（流し込んだ続きの行を、コンテナに読ませないため）。host を起動するブロック（`claude`、`codex`、`agent` の行がある 10 個）は流さず、代わりに、できた設定ファイルの `args` で probe を起動する | 変数が意図した値になり、設定ファイルが JSON と TOML として読め、その `args` で probe が起動して記録が残る。`git init`、`git worktree add --orphan`、`cp`、`mv`、`summary`、`rm -rf` も通る。変数を入れていないシェルでは、どの行もエラーで止まり、何も作られず、何も消えない |
+| §3、§4、§7 のコードブロック（36 個） | 手順書からブロックを抜き出し、作業用の使い捨てのフォルダで、rc を読まない対話の zsh（`zsh -f -i`）と `bash` の両方に、文書の順番で流す。原文から変えたのは3点だけ: `REPO=` と `BASE=` の行のパスを作業用のものに差し替える。ビルドの行に `</dev/null` を足す（流し込んだ続きの行を、コンテナに読ませないため）。**host を起動する 16 個のブロックは、host のコマンド（`claude`、`codex`、`agent` と、その引数、環境変数）を、いまのフォルダを表示するだけのコマンドに置き換える**（host は起動しない）。host の代わりに、できた設定ファイルの `args` で probe を起動する | zsh と bash の両方で、変数が意図した値になり、設定ファイルが JSON と TOML として読め、その `args` で probe が起動して、host ごとのログに記録が残る。`git init`、`git worktree add --orphan`、`cp`、`mv`、`summary`、`rm -rf` も通り、最後に、まとめのフォルダが消える。host を起動する行は、`check`、`sub/dir`、`check-wt` のそれぞれに移動してから実行される |
+| 同、変数を入れていないシェル | 変数を代入するブロックを除いて、同じブロックを、空のフォルダを cwd にした対話の zsh と対話の bash に流す | 変数を使う 41 行すべてがエラーで止まる。何も作られず、何も消えず、`git init` も走らず、host を起動する行は、移動で止まって host の位置まで進まない |
 
 **MCP Go SDK v1.8.0 の client の挙動（参考。host そのものではない）**
 
