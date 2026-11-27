@@ -19,7 +19,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 - main の HEAD は PR #4 の merge commit `28211ae`（とこのファイルの更新）。CI は成功。
 - 実行中のワーカー（2026-11-27 に起動。どちらも draft PR を作るところまで）:
   - `m2-host-protocol-probe`: D14 の確認に使う記録用の stdio MCP server（probe）と手順書。host は起動させていない（host の起動はユーザーの確認が要る）。
-  - `m1-design`: M1 の設計メモ（`docs/design/m1-hub.md`）。package の境界、config のスキーマの確定案、secret の解決方法、実装の分け方、ユーザーの判断が要る点。
+  - `m1-design`: **draft PR #6 を作成済み**（HEAD `f02a762`）。M1 の設計メモ（`docs/design/m1-hub.md`）。独立のレビューを実行中。レビューの結論を受けて、ユーザーの判断が要る点（メモの J1〜J7: `hub` サブコマンドを M1 に入れるか、`op read` か `op inject` か、config のキー、image がないときの扱い、クライアントのヘッダとパスの制限、upstream が終わったときの扱い、exec の子の環境）をまとめて相談する。実装の分け方の案は、第1波5本（config、secret、upstream-exec、hub-server、偽の docker）を並行、第2波2本（upstream-docker、hub の組み立て）。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
@@ -138,6 +138,8 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
   - 一時ファイルは scratchpad の下の自分専用のサブフォルダに置く（scratchpad はワーカー間で共有されている）。
   - 複合コマンドが hook に拒否されたら、単純なコマンドに分ける。拒否された操作を別の手段で回避しない。
   - 署名に失敗したら、署名を外さずに報告して止まる。
+  - CLAUDE.md はディスク上の版を自分で読む（サブエージェントのコンテキストに入る CLAUDE.md は、セッション開始時の古い内容のことがある）。
+- **利用上限で止まったワーカー:** 作業は worktree に残る。上限の解除後に、同じワーカーへ連絡して続きから再開させる（新しく起動し直さない）。
 
 ## 6. ユーザーについて
 
