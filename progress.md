@@ -51,7 +51,7 @@
     - macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）: コンテナで `GOOS=darwin` 向けにクロスビルドしたテスト用バイナリ（`go test -c`）を Mac で実行する方式を主にする。CI の macOS ランナーは M2 で検討する（課金の倍率はそのときに確かめる）。
     - テストの書き方の制約（CLAUDE.md と C の依頼文に入れる）: テスト中に `go` を呼ばない。テスト対象のバイナリ、偽 upstream、op のモックは、Go なしで Mac 上で動く。テスト用バイナリはパッケージのフォルダで実行する（実行用のスクリプトを用意する）。socket と lock は `t.TempDir()` に置く（bind mount 上に置かない）。
     - `kind = "docker"`: コンテナでは偽の `docker` コマンドで引数と手順を検証し、実物はホストの E2E だけで検証する。
-  - 引き継ぎ時の確認結果（2026-11-27）: Docker 29.9.2（Docker Desktop、arm64）、1Password CLI 2.34.1、`gh` 2.106.0 がある。MCP host は `claude`、`codex`、`cursor`、`cursor-agent` がある。Go、golangci-lint、github-mcp-server のバイナリはない。github-mcp-server の Docker image は古い `:latest`（6か月前。digest は v2.3.0 の固定値と違う）だけなので、digest 指定で pull し直す。
+  - 引き継ぎ時の確認結果（2026-11-27）: Docker 29.9.2（Docker Desktop、arm64）、1Password CLI（引き継ぎ時の記録は 2.34.1。その後の確認では 2.42.0 が入っている）、`gh` 2.106.0 がある。MCP host は `claude`、`codex`、`cursor`、`cursor-agent` がある。Go、golangci-lint、github-mcp-server のバイナリはない。github-mcp-server の Docker image は古い `:latest`（6か月前。digest は v2.3.0 の固定値と違う）だけなので、digest 指定で pull し直す。
 
 ### 片付け（ユーザーが行う）
 
@@ -195,11 +195,60 @@
 
 ### 3.4 進行中の作業（2026-11-27 以降）
 
+**2026-11-27 時点の要約:**
+
+- **PR #3（`local-dev-switch`）は merge 済み**（merge commit `d5ef71b`。ユーザーの確認後にオーケストレーターが merge。ブランチは削除済み。merge 後の main の CI は成功）。CLAUDE.md と README はローカル開発前提の版になった。開発用のコマンドは CLAUDE.md の「ビルドとテスト」、設計判断は README §10 の D12〜D19。
+- **PR #4（`m0-test-doubles`、C）は draft**。base を `main` に付け替えた。CI は成功。レビュー中。残りは、レビュー指摘への対応と、README の追随（op のモックの置き場所、`Accept` ヘッダ、`docs/test-doubles.md` への案内、CLAUDE.md のレイアウトに `internal/testutil`）。その後にユーザーへ merge の確認を求める。
+- PR #4 の merge で M0 は完了。その後に、このファイルの整理（終わった経緯を要約するか `docs/` に移す）と、M1 の依頼文の作成を行う。M1 の前に、各 MCP host が stdio で使うプロトコルバージョンの確認（D14）を別のワーカーに切り出す。
+
+- **PR #4 のレビュー（2026-11-27）: 結論は「直してから merge」。直すのは文書だけで、コードとテストはそのままでよい。** 詳細は PR #4 のコメント。修正と README の追随をワーカー3に戻した。
+  - 実測: テストとスクリプトから本物の `op` に届く経路はない。`Accept` ヘッダは `application/json` と `text/event-stream` の両方が要る（調査メモ §3.1 の誤り。README §11-1 と調査メモを直させている）。
+  - **`ghp_` と16進40桁の形のダミー token を本物の image に送ると、image が GitHub API（`HEAD https://api.github.com/`）に問い合わせる。** これまでのワーカーの確認で、ダミー token が GitHub に届いていた可能性が高い（secret ではない。ユーザーに報告する）。以後、本物に送るダミーは `github_pat_` で始めるか、外向きの通信を止める。
+  - **ユーザーの確認が要る設計判断（PR #4 に入れて、merge の確認のときに明示する）:** PATH の補完（README §5.1）は、`/opt/homebrew/bin` と `/usr/local/bin` を PATH の**末尾**に足す。先頭に足すと、この Mac ではテスト中に本物の `op` がモックより先に見つかる。
+  - M1 の依頼文に入れる注意は、PR #4 のレビューのコメントの末尾にある（`Accept` と `Host` の付け方、ダミー token、`TestMain` の hook、`op` のメッセージの文字列で分岐しない、など）。
+
+以下の表と箇条書きは、ここまでの経過の記録。
+
 | 作業 | ブランチ | 担当 | 状態 |
 |---|---|---|---|
-| 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | 着手（2026-11-27） |
-| 上の PR のレビュー | — | ワーカー2（レビュー役） | ワーカー1の完了後 |
-| C: op のモックと偽 upstream | `m0-test-doubles`（`local-dev-switch` を土台にする） | ワーカー3 | ワーカー1の完了後 |
+| 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | **draft PR #3 を作成済み**（HEAD `e300a8a`、CI は成功）。レビュー中。merge はユーザーの確認待ち（CI の workflow の変更を含む） |
+| 上の PR のレビュー | — | ワーカー2（レビュー役） | **済（2026-11-27）。結論は「直してから merge」。** 詳細は PR #3 のコメント。開発環境は手順どおりに動き、作業範囲は網羅、CLAUDE.md は §7.1 の7項目を弱めていない。直す点は下の「PR #3 のレビューで出た判断待ち」 |
+| C: op のモックと偽 upstream | `m0-test-doubles`（`origin/local-dev-switch` から切り、PR の base も `local-dev-switch`） | ワーカー3 | **draft PR #4 を作成済み**（HEAD `5a871c4`、CI は成功）。レビュー中。詳細は PR #4 の本文と `docs/test-doubles.md`、`docs/manual-test.md`（同ブランチ） |
+| PR #3 の修正と再レビュー | `local-dev-switch` | ワーカー1、再レビュー役 | 修正は済（HEAD `c46bfdb`、CI は成功。README §10 に D18 = doctor と `op`、D19 = PAT の原則）。**再レビューの結論は「merge してよい」（2026-11-27。PR #3 のコメント）。ユーザーに merge の確認を求めている。** merge 後でよい点: `worktree-setup.sh` の `--dry-run` が、親フォルダのない symlink で `would copy` と表示する |
+| PR #4 のレビュー | — | レビュー役 | 実行中（2026-11-27） |
+
+PR #4 で分かったこと、決めること:
+
+- **調査メモ §3.1 と実測が違う:** `Accept` ヘッダは `application/json` と `text/event-stream` の両方が要る（片方だけ、またはなしは 400）。relay / hub の設計に効く。レビュー役に実測させている。確定したら調査メモと README を直し、M1 の依頼文に入れる。
+- op のモックの置き場所は `internal/testutil/opmock/testdata/bin/op`（README §12 / §14.3 の `testdata/bin/op` と違う）。オーケストレーターの判断: 実装に README を合わせる（package のフォルダで実行するテスト用バイナリから参照しやすいため）。PR #3 の merge 後に、PR #4 の中で README を直させる。
+- `op inject` / `op run` はモック未対応。M1 で `op read` か `op inject` かを決めてから足す。
+- 代役の設計判断（T1〜T13）は `docs/test-doubles.md` に置き、README §10 からは場所を指すだけにする。
+- M1 のワーカーは `docs/test-doubles.md` を読む（PATH の補完と本物の `op` の注意、`TestMain` の hook、`Host` の検査、`Accept`）。
+- **本物の `op --version` が、ワーカーの作業中に計2回動いた**（1回目はレビュー役の stub の入れ忘れ、2回目はワーカー3が修正前の doctor を実行。どちらもバージョンの表示だけ）。D18 の修正後は通常の doctor が `op` を呼ばない。以後の依頼文には「ホストで実行する前に stub の `op` を PATH の先頭に置く」を入れる。
+- scratchpad はワーカー間で共有されている。依頼文に「自分専用のサブフォルダを使う」を入れる。
+
+**2026-11-27: 下の4点は、すべて推奨どおりにユーザーが決定した。** 1 は案B、2 は強い原則に統一、3 は承認、4 は足す（`.claude/settings.local.json` に追記済み）。修正はワーカー1に戻した（`.gitignore` への `.claude/worktrees/` の追加と、merge 後でよいとされた改善点3件も含む）。修正後に、ユーザーへ PR #3 の merge の確認を求める。
+
+PR #3 のレビューで出た判断事項（決定前の記録）:
+
+1. `scripts/dev-doctor.sh` が本物の `op --version` を呼ぶ件。案A: `op --version` を「確認が要る操作」の例外として明記する。案B: 通常の doctor は `op` の有無だけを見て、バージョンは `--e2e` のときだけ見る。推奨は案B（「本物の `op` は必ず確認」に例外を作らない）。
+2. PAT の原則。PR #3 は「raw の値を環境変数やファイルに置かない」と書いたが、README §11-9 は「op のモックの fixture に渡す」を選択肢に残していて食い違う。推奨は強い原則に統一（PAT は 1Password だけに置き、E2E は本物の `op` で読む。fixture の選択肢は消す）。
+3. CI workflow の規則を「変更前に確認」から「PR で明示し、merge 時に確認」に変えた点（§7.1 の文面どおり）、README §12 の M0 の完了条件をローカルの内容に書き換えた点 → 承認を求める。
+4. `mcp-repo-relay-e2e` のフォルダへの書き込み禁止の設定を足すか。
+
+レビュー中の誤り: レビュー役が doctor を試した際、stub を入れ忘れて本物の `op --version` を1回実行した（バージョンの表示だけ。サインインも secret の読み出しもない）。ユーザーに報告する。
+
+merge 後でよい改善点（PR #3 のコメントに詳細）: `test-darwin.sh` の `go list` の終了コード、`worktree-setup.sh` の `--force` と symlink、CLAUDE.md の版を上げるときの注記。
+
+PR #3 で分かったこと（詳細は PR #3 の本文と、同ブランチの README §10、§14）:
+
+- README §10 の番号は、D12 = ローカル化と M4 の統合、D13 = P3、D14 = P1、D15 = Docker 開発環境、D16 = macOS のテスト方式、D17 = worktree の local 設定。
+- 開発用のコマンドは `scripts/dev.sh`（`check` が push 前の一式）、`scripts/build-darwin.sh`、`scripts/test-darwin.sh`、`scripts/dev-doctor.sh`、`scripts/worktree-setup.sh`。
+- `GOFLAGS=-buildvcs=false` は worktree では必須ではなかった（実測）。統一のために設定は残している。★節の「worktree の `.git` がコンテナから見えないため」という理由は実測と合わない。
+- upstream（github-mcp-server v2.3.0）はダミー token の形式を見る。GitHub の token の形式でない値は 400 になる。テストのダミー token は GitHub の形式にする（§5.1 の P2 の「ダミー値で足りる」への注記）。
+- digest 指定の image は、Docker Desktop で `--network host` なしに起動して ready になった（GitHub API への到達と 16 tool の一覧は未確認）。
+- サブエージェントの worktree は `.claude/worktrees/` にできる。`.gitignore` に入っていないので、PR #3 に足す。
+- 残っている確認: 本物の `op` がある状態での `scripts/dev-doctor.sh` の実行（ユーザーの確認が要る）。`mcp-repo-relay-e2e` のフォルダへの書き込み禁止の設定は未対応。
 
 github-mcp-server v2.3.0 の digest 指定の image は、オーケストレーターが pull する。
 
