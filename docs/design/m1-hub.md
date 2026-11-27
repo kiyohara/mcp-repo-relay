@@ -464,7 +464,7 @@ parser は **`github.com/BurntSushi/toml` v1.6.0**。`go-toml/v2` v2.4.3 と同�
 **parser の文言は、利用者に見せない。** BurntSushi のエラー文言は、引用符を付け忘れた値の先頭を含む（`T = QwErTyUiOpAsDfGh123456` で 16 文字が出る。数字だけの長い値と日付の形の値は全体が出る）【レビューの実測】。誤って貼られた raw token に引用符がない、という場面がこれに当たる。そこで、次の形にする。
 
 1. `map[string]any` に decode する（型を指定しないので、型の誤りは parser からは出ない）。
-2. エラーなら、`ParseError.Position.Line` だけを使い、問題を1件、`<file>:<line>: invalid TOML syntax` として返す。`ParseError.Message`、`ErrorWithPosition()`、`LastKey`、`Error()` は出さない。上の入力はどれも `ParseError` になり、行番号が取れる【実測】。
+2. エラーなら、`ParseError.Position.Line` だけを使い、問題を1件、`<file>:<line>: invalid TOML syntax` として返す。`ParseError.Message`、`ErrorWithPosition()`、`LastKey`、`Error()` は出さない。上の入力はどれも `ParseError` になり、行番号が取れる【実測】。`ParseError` でないエラーが返った場合も、同じ文言を行番号なし（`Line` は 0）で返し、parser の文言は出さない。
 3. 成功したら、map を自前でたどり、未知のキー、型（string、integer、配列、table）、§3.1 の検証を行って、問題をすべて集める。文言に値を入れない。
 
 レビューが試した 26 通りの壊れた入力（値は作り物）を、A のテストの fixture にし、エラーの全文に値のどの部分も現れないことを確かめる。
@@ -737,8 +737,8 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | 3 | docker のとき、コンテナ名と label を作る | - |
 | 4 | docker のとき、`upstream.CheckDockerImage`（J4） | Precondition |
 | 5 | `Resolver.Resolve`（`SecretTimeout`） | Secrets（`Unavailable` は Precondition） |
-| 6 | `Redactor` を作る。ヘッダ、環境変数、引数を展開する。展開後のヘッダの値を検査する | Secrets |
-| 7 | exec のとき `PickLoopbackPort`。`StartExec` か `StartDocker`（`ctx` は `Run` のもの。§2.4 のとおり、起動だけを区切る） | Upstream |
+| 6 | `Redactor` を作る。`${port}` の値を決める（exec は `PickLoopbackPort`、docker は `upstream.port`）。ヘッダ、環境変数、引数を展開する。展開後のヘッダの値を検査する | Secrets（`PickLoopbackPort` の失敗は Upstream） |
+| 7 | `StartExec` か `StartDocker`（`ctx` は `Run` のもの。§2.4 のとおり、起動だけを区切る） | Upstream |
 | 8 | `NewServer`（`UpstreamDone` に `Done()`）、`ListenUnix` | Listen（upstream を止めてから戻る） |
 | 9 | `Serve` を始め、`OnReady` を呼ぶ。`ctx` と `Done()` を待つ | §6.3 |
 
@@ -773,7 +773,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - `op` と `docker` の解決先: 名前での解決が起きるのは `procenv` だけなので、`hub.Run` のテストは、実行の前に `RunOptions.Env` の PATH を `opmock` と `fakedocker` の `RequireFirstInPath` に渡す。「`op` が見つからない」テストは、PATH を空のフォルダだけにして、`opmock.Resolve` の `ok` が false であることを確かめてから実行する（M1 は PATH を補わないので、これで本物に届かない。M3 で補完を入れるときに、差し替えの口を足す）。
 - ダミーの token は `github_pat_dummy` で始める。socket は `t.TempDir()` の下の 0700 のフォルダに置く。この Mac の `$TMPDIR` は 49 文字【実測】で、`t.TempDir()` はその下に `<テスト名><乱数>/001/` を足す。macOS の上限に収まるように、socket を使うテストは名前を短くし、フォルダは `s`、socket は `h.sock` にする。helper が長さを見て、超えていたら理由つきで失敗させる。
 
-代役に足すもの: 偽の `docker`（§5.3）だけ。op のモックは変えない（J2 が (a) の場合）。偽 upstream も変えない（SSE を小出しにする tool は、テストの中の handler で足りるので M1 では作らない）。
+代役に足すもの: 偽の `docker`（§5.3）だけ。op のモックは変えない（`op read` に決まったので、足すものがない。J2）。偽 upstream も変えない（SSE を小出しにする tool は、テストの中の handler で足りるので M1 では作らない）。
 
 ## 9. 実装の分け方
 
@@ -838,7 +838,7 @@ README への反映は、G の PR（hub の組み立て）が行う。このメ�
 
 > | exec 方式の port | hub が `127.0.0.1` の空き port を選んで upstream に渡す。選んでから upstream が bind するまでの間に、ほかのプロセスが同じ port を取ると、hub はその相手に、注入するヘッダ（token を含む）を付けて転送しうる。相手は、同じマシンの別のユーザーのプロセスでもよい。hub は、upstream のプロセスが生きていることを ready の条件にし、終わった後は転送しないが、upstream が生きたまま bind に失敗した場合は防げない。docker 方式は、port を Docker が取るので当たらない。token を注入する upstream には、docker 方式を勧める |
 
-§10 に足す設計判断（文面は G の PR で整える。日付はどれも 2026-11-27）:
+§10 に足す設計判断（文面は G の PR で整える。日付はどれも 2026-11-27）。確定している番号は D21 だけで、D22 以降は仮の番号。ほかの PR が先に README §10 へ足していたら、G が続きの番号に合わせる:
 
 | # | 判断 | 理由 |
 |---|---|---|
