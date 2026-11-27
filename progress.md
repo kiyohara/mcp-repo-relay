@@ -51,7 +51,7 @@
     - macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）: コンテナで `GOOS=darwin` 向けにクロスビルドしたテスト用バイナリ（`go test -c`）を Mac で実行する方式を主にする。CI の macOS ランナーは M2 で検討する（課金の倍率はそのときに確かめる）。
     - テストの書き方の制約（CLAUDE.md と C の依頼文に入れる）: テスト中に `go` を呼ばない。テスト対象のバイナリ、偽 upstream、op のモックは、Go なしで Mac 上で動く。テスト用バイナリはパッケージのフォルダで実行する（実行用のスクリプトを用意する）。socket と lock は `t.TempDir()` に置く（bind mount 上に置かない）。
     - `kind = "docker"`: コンテナでは偽の `docker` コマンドで引数と手順を検証し、実物はホストの E2E だけで検証する。
-  - 引き継ぎ時の確認結果（2026-11-27）: Docker 29.9.2（Docker Desktop、arm64）、1Password CLI 2.34.1、`gh` 2.106.0 がある。MCP host は `claude`、`codex`、`cursor`、`cursor-agent` がある。Go、golangci-lint、github-mcp-server のバイナリはない。github-mcp-server の Docker image は古い `:latest`（6か月前。digest は v2.3.0 の固定値と違う）だけなので、digest 指定で pull し直す。
+  - 引き継ぎ時の確認結果（2026-11-27）: Docker 29.9.2（Docker Desktop、arm64）、1Password CLI（引き継ぎ時の記録は 2.34.1。その後の確認では 2.42.0 が入っている）、`gh` 2.106.0 がある。MCP host は `claude`、`codex`、`cursor`、`cursor-agent` がある。Go、golangci-lint、github-mcp-server のバイナリはない。github-mcp-server の Docker image は古い `:latest`（6か月前。digest は v2.3.0 の固定値と違う）だけなので、digest 指定で pull し直す。
 
 ### 片付け（ユーザーが行う）
 
@@ -198,8 +198,19 @@
 | 作業 | ブランチ | 担当 | 状態 |
 |---|---|---|---|
 | 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | **draft PR #3 を作成済み**（HEAD `e300a8a`、CI は成功）。レビュー中。merge はユーザーの確認待ち（CI の workflow の変更を含む） |
-| 上の PR のレビュー | — | ワーカー2（レビュー役） | 実行中（2026-11-27）。詳細は PR #3 のコメントに残す |
+| 上の PR のレビュー | — | ワーカー2（レビュー役） | **済（2026-11-27）。結論は「直してから merge」。** 詳細は PR #3 のコメント。開発環境は手順どおりに動き、作業範囲は網羅、CLAUDE.md は §7.1 の7項目を弱めていない。直す点は下の「PR #3 のレビューで出た判断待ち」 |
 | C: op のモックと偽 upstream | `m0-test-doubles`（`origin/local-dev-switch` から切り、PR の base も `local-dev-switch`） | ワーカー3 | 実行中（2026-11-27） |
+
+PR #3 のレビューで出た判断待ち（2026-11-27 にユーザーへ相談。推奨つき）:
+
+1. `scripts/dev-doctor.sh` が本物の `op --version` を呼ぶ件。案A: `op --version` を「確認が要る操作」の例外として明記する。案B: 通常の doctor は `op` の有無だけを見て、バージョンは `--e2e` のときだけ見る。推奨は案B（「本物の `op` は必ず確認」に例外を作らない）。
+2. PAT の原則。PR #3 は「raw の値を環境変数やファイルに置かない」と書いたが、README §11-9 は「op のモックの fixture に渡す」を選択肢に残していて食い違う。推奨は強い原則に統一（PAT は 1Password だけに置き、E2E は本物の `op` で読む。fixture の選択肢は消す）。
+3. CI workflow の規則を「変更前に確認」から「PR で明示し、merge 時に確認」に変えた点（§7.1 の文面どおり）、README §12 の M0 の完了条件をローカルの内容に書き換えた点 → 承認を求める。
+4. `mcp-repo-relay-e2e` のフォルダへの書き込み禁止の設定を足すか。
+
+レビュー中の誤り: レビュー役が doctor を試した際、stub を入れ忘れて本物の `op --version` を1回実行した（バージョンの表示だけ。サインインも secret の読み出しもない）。ユーザーに報告する。
+
+merge 後でよい改善点（PR #3 のコメントに詳細）: `test-darwin.sh` の `go list` の終了コード、`worktree-setup.sh` の `--force` と symlink、CLAUDE.md の版を上げるときの注記。
 
 PR #3 で分かったこと（詳細は PR #3 の本文と、同ブランチの README §10、§14）:
 
