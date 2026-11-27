@@ -1,0 +1,266 @@
+package secret
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+)
+
+const (
+	// defaultKillGrace is the time between SIGTERM and SIGKILL when
+	// OpProvider.KillGrace is zero.
+	defaultKillGrace = 2 * time.Second
+	// maxValueBytes is the largest stdout that is accepted as a value.
+	maxValueBytes = 64 << 10
+	// maxStderrBytes is how much of the end of stderr is kept for Detail.
+	maxStderrBytes = 4 << 10
+	// maxDetailRunes is the length Detail is cut to.
+	maxDetailRunes = 300
+	// pipeGrace is how much longer than the kill grace the output pipes may
+	// stay open after `op` itself has exited (see OpProvider.read).
+	pipeGrace = time.Second
+)
+
+var (
+	errOpRefForm    = errors.New("want op://<vault>/<item>[/<section>]/<field> without control characters")
+	errOpPathNotAbs = errors.New("the path of the op executable is empty or not absolute")
+	errValueEmpty   = errors.New("the value is empty")
+	errValueTooLong = errors.New("the value is longer than 64 KiB")
+)
+
+// OpProvider resolves op:// references with the 1Password CLI, one
+// `op read --no-newline <ref>` per reference.
+//
+// It starts the executable only by the absolute Path and passes exactly Env:
+// it resolves no name and reads nothing from the environment of its own
+// process (docs/design/m1-hub.md §2.1). Each `op` runs in its own process
+// group with /dev/null as stdin.
+type OpProvider struct {
+	// Path is the absolute path of op. Check works without it.
+	Path string
+	// Env is the whole environment of op. nil means an empty environment, not
+	// the environment of this process.
+	Env []string
+	// KillGrace is the time between SIGTERM and SIGKILL when the context ends
+	// while op runs. Zero means 2s.
+	KillGrace time.Duration
+}
+
+// Scheme returns "op".
+func (p *OpProvider) Scheme() string { return opScheme }
+
+// Check reports KindInvalidRef unless ref is "op://" followed by three or
+// four non-empty parts separated by "/", without control characters. It runs
+// nothing.
+func (p *OpProvider) Check(ref string) error {
+	if !validOpRef(ref) {
+		return &Error{Kind: KindInvalidRef, Ref: ref, Err: errOpRefForm}
+	}
+	return nil
+}
+
+func validOpRef(ref string) bool {
+	rest, ok := strings.CutPrefix(ref, opPrefix)
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) < 3 || len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+	}
+	return !strings.ContainsFunc(ref, unicode.IsControl)
+}
+
+// Resolve reads refs one after another and stops at the first failure, so
+// that a refused approval is not followed by another prompt. Nothing runs
+// unless every reference is well-formed and Path is absolute.
+//
+// When ctx ends while op runs, the process group of op gets SIGTERM and,
+// after KillGrace, SIGKILL. The result is then KindTimeout or KindCanceled.
+func (p *OpProvider) Resolve(ctx context.Context, refs []string) ([]Value, error) {
+	for _, ref := range refs {
+		if err := p.Check(ref); err != nil {
+			return nil, err
+		}
+	}
+	values := make([]Value, 0, len(refs))
+	for _, ref := range refs {
+		value, err := p.read(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, nil
+}
+
+// read runs op for one reference. The classification follows
+// docs/design/m1-hub.md §4.1: could it be started, is the context done, the
+// exit code, the shape of stdout. It does not look at what op printed.
+func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
+	if err := ctx.Err(); err != nil {
+		return Value{}, contextError(ref, err)
+	}
+	// exec.Command would resolve a bare name with the PATH of this process,
+	// which can lead to another executable than the caller chose.
+	if !filepath.IsAbs(p.Path) {
+		return Value{}, &Error{Kind: KindUnavailable, Ref: ref, Err: errOpPathNotAbs}
+	}
+	grace := p.KillGrace
+	if grace <= 0 {
+		grace = defaultKillGrace
+	}
+
+	stdout := &headBuffer{limit: maxValueBytes}
+	stderr := &tailBuffer{limit: maxStderrBytes}
+	cmd := &exec.Cmd{
+		Path: p.Path,
+		Args: []string{p.Path, "read", "--no-newline", ref},
+		// Never nil: os/exec would pass the environment of this process.
+		Env: append([]string{}, p.Env...),
+		// Stdin stays nil, which os/exec turns into /dev/null.
+		Stdout: stdout,
+		Stderr: stderr,
+		// Its own process group: the signals below reach what op started, and
+		// a Ctrl-C in the terminal of a foreground hub does not reach op.
+		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
+		// Bounds Wait when something outside the process group still holds
+		// the output pipes after op has exited. It is longer than the kill
+		// grace so that SIGKILL to the group comes first.
+		WaitDelay: grace + pipeGrace,
+	}
+	if err := cmd.Start(); err != nil {
+		return Value{}, &Error{Kind: KindUnavailable, Ref: ref, Err: err}
+	}
+
+	pgid := cmd.Process.Pid
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+
+	var waitErr error
+	select {
+	case waitErr = <-waited:
+	case <-ctx.Done():
+		// The group is signaled only while Wait has not returned, that is
+		// while op or a holder of its output pipes is still there.
+		signalGroup(pgid, syscall.SIGTERM)
+		timer := time.NewTimer(grace)
+		select {
+		case waitErr = <-waited:
+			timer.Stop()
+		case <-timer.C:
+			signalGroup(pgid, syscall.SIGKILL)
+			waitErr = <-waited
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return Value{}, contextError(ref, err)
+	}
+	state := cmd.ProcessState
+	if state == nil {
+		return Value{}, &Error{Kind: KindFailed, Ref: ref, ExitCode: -1, Err: waitErr}
+	}
+	if code := state.ExitCode(); code != 0 {
+		return Value{}, &Error{
+			Kind:     KindFailed,
+			Ref:      ref,
+			ExitCode: code,
+			Detail:   detailFromStderr(stderr.buf),
+			Err:      waitErr,
+		}
+	}
+	// Exit code 0. Stdout is the value itself (--no-newline).
+	switch {
+	case stdout.overflow:
+		return Value{}, &Error{Kind: KindInvalidValue, Ref: ref, Err: errValueTooLong}
+	case len(stdout.buf) == 0:
+		return Value{}, &Error{Kind: KindInvalidValue, Ref: ref, Err: errValueEmpty}
+	}
+	return NewValue(string(stdout.buf)), nil
+}
+
+// signalGroup sends sig to the process group pgid. Errors are ignored: the
+// group may be gone already.
+func signalGroup(pgid int, sig syscall.Signal) {
+	if pgid <= 1 {
+		return
+	}
+	_ = syscall.Kill(-pgid, sig)
+}
+
+// headBuffer keeps the first limit bytes written to it and notes whether more
+// were written. Write never fails, so the writer on the other end of the pipe
+// is not blocked or killed by a full buffer.
+type headBuffer struct {
+	limit    int
+	buf      []byte
+	overflow bool
+}
+
+func (b *headBuffer) Write(p []byte) (int, error) {
+	if b.overflow {
+		return len(p), nil
+	}
+	if len(b.buf)+len(p) > b.limit {
+		// An oversized value is rejected as a whole, so nothing is kept.
+		b.overflow = true
+		b.buf = nil
+		return len(p), nil
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+// tailBuffer keeps the last limit bytes written to it.
+type tailBuffer struct {
+	limit int
+	buf   []byte
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if len(p) >= b.limit {
+		b.buf = append(b.buf[:0], p[len(p)-b.limit:]...)
+		return n, nil
+	}
+	if over := len(b.buf) + len(p) - b.limit; over > 0 {
+		b.buf = append(b.buf[:0], b.buf[over:]...)
+	}
+	b.buf = append(b.buf, p...)
+	return n, nil
+}
+
+// detailFromStderr returns the last line of stderr that has anything to show,
+// without control characters and cut to maxDetailRunes characters.
+func detailFromStderr(stderr []byte) string {
+	lines := bytes.Split(stderr, []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, strings.ToValidUTF8(string(lines[i]), "�"))
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if runes := []rune(line); len(runes) > maxDetailRunes {
+			line = string(runes[:maxDetailRunes])
+		}
+		return line
+	}
+	return ""
+}
