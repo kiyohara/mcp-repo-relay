@@ -9,3 +9,6 @@ coverage.out
 
 # Claude Code personal settings
 .claude/settings.local.json
+
+# 1Password shell plugin
+.op/

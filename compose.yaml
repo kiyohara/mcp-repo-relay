@@ -1,0 +1,40 @@
+# Development environment (README §14.2). Use it through scripts/dev.sh:
+#
+#   scripts/dev.sh go test ./...
+#
+# The project name is fixed so that every git worktree shares one image and
+# one set of cache volumes. Because of that, only use `docker compose run --rm`
+# (which scripts/dev.sh does). `docker compose down` from any worktree removes
+# the containers of all worktrees, and `down -v` also deletes the shared caches.
+name: mcp-repo-relay
+
+services:
+  dev:
+    build:
+      context: tools/dev
+    image: mcp-repo-relay-dev
+    working_dir: /work
+    volumes:
+      - .:/work
+      - go-mod-cache:/go/pkg/mod
+      - go-build-cache:/root/.cache/go-build
+      - golangci-lint-cache:/root/.cache/golangci-lint
+    environment:
+      CGO_ENABLED: "0"
+      # The image already has the Go version of go.mod, so nothing is
+      # downloaded. "auto" is a safety net for the time between bumping go.mod
+      # and rebuilding the image (the golang image defaults to "local").
+      GOTOOLCHAIN: auto
+      # Keeps builds identical in every checkout. In a git worktree, .git is a
+      # file that points outside the bind mount; Go 1.26.11 does not treat it
+      # as a repository, so builds there succeed but carry no VCS stamp
+      # (measured 2026-11-27), unlike a build in the main checkout.
+      GOFLAGS: -buildvcs=false
+    # The Docker socket is deliberately not mounted. Tests that need `docker`
+    # use a fake command in the container; the real one is exercised only by
+    # the E2E tests on the host.
+
+volumes:
+  go-mod-cache:
+  go-build-cache:
+  golangci-lint-cache:
