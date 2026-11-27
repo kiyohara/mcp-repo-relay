@@ -8,7 +8,7 @@ README §11-1、§11-3、§11-8（GraphQL の影響範囲）の調査結果。�
 > - 「ユーザーの判断が必要」とした点は決定済み。プロトコル 2026-07-28 の扱いは D14、バージョンの固定は D13（digest 指定の Docker image だけを使い、バイナリは入れない）。
 > - cloud の GitHub proxy や setup script に関する記述は、経緯の記録。ローカルでは当てはまらない。
 >
-> **訂正（2026-11-27、PR #4）:** ローカルで digest 指定の image を測り直したところ、本文と違う点が1つ、本文にない点が2つあった。本文は書き換えず、該当の箇所（§3.1、§3.2）に注記を足した。まとめは README §11-1 と [docs/test-doubles.md](../test-doubles.md) の §2.3。
+> **訂正（2026-11-27、PR #4）:** ローカルで digest 指定の image を測り直したところ、本文と違う点と、本文にない点があった。主なものは下の3つ。本文は書き換えず、該当の箇所（§3.1、§3.2）に注記を足した。まとめは README §11-1 と [docs/test-doubles.md](../test-doubles.md) の §2.3。
 >
 > - §3.1 の「`Accept: application/json` だけを送っても SSE で返る」は誤り。`Accept` に `application/json` と `text/event-stream` の両方がないと 400 になる。
 > - loopback で受けたリクエストは、`Host` が loopback の名前でないと 403 になる（`exec` 方式に関係する）。
