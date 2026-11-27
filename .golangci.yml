@@ -4,12 +4,25 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - depguard
     - errorlint
     - gocritic
     - misspell
     - revive
     - unconvert
   settings:
+    depguard:
+      rules:
+        # The test doubles import "testing" and the MCP Go SDK. They must not
+        # be linked into the relay, so only _test.go files (and the test
+        # doubles themselves) may import them (docs/test-doubles.md).
+        test-doubles-in-tests-only:
+          files:
+            - "!$test"
+            - "!**/internal/testutil/**"
+          deny:
+            - pkg: github.com/kiyohara/mcp-repo-relay/internal/testutil
+              desc: test doubles may only be imported from _test.go files
     errcheck:
       # Writes to stdout/stderr for CLI output; there is nothing useful to do on failure.
       exclude-functions:

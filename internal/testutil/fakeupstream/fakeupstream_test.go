@@ -2,6 +2,7 @@ package fakeupstream_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,14 +13,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 )
 
 // The HTTP behaviour asserted here was measured against the pinned
-// github-mcp-server v2.3.0 image on 2026-11-27, with the same requests
-// (docs/test-doubles.md). The tests use plain net/http on purpose: that is
-// what the hub and the relay will use, not the MCP SDK client.
+// github-mcp-server v2.3.0 image on 2026-11-27 (docs/test-doubles.md §2.3).
+// The tests use plain net/http on purpose: that is what the hub and the relay
+// will use, not the MCP SDK client.
 
 func TestMain(m *testing.M) {
 	fakeupstream.RunIfChild()
@@ -27,11 +29,14 @@ func TestMain(m *testing.M) {
 }
 
 // Dummy tokens have the shape of GitHub tokens (the real server rejects
-// anything else with 400) but are far too short to be real ones.
+// anything else with 400) but are far too short to be real ones. They start
+// with "github_pat_" because that is the shape for which the real server does
+// not contact api.github.com; the same values can then be sent to the real
+// image when the two are compared (docs/test-doubles.md §2.3).
 const (
-	dummyToken     = "ghp_dummyA1"
+	dummyToken     = "github_pat_dummyA1"
 	dummyAuth      = "Bearer " + dummyToken
-	otherAuth      = "Bearer ghp_dummyB2"
+	otherAuth      = "Bearer github_pat_dummyB2"
 	acceptBoth     = "application/json, text/event-stream"
 	initializeMsg  = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`
 	initializedMsg = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
@@ -47,6 +52,7 @@ type response struct {
 
 // request sends one request. headers are name/value pairs; a POST gets the
 // JSON content type and an Accept header with both media types unless given.
+// An empty value removes the header, and "Host" sets the Host of the request.
 func request(method, url, body string, headers ...string) (response, error) {
 	req, err := http.NewRequest(method, url, strings.NewReader(body))
 	if err != nil {
@@ -57,7 +63,14 @@ func request(method, url, body string, headers ...string) (response, error) {
 		req.Header.Set("Accept", acceptBoth)
 	}
 	for i := 0; i < len(headers); i += 2 {
-		req.Header.Set(headers[i], headers[i+1])
+		switch name, value := headers[i], headers[i+1]; {
+		case name == "Host":
+			req.Host = value
+		case value == "":
+			req.Header.Del(name)
+		default:
+			req.Header.Set(name, value)
+		}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -241,7 +254,18 @@ func TestMissingAuthorization(t *testing.T) {
 	}
 }
 
-// Every row was sent to the real server (v2.3.0 image, 2026-11-27).
+// The rule for the shape of an Authorization value. The real server (v2.3.0
+// image, 2026-11-27) gave the same status for every row.
+//
+// Do not send these rows to the real image as they are: for the "ghp_" and
+// 40-digit values it tries to look up the token's scopes at api.github.com on
+// every authenticated request. When these rows were first measured, outbound
+// traffic was not blocked, so those requests may have reached GitHub with a
+// dummy token. To repeat the measurement, cut the container off from the
+// network (docs/test-doubles.md §2.3). Here the rows only go to the fake.
+//
+// The 40-digit value is not short like the other dummies; the old token
+// format cannot be pinned down with fewer digits.
 func TestAuthorizationFormat(t *testing.T) {
 	url := start(t)
 	tests := []struct {
@@ -328,15 +352,87 @@ func TestInitialize(t *testing.T) {
 func TestAcceptMustListBothMediaTypes(t *testing.T) {
 	url := start(t)
 	for accept, want := range map[string]int{
-		acceptBoth:          200,
+		acceptBoth: 200,
+		"text/event-stream;q=0.9, application/json": 200,
 		"*/*":               200,
 		"application/json":  400,
 		"text/event-stream": 400,
+		// No Accept header at all, which is what Go's net/http sends unless
+		// the caller sets one.
+		"": 400,
 	} {
 		r := do(t, http.MethodPost, url+"/mcp", initializeMsg, "Authorization", dummyAuth, "Accept", accept)
 		if r.status != want {
 			t.Errorf("Accept %q: status = %d, want %d", accept, r.status, want)
 		}
+		if want == 400 && r.body != "Accept must contain both 'application/json' and 'text/event-stream'\n" {
+			t.Errorf("Accept %q: body = %q", accept, r.body)
+		}
+	}
+}
+
+// Only GET (and OPTIONS) is served on the metadata endpoint; the answer to
+// other methods does not depend on authentication.
+func TestReadyEndpointRejectsOtherMethods(t *testing.T) {
+	url := start(t)
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodHead} {
+			for _, auth := range []string{"", dummyAuth} {
+				r := do(t, method, url+path, "", "Authorization", auth)
+				if r.status != http.StatusMethodNotAllowed {
+					t.Errorf("%s %s (Authorization %t): status = %d, want 405", method, path, auth != "", r.status)
+				}
+				if method != http.MethodHead && r.body != "Method not allowed\n" {
+					t.Errorf("%s %s: body = %q, want %q", method, path, r.body, "Method not allowed\n")
+				}
+				if got := r.header.Get("Allow"); got != "" {
+					t.Errorf("%s %s: Allow = %q, want none", method, path, got)
+				}
+			}
+		}
+		if r := do(t, http.MethodOptions, url+path, ""); r.status != http.StatusOK {
+			t.Errorf("OPTIONS %s: status = %d, want 200", path, r.status)
+		}
+	}
+	// A path that merely starts with the same characters is an MCP path.
+	if r := do(t, http.MethodGet, url+"/.well-known/oauth-protected-resourcex", ""); r.status != http.StatusUnauthorized {
+		t.Errorf("GET ...resourcex: status = %d, want 401", r.status)
+	}
+}
+
+// A request that arrives on a loopback address must name a loopback host.
+// The hub receives requests on a unix socket and has to rewrite Host.
+func TestHostMustBeLoopback(t *testing.T) {
+	url := start(t)
+	_, port, _ := strings.Cut(strings.TrimPrefix(url, "http://"), ":")
+	for host, want := range map[string]int{
+		"127.0.0.1:" + port: 200,
+		"localhost:" + port: 200,
+		"127.0.0.1:1":       200, // the port is not compared
+		"example.com":       403,
+	} {
+		r := do(t, http.MethodPost, url+"/mcp", initializeMsg, "Authorization", dummyAuth, "Host", host)
+		if r.status != want {
+			t.Errorf("Host %q: status = %d, want %d", host, r.status, want)
+		}
+		if want == 403 && !strings.HasPrefix(r.body, "Forbidden: invalid Host header") {
+			t.Errorf("Host %q: body = %q", host, r.body)
+		}
+	}
+}
+
+// The real server accepts bodies up to about 5 MiB (the SDK default is 4 MiB).
+func TestRequestBodyLimit(t *testing.T) {
+	url := start(t)
+	ping := func(pad int) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", pad) + `"}}`
+	}
+	// The sizes that were sent to the real server.
+	if r := do(t, http.MethodPost, url+"/mcp", ping(5242000), "Authorization", dummyAuth); r.status != http.StatusOK {
+		t.Errorf("just under 5 MiB: status = %d, want 200", r.status)
+	}
+	if r := do(t, http.MethodPost, url+"/mcp", ping(5242880), "Authorization", dummyAuth); r.status != http.StatusRequestEntityTooLarge {
+		t.Errorf("just over 5 MiB: status = %d, want 413", r.status)
 	}
 }
 
@@ -552,11 +648,18 @@ func TestProcessRejectsUnsafeCommandLines(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmd := exec.Command(exe, tt.args...)
+			// If a command line that should be rejected is accepted, the
+			// process serves until it is killed; do not wait for that.
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, tt.args...)
 			cmd.Env = append(os.Environ(), tt.env...)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			_ = cmd.Run()
+			if ctx.Err() != nil {
+				t.Fatalf("the process did not exit and was killed; stderr: %s", stderr.String())
+			}
 			if code := cmd.ProcessState.ExitCode(); code != 2 {
 				t.Errorf("exit code = %d, want 2; stderr: %s", code, stderr.String())
 			}
@@ -571,11 +674,16 @@ func TestProcessRejectsUnsafeCommandLines(t *testing.T) {
 }
 
 func TestProcessMaxLifetime(t *testing.T) {
-	cmd := exec.Command(fakeupstream.Executable(t), fakeupstream.ChildArgs("127.0.0.1", 0)...)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, fakeupstream.Executable(t), fakeupstream.ChildArgs("127.0.0.1", 0)...)
 	cmd.Env = append(os.Environ(), fakeupstream.EnvMaxLifetime+"=200ms")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	_ = cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("the process did not exit and was killed; stderr: %s", stderr.String())
+	}
 	if code := cmd.ProcessState.ExitCode(); code != 3 {
 		t.Errorf("exit code = %d, want 3; stderr: %s", code, stderr.String())
 	}

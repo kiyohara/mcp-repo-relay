@@ -5,11 +5,18 @@
 // `op` provider against the script and never reaches 1Password:
 //
 //	m := opmock.New(t)
-//	m.SetSecret("op://Vault/Item/token", "ghp_dummy")
+//	m.SetSecret("op://Vault/Item/token", "github_pat_dummy")
 //	cmd := exec.Command(hubBinary, args...)
-//	cmd.Env = m.Env(os.Environ())
+//	// A narrow base: not os.Environ(), whose PATH can hold the real CLI.
+//	cmd.Env = m.Env([]string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()})
 //	...
 //	if got := len(m.ReadCalls()); got != 1 { ... }
+//
+// The mock only works while its directory comes before any real `op` in the
+// PATH that the code under test finally uses. On a developer's Mac the real
+// CLI is installed (Homebrew puts it in /opt/homebrew/bin), so a test must
+// make sure that `op` resolves to the mock before anything runs it by name:
+// see [Mock.RequireFirstInPath] and [Resolve] (README §14.1).
 //
 // The script is used from the repository checkout instead of being embedded
 // and copied: writing an executable and running it right away can fail with
@@ -273,6 +280,44 @@ func (m *Mock) prependPath(path string) string {
 	return m.binDir + string(os.PathListSeparator) + path
 }
 
+// Resolve returns the file that the name `op` resolves to under pathList, the
+// value of a PATH variable. It looks at the entries in order, like a shell
+// does, and never runs anything. ok is false when no entry has an executable
+// `op`.
+//
+// Use it to check a PATH that the code under test computed (for example after
+// the hub has added its extra directories) without executing `op`.
+func Resolve(pathList string) (path string, ok bool) {
+	for _, dir := range filepath.SplitList(pathList) {
+		if dir == "" {
+			dir = "."
+		}
+		candidate := filepath.Join(dir, "op")
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0 {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// RequireFirstInPath fails the test unless `op` resolves to this mock under
+// pathList, the value of a PATH variable. Call it before the code under test
+// runs `op` by name.
+func (m *Mock) RequireFirstInPath(t testing.TB, pathList string) {
+	t.Helper()
+	got, ok := Resolve(pathList)
+	if !ok {
+		t.Fatalf("opmock: `op` is not in PATH (%s)", pathList)
+	}
+	if got != m.Path() {
+		t.Fatalf("opmock: `op` resolves to %s, not to the mock %s; stopping because that may be the real 1Password CLI", got, m.Path())
+	}
+}
+
+// callLogUnescaper reverses the escaping the script applies to arguments.
+var callLogUnescaper = strings.NewReplacer("%25", "%", "%09", "\t", "%0A", "\n", "%0D", "\r")
+
 // Calls returns the arguments of every invocation so far, in order, without
 // the program name. The mock records a call before it waits or fails.
 func (m *Mock) Calls() [][]string {
@@ -290,7 +335,11 @@ func (m *Mock) Calls() [][]string {
 		if fields[0] != "op" {
 			m.t.Fatalf("opmock: malformed call log line %q", sc.Text())
 		}
-		calls = append(calls, fields[1:])
+		args := fields[1:]
+		for i, arg := range args {
+			args[i] = callLogUnescaper.Replace(arg)
+		}
+		calls = append(calls, args)
 	}
 	if err := sc.Err(); err != nil {
 		m.t.Fatalf("opmock: %v", err)

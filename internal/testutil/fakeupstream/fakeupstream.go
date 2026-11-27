@@ -23,7 +23,9 @@
 //   - Stateless: no Mcp-Session-Id is issued, a received one is ignored, and
 //     tools/list or tools/call work without initialize.
 //   - GET /.well-known/oauth-protected-resource (also with a path appended)
-//     answers 200 without authentication. This is the readiness check.
+//     answers 200 without authentication. This is the readiness check. Other
+//     methods on that path get 405 "Method not allowed", with or without
+//     authentication.
 //   - OPTIONS answers 200 without authentication.
 //   - Any other request without an Authorization header gets 401 and a
 //     WWW-Authenticate header, on every path (there is no health endpoint).
@@ -34,7 +36,12 @@
 //   - Every path is the MCP endpoint, not only /mcp.
 //   - A request (with an id) is answered with 200 and one text/event-stream
 //     body; a notification with 202 and no body. The Accept header must list
-//     both application/json and text/event-stream, or the answer is 400.
+//     both application/json and text/event-stream, or the answer is 400. Go's
+//     net/http sends no Accept header unless told to.
+//   - A request that arrives on a loopback address with a Host header that is
+//     not a loopback name gets 403. A hub that forwards requests from its unix
+//     socket has to set Host to the upstream's address.
+//   - A body larger than 5 MiB gets 413 (the wording of the message differs).
 //
 // The MCP part is the same SDK, version and stateless mode that
 // github-mcp-server v2.3.0 uses, so protocol details not listed above follow
@@ -43,7 +50,11 @@
 // What is different on purpose: there is one tool, [ToolName], which reports
 // the HTTP headers its request arrived with. No tool filtering headers
 // (X-MCP-Tools and so on) are interpreted, no CORS headers are sent, and
-// nothing ever talks to GitHub.
+// nothing ever talks to GitHub. The real server does: for a token shaped like
+// a classic one ("ghp_" or 40 hexadecimal digits) it looks up the scopes at
+// api.github.com on every authenticated request. Dummy tokens in this
+// repository therefore start with "github_pat_", which triggers no lookup
+// (docs/test-doubles.md).
 package fakeupstream
 
 import (
@@ -67,7 +78,7 @@ const wellKnownPath = "/.well-known/oauth-protected-resource"
 // Options configures the fake upstream.
 type Options struct {
 	// ExpectedAuthorization is the complete Authorization header value that
-	// the hub is supposed to inject, for example "Bearer ghp_dummy". The echo
+	// the hub is supposed to inject, for example "Bearer github_pat_dummy". The echo
 	// tool reports whether the received value is equal to it. It does not
 	// decide whether a request is accepted.
 	ExpectedAuthorization string
@@ -109,9 +120,15 @@ func NewHandler(opts Options) http.Handler {
 		opts: opts,
 		mcp: mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 			return newServer(r, opts)
-		}, &mcp.StreamableHTTPOptions{Stateless: true}),
+		}, &mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxRequestBodyBytes}),
 	}
 }
+
+// maxRequestBodyBytes is the largest request body that is accepted. The real
+// server answered 200 for a body about 800 bytes short of 5 MiB and 413 for
+// one about 60 bytes over it; where exactly the limit lies in between was not
+// measured. The SDK default would be 4 MiB.
+const maxRequestBodyBytes = 5 << 20
 
 type handler struct {
 	opts Options
@@ -126,12 +143,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The order matters and follows the real server: the metadata endpoint
 	// and OPTIONS need no authentication, and the method is only looked at
 	// for authenticated requests (an unauthenticated GET is 401, not 405).
-	if suffix, ok := strings.CutPrefix(r.URL.Path, wellKnownPath); ok && (suffix == "" || strings.HasPrefix(suffix, "/")) && r.Method == http.MethodGet {
-		serveMetadata(w, r, suffix)
-		return
-	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if suffix, ok := strings.CutPrefix(r.URL.Path, wellKnownPath); ok && (suffix == "" || strings.HasPrefix(suffix, "/")) {
+		if r.Method != http.MethodGet {
+			// No Allow header, and a different wording than the 405 below:
+			// both as measured.
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		serveMetadata(w, r, suffix)
 		return
 	}
 
@@ -183,8 +206,10 @@ var (
 // stripped, and the rest has to start with a known token prefix or be a
 // 40-digit hexadecimal string. Nothing checks whether the token is valid.
 //
-// Tests therefore need dummy tokens such as "ghp_dummy"; a value like
-// "dummy-token" would be rejected by the real server with 400.
+// Tests therefore need dummy tokens with a known prefix; a value like
+// "dummy-token" would be rejected by the real server with 400. Use
+// "github_pat_dummy...": the "ghp_" and 40-digit shapes make the real server
+// contact api.github.com (see the package comment).
 func wellFormedAuthorization(value string) bool {
 	token := value
 	if len(value) > 7 && strings.EqualFold(value[:7], "Bearer ") {

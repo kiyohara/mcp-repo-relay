@@ -23,8 +23,9 @@
 #   OP_MOCK_VALUE__VAULT__ITEM__FIELD=<value>
 #                             Value for one reference. The name is the
 #                             reference without `op://`, with every `/`
-#                             replaced by `__` and every other character
-#                             outside [A-Za-z0-9_] replaced by `_`. Takes
+#                             replaced by `__` and every other byte outside
+#                             [A-Za-z0-9_] replaced by `_` (a non-ASCII
+#                             character becomes several `_`). Takes
 #                             precedence over the fixtures file.
 #   OP_MOCK_DELAY=<seconds>   Wait before answering `op read` (fractions are
 #                             allowed). Stands in for the approval dialog.
@@ -32,8 +33,11 @@
 #                             Make `op read` fail like the real CLI (after the
 #                             delay, if any).
 #   OP_MOCK_CALL_LOG=<file>   Append one line per invocation: `op` and the
-#                             arguments, separated by tabs. Written before the
-#                             delay. Never contains a resolved value.
+#                             arguments, separated by tabs. Inside an argument
+#                             `%`, tab, newline and carriage return are
+#                             written as %25, %09, %0A and %0D. Written before
+#                             the delay. Never contains a resolved value.
+# OP_MOCK_DELAY and OP_MOCK_FAIL affect `op read` only.
 #
 # ASSUMED behaviour of the real CLI. None of this has been compared with a
 # real `op` yet; docs/manual-test.md lists what to check (README §12, M4).
@@ -77,10 +81,20 @@ not_found() {
 
 # Record the invocation first, so that a caller can see it while the mock is
 # still waiting. One short write in append mode keeps concurrent calls intact.
+# Characters that would break the one-line, tab-separated format are
+# percent-encoded. The replacements hold no backslash and no `&`, which bash
+# 3.2 and bash 5.2 treat differently in `${var//pattern/replacement}`.
+tab=$'\t'
+nl=$'\n'
+cr=$'\r'
 if [ -n "${OP_MOCK_CALL_LOG:-}" ]; then
   log_line="op"
   for arg in "$@"; do
-    log_line="${log_line}	${arg}"
+    arg="${arg//[%]/%25}"
+    arg="${arg//${tab}/%09}"
+    arg="${arg//${nl}/%0A}"
+    arg="${arg//${cr}/%0D}"
+    log_line="${log_line}${tab}${arg}"
   done
   printf '%s\n' "${log_line}" >>"${OP_MOCK_CALL_LOG}" ||
     mock_die "cannot append to OP_MOCK_CALL_LOG: ${OP_MOCK_CALL_LOG}"

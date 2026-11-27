@@ -30,7 +30,7 @@ import (
 // Dummy values look like GitHub tokens but are far too short to be real ones.
 const (
 	refToken   = "op://Vault/Item/token"
-	dummyToken = "ghp_dummyA1"
+	dummyToken = "github_pat_dummyA1"
 )
 
 // baseEnv is deliberately narrow: it has no directory that could hold a real
@@ -93,7 +93,7 @@ func wantMisuse(t *testing.T, got result) {
 func TestReadFromFixtures(t *testing.T) {
 	m := opmock.New(t)
 	m.SetSecret(refToken, dummyToken)
-	m.SetSecret("op://Vault/Other/token", "ghp_dummyB2")
+	m.SetSecret("op://Vault/Other/token", "github_pat_dummyB2")
 
 	got := run(t, m.Env(baseEnv), m, "read", refToken)
 	if want := (result{stdout: dummyToken + "\n"}); got != want {
@@ -110,7 +110,7 @@ func TestReadFromFixtures(t *testing.T) {
 
 func TestSetSecretReplaces(t *testing.T) {
 	m := opmock.New(t)
-	m.SetSecret(refToken, "ghp_dummyOld")
+	m.SetSecret(refToken, "github_pat_dummyOld")
 	m.SetSecret(refToken, dummyToken)
 	if got := run(t, m.Env(baseEnv), m, "read", refToken); got.stdout != dummyToken+"\n" {
 		t.Errorf("stdout = %q, want the value set last", got.stdout)
@@ -126,8 +126,8 @@ func TestFixturesFileFormat(t *testing.T) {
 		"op://Vault/Item/with-equals=a=b c",
 		"op://Vault/Item/otp?attribute=otp=123456",
 		"op://Vault/Item/empty=",
-		"op://Vault/Item/first=ghp_dummyFirst",
-		"op://Vault/Item/first=ghp_dummySecond",
+		"op://Vault/Item/first=github_pat_dummyFirst",
+		"op://Vault/Item/first=github_pat_dummySecond",
 		"op://Vault/Item/last=no trailing newline",
 	}, "\n")
 	if err := os.WriteFile(fixtures, []byte(content), 0o600); err != nil {
@@ -139,7 +139,7 @@ func TestFixturesFileFormat(t *testing.T) {
 		"op://Vault/Item/with-equals":       "a=b c",
 		"op://Vault/Item/otp?attribute=otp": "123456",
 		"op://Vault/Item/empty":             "",
-		"op://Vault/Item/first":             "ghp_dummyFirst",
+		"op://Vault/Item/first":             "github_pat_dummyFirst",
 		"op://Vault/Item/last":              "no trailing newline",
 	} {
 		got := run(t, env, m, "read", ref)
@@ -154,17 +154,17 @@ func TestFixturesFileFormat(t *testing.T) {
 
 func TestReadFromEnvironment(t *testing.T) {
 	m := opmock.New(t)
-	m.SetSecret(refToken, "ghp_dummyFile")
+	m.SetSecret(refToken, "github_pat_dummyFile")
 	env := append(m.Env(baseEnv),
 		// "/" becomes "__", every other character outside [A-Za-z0-9_] becomes "_".
 		"OP_MOCK_VALUE__Vault__Item__token="+dummyToken,
-		"OP_MOCK_VALUE__My_Vault__item_1__field_x=ghp_dummyC3",
+		"OP_MOCK_VALUE__My_Vault__item_1__field_x=github_pat_dummyC3",
 		"OP_MOCK_VALUE__Vault__Item__empty=",
 	)
 
 	for ref, want := range map[string]string{
 		refToken:                       dummyToken, // wins over the fixtures file
-		"op://My Vault/item-1/field.x": "ghp_dummyC3",
+		"op://My Vault/item-1/field.x": "github_pat_dummyC3",
 		"op://Vault/Item/empty":        "",
 	} {
 		got := run(t, env, m, "read", ref)
@@ -191,7 +191,9 @@ func TestResolvesThroughPATH(t *testing.T) {
 		return string(out)
 	}
 
-	// Make sure the name leads to the mock before running it by name.
+	// Make sure the name leads to the mock before running it by name: first
+	// without running anything, then as the shell sees it.
+	m.RequireFirstInPath(t, pathOf(env))
 	if got := strings.TrimSpace(sh("command -v op")); got != m.Path() {
 		t.Fatalf("`op` resolves to %q, want %q", got, m.Path())
 	}
@@ -201,6 +203,56 @@ func TestResolvesThroughPATH(t *testing.T) {
 	if got := sh("op --version"); !regexp.MustCompile(`^\d+\.\d+\.\d+\n$`).MatchString(got) {
 		t.Errorf("op --version = %q, want a bare version number", got)
 	}
+}
+
+// pathOf returns the value of PATH in env.
+func pathOf(env []string) string {
+	for _, kv := range env {
+		if value, ok := strings.CutPrefix(kv, "PATH="); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+// Resolve tells which `op` a PATH leads to without running it. This is how a
+// test notices that a real CLI would be found before the mock.
+func TestResolve(t *testing.T) {
+	m := opmock.New(t)
+	empty, notExecutable, other := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(notExecutable, "op"), []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Stands in for a real CLI that is installed on the machine.
+	otherOp := filepath.Join(other, "op")
+	if err := os.WriteFile(otherOp, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(empty, "op"), 0o755); err != nil { // a directory is not a command
+		t.Fatal(err)
+	}
+	join := func(dirs ...string) string { return strings.Join(dirs, string(os.PathListSeparator)) }
+
+	tests := []struct {
+		name     string
+		pathList string
+		want     string
+	}{
+		{"mock first", join(m.BinDir(), other), m.Path()},
+		{"mock after directories without a usable op", join(empty, notExecutable, m.BinDir(), other), m.Path()},
+		// The dangerous order: something else is found before the mock.
+		{"other first", join(other, m.BinDir()), otherOp},
+		{"no op at all", join(empty, notExecutable), ""},
+		{"empty PATH", "", ""},
+	}
+	for _, tt := range tests {
+		got, ok := opmock.Resolve(tt.pathList)
+		if got != tt.want || ok != (tt.want != "") {
+			t.Errorf("%s: Resolve = %q, %v, want %q", tt.name, got, ok, tt.want)
+		}
+	}
+	// What Env returns always leads to the mock, whatever the base holds.
+	m.RequireFirstInPath(t, pathOf(m.Env([]string{"PATH=" + join(other, "/usr/bin", "/bin")})))
 }
 
 func TestNotFound(t *testing.T) {
@@ -386,6 +438,27 @@ func TestCallLog(t *testing.T) {
 	}
 }
 
+// Arguments with a tab, a line break, a backslash or a percent sign come back
+// unchanged, one argument each.
+func TestCallLogEscapesArguments(t *testing.T) {
+	m := opmock.New(t)
+	odd := "op://Vault/Item/a\tb\nc\rd\\e\\tf%g%09h%25"
+	run(t, m.Env(baseEnv), m, "read", odd) // fails: not found, but is recorded
+	run(t, m.Env(baseEnv), m, "read", refToken)
+
+	want := [][]string{{"read", odd}, {"read", refToken}}
+	if got := m.Calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Calls() = %q, want %q", got, want)
+	}
+	log, err := os.ReadFile(m.CallLogPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(log, []byte("\n")); n != 2 {
+		t.Errorf("the call log has %d lines, want 2:\n%s", n, log)
+	}
+}
+
 func TestConcurrentCalls(t *testing.T) {
 	const n = 20
 	m := opmock.New(t)
@@ -487,6 +560,9 @@ func TestSetenv(t *testing.T) {
 	m.SetSecret(refToken, dummyToken)
 	m.Setenv(t)
 
+	// The PATH of the test process can hold a real CLI (on a developer's Mac
+	// it does), so nothing is run before the resolved path is checked.
+	m.RequireFirstInPath(t, os.Getenv("PATH"))
 	path, err := exec.LookPath("op")
 	if err != nil {
 		t.Fatal(err)
