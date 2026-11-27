@@ -87,7 +87,10 @@ func validOpRef(ref string) bool {
 // unless every reference is well-formed and Path is absolute.
 //
 // When ctx ends while op runs, the process group of op gets SIGTERM and,
-// after KillGrace, SIGKILL. The result is then KindTimeout or KindCanceled.
+// after KillGrace, SIGKILL. The result is then KindTimeout or KindCanceled,
+// whatever op did in the end. The same holds when ctx is done before an op
+// is started. An op that finished before ctx ended is judged by its exit
+// code and output.
 func (p *OpProvider) Resolve(ctx context.Context, refs []string) ([]Value, error) {
 	for _, ref := range refs {
 		if err := p.Check(ref); err != nil {
@@ -106,8 +109,9 @@ func (p *OpProvider) Resolve(ctx context.Context, refs []string) ([]Value, error
 }
 
 // read runs op for one reference. The classification follows
-// docs/design/m1-hub.md §4.1: could it be started, is the context done, the
-// exit code, the shape of stdout. It does not look at what op printed.
+// docs/design/m1-hub.md §4.1, in this order: could it be started, did the
+// context end first, the exit code, the shape of stdout. It does not look at
+// what op printed.
 func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
 	if err := ctx.Err(); err != nil {
 		return Value{}, contextError(ref, err)
@@ -144,29 +148,13 @@ func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
 		return Value{}, &Error{Kind: KindUnavailable, Ref: ref, Err: err}
 	}
 
-	pgid := cmd.Process.Pid
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
-
-	var waitErr error
-	select {
-	case waitErr = <-waited:
-	case <-ctx.Done():
-		// The group is signaled only while Wait has not returned, that is
-		// while op or a holder of its output pipes is still there.
-		signalGroup(pgid, syscall.SIGTERM)
-		timer := time.NewTimer(grace)
-		select {
-		case waitErr = <-waited:
-			timer.Stop()
-		case <-timer.C:
-			signalGroup(pgid, syscall.SIGKILL)
-			waitErr = <-waited
-		}
-	}
-
-	if err := ctx.Err(); err != nil {
-		return Value{}, contextError(ref, err)
+	// Setpgid made op the leader of its group, so its process ID is the ID of
+	// the group.
+	interrupted, waitErr := waitOrInterrupt(ctx, waited, cmd.Process.Pid, grace)
+	if interrupted {
+		return Value{}, contextError(ref, ctx.Err())
 	}
 	state := cmd.ProcessState
 	if state == nil {
@@ -189,6 +177,43 @@ func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
 		return Value{}, &Error{Kind: KindInvalidValue, Ref: ref, Err: errValueEmpty}
 	}
 	return NewValue(string(stdout.buf)), nil
+}
+
+// waitOrInterrupt waits for the result of cmd.Wait, which arrives on waited.
+// When ctx ends first, it sends SIGTERM to the process group pgid and, if
+// Wait has still not returned after grace, SIGKILL. interrupted reports
+// whether it sent a signal.
+//
+// The group is signaled only while Wait has not returned, that is while op
+// itself, or something in its group that holds its output, is still there.
+// After Wait has returned, op has been reaped and its ID may belong to
+// another process.
+func waitOrInterrupt(ctx context.Context, waited <-chan error, pgid int, grace time.Duration) (interrupted bool, waitErr error) {
+	select {
+	case err := <-waited:
+		return false, err
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-waited: // op finished at the same moment
+		return false, err
+	default:
+	}
+	signalGroup(pgid, syscall.SIGTERM)
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case err := <-waited:
+		return true, err
+	case <-timer.C:
+	}
+	select {
+	case err := <-waited:
+		return true, err
+	default:
+	}
+	signalGroup(pgid, syscall.SIGKILL)
+	return true, <-waited
 }
 
 // signalGroup sends sig to the process group pgid. Errors are ignored: the

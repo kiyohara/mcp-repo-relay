@@ -393,6 +393,30 @@ func TestOpResolveDeadline(t *testing.T) {
 	}
 }
 
+// An op that ignores SIGTERM and answers after the deadline, within the kill
+// grace: the answer is not used and does not show up anywhere.
+func TestOpResolveDiscardsLateAnswer(t *testing.T) {
+	t.Parallel()
+	p := fakeProvider(t, "FAKE_OP_MODE=late", "FAKE_OP_SLEEP=0.6", "FAKE_OP_STDOUT="+dummyToken)
+	p.KillGrace = slow
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	values, err := p.Resolve(ctx, []string{refToken})
+	if values != nil {
+		t.Error("got a value after the deadline")
+	}
+	requireKind(t, err, secret.KindTimeout)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("errors.Is(err, context.DeadlineExceeded) is false: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= soon {
+		t.Errorf("Resolve returned after %v", elapsed)
+	}
+	requireErrorNoLeak(t, err, dummyToken)
+}
+
 func TestOpResolveCancel(t *testing.T) {
 	t.Parallel()
 	m := opmock.New(t)
