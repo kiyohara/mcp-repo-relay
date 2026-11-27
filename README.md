@@ -372,16 +372,18 @@ mcp-repo-relay version
 
 実装の初期（M0）で解消すること。
 
-1. **github-mcp-server の HTTP モードの実際**
-   - 起動コマンドとフラグ（`github-mcp-server http --port ...` か）。Docker image での起動方法。
-   - token の受け渡し: request ごとの `Authorization` ヘッダか、起動時の env（`GITHUB_PERSONAL_ACCESS_TOKEN`）でもよいか。ヘッダが使えない場合は env 注入にし、D6 の「upstream が secret を持たない」は崩れる（hub が secret 付きで upstream を起動する形）。
-   - tool の絞り込み: `X-MCP-Tools` / `X-MCP-Readonly` ヘッダと `GITHUB_TOOLS` 環境変数の関係。参考: `docs/server-configuration.md`。
-   - 複数の `Mcp-Session-Id` を同時に扱えるか。状態を持つかどうか。
-   - `/mcp` 以外のパスや health check の endpoint があるか。
+1. **github-mcp-server の HTTP モードの実際** — **調査済み（2026-11-27、v2.3.0）。** 詳細: [docs/investigation/m0-github-mcp-server.md](docs/investigation/m0-github-mcp-server.md)
+   - 起動: `github-mcp-server http --listen-host 127.0.0.1 --port <port>`（既定の port は 8082。`--listen-host` を省くと全インターフェイスに bind する）。Docker image は引数に `http` を渡す（§5.2 の `args = ["http"]`、`port = 8082` のとおり）。
+   - token: **request ごとの `Authorization: Bearer` ヘッダだけ**を使う。HTTP モードは `GITHUB_PERSONAL_ACCESS_TOKEN` を読まない。D6 はそのまま成立し、upstream は secret なしで起動できる。
+   - tool の絞り込み: `X-MCP-Tools` / `X-MCP-Readonly` は request ごとに効く。§5.2 の 16 tool を `X-MCP-Tools` で渡すと、ちょうどその 16 tool になる。起動時の env / フラグ（`GITHUB_TOOLS`、`GITHUB_READ_ONLY` など）は上限として働き、ヘッダと混ぜると tool が黙って減る（例: `GITHUB_READ_ONLY=1` だと `actions_*` が消える）。**upstream は絞り込みなしで起動し、絞り込みはヘッダ注入だけで行う。** 存在しない tool 名を `X-MCP-Tools` に入れると、全リクエストが 400 になる。
+   - セッション: **stateless**。`Mcp-Session-Id` は発行されず、送っても無視される。30 並列で、ヘッダの違うクライアントが混ざらないことを確認した。`GET /mcp` は 405 で、サーバーからの通知用の SSE はない。
+   - health check: 専用の endpoint はない。認証なしで 200 を返す `GET /.well-known/oauth-protected-resource` を ready 判定に使う。handler は `/` に mount されていて、`/mcp` 以外のパスも MCP として受ける。
+   - 固定するバージョン: **v2.3.0**（Docker は `ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`）。`go install` の module path には `/v2` が要る。§14.2 の `go install .../cmd/github-mcp-server@latest` は v1.14.0 を入れてしまう。
 2. **MCP host ごとの起動時の cwd**
    - Claude Code / Codex / Cursor（IDE と cursor-agent）がプロジェクト単位の stdio server を起動するとき、cwd が repo root（または worktree root）になるか。ならない host があれば、環境変数や `--root` での回避策を README に書く。
-3. **MCP の Go SDK を使う範囲**
-   - relay の「stdio ⇔ Streamable HTTP」中継で SDK の transport を使うか、JSON-RPC をそのまま中継する自前実装にするか。中継は意味を解釈しないほうが堅いので、自前で軽く書く案が有力。
+3. **MCP の Go SDK を使う範囲** — **判断材料を整理済み。** 詳細: [docs/investigation/m0-github-mcp-server.md §4](docs/investigation/m0-github-mcp-server.md#4-relay-の中継を-mcp-go-sdk-でやるか自前でやるか113)
+   - 推奨は自前（`net/http` と行単位の読み書き）。SDK の transport を直接使っても、エラー処理が relay の要求と合わず、下記のヘッダも作ってくれない。SDK はテスト用の偽 upstream で使う。
+   - **未決（ユーザーの判断が必要）:** プロトコル 2026-07-28 では、HTTP 側に `Mcp-Method` / `Mcp-Name` / `Mcp-Param-owner` / `Mcp-Param-repo` ヘッダが必須で、本文と一致しないと upstream が 400 を返す。stdio の host はヘッダを送らないので、relay か hub が JSON-RPC の本文を読んで作る必要があり、「中継は中身を解釈しない」方針と両立しない。v1 を 2025-11-25 までに限るか、ヘッダを作るかを決める。各 host が stdio でどのバージョンを使うかは M4b で確認する。
 4. **`op` を非対話の detach プロセスから起動したときの挙動**
    - TTY がない hub から `op read` を呼んだとき、1Password デスクトップアプリ連携の承認ダイアログが正しく出るか。これはローカルの Mac でしか確認できない（M4）。
    - 承認待ちの遅延、拒否、timeout、存在しない参照に対する hub のエラー処理は、op のモックで cloud 上で自動テストする（§14.3）。メッセージの読み分けは bizdate README のトラブルシュート表を参照。
@@ -394,8 +396,14 @@ mcp-repo-relay version
    - 環境のキャッシュはファイルシステムのスナップショットなので、`dockerd` などの常駐プロセスは残らない。セッションごとに起動し直す必要がある。
    - **GitHub への通信はすべて GitHub proxy を通る。** proxy は次の制約を課す。
      - **リポジトリの範囲:** セッションに添付したリポジトリ以外への API リクエストは 403 になる。E2E のセッションには `mcp-repo-relay-e2e` も添付する必要がある。
-     - **GraphQL 不可:** GraphQL endpoint へのリクエストは、どの認証情報でも 403 になる。github-mcp-server の tool の一部は GraphQL を使うので、それらは cloud 上の E2E で検証できない。どの tool が影響を受けるかを M0 で洗い出し、M4a の対象を REST の tool に絞るか、該当部分を M4b（ローカル）に回す。
-     - 自分で設定した token（`GH_TOKEN` など）は、そのまま通る。
+     - **GraphQL 不可:** GraphQL endpoint へのリクエストは、どの認証情報でも 403 になる。github-mcp-server の tool の一部は GraphQL を使うので、それらは cloud 上の E2E で検証できない。**洗い出し済み（2026-11-27）。** tool とメソッドごとの表: [docs/investigation/m0-github-mcp-server.md §5](docs/investigation/m0-github-mcp-server.md#5-allowlist-の各-tool-が使う-apireadme-118)
+       - REST だけで完結（8）: `list_pull_requests`、`search_pull_requests`、`create_pull_request`、`add_issue_comment`、`add_reply_to_pull_request_comment`、`actions_list`、`actions_get`、`get_job_logs`
+       - 一部が GraphQL（5）: `issue_read`（`get_parent`、`get_labels`）、`issue_write`（**`state` の更新 = close / reopen**、親 issue 付きの作成）、`search_issues`（結果が 1 件以上あると失敗）、`pull_request_read`（`get_review_comments`）、`update_pull_request`（`draft` の切り替え）
+       - 全部が GraphQL（3）: `list_issues`、`pull_request_review_write`、`add_comment_to_pending_review`
+       - M4a への影響: issue の close は `issue_write` ではできないので、テストハーネスから REST で行う。review 系、`list_issues`、draft の切り替えは M4b に回す。
+     - **redirect を proxy がたどる:** log 系の API（`.../actions/jobs/{id}/logs` など）は本来 302 を返すが、proxy 経由では 200 と本文が返る。github-mcp-server は 302 を期待するので、`get_job_logs`（`job_id` 指定）と `actions_get` の `get_workflow_run_logs_url` は cloud では失敗する。M4b に回す。
+     - **token は proxy が差し替える（2026-11-27 の実測。以前の「自分で設定した token はそのまま通る」という記述は誤り）:** E2E 用 PAT、でたらめな token、token なしのどれで `api.github.com` を叩いても、同じ認証情報（admin 相当）で通る。**cloud の E2E では PAT の権限を検証できない**ので、§14.4 の「E2E が通ることが、推奨権限で足りることの確認になる」は cloud では成り立たない。権限の確認（Checks、Contents）は M4b に回す必要がある。詳細: [docs/investigation/m0-github-mcp-server.md §6](docs/investigation/m0-github-mcp-server.md#6-cloud-の-github-proxy-は-token-を差し替える)
+   - Docker の bridge network のコンテナからは cloud の外向き proxy（host の `127.0.0.1`）に届かない。`docker` 方式の E2E では `--network host` と、`HTTPS_PROXY`、CA bundle の受け渡しが要る（調査結果の §2.2）。
    - network secret（セッションから見えない形で proxy が認証情報を付与する機能）は GitHub 宛てには使えない。そのため E2E 用 PAT は環境変数で渡す（環境の利用者からは読める。個人用の環境で、権限をテスト用リポジトリに絞った PAT なので許容する）。
    - 複数のリポジトリを添付したセッションでは、リポジトリの `.claude/settings.json` の hook（SessionStart など）が読み込まれない。セッションごとの準備はスクリプトにして、セッションの冒頭で明示的に実行する。
 
