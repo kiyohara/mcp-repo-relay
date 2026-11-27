@@ -4,6 +4,7 @@
 
 - 作成: 2026-11-27（Cowork のセッションで作成。そのセッションでの議論と調査の内容をすべて引き継ぐために書いた）
 - **2026-11-27 に開発を全面的にローカル環境へ移す方針転換を決めた（★節）。**
+- 2026-11-27: Cowork セッションからの引き継ぎは完了した。以後はローカルのオーケストレーターが主導する。役割と線引きは §7.1。
 - 2026-11-27: ローカルのオーケストレーター（Claude Code）が引き継いだ。引き継ぎ時の確認結果と、その後のユーザーの決定を、★節、§3、§4、§5、§6.0、§7 に反映した。
 - 更新ルール: 状態が変わるたび（PR の merge、判断の確定、セッションの起動・完了）に、オーケストレーターが §3〜§6 を更新してコミットする。確定した設計判断は README §10 にも書く。
 
@@ -43,7 +44,13 @@
   - Go: slapex と同じく Docker（`golang:1.26`、`compose.yaml` の `dev` サービス）。コンテナの中で、ビルド（`GOOS=darwin GOARCH=arm64` で macOS 向けにクロスビルドして `bin/` に出力）、vet、golangci-lint v2.15.0、単体・結合テスト（op のモックと偽 upstream）を行う。
   - github-mcp-server: バイナリは入れない。v2.3.0 の digest 指定の Docker image だけを使う（§4）。`exec` 方式は偽 upstream で検証する。cloud で必要だった `--network host` などの回避策は、Docker Desktop では不要の見込み（未確認）。
   - ホストの Mac: できたバイナリの動作確認と E2E（本物の `op`、Docker Desktop 上の github-mcp-server、各 MCP host）。
-  - macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）の担保方法、`compose.yaml` の構成、golangci-lint の入れ方は検討中（§5.2）。
+  - Docker 開発環境の構成（2026-11-27 にユーザーと合意。`local-dev-switch` で入れる）:
+    - `compose.yaml`: project 名を `name: mcp-repo-relay` で固定する（worktree ごとに image と cache が分かれないように）。`dev` サービスは `tools/dev` の Dockerfile をビルドし、module / build / golangci-lint の cache を volume に持つ。環境変数は `CGO_ENABLED=0`、`GOTOOLCHAIN=auto`（保険）、`GOFLAGS=-buildvcs=false`（worktree の `.git` がコンテナから見えないため。worktree での実測はまだ）。Docker の socket は渡さない。
+    - Go の版: Dockerfile の土台を `golang:1.26.11`（`go.mod` の `toolchain` と同じ）に固定する。手元にあった `golang:1.26` は Go 1.26.4（`GOTOOLCHAIN=local`）で、CI の 1.26.11 とずれていた（1.26.4 でも A のビルドとテストは通る）。
+    - golangci-lint v2.15.0: 公式 image（`golangci/golangci-lint:v2.15.0`）からバイナリをコピーする。バージョンが `ci.yml` と一致することを `scripts/dev-doctor.sh` で検査する。公式 image の中のバイナリのパスと arm64 版の有無は、初回のビルドで確かめる。
+    - macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）: コンテナで `GOOS=darwin` 向けにクロスビルドしたテスト用バイナリ（`go test -c`）を Mac で実行する方式を主にする。CI の macOS ランナーは M2 で検討する（課金の倍率はそのときに確かめる）。
+    - テストの書き方の制約（CLAUDE.md と C の依頼文に入れる）: テスト中に `go` を呼ばない。テスト対象のバイナリ、偽 upstream、op のモックは、Go なしで Mac 上で動く。テスト用バイナリはパッケージのフォルダで実行する（実行用のスクリプトを用意する）。socket と lock は `t.TempDir()` に置く（bind mount 上に置かない）。
+    - `kind = "docker"`: コンテナでは偽の `docker` コマンドで引数と手順を検証し、実物はホストの E2E だけで検証する。
   - 引き継ぎ時の確認結果（2026-11-27）: Docker 29.9.2（Docker Desktop、arm64）、1Password CLI 2.34.1、`gh` 2.106.0 がある。MCP host は `claude`、`codex`、`cursor`、`cursor-agent` がある。Go、golangci-lint、github-mcp-server のバイナリはない。github-mcp-server の Docker image は古い `:latest`（6か月前。digest は v2.3.0 の固定値と違う）だけなので、digest 指定で pull し直す。
 
 ### 片付け（ユーザーが行う）
@@ -63,7 +70,8 @@
 | README §10 | 方針転換を設計判断（D12 など）として記録 |
 | CLAUDE.md | cloud 前提のルール（GitHub proxy、`gh pr` の GraphQL 403、setup スクリプト、hook、E2E リポジトリを添付すること）を外し、worktree の運用と、ローカルで確認を求める操作を加える |
 | `scripts/cloud-session-setup.sh` | 削除するか、ローカルの前提条件を確認するスクリプト（例: `scripts/dev-doctor.sh`。docker / op / gh の有無とバージョン、github-mcp-server v2.3.0 の digest 指定の image があるか。Go と golangci-lint はコンテナの中にあるので、ホストでは確認しない）に置き換える |
-| `compose.yaml` と開発用の image（新規） | Docker での開発環境（`dev` サービス、golangci-lint v2.15.0、キャッシュ用の volume）。構成はユーザーと決めてから入れる |
+| `compose.yaml` と開発用の image（新規） | Docker での開発環境（`dev` サービス、golangci-lint v2.15.0、キャッシュ用の volume）。構成は「開発に使うツール」のとおり |
+| `.github/workflows/ci.yml` | `cancel-in-progress` を PR のときだけ有効にする（`${{ github.event_name == 'pull_request' }}`）。main への push の CI が、続けて merge したときに取り消されないようにする。CI の設定変更なので、差分をユーザーに見せてから入れる |
 | CLAUDE.md の「ビルドとテスト」（A が追加する節） | ホストに Go がある前提の手順を、Docker 経由の手順に書き直す |
 | worktree の local 設定 | `.claude/settings.local.json` などの gitignore 対象の設定を worktree に配る方法（slapex の `.worktreeinclude` と worktree-setup を参考にする） |
 | README §5.3 の既知の誤りの一覧（このファイル §5.3） | 引き続き直す（cloud 由来のものは「cloud では」と限定して残すか削除） |
@@ -143,6 +151,9 @@
 | `e4c50e3` | cloud でのテスト方法、op のモック仕様、E2E リポジトリ計画 |
 | `75c293b` | Checks 権限が fine-grained PAT で選べない件、cloud 環境の制約 |
 | `6afda64` | CLAUDE.md |
+| `408d559` | `progress.md`（このファイル）、CLAUDE.md の方針転換の注記と暫定ルール、`.gitignore` |
+| `01e4ea2` | PR #1（A: 雛形）の merge |
+| `e996ebe` | PR #2（B: 調査）の merge |
 
 `mcp-repo-relay-e2e`:
 
@@ -177,10 +188,22 @@
 
 | マイルストーン | 状態 |
 |---|---|
-| M0 | **進行中**。A（雛形、PR #1）と B（調査、PR #2）の draft PR がレビュー済みで merge 待ち。C（op のモックと偽 upstream）は未着手（A の merge 後に開始） |
+| M0 | **進行中**。A（雛形、PR #1）と B（調査、PR #2）は merge 済み。残りは、開発環境のローカル化（`local-dev-switch`）と C（op のモックと偽 upstream）。§3.4 |
 | M1〜M5 | 未着手 |
 
-### 3.4 open なブランチ / PR
+### 3.4 進行中の作業（2026-11-27 以降）
+
+| 作業 | ブランチ | 担当 | 状態 |
+|---|---|---|---|
+| 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | 着手（2026-11-27） |
+| 上の PR のレビュー | — | ワーカー2（レビュー役） | ワーカー1の完了後 |
+| C: op のモックと偽 upstream | `m0-test-doubles`（`local-dev-switch` を土台にする） | ワーカー3 | ワーカー1の完了後 |
+
+github-mcp-server v2.3.0 の digest 指定の image は、オーケストレーターが pull する。
+
+### 3.5 merge 済みの PR（M0 の A と B）
+
+**2026-11-27: #1 と #2 はユーザーが merge commit で merge した（`01e4ea2`、`e996ebe`）。作業ブランチは削除済み。merge 後の main（`e996ebe`）の CI は `test` と `lint` が成功。** 以下は merge 前の記録。
 
 | ブランチ / PR | HEAD | 内容 | レビュー結果 |
 |---|---|---|---|
@@ -261,7 +284,9 @@ P2 を採用すると、CLAUDE.md・README §14.2 / §14.4・`scripts/cloud-sess
 - **移行時に server 名を `github-op-integrated` のまま残すか**（README §13）→ 移行時。
 - **名前の最終確認**（D10）→ 公開前。
 - **`progress.md` の扱い**（削除する / 公開しない場所へ移す / 公開用に書き直す）→ 公開前に決める。secret の値は含まないが、プランの種別、ローカルのパス、cloud 環境の設定が書かれている。
-- **macOS 固有の挙動の担保方法**（コンテナで `GOOS=darwin go test -c` で作ったテスト用バイナリを Mac で実行する / CI に macOS のランナーを足す）、**`compose.yaml` の構成**、**golangci-lint v2.15.0 をコンテナに入れる方法** → オーケストレーターが提案し、`local-dev-switch` で決める。
+- ~~macOS 固有の挙動の担保方法、`compose.yaml` の構成、golangci-lint v2.15.0 をコンテナに入れる方法~~ → 2026-11-27 に合意した（★節の「開発に使うツール」）。残りは、CI に macOS のランナーを足すかどうか → M2 で検討する。
+- **server 名とサブコマンド名の衝突**（`ps`、`stop`、`logs`、`doctor`、`init`、`hub`、`version`、`help` と同じ名前の server は、relay モードで起動できない。予約名として config の検証で弾くか、CLI の形を変えるか）→ M2 で決める。
+- **`.golangci.yml` の `fmt.Fprint*` の errcheck 免除**（relay が stdout に JSON-RPC を書くようになると、書き込みエラーを見逃す）→ M2 で見直す。
 - **ローカルの E2E が PAT を受け取る経路**（本物の `op` で読む / op のモックの fixture に渡す）→ `local-dev-switch` または M4 で決める。
 
 ### 5.3 README の既知の誤り（M0 の後続作業で直す）
@@ -286,10 +311,10 @@ P2 を採用すると、CLAUDE.md・README §14.2 / §14.4・`scripts/cloud-sess
 
 ### 6.0 方針転換に伴う作業（最優先）
 
-`local-dev-switch` が main に入るまでの暫定ルール（CLAUDE.md の冒頭にも記載）: push はユーザーの了承後、`scripts/cloud-session-setup.sh` は実行しない、ワーカーは起動しない。
+**2026-11-27 更新:** 以後の進め方と線引きは §7.1 に従う。CLAUDE.md 冒頭の暫定ルールのうち「push は了承後」「ワーカーは起動しない」は §7.1 で置き換えた（`scripts/cloud-session-setup.sh` を実行しない点は変わらない）。手順 4〜6 の割り振りと状態は §3.4。`.gitignore` に `.op/`（1Password の shell plugin が作るフォルダ）を足す作業も `local-dev-switch` に含める。
 
-1. `progress.md`（このファイル）、`CLAUDE.md`、`.gitignore` の3ファイルを、**main に直接コミット**して push する（ユーザーの確認後。コミットメッセージ案と差分を先に見せる）。
-2. PR を **A（#1）→ B（#2）の順**に merge する（ユーザーの OK を得て）。#2 には CI がないので A が先（§3.4）。方法は merge commit で、merge 後にブランチを削除する（§7）。どちらも draft なので、先に ready にする。merge の前に、オーケストレーターが `internal/cli` と setup スクリプトを読んで所見を出す。方針転換の書き換えは A / B の内容に重なるので、**先に merge してから**書き換える。
+1. **済（2026-11-27、`408d559`）。** `progress.md`（このファイル）、`CLAUDE.md`、`.gitignore` の3ファイルを、**main に直接コミット**して push する（ユーザーの確認後。コミットメッセージ案と差分を先に見せる）。
+2. **済（2026-11-27、ユーザーが merge）。** PR を **A（#1）→ B（#2）の順**に merge する（ユーザーの OK を得て）。#2 には CI がないので A が先（§3.4）。方法は merge commit で、merge 後にブランチを削除する（§7）。どちらも draft なので、先に ready にする。merge の前に、オーケストレーターが `internal/cli` と setup スクリプトを読んで所見を出す。方針転換の書き換えは A / B の内容に重なるので、**先に merge してから**書き換える。
 3. 片付け（★節の「片付け」）: cloud 環境の PAT はユーザーが削除する。PAT は控えがあるので、1Password に保管する。
 4. ローカルの開発環境を整える（★節の「開発に使うツール」）。Go と github-mcp-server はローカルに入れない。v2.3.0 の digest 指定の image を pull する（ユーザーの OK を得て）。`compose.yaml` は 5 で入れる。
 5. ★節の「書き換えが必要なもの」を、1つの PR（branch `local-dev-switch`）で行う。オーケストレーター自身が行ってよい（ドキュメント中心のため）。§5.3 の README の誤りの修正と、P1 / P3 の判断の記録もここで一緒に行ってよい。`compose.yaml` と開発用の image、worktree の local 設定の配り方もここに含める。
@@ -379,6 +404,44 @@ README は変更しないでください（別ブランチで後始末を進め�
 ---
 
 ## 7. オーケストレーターの運用ルール
+
+### 7.1 役割と線引き（2026-11-27 にユーザーが指示）
+
+**この節は、§7.2、§6 の古い記述、CLAUDE.md 冒頭の暫定ルール（「push は了承後」「ワーカーは起動しない」）より優先する。** Cowork セッションからの引き継ぎは完了し、以後はローカルのオーケストレーターが主導する。CLAUDE.md は `local-dev-switch` でこの線引きに合わせて書き換える。
+
+**役割**
+
+- オーケストレーターは、計画、作業の切り出しと割り振り、成果の確認、判断事項の整理、状態の記録に徹する。自分で手を動かすのは、`progress.md` の更新、依頼文の作成、PR の merge などの取りまとめの操作だけ。
+- 実装、調査、ドキュメントの書き換え、テストの実行、レビューはワーカーに任せる。ワーカーは、worktree で分けたサブエージェントか、ユーザーに起動を頼む別のローカルセッション。並行させるワーカー同士は、触るファイルを重ねない。
+- 依頼文には、目的、担当範囲、ブランチ名、読むべき資料、触ってはいけないもの、完了の条件、報告の形式を入れる。資料は場所を指すだけにして、中身を書き写さない。
+- オーケストレーターは要約だけを受け取る（何をしたか、PR、テストの合否、判断が要る点、気になる点）。差分の詳細な確認はレビュー役のワーカーに任せる。細部は README §10、`docs/`、PR の本文に残させる。
+- `progress.md` は状態と判断の要点を保つ簡潔な文書にする。長くなったら、終わった経緯は要約するか `docs/` に移す。
+
+**ワーカーとオーケストレーターが自分の判断で進めてよいこと**
+
+- 作業の割り振りと成果の受け取り。
+- 作業ブランチの作成、そのブランチへのコミットと push、draft PR の作成と更新。
+- 自分たちが作った git worktree の作成と削除。
+- `progress.md` だけを変えるコミットの、main への直接コミットと push（オーケストレーターが行う。ワーカーは `progress.md` を変えない）。
+- 合意済みのものを Docker で pull すること（v2.3.0 の digest 指定の github-mcp-server image、`golang:1.26.11`、`golangci/golangci-lint:v2.15.0`）。
+- 合意済みの方針（★節、README §10）の範囲内での細かな設計判断。内容と理由をリポジトリに記録する。
+
+**必ずユーザーに確認すること**
+
+- main への merge（CI の設定変更を含む PR は、その旨を明示する）。
+- 設計の方針を変える判断（README §10 の既存の判断を覆すもの、マイルストーンの順番や範囲の変更、P1 のように選択肢があってユーザーの好みが関わるもの）。
+- 本物の `op` を呼ぶ操作と、E2E リポジトリへの write。
+- 外部に影響する操作、取り消せない操作（release や tag、リポジトリの公開、Homebrew tap への push、GitHub の設定変更、PAT や secret に関わる操作、課金が増えるもの）。
+- このリポジトリと E2E リポジトリ以外への変更（slapex などは参照のみ）。
+- ホストの Mac へのツールのインストールや設定変更。
+- ユーザーに別のローカルセッションを起動してもらうとき（依頼文と起動の手順を添える）。
+
+**報告と相談**
+
+- 確認が必要なことが出たら、そこで止まって相談する。選択肢と、推奨とその理由を添え、複数あればまとめて聞く。それ以外は、区切り（PR ができたとき、マイルストーンの区切り）でまとめて短く報告する。
+- コミットの署名の承認が得られないとき（ユーザーが不在）は、署名を外さず、その時点の状態を記録して待つ。
+
+### 7.2 以前からのルール（§7.1 と食い違う場合は §7.1 が優先）
 
 - **状態の把握:** セッション開始時に `git fetch --all --prune`、`gh pr list`、`gh run list`、必要なら `gh pr view <n> --comments`、`gh pr checks <n>` で現状を確かめ、このファイルとの差分をユーザーに報告する。
 - **レビュー:** ワーカーの PR は、README の仕様と CLAUDE.md のルール（secret、stdout、fail-loud、README を触らない取り決めなど）に照らしてレビューし、「merge してよいか」「後で直す点」「ユーザーの判断が要る点」に分けて報告する。
