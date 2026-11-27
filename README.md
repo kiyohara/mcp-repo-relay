@@ -389,11 +389,15 @@ mcp-repo-relay version
    - Streamable HTTP はリクエストごとの接続なので、「接続数」ではなく「最終アクティビティ時刻 + 生きている SSE ストリーム数」で判定する必要がありそう。
 6. **socket パスの長さと配置**（§6.1）。
 7. **ライセンス**（MIT 想定）。
-8. **cloud 環境での Docker**
-   - 2026-11-27 に Cowork の cloud 環境で試した結果は次のとおり。Claude Code の cloud 環境と同系統だが、同一とは限らない。
-     - `docker` / `dockerd` は導入済みで、root かつ特権ありなので `dockerd` を手動で起動すれば動いた（storage driver は overlayfs、cgroup v1）。
-     - `ghcr.io` からの pull は、ネットワーク許可リストで拒否された（`agent proxy: no rule or network setting allows this host`）。
-   - Claude Code の cloud 環境でも同じように `dockerd` を起動できるか、許可リストに `ghcr.io` を足せば pull できるか（proxy の CA を Docker daemon が信頼するか）を M0 で確認する。
+8. **Claude Code の cloud 環境の制約**（公式ドキュメント「Configure cloud environments」で確認、2026-11-27）
+   - Docker（`docker` / `dockerd` / `docker compose`）は導入済み。既定の Trusted 許可リストに `ghcr.io` も含まれる。ただし image の実体は `pkg-containers.githubusercontent.com` から取得されるはずで、これは既定のリストにない（要確認）。
+   - 環境のキャッシュはファイルシステムのスナップショットなので、`dockerd` などの常駐プロセスは残らない。セッションごとに起動し直す必要がある。
+   - **GitHub への通信はすべて GitHub proxy を通る。** proxy は次の制約を課す。
+     - **リポジトリの範囲:** セッションに添付したリポジトリ以外への API リクエストは 403 になる。E2E のセッションには `mcp-repo-relay-e2e` も添付する必要がある。
+     - **GraphQL 不可:** GraphQL endpoint へのリクエストは、どの認証情報でも 403 になる。github-mcp-server の tool の一部は GraphQL を使うので、それらは cloud 上の E2E で検証できない。どの tool が影響を受けるかを M0 で洗い出し、M4a の対象を REST の tool に絞るか、該当部分を M4b（ローカル）に回す。
+     - 自分で設定した token（`GH_TOKEN` など）は、そのまま通る。
+   - network secret（セッションから見えない形で proxy が認証情報を付与する機能）は GitHub 宛てには使えない。そのため E2E 用 PAT は環境変数で渡す（環境の利用者からは読める。個人用の環境で、権限をテスト用リポジトリに絞った PAT なので許容する）。
+   - 複数のリポジトリを添付したセッションでは、リポジトリの `.claude/settings.json` の hook（SessionStart など）が読み込まれない。セッションごとの準備はスクリプトにして、セッションの冒頭で明示的に実行する。
 
 ## 12. 実装計画
 
@@ -480,11 +484,33 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 
 ### 14.2 cloud 開発環境の作り方（Claude Code の cloud 環境）
 
-1. **ネットワーク許可リスト:** 既定の許可先（Go module proxy、GitHub）に加えて、`ghcr.io` と `pkg-containers.githubusercontent.com` を追加する（Docker image を pull する場合）。
-2. **Docker:** セッション開始時（setup script か SessionStart hook）に `dockerd` をバックグラウンドで起動し、`docker info` が通るまで待つ。proxy 経由の pull で TLS エラーになる場合は、proxy の CA を Docker daemon に信頼させる（`/etc/docker/certs.d/` か、システムの CA ストア）。
-3. **github-mcp-server（Docker なしでも動かす）:** `go install github.com/github/github-mcp-server/cmd/github-mcp-server@<固定バージョン>` でバイナリを用意し、`exec` 方式で使う。Docker が使えない場合でも e2e を回せる。
-4. **op のモック:** リポジトリの `testdata/bin/op` を PATH の先頭に置く（テストハーネスが自動で設定する。手動確認では `export PATH=$PWD/testdata/bin:$PATH`）。
-5. **テスト用 PAT:** cloud 環境の秘密情報（環境変数）に `MCP_RELAY_E2E_GITHUB_TOKEN` として登録する（§14.4）。
+環境の設定（claude.ai/code で作成）:
+
+| 項目 | 値 |
+|---|---|
+| 名前 | `mcp-repo-relay` |
+| Network access | **Custom**。Allowed domains に `pkg-containers.githubusercontent.com` を追加し、「Also include default list of common package managers」にチェック（既定の Trusted のリストも残す） |
+| Environment variables | `MCP_RELAY_E2E_GITHUB_TOKEN=<E2E 用 PAT>`（§14.4） |
+| Setup script | 下記（github-mcp-server のバイナリと Docker image を用意してキャッシュに載せる） |
+
+```bash
+#!/bin/bash
+set -uo pipefail
+# exec 方式の E2E 用: github-mcp-server のバイナリ
+GOBIN=/usr/local/bin go install github.com/github/github-mcp-server/cmd/github-mcp-server@latest &
+# docker 方式の E2E 用: image を pull してキャッシュに載せる（失敗しても環境作成は止めない）
+(
+  dockerd >/tmp/dockerd-setup.log 2>&1 &
+  for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+  docker pull ghcr.io/github/github-mcp-server:latest || echo "docker pull failed" >&2
+) &
+wait
+```
+
+- github-mcp-server のバージョンは M0 で固定する（`@latest` と `:latest` は仮）。
+- セッションには `kiyohara/mcp-repo-relay` と `kiyohara/mcp-repo-relay-e2e` の両方を添付する（GitHub proxy のリポジトリ範囲の制約。§11-8）。
+- セッションごとの準備（`dockerd` の起動など）は `scripts/cloud-session-setup.sh` のようなスクリプトにして、セッションの冒頭で実行する。複数リポジトリのセッションでは SessionStart hook が使えないため。
+- op のモック: `testdata/bin/op` を PATH の先頭に置く（テストハーネスが自動で設定する。手動確認では `export PATH=$PWD/testdata/bin:$PATH`）。
 
 ### 14.3 op のモック（`testdata/bin/op`）
 
@@ -503,7 +529,8 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 
 - E2E の対象はテスト専用リポジトリ **`kiyohara/mcp-repo-relay-e2e`**（private。2026-11-27 作成）。本体とはコードを共有しない独立したリポジトリで、fork ではない（D11）。
 - PAT は fine-grained で、Repository access をこのリポジトリだけに絞る。権限は本番で推奨する組み合わせと同じにする（E2E が通ることが、推奨権限で足りることの確認になる）。
-  - Metadata: Read（必須）、Issues: Read and write、Pull requests: Read and write、Actions: Read、Checks: Read、Commit statuses: Read
+  - Metadata: Read（必須）、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read
+  - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4a で確認し、本番の推奨権限と README に反映する。slapex や bizdate の README にある「Checks: read」の記述も同じ理由で不正確。
   - Contents は No access から始める。tool が 403 になったら Read を足し、本番の推奨権限にも反映する。
   - Contents: write、Actions: write、Administration、Secrets、Workflows などは付与しない。
   - 有効期限は 30〜90 日程度にし、期限が来たら再発行する。
