@@ -10,7 +10,7 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 
 ### 準備
 
-- 値を見られても困らない、照合用の項目を 1Password に作る（例: vault `Private`、item `mcp-repo-relay-mock-check`、field `token`、値 `ghp_dummy`）。本物の PAT の項目は使わない。以下では、その参照を `$REF` と書く（`REF='op://Private/mcp-repo-relay-mock-check/token'`）。
+- 値を見られても困らない、照合用の項目を 1Password に作る（例: vault `Private`、item `mcp-repo-relay-mock-check`、field `token`、値 `github_pat_dummy`）。本物の PAT の項目は使わない。以下では、その参照を `$REF` と書く（`REF='op://Private/mcp-repo-relay-mock-check/token'`）。
 - 版を記録する: `op --version`。モックの想定は 2.42.0 の時点のもの（実測ではない）。
 - 出力の取り方（値を画面に出さない。stderr と終了コードだけを見る）:
 

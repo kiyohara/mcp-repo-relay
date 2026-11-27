@@ -9,6 +9,8 @@ M1（hub）と M2（relay）の自動テストで使う代役の使い方と、�
 
 どちらも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
 
+`internal/testutil` を import してよいのは `_test.go` だけ（`testing` と MCP Go SDK が relay のバイナリに入らないように、`.golangci.yml` の depguard で検査している）。
+
 `kind = "docker"` 用の偽の `docker` コマンドは、ここにはない（M1 で作る）。
 
 ## 1. op のモック
@@ -18,23 +20,36 @@ M1（hub）と M2（relay）の自動テストで使う代役の使い方と、�
 テストごとに `opmock.New(t)` で設定を作り、テスト対象のプロセスに環境変数を渡す。PATH の先頭にモックのフォルダが入るので、テスト対象は本番と同じ `op` provider のコードで、名前 `op` を解決する。
 
 ```go
-m := opmock.New(t)                               // fixture と呼び出しの記録を t.TempDir() に作る
-m.SetSecret("op://Vault/Item/token", "ghp_dummy") // 参照と値を登録する
-m.SetDelay(300 * time.Millisecond)               // 承認待ちの遅延（任意）
-m.SetFail(opmock.FailDenied)                     // 失敗の再現（任意）
+m := opmock.New(t)                                       // fixture と呼び出しの記録を t.TempDir() に作る
+m.SetSecret("op://Vault/Item/token", "github_pat_dummy") // 参照と値を登録する（値の決まりは §3）
+m.SetDelay(300 * time.Millisecond)                       // 承認待ちの遅延（任意）
+m.SetFail(opmock.FailDenied)                             // 失敗の再現（任意）
 
+// 土台の環境変数は、必要なものだけにする。os.Environ() をそのまま渡さない
+base := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "TMPDIR=" + os.Getenv("TMPDIR")}
 cmd := exec.Command(hubBinary, args...)
-cmd.Env = m.Env(os.Environ())                    // PATH の先頭にモック、OP_MOCK_* を設定
+cmd.Env = m.Env(base)                                    // PATH の先頭にモック、OP_MOCK_* を設定
 ...
-if n := len(m.ReadCalls()); n != 1 { ... }       // op read が何回呼ばれたか
+if n := len(m.ReadCalls()); n != 1 { ... }               // op read が何回呼ばれたか
 ```
 
+**本物の `op` に届かせないための決まり**（README §14.1、CLAUDE.md の「テストの書き方の制約」）
+
+開発機の Mac には本物の `op` が入っている（Homebrew なら `/opt/homebrew/bin/op`）。コンテナと CI にはないので、届いてしまう誤りは Mac でしか表に出ず、出たときには本物の承認ダイアログが開く。
+
+- **テストは、`op` を名前で実行する前に、解決先がモックであることを確かめる。**
+  - `m.RequireFirstInPath(t, pathList)` は、PATH の値を渡すと、`op` の解決先がこのモックでなければテストを失敗させる。何も実行しない。
+  - `opmock.Resolve(pathList)` は、解決先のパスを返すだけの関数。hub が PATH を補った後の値を、`op` を実行せずに調べられる（PATH を補う処理を、実行を伴わない関数にしておくと比べやすい）。
+- 土台の環境変数に `os.Environ()` をそのまま使わない。開発者の PATH（本物の `op` があるフォルダを含む）と、関係のない環境変数がテスト対象に渡る。上の例のように、必要なものだけを並べる。
+- モックを直接実行するときは `m.Path()`（絶対パス）を使う。`exec.Command("op")` は、テストのプロセスの PATH で名前を解決する。
+- relay と hub が PATH に補うフォルダ（`/opt/homebrew/bin`、`/usr/local/bin`）は、**末尾**に足す（README §5.1、§10 の D20）。先頭に足すと、モックより先に本物が見つかる。
+
+そのほか
+
 - `SetDelay` と `SetFail` は、その後に作った `Env` に効く。`SetSecret` はすぐに効く（スクリプトが呼び出しのたびに fixture を読むため）。
-- `op` provider をテストのプロセスの中で動かす場合は、`m.Setenv(t)` を使う（`t.Setenv` と同じく、並列のテストでは使えない）。
-- モックを直接実行するときは `m.Path()`（絶対パス）を使う。`exec.Command("op")` は、テストのプロセスの PATH で名前を解決するので、開発機では本物の `op` に届きうる。
-- **PATH の順番に注意する。** モックが効くのは、テスト対象が実際に使う PATH の先頭にモックのフォルダがあるときだけ。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（README §5.1）が、これを先頭に足す実装にすると、Mac では本物の `op`（Homebrew が入れたもの）がモックより先に見つかり、`scripts/test-darwin.sh` で本物の承認ダイアログが出る。コンテナと CI には本物の `op` がないので、そこでは気づけない。補うフォルダは PATH の後ろに足すか、テストで「解決された `op` のパスがモックである」ことを確かめてから実行する。
+- `op` provider をテストのプロセスの中で動かす場合は、`m.Setenv(t)` を使う（`t.Setenv` と同じく、並列のテストでは使えない）。この場合も、実行の前に `m.RequireFirstInPath(t, os.Getenv("PATH"))` で確かめる。
 - `opmock.New` は、cwd から上にたどってリポジトリの中のスクリプトを探す。cwd を変える前に呼ぶ。
-- fixture と `OP_MOCK_VALUE__*` に入れるのは、テスト用の偽の値だけ。E2E 用 PAT などの本物の secret は入れない（README §10 の D19。E2E は本物の `op` で読む）。偽の値は、GitHub の token の形式に見える短い文字列にする（例: `ghp_dummy`）。本物の upstream は、形式が違う値を 400 で拒否する（§2.3）。
+- fixture と `OP_MOCK_VALUE__*` に入れるのは、テスト用の偽の値だけ（§3）。
 
 ### 1.2 対応するコマンドと環境変数
 
@@ -47,10 +62,12 @@ if n := len(m.ReadCalls()); n != 1 { ... }       // op read が何回呼ばれ�
 | 環境変数 | 内容 |
 |---|---|
 | `OP_MOCK_FIXTURES=<file>` | `op://VAULT/ITEM/FIELD=value` の行を並べたファイル。`<参照>=` で始まる最初の行を使い、行の残りが値になる。ほかの行（コメントや空行）は無視する。値に改行は入れられない |
-| `OP_MOCK_VALUE__VAULT__ITEM__FIELD=<value>` | 参照1つ分の値。名前は、参照から `op://` を除き、`/` を `__` に、それ以外の `[A-Za-z0-9_]` でない文字を `_` に置き換えたもの。fixture より優先する |
+| `OP_MOCK_VALUE__VAULT__ITEM__FIELD=<value>` | 参照1つ分の値。名前は、参照から `op://` を除き、`/` を `__` に、それ以外の `[A-Za-z0-9_]` でないバイトを `_` に置き換えたもの（ASCII でない1文字は、複数の `_` になる）。fixture より優先する |
 | `OP_MOCK_DELAY=<秒>` | `op read` が答える前に待つ（小数も可）。承認ダイアログの代わり |
 | `OP_MOCK_FAIL=denied\|timeout\|not_found\|locked` | `op read` を、本物に近いメッセージで失敗させる（遅延の後） |
-| `OP_MOCK_CALL_LOG=<file>` | 呼び出しごとに1行（`op` と引数をタブで区切ったもの）を追記する。遅延の前に書く。解決した値は書かない |
+| `OP_MOCK_CALL_LOG=<file>` | 呼び出しごとに1行を追記する。行は、`op` と引数をタブで区切ったもの。引数の中の `%`、タブ、改行、復帰は `%25`、`%09`、`%0A`、`%0D` と書く（`m.Calls()` が元に戻す）。遅延の前に書く。解決した値は書かない |
+
+`OP_MOCK_DELAY` と `OP_MOCK_FAIL` が効くのは `op read` だけ（`op --version` は、遅延も失敗もしない）。
 
 ### 1.3 出力形式と終了コード（想定）
 
@@ -81,7 +98,7 @@ if n := len(m.ReadCalls()); n != 1 { ... }       // op read が何回呼ばれ�
 ### 2.1 使い方（テストのプロセスの中）
 
 ```go
-up := fakeupstream.Start(t, fakeupstream.Options{ExpectedAuthorization: "Bearer ghp_dummy"})
+up := fakeupstream.Start(t, fakeupstream.Options{ExpectedAuthorization: "Bearer github_pat_dummy"})
 // up.URL は "http://127.0.0.1:<port>"。どのパスも MCP の endpoint
 ```
 
@@ -103,7 +120,7 @@ hub に渡すコマンドは、`fakeupstream.Executable(t)` と `fakeupstream.Ch
 | 項目 | 内容 |
 |---|---|
 | `--listen-host`（必須） | loopback の IP アドレスだけを受け付ける。省略、`0.0.0.0`、ホスト名は終了コード 2 |
-| `--port` | 既定は 8082（本物と同じ）。0 なら空いている port を使い、stderr の `listening on <host>:<port>` の行に出す |
+| `--port` | 既定は 8082（本物と同じ）。0 なら空いている port を使い、stderr の `listening on <host>:<port>` の行に出す。この行は偽 upstream だけの仕組みなので、hub の実装をこれに合わせない（本物の起動ログは別の形） |
 | そのほかのフラグ | 終了コード 2（hub が絞り込みのフラグを付けていないことを確かめるため。README §5.2） |
 | `FAKE_UPSTREAM_EXPECT_AUTHORIZATION` | `Options.ExpectedAuthorization` に当たる値。フラグではなく環境変数で渡す（README §7） |
 | `FAKE_UPSTREAM_MAX_LIFETIME` | この時間が過ぎると終了コード 3 で終わる（既定は `10m`、`0` で無効）。失敗したテストが残したプロセスが残り続けないようにするため |
@@ -112,34 +129,61 @@ hub に渡すコマンドは、`fakeupstream.Executable(t)` と `fakeupstream.Ch
 
 `fakeupstream.WaitReady(ctx, baseURL)` は、`GET /.well-known/oauth-protected-resource` が 200 になるまで待つ（hub の ready 判定と同じ方法）。
 
-### 2.3 まねている挙動
+### 2.3 まねている挙動と、本物との突き合わせ
 
-2026-11-27 に、digest 指定の github-mcp-server v2.3.0 の image（Docker Desktop、`-p 127.0.0.1::8082`）と偽 upstream に同じリクエストを送り、ステータス、主なヘッダ、本文が一致することを確かめた（tool は呼んでいないので、GitHub API には届いていない）。テスト（`fakeupstream_test.go`）は、この結果を固定している。
+偽 upstream の応答は、digest 指定の github-mcp-server v2.3.0 の image（Docker Desktop、`-p 127.0.0.1::8082`）に同じリクエストを送った結果に合わせてある。テスト（`fakeupstream_test.go`）が、その結果を固定している。
 
 | リクエスト | 応答 |
 |---|---|
-| `GET /.well-known/oauth-protected-resource`（後ろにパスが付いてもよい）、認証なし | 200、JSON。ready 判定に使う |
+| `GET /.well-known/oauth-protected-resource`（後ろに `/` とパスが付いてもよい）、認証なし | 200、JSON。ready 判定に使う |
+| 同じパスへの `GET`、`OPTIONS` 以外（`POST`、`PUT`、`DELETE`、`HEAD`）。認証の有無によらない | 405 `Method not allowed`（`Allow` ヘッダは付かない） |
 | `OPTIONS`、認証なし | 200、本文なし |
 | `Authorization` なし（メソッドとパスを問わない。`GET /health` も） | 401 `Unauthorized`、`WWW-Authenticate: Bearer resource_metadata="..."` |
 | `Authorization` の値が GitHub の token の形式でない | 400 `bad request: Authorization header is badly formatted` |
-| 認証ありの `GET`、`DELETE`、`PUT` | 405、`Allow: POST` |
+| 認証ありの `GET`、`DELETE`、`PUT` | 405 `Method Not Allowed`、`Allow: POST` |
 | `POST` のリクエスト（`id` あり） | 200、`Content-Type: text/event-stream`。`event: message` と `data: {...}` が流れて閉じる |
 | `POST` の通知 | 202、本文なし |
 | `POST` の batch | 200。1つの SSE に応答が複数流れる |
-| `Accept` に `application/json` と `text/event-stream` の両方がない（`*/*` は可） | 400 `Accept must contain both 'application/json' and 'text/event-stream'` |
+| `Accept` に `application/json` と `text/event-stream` の両方がない。**`Accept` ヘッダがない場合も含む**（`*/*` は可。順番と `q` は問わない） | 400 `Accept must contain both 'application/json' and 'text/event-stream'` |
 | `Content-Type` が `application/json` でない | 415 |
+| loopback に届いたリクエストの `Host` が loopback の名前でない（例: `example.com`）。`localhost:<port>`、`127.0.0.1:<別の port>` は可 | 403 `Forbidden: invalid Host header ...` |
+| 本文が 5 MiB を超える | 413（文言は本物と違う。§2.4） |
 | `/mcp` 以外のパスへの `POST` | 同じ MCP の endpoint として受ける |
 | `Mcp-Session-Id` | 発行しない。受け取っても無視する。`initialize` なしの `tools/list`、`tools/call` も通る |
 
-**`Authorization` の形式の規則（実測から作った近似）:** 先頭の `Bearer `（大文字小文字を問わない）を外し、残りが `ghp_`、`github_pat_`、`gho_`、`ghu_`、`ghs_` のどれかで始まるか、16進40桁なら通す。`Bearer ` なしの token も通る。`ghr_`、大文字の `GHP_`、`token ghp_...`、`Basic ...`、`Bearer dummy-token` は 400。確かめた 21 個の値は `TestAuthorizationFormat` にある。本物のソースから取った規則ではないので、ここにない値の扱いは分からない。token が有効かどうかは、本物も偽物も見ない。
+hub と relay が踏みやすいのは次の2つ。
+
+- **`Accept`:** Go の `net/http` は、既定では `Accept` を送らない。upstream へのリクエストに `Accept: application/json, text/event-stream` を必ず付ける。
+- **`Host`:** hub は unix socket でリクエストを受ける。その `Host` をそのまま upstream に流すと、`exec` 方式（upstream が loopback で受ける）では 403 になる。`Host` を `127.0.0.1:<port>` にする。Docker の port 公開ごしでは、本物は `Host` を見なかった（コンテナにとって loopback からのリクエストではないため）。
+
+**`Authorization` の形式の規則（実測から作った近似）:** 先頭の `Bearer `（大文字小文字を問わない）を外し、残りが `ghp_`、`github_pat_`、`gho_`、`ghu_`、`ghs_` のどれかで始まるか、16進40桁（小文字）なら通す。`Bearer ` なしの token も通る。`ghr_`、大文字の `GHP_`、`token ghp_...`、`Basic ...`、`Bearer dummy-token` は 400。確かめた 21 個の値は `TestAuthorizationFormat` にある（レビューでは、ほかの 8 個の値でも本物と同じ結果になった）。本物のソースから取った規則ではないので、ここにない値の扱いは分からない。token が有効かどうかは、偽 upstream は見ない。
 
 MCP の部分は、本物と同じ MCP Go SDK v1.8.0 の `StreamableHTTPHandler`（`Stateless: true`）を使っている。上の表にないプロトコルの細部は、実測ではなく SDK の挙動に従う。
+
+**突き合わせの記録（すべて 2026-11-27）**
+
+| いつ | 送ったもの | 外向きの通信 | 結果 |
+|---|---|---|---|
+| 最初の実装のとき | 23 種類のリクエストと、26 種類のヘッダの組み合わせ。token は `ghp_dummy` など | **止めていない** | ステータス、エラーの本文、主なヘッダが一致。**ただし下の注意を参照** |
+| PR #4 のレビュー | 91 個のリクエスト。token は `github_pat_dummyA1` | 止めた | 86 個が一致。違ったのは、well-known への `GET` 以外（3 個）、413 の文言（1 個）、Docker の port 公開ごしの `Host: example.com`（1 個。loopback で測り直すと一致） |
+| レビューへの対応 | well-known への各メソッド、`Accept` なし、`Host`、本文の大きさ（5 MiB の前後）。token は `github_pat_dummyA1` | 止めた（下の方法） | well-known への `GET` 以外と、本文の上限を本物に合わせた。合わせた後は、ステータスが一致する |
+
+**注意: 最初の突き合わせでは、ダミーの token が GitHub に届いていた可能性がある。** 当時は「tool を呼んでいないので、GitHub API には届いていない」と書いたが、これは誤りだった。本物は、classic PAT の形の token（`ghp_` で始まる値と、16進40桁の値）を受け取ると、認証を通ったリクエストのたびに、scope を調べるために `HEAD https://api.github.com/` を送ろうとする（レビューでの実測。外向きを止めたコンテナのログに、`initialize`、`ping`、通知、`tools/list`、405 になる `GET` のどれでも `failed to fetch PAT scopes` が出た）。最初の突き合わせは、その形のダミーの値を、外向きを止めずに送っている。当時のコンテナのログは残っていないので、実際に届いたかどうかは確かめられない。届いていたとしても、送られたのは無効なダミーの値だけ。
+
+**本物の image に送って確かめ直すときの決まり**
+
+1. token は `github_pat_` で始まるダミーの値にする（§3）。
+2. そのうえで、コンテナの外向きの通信を止める。レビューへの対応では、名前解決を切って起動した（`docker run` に `--dns 127.0.0.1 --add-host api.github.com:127.0.0.1 --add-host github.com:127.0.0.1 --add-host uploads.github.com:127.0.0.1` を付ける。port の公開はそのまま使える）。終わったら、コンテナのログに外へ出ようとした跡（`scope`、`lookup`、`dial`）がないことを確かめる。
+3. `ghp_` で始まる値や16進40桁の値を本物に送る必要があるとき（形式の規則を測り直すとき）は、2 を必ず行う。
+4. tool は呼ばない（`tools/call` は GitHub API を呼ぶ）。
 
 ### 2.4 本物と違うところ
 
 - tool は `echo_headers` の1つだけ（§2.5）。`X-MCP-Tools` などの絞り込みのヘッダは解釈しない（届いたことは `echo_headers` で確かめられる）。
 - CORS のヘッダ（`Access-Control-*`）は付けない。
-- **`Host` ヘッダの検査（未実測）:** SDK は既定で、loopback に届いたリクエストの `Host` が localhost でないと 403 を返す。偽 upstream はこの既定のままにしてある。本物を Docker の port 公開ごしに叩いたときは `Host: example.com` でも 200 だったが、これはコンテナにとって loopback からのリクエストではないためで、`exec` 方式の本物がどう振る舞うかは確かめていない。hub は、upstream へのリクエストの `Host` を `127.0.0.1:<port>` にしておくのが安全。
+- GitHub には一切つながない。本物は、classic PAT の形の token で scope を取りに行く（§2.3 の注意）。
+- 413 の文言が違う。本物は `request body too large`、偽 upstream は SDK の `request body exceeds 5242880 bytes`。上限は 5 MiB に合わせてある（SDK の既定は 4 MiB）。本物は、5 MiB より約 800 バイト小さい本文が 200、約 60 バイト大きい本文が 413 だった。その間のどこが境目かは測っていない。また、本物は本文を受け取る前に断る（`100 Continue` を返さない）が、偽 upstream は `100 Continue` の後に 413 を返す。
+- 成功時の本文の中身（server の情報、tool の一覧、well-known の JSON の項目）は、当然違う。
 - 起動時の引数は本物より厳しい（§2.2）。
 
 ### 2.5 `echo_headers` の結果
@@ -157,36 +201,48 @@ MCP の部分は、本物と同じ MCP Go SDK v1.8.0 の `StreamableHTTPHandler`
 ```
 
 - `headers` の名前は、Go の `net/http` の正規形（`X-MCP-Tools` は `X-Mcp-Tools`）。`Authorization` と `Proxy-Authorization` は入れない。
-- `authorization.matches_expected` は、受け取った値が `ExpectedAuthorization`（ヘッダの値の全体。例: `Bearer ghp_dummy`）と等しいときに true。期待値を設定していなければ、常に false。
+- `authorization.matches_expected` は、受け取った値が `ExpectedAuthorization`（ヘッダの値の全体。例: `Bearer github_pat_dummy`）と等しいときに true。期待値を設定していなければ、常に false。
 - リクエストごとに MCP server を組み立てるので、並列のクライアントのヘッダは混ざらない（30 並列のテストがある）。
 
-## 3. 設計判断と理由
+## 3. ダミーの値の決まり
 
-README §10 は変更していない（このブランチでは触らない取り決め）。README に移すかどうかは、取りまとめ役が決める。
+代役に入れる値と、テストで upstream に送る値の決まり。
+
+1. **本物の secret を入れない。** fixture、`OP_MOCK_VALUE__*`、`ExpectedAuthorization` に入れるのは偽の値だけ。E2E 用 PAT は 1Password だけに置き、E2E は本物の `op` で読む（README §10 の D19）。
+2. **ダミーの token は、`github_pat_dummy` で始まる短い文字列にする**（例: `github_pat_dummy`、`github_pat_dummyA1`）。
+   - GitHub の token の形式でない値（`dummy-token` など）は、本物の upstream が 400 で拒否する。偽 upstream も同じ検査をする。
+   - `ghp_` で始まる値と16進40桁の値は使わない。本物は、この形の token で GitHub に scope を取りに行く（§2.3 の注意）。`github_pat_`、`gho_`、`ghs_` で始まる値では取りに行かない（レビューでの実測。`ghu_` は確かめていない）。偽 upstream だけを相手にする限りどの形でも害はないが、同じ値を本物に送っても安全なように、最初から `github_pat_` に揃える。
+   - 本物の token の長さにしない（secret の検出に掛からないように、短くしておく）。
+3. **例外は `TestAuthorizationFormat` だけ。** 形式の規則そのものを固定するテストなので、`ghp_...`、`gho_...`、16進40桁（連番の `0123456789abcdef...`。古い形式は 40 桁でないと通らないので、短くできない）などの値を含む。この表の値は、偽 upstream にだけ送る。本物に送るときは §2.3 の決まりに従う。
+4. 値は、ログ、エラーメッセージ、呼び出しの記録に出さない（ダミーでも、本物と同じ扱いにしておく）。
+
+## 4. 設計判断と理由
+
+README §10 には、ここへの参照だけを置いている。
 
 | # | 判断 | 理由 |
 |---|---|---|
 | T1 | op のモックは bash のスクリプトにする（Go で書いてテスト用バイナリを起動し直す形にしない） | `op` という名前で PATH に置く必要があり、hub のような別プロセスからも呼ばれる。スクリプトなら、hook を入れる相手を選ばず、Go のない Mac でもそのまま動く。`#!/bin/bash` にして、Mac では標準の bash 3.2 で動くことをテストで確かめている |
-| T2 | スクリプトは `internal/testutil/opmock/testdata/bin/op` に置き、テストは cwd から上にたどって見つける。埋め込んで一時フォルダに書き出す形にはしない | README §14.3 の `testdata/bin/op` を、helper の package の下に置いた形。実行ファイルを書き出してすぐ実行すると、並行する fork と競合して ETXTBSY で失敗することがある。リポジトリの中のファイルをそのまま使えば起きない。テスト用バイナリはパッケージのフォルダを cwd にして実行する取り決め（README §14.1）なので、たどれば必ず見つかる |
+| T2 | スクリプトは `internal/testutil/opmock/testdata/bin/op` に置き、テストは cwd から上にたどって見つける。埋め込んで一時フォルダに書き出す形にはしない | helper の package の下に置けば、ほかの package のテストからも同じ方法で使える。実行ファイルを書き出してすぐ実行すると、並行する fork と競合して ETXTBSY で失敗することがある。リポジトリの中のファイルをそのまま使えば起きない。テスト用バイナリはパッケージのフォルダを cwd にして実行する取り決め（README §14.1）なので、たどれば必ず見つかる |
 | T3 | 対応するのは `op read` と `op --version` だけ。`op inject` と `op run` は終了コード 64 で失敗させる | README §14.3 は「hub が実際に使うものだけ」としていて、`read` と `inject` のどちらを使うかは M1 で決める（README §5.3）。使わないコマンドの挙動を想定で作ると、照合する項目だけが増える。M1 で `inject` を選んだら、そこで足す |
 | T4 | モックの使い方の誤りは、終了コード 64 と `op mock:` の接頭辞で、`op` の失敗（終了コード 1）と区別する | テストの設定の誤りを、hub の「secret を解決できなかった」と取り違えないため |
 | T5 | 遅延は、標準入出力を切り離した `sleep` を背景で動かして待つ。SIGTERM と SIGINT では `sleep` を止めてから、同じシグナルで自分を終わらせる | hub が承認待ちをあきらめて `op` を kill する場面を試せるようにするため。`exec.CommandContext` は SIGKILL を送るので、スクリプトは後始末ができない。`sleep` が呼び出し元の pipe を持ったままだと、`Wait` が `sleep` の終わりまで戻らない。SIGKILL の場合、`sleep` は残り時間だけ生き残る（害はない） |
-| T6 | 呼び出しの記録は、遅延の前に、1回の追記で書く。引数だけを書き、値は書かない | 「待っている間に呼ばれたこと」を外から確かめられる。並列に呼ばれても行が壊れない |
-| T7 | 偽 upstream は MCP Go SDK v1.8.0 を使う | github-mcp-server v2.3.0 と同じ SDK、同じ版、同じ stateless の設定なので、SSE、202、プロトコルバージョンの扱いが本物と揃う。依存はテスト用バイナリにだけ入る（`go list -deps ./cmd/...` に外部の module が出ないことを確かめた） |
+| T6 | 呼び出しの記録は、遅延の前に、1回の追記で書く。引数だけを書き、値は書かない。引数の中のタブ、改行、`%` は `%` 記法で書く | 「待っている間に呼ばれたこと」を外から確かめられる。並列に呼ばれても行が壊れない。引数にタブや改行があっても、1行が1回の呼び出し、タブが引数の区切り、という形が崩れない。`\` で逃がす形にしなかったのは、`${var//pattern/replacement}` の中の `\` と `&` の扱いが bash 3.2 と 5.2 で違うため |
+| T7 | 偽 upstream は MCP Go SDK v1.8.0 を使う | github-mcp-server v2.3.0 と同じ SDK、同じ版、同じ stateless の設定なので、SSE、202、プロトコルバージョンの扱いが本物と揃う。依存はテスト用バイナリにだけ入る（`go list -deps ./cmd/...` に外部の module が出ないことを確かめた。`.golangci.yml` の depguard でも守っている） |
 | T8 | 別プロセスの偽 upstream は、テスト用バイナリ自身を `TestMain` の hook で起動し直す。役の切り替えは、環境変数ではなく第1引数（`fake-upstream`）で行う | テストの実行中に `go build` できないため（README §14.1）。hub が upstream にどの環境変数を渡すかは M1 で決まるので、引数で切り替えるほうが確実。hook を呼び忘れると、子プロセスがテストをもう一度走らせて自分の子を起動してしまうので、`Executable` は hook が呼ばれていなければテストを失敗させる |
 | T9 | 偽 upstream の起動時の引数は、本物より厳しくする（`--listen-host` は必須で loopback だけ、ほかのフラグは拒否） | hub の誤り（全インターフェイスに bind させる、絞り込みのフラグを付ける）を、テストで見つけるため。loopback 以外に bind すると、Mac ではファイアウォールの確認が出ることもある |
 | T10 | `Authorization` の形式の検査をまねる | 本物は GitHub の token の形式でない値を 400 にする。まねておかないと、偽 upstream では通るのに本物では通らないダミーの値が、テストに入り込む |
 | T11 | 期待する `Authorization` は、環境変数で渡す。`echo_headers` は値を返さない | ダミーの値でも、secret をコマンドライン引数やテストのログに出さない形に揃える（README §7） |
 | T12 | 別プロセスの偽 upstream は、既定で 10 分後に自分で終わる | テストが失敗して後始末が走らなかったときに、listen したままのプロセスを開発機に残さないため |
-| T13 | SDK の `Host` ヘッダの検査は、既定のままにする | 本物の `exec` 方式での挙動を確かめられなかった（§2.4）。厳しい側に倒しておけば、hub が `Host` を正しく付けていないときにテストで分かる |
-
-## 4. 調査メモとの違い（2026-11-27 の実測）
-
-- **`Accept: application/json` だけを送ると 400 になる。** 調査メモ §3.1 は「`Accept: application/json` だけを送っても SSE で返る」としているが、digest 指定の v2.3.0 の image では `Accept must contain both 'application/json' and 'text/event-stream'` の 400 だった（`Accept` なしも 400、`*/*` は 200）。relay と hub は、`Accept: application/json, text/event-stream` を upstream に届ける必要がある。
-- `MCP-Protocol-Version: 2026-07-28` を付けて `Mcp-Method` を付けないと 400（調査メモ §3.5 のとおり。今回はステータスだけを見た）。知らない版（`1999-01-01`）も 400。本物と偽 upstream で同じ結果になる。
+| T13 | SDK の `Host` ヘッダの検査は、既定のまま有効にする | 本物も同じ検査をする（PR #4 のレビューで、コンテナの network namespace の中から loopback に送って実測した。`Host: example.com` は 403、`localhost:8082` と `127.0.0.1:1` は 200）。`exec` 方式では、hub が `Host` を loopback の名前にする必要がある。偽 upstream で同じ検査をしておけば、hub が付け忘れたときにテストで分かる |
+| T14 | ダミーの token は `github_pat_dummy` で始める（§3） | classic PAT の形（`ghp_`、16進40桁）の値は、本物に送ると GitHub への通信を引き起こす。最初から安全な形に揃えておけば、同じ値を本物との突き合わせにも使える |
+| T15 | helper に、`op` の解決先を実行せずに調べる関数（`Resolve`、`RequireFirstInPath`）を置く | 本物の `op` に届く誤りは Mac でしか起きず、起きると承認ダイアログが開く。「実行の前に解決先を確かめる」という決まり（README §14.1）を、テストで1行で書けるようにする |
+| T16 | 偽 upstream の本文の上限は 5 MiB にする（SDK の既定の 4 MiB にしない） | 本物の上限に合わせる。4〜5 MiB の本文が、偽 upstream でだけ 413 になるのを避ける |
 
 ## 5. M1 以降で足すもの
 
 - `op inject` を使うと決めた場合の、モックの対応（T3）。
 - `kind = "docker"` 用の偽の `docker` コマンド。
 - SSE を小出しに流す tool（hub が応答をバッファしないことのテスト用）。いまの `echo_headers` は、1つの event を返して閉じるだけ。
+- hub 自身もテスト用バイナリの起動し直しで動かす場合は、`TestMain` の中で `fakeupstream.RunIfChild()` と hub 用の hook を呼ぶ順番を決める。
+- `exec` 方式で hub が port を選んで upstream に渡す場合、選んでから upstream が bind するまでの間に、ほかのプロセスに port を取られることがある。偽 upstream の `--port 0` は使えない（本物にない仕組み）。

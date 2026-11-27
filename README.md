@@ -199,7 +199,7 @@ args = ["github"]
 ```
 
 - 絶対パスを書かない。`mcp-repo-relay` は PATH（`brew install`）から解決する。
-- GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（asahimaru の改善を取り込む）。
+- GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（asahimaru の改善を取り込む）。**補うフォルダは PATH の末尾に足す。** すでに PATH にあるものを優先し、既存の要素より前には置かない（D20）。
 
 ### 5.2 server 定義（各リポジトリ）
 
@@ -380,6 +380,9 @@ mcp-repo-relay version
 | D17 | gitignore 対象の local 設定（`.claude/settings.local.json` など）は、`.worktreeinclude` に列挙し、`scripts/worktree-setup.sh` で main worktree から worktree へコピーする | 作業ごとに git worktree を切るので、local 設定（追加フォルダ、ほかのリポジトリへの書き込み禁止）が worktree に引き継がれない。slapex の decision log 0051 と同じ方式で、コピーする対象を allowlist で明示する。raw secret を含むファイルは載せない |
 | D18 | 通常の `scripts/dev-doctor.sh` は本物の `op` を実行しない。PATH にあるかどうかだけを見る。`op` のバージョンの確認（`op --version`）は `--e2e` を付けたときだけ行い、`--e2e` の実行にはユーザーの確認が要る。「本物の `op` を呼ぶ操作は必ずユーザーに確認する」という規則に、例外は作らない（2026-11-27） | `op --version` は sign-in も承認ダイアログも伴わないが、例外を認めると規則の線引きが曖昧になる。doctor はセッションの開始時に毎回実行するものなので、確認なしで実行できる内容に留める。PR #3 のレビューで、規則と手順の食い違いとして指摘された |
 | D19 | E2E 用 PAT は 1Password だけに置き、E2E は本物の `op` で読む。raw の値を、環境変数、ファイル、コマンドライン引数に置かない。op のモックの fixture にも渡さない（2026-11-27）。ハーネスが本物の `op` をどう呼ぶかの細部は M4 で決める（§11-9） | op のモックの fixture はファイルか環境変数なので、PAT を渡すと raw の値を置くことになる。本物の `op` で読めば、E2E は本番と同じ経路（1Password → hub → upstream）を通る。値の置き場所を1つに絞ると、漏れる経路も減る |
+| D20 | relay と hub が PATH に補うフォルダ（`/opt/homebrew/bin`、`/usr/local/bin`）は、PATH の**末尾**に足す。既存の要素より前には置かない（§5.1）。あわせて、テストは `op` を名前で実行する前に、解決先が op のモックであることを確かめる（§14.1）（2026-11-27） | 利用者の PATH を尊重する。利用者が PATH の前のほうに置いた `op` や `docker` を、補ったフォルダのものが押しのけない。もう1つは、テストの事故を防ぐため。開発機の Mac には本物の `op` が `/opt/homebrew/bin` にあり、先頭に補うと、PATH の先頭に置いた op のモックより先に本物が見つかって、承認ダイアログが開く。コンテナと CI には本物の `op` がないので、この誤りは Mac でしか表に出ない。asahimaru の修正は先頭に足していたが、目的（GUI 経由の狭い PATH で `op` と `docker` を見つける）は末尾でも満たせる。PR #4 のレビューで指摘された |
+
+テスト用の代役（op のモックと偽 upstream）の設計判断（T1〜T16）は、[docs/test-doubles.md](docs/test-doubles.md) の §4 に置く。
 
 ## 11. 未決事項・要調査
 
@@ -390,9 +393,13 @@ mcp-repo-relay version
    - token: **request ごとの `Authorization: Bearer` ヘッダだけ**を使う。HTTP モードは `GITHUB_PERSONAL_ACCESS_TOKEN` を読まない。D6 はそのまま成立し、upstream は secret なしで起動できる。
    - tool の絞り込み: `X-MCP-Tools` / `X-MCP-Readonly` は request ごとに効く。§5.2 の 16 tool を `X-MCP-Tools` で渡すと、ちょうどその 16 tool になる。起動時の env / フラグ（`GITHUB_TOOLS`、`GITHUB_READ_ONLY` など）は上限として働き、ヘッダと混ぜると tool が黙って減る（例: `GITHUB_READ_ONLY=1` だと `actions_*` が消える）。**upstream は絞り込みなしで起動し、絞り込みはヘッダ注入だけで行う。** 存在しない tool 名を `X-MCP-Tools` に入れると、全リクエストが 400 になる。
    - セッション: **stateless**。`Mcp-Session-Id` は発行されず、送っても無視される。30 並列で、ヘッダの違うクライアントが混ざらないことを確認した。`GET /mcp` は 405 で、サーバーからの通知用の SSE はない。
+   - リクエストのヘッダ（2026-11-27 に、digest 指定の image で実測。詳細は [docs/test-doubles.md](docs/test-doubles.md) の §2.3）:
+     - **`Accept` には `application/json` と `text/event-stream` の両方が要る。** 片方だけ、または `Accept` ヘッダなしだと 400（`Accept must contain both 'application/json' and 'text/event-stream'`）になる。`*/*` は通る。Go の `net/http` は既定で `Accept` を送らないので、hub と relay は upstream へのリクエストに必ず付ける。調査メモ §3.1 の「`Accept: application/json` だけを送っても SSE で返る」は誤りだった（メモに訂正を入れた）。
+     - **loopback で受けたリクエストは、`Host` が loopback の名前でないと 403 になる**（`Forbidden: invalid Host header`）。`exec` 方式がこれに当たる。hub は unix socket で受けたリクエストの `Host` をそのまま流さず、`127.0.0.1:<port>` にする。Docker の port 公開ごしでは、`Host` は見られなかった。
    - health check: 専用の endpoint はない。認証なしで 200 を返す `GET /.well-known/oauth-protected-resource` を ready 判定に使う。handler は `/` に mount されていて、`/mcp` 以外のパスも MCP として受ける。
    - 固定するバージョン: **v2.3.0**（Docker は `ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`）。ローカルではこの image だけを使い、バイナリは入れない（D13）。参考: `go install` で入れる場合は module path に `/v2` が要る（`/v2` なしで `@latest` を指定すると、v1 系の v1.14.0 が入る）。
    - ローカルでの追加確認（2026-11-27、Docker Desktop）: この image は `docker run -p 127.0.0.1::8082 <image> http` で起動でき、ホストから `GET /.well-known/oauth-protected-resource` が 200、`Authorization` なしの `POST` が 401 になった（cloud で必要だった `--network host` は付けていない）。`Authorization: Bearer` の値が GitHub の token の形式でないと、400（`Authorization header is badly formatted`）になる（`Bearer dummy-...` は 400、`Bearer ghp_dummy` は 200）。テストでダミーの token を使うときは、形式を合わせる。コンテナから GitHub API に届くかどうかは、まだ確かめていない（M4）。
+   - **classic PAT の形の token では、scope の取得が走る**（2026-11-27、PR #4 のレビューでの実測）。`ghp_` で始まる値と16進40桁の値を受け取ると、upstream は認証を通ったリクエストのたびに `HEAD https://api.github.com/` を送ろうとする（外向きの通信を止めたコンテナでは、`initialize`、`ping`、通知、`tools/list` のどれでも毎回試みた。成功したときに結果を使い回すかどうかは確かめていない）。`github_pat_`、`gho_`、`ghs_` で始まる値では試みない。このため、**本物の image に送るダミーの token は `github_pat_` で始める**（決まりは [docs/test-doubles.md](docs/test-doubles.md) の §3）。上の「`Bearer ghp_dummy` は 200」の実測と、偽 upstream を作ったときの最初の突き合わせは、外向きを止めずに `ghp_` の値を送っているので、ダミーの token を付けた `HEAD` が GitHub に届いていた可能性がある（当時のログがなく、確かめられない）。
 2. **MCP host ごとの起動時の cwd**（M4 で確かめる）
    - Claude Code / Codex / Cursor（IDE と cursor-agent）がプロジェクト単位の stdio server を起動するとき、cwd が repo root（または worktree root）になるか。ならない host があれば、環境変数や `--root` での回避策を README に書く。
 3. **MCP の Go SDK を使う範囲** — **判断材料を整理済み。** 詳細: [docs/investigation/m0-github-mcp-server.md §4](docs/investigation/m0-github-mcp-server.md#4-relay-の中継を-mcp-go-sdk-でやるか自前でやるか11-3)
@@ -438,7 +445,7 @@ mcp-repo-relay version
 - `go mod init github.com/kiyohara/mcp-repo-relay`、`cmd/mcp-repo-relay`、`internal/...` の骨組み。
 - CI（`go test`、`go vet`、`golangci-lint`）。
 - ローカル開発環境の整備（§14.2）: Docker の `dev` コンテナ、前提条件を確認するスクリプト、macOS 向けのクロスビルドとテスト用バイナリの実行、worktree への local 設定の配布。
-- op のモック（`testdata/bin/op`。§14.3）と、テスト用の偽 upstream の雛形。
+- op のモック（`internal/testutil/opmock`。§14.3）と、テスト用の偽 upstream の雛形（`internal/testutil/fakeupstream`）。使い方は [docs/test-doubles.md](docs/test-doubles.md)。
 - **完了条件:** 調査結果が README に反映されている。`dev` コンテナでビルド、vet、テスト、lint が通り、CI が緑。macOS 向けにクロスビルドしたバイナリとテスト用バイナリが、ホストの Mac で動く。github-mcp-server を HTTP モードで起動できる（`exec` 方式は cloud での調査で確認済み。ローカルでは、digest 指定の image が起動して ready になることを確認済み。§11-1）。
 
 ### M1: hub 単体（upstream の起動、中継、ヘッダ注入）
@@ -461,7 +468,7 @@ mcp-repo-relay version
 
 - idle timeout、シグナル処理、upstream の確実な停止。
 - `ps` / `stop` / `logs` / `doctor`。
-- PATH の補完（`/opt/homebrew/bin`、`/usr/local/bin`）。
+- PATH の補完（`/opt/homebrew/bin`、`/usr/local/bin` を末尾に足す。§5.1、D20）。
 - **完了条件:** idle 後に hub と upstream が消える。hub を kill -9 しても次の relay が復旧する。
 
 ### M4: GitHub プリセットと E2E（ローカルの Mac）
@@ -523,6 +530,9 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 - socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。macOS では `t.TempDir()` のパスが長く、unix socket のパス長の制限（§6.1）に当たりうるので、それもテストで確かめる（M2）。
 - `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンドで引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する（`dev` コンテナには Docker の socket を渡していない）。
 - 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（§14.3）を使う。本物の `op` は承認ダイアログが出るので、手動の確認と、明示的に有効にした E2E に限る。
+- **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（D20）。開発機の Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届く。確かめ方は、テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath`（または `Resolve`）に渡す（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする（[docs/test-doubles.md](docs/test-doubles.md) の §1.1）。
+- テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする（§11-1、[docs/test-doubles.md](docs/test-doubles.md) の §3）。
+- `internal/testutil` を import するのは `_test.go` だけ（`.golangci.yml` の depguard で検査する）。
 
 ### 14.2 ローカル開発環境の準備
 
@@ -570,16 +580,20 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 - `.worktreeinclude` には、raw secret を含むファイルを載せない。1Password の secret reference（`op://...`）だけを書いた設定は載せてよい。
 - `bin/` は worktree ごと、Docker の image と cache は全 worktree で共有になる。
 
-### 14.3 op のモック（`testdata/bin/op`）
+### 14.3 op のモック（`internal/testutil/opmock`）
 
 本物の `op` の代わりに PATH の先頭に置く小さな実行ファイル。hub は本番と同じ `op` provider のコードを通る。`dev` コンテナ（Linux）と Mac の両方で、Go なしで動く形にする（§14.1 の制約）。テストハーネスが PATH を設定する。
 
-- 対応するサブコマンド（hub が実際に使うものだけ）: `op read <ref>`、必要なら `op inject`、`op run --env-file`。
+実体は bash のスクリプト `internal/testutil/opmock/testdata/bin/op`（macOS 標準の bash 3.2 で動く）で、Go の helper（`internal/testutil/opmock`）が fixture、呼び出しの記録、環境変数を用意する。使い方、想定した出力形式、設計判断は [docs/test-doubles.md](docs/test-doubles.md) の §1。
+
+- 対応するサブコマンド（hub が実際に使うものだけ）: `op read [-n|--no-newline] <ref>` と `op --version`（版の番号だけを出す）。`op inject` と `op run --env-file` は未対応で、M1 で hub がどちらを使うかを決めてから足す（§5.3）。
+- モックの使い方の誤り（未対応のサブコマンド、`OP_MOCK_*` の値の誤りなど）は、終了コード 64 と、`op mock:` で始まる stderr のメッセージで知らせる。`op` の失敗の再現（終了コード 1）と取り違えないようにするため。
 - 値の解決: `op://VAULT/ITEM/FIELD` を、fixture ファイル（`OP_MOCK_FIXTURES=path/to/fixtures.env`。`op://...=value` 形式）か、環境変数（例: `OP_MOCK_VALUE__VAULT__ITEM__FIELD`）から引く。fixture に入れるのは、テスト用の偽の値だけ。E2E 用 PAT などの本物の secret は入れない（D19）。
-- 失敗の再現（環境変数で切り替え）:
+- 失敗の再現（環境変数で切り替え。`op read` にだけ効く）:
   - `OP_MOCK_DELAY=<秒>`: 承認待ちの遅延
   - `OP_MOCK_FAIL=denied|timeout|not_found|locked`: 本物の `op` に近いメッセージと終了コードで失敗する
-  - `OP_MOCK_CALL_LOG=<path>`: 呼び出し回数を記録する。「2セッション目では `op` が呼ばれない」ことの検証に使う
+- 呼び出しの記録:
+  - `OP_MOCK_CALL_LOG=<path>`: 呼び出しごとに1行（`op` と引数をタブで区切ったもの。値は書かない）を追記する。遅延の前に書く。行数が呼び出し回数になる。「2セッション目では `op` が呼ばれない」ことの検証に使う
 - 本物の `op` の出力形式や終了コードは、想定した形式をテストに明記しておき、M4 で本物と照合する（本物の `op` を呼ぶので、ユーザーの確認を得てから行う）。
 - モックでは「TTY のない常駐プロセスから呼んだときに承認ダイアログが本当に出るか」は確認できない。これは M4 に残す。
 
