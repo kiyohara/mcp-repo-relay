@@ -24,7 +24,8 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
     - **レビュー（2026-11-27）: 「直してから merge」。道具は安全で正しく動く。直す点は主に手順書**（PR #5 のコメント）。作者のワーカーに戻した。手順書は、ユーザー本人が実行する前提に書き直させている。
     - レビューで分かったこと: 確認用のフォルダで host を起動すると、ユーザー自身の user 側の MCP server、hook、plugin も動く（本物の `op` やモデルに届きうる）。このため、host の起動はワーカーに任せず、ユーザー本人に手順書に沿って実行してもらう方向で相談する。Claude Code は、プロトコルの問い合わせを7日間省くことがある（測る順番に注意が要る）。
     - merge 後に要る追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトに `tools/mcp-host-probe`（CLAUDE.md の変更はユーザーの承認が要る）。
-  - `m1-design`: **draft PR #6 を作成済み**（HEAD `f02a762`）。M1 の設計メモ（`docs/design/m1-hub.md`）。独立のレビューを実行中。レビューの結論を受けて、ユーザーの判断が要る点（メモの J1〜J7: `hub` サブコマンドを M1 に入れるか、`op read` か `op inject` か、config のキー、image がないときの扱い、クライアントのヘッダとパスの制限、upstream が終わったときの扱い、exec の子の環境）をまとめて相談する。実装の分け方の案は、第1波5本（config、secret、upstream-exec、hub-server、偽の docker）を並行、第2波2本（upstream-docker、hub の組み立て）。
+  - `m1-design` のレビュー（2026-11-27）: **「直してから進む」。骨組みは成り立ち、D1〜D20 を覆す箇所はない。** package 間の契約（§2.2）が並行実装には足りないので、作者のワーカーに直させている（PR #6 のコメント）。判断事項は J1〜J8 になり、ユーザーに相談中。レビューの実測で、upstream の URL のパス（`/x/all` など）を通すと `X-MCP-Tools` の絞り込みが外れることが分かった（パスの制限は必須。新しい設計判断 D21 にする）。
+  - `m1-design`: **draft PR #6 を作成済み**（HEAD `f02a762`）。M1 の設計メモ（`docs/design/m1-hub.md`）。レビューの結論を受けて、ユーザーの判断が要る点（メモの J1〜J7: `hub` サブコマンドを M1 に入れるか、`op read` か `op inject` か、config のキー、image がないときの扱い、クライアントのヘッダとパスの制限、upstream が終わったときの扱い、exec の子の環境）をまとめて相談する。実装の分け方の案は、第1波5本（config、secret、upstream-exec、hub-server、偽の docker）を並行、第2波2本（upstream-docker、hub の組み立て）。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
