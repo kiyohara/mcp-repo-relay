@@ -18,7 +18,10 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 - main の HEAD は PR #4 の merge commit `28211ae`（とこのファイルの更新）。CI は成功。
 - 実行中のワーカー（2026-11-27 に起動。どちらも draft PR を作るところまで）:
-  - `m2-host-protocol-probe`: D14 の確認に使う記録用の stdio MCP server（probe）と手順書。host は起動させていない（host の起動はユーザーの確認が要る）。
+  - `m2-host-protocol-probe`: **draft PR #5 を作成済み**（HEAD `acf9c93`、CI は成功）。記録用の stdio MCP server（`tools/mcp-host-probe/`）と手順書（`docs/host-protocol-probe.md`）。レビューを実行中。host はまだ一度も起動していない（起動はユーザーの確認が要る。承認や trust の確認と、host による user 側の状態の書き換えを伴う）。
+    - 作者の報告（host の実測はまだ。host のドキュメントの要約は未検証）: Claude Code はドキュメント上 2026-07-28 を名乗り、`server/discover` を先に送る可能性が高い。MCP の Go SDK の client は、`server/discover` にどの error code を返しても `initialize` に戻る。
+    - M2 の未決事項に足す候補: Codex の `startup_timeout_sec` の既定は 10 秒で、relay の承認待ち（README §6.2 の例は 120 秒）より短い。README §5.1 の Cursor の例に `type: "stdio"` が要るかもしれない。
+    - merge 後に要る追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトに `tools/mcp-host-probe`（CLAUDE.md の変更はユーザーの承認が要る）。
   - `m1-design`: **draft PR #6 を作成済み**（HEAD `f02a762`）。M1 の設計メモ（`docs/design/m1-hub.md`）。独立のレビューを実行中。レビューの結論を受けて、ユーザーの判断が要る点（メモの J1〜J7: `hub` サブコマンドを M1 に入れるか、`op read` か `op inject` か、config のキー、image がないときの扱い、クライアントのヘッダとパスの制限、upstream が終わったときの扱い、exec の子の環境）をまとめて相談する。実装の分け方の案は、第1波5本（config、secret、upstream-exec、hub-server、偽の docker）を並行、第2波2本（upstream-docker、hub の組み立て）。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
