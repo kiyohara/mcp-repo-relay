@@ -2,17 +2,78 @@
 
 各 MCP host（Claude Code、Codex、Cursor の IDE と cursor-agent）が、プロジェクト単位の stdio の MCP server をどう起動し、最初に何を送るかを、記録して確かめるための道具と手順。M2（relay）の設計の前に行う（README §10 の D14、§12 の M2）。
 
-**この文書の手順は、まだ実行していない。** 道具（`mcp-host-probe`）は、自動テストと、手で作った入力で確かめてある（§7）。host を起動する手順（§4）は、ユーザーの確認を得てから、ユーザーが在席しているときに行う。host の起動は、ユーザーのアカウントでの sign-in、MCP server の承認、host 自身による user 全体の設定や状態の書き換えを伴うことがある。
+- **手順（§3、§4、§7）は、ユーザー本人が自分の手で実行する前提で書いてある。** エージェントは host を起動しない。host の起動は、ユーザーのアカウント、承認、host 自身による user 側の状態の書き換えを伴うため（§1）。
+- **この文書の手順は、まだ誰も実行していない。** 道具（`mcp-host-probe`）は、自動テストと、手で作った入力で確かめてある（§8）。host についての記述は、公式ドキュメントの要約と推測で、実行した結果で直す。
+- 始める前に §1 を読む。host を起動すると何が残り、何が動くかをまとめてある。
 
-| 確かめること | 出どころ | この道具で見る場所 |
+| 確かめること | 出どころ | 記録のどこを見るか（§5） |
 |---|---|---|
-| 最初に送るメッセージ（`initialize` か `server/discover` か）、名乗るプロトコルバージョン、`server/discover` に「未対応」の error を返したときの反応 | README §10 の D14、§11-3 | §5 の `first message`、`server/discover`、`initialize` の行 |
+| 最初に送るメッセージ（`initialize` か `server/discover` か）、名乗るプロトコルバージョン、`server/discover` に「未対応」の error を返したときの反応 | README §10 の D14、§11-3 | `first message`、`server/discover`、`initialize` の行 |
 | 起動時の cwd が repo root（または worktree root）になるか | README §11-2、§12 の M4 | `cwd`、`repo root from cwd` の行 |
 | GUI 経由で起動した host が渡す PATH で、`op`、`docker`、`git` が見つかるか。README §5.1 のフォルダを補えば見つかるか | README §5.1、§10 の D20、§12 の M4 | `PATH`、`lookup ...` の行 |
 
-§11-2（cwd）と M4 の PATH の確認は、同じ道具と同じ手順でできる。D14 のために host を起動したときに、cwd と PATH の行も一緒に記録に残る。M4 では、GUI からの起動（§4.5）を足すだけでよい。
+§11-2（cwd）と M4 の PATH の確認は、同じ道具と同じ手順でできる。D14 のために host を起動したときに、cwd と PATH の行も一緒に記録に残る。M4 では、GUI からの起動（§4.6）を足すだけでよい。
 
-## 1. 道具
+## 1. host を起動する前に知っておくこと
+
+### 1.1 どの host にも共通すること
+
+- **確認用のフォルダで host を起動すると、probe だけでなく、自分の user 側の設定も一緒に読み込まれる。** user 側に登録してある MCP server、hook、plugin、connector は、確認用のフォルダでも動く。
+  - Claude Code: user scope の MCP server は、この Mac のすべてのプロジェクトで有効。`~/.claude/settings.json` の hook と権限も、どのフォルダにも付いてくる。claude.ai のアカウントで sign-in していれば、connector も読み込まれる（以上はドキュメント）。plugin が新しいフォルダで読み込まれるかは書かれていない。
+  - Codex: user 側の設定（`~/.codex/config.toml`）の MCP server も読み込まれるはず（推測）。
+  - Cursor（IDE と cursor-agent）: global の `~/.cursor/mcp.json` も読み込まれる。cursor-agent は、親フォルダの設定も探す（ドキュメント）。
+  - **本物の `op`（1Password の承認ダイアログ）やモデルに届きうるのは、この経路。** probe 自身は `op` も `docker` も `git` も実行しない（§2.3）。user 側に `op` を呼ぶ MCP server（`github-op-integrated` など）や hook を登録している場合は、host を起動した時点でそれが動く。始める前に、自分の user 側の MCP server と hook を見ておく。
+- **モデルの呼び出し、課金、利用枠。** 手順は、プロンプトを送らずに済むように組んである（MCP の接続と tool の一覧までは、モデルなしで進むはず。推測）。ただし、host を開いただけで裏でモデルを使うことがないとは、どの host のドキュメントにも書かれていない。Claude Code のドキュメントには、待機中でも session recap と idle compaction が token を使うことがある、とある。プロンプトを送る操作（任意の `tools/call` の確認、Codex で server が起動しない場合の最初の発言）は、契約の利用枠か、API key の従量課金を使う。
+- **host は、自分の user 側の状態を書き換える。** 承認や trust の選択、最近開いたフォルダ、セッションの履歴などが、確認用のフォルダのパスと一緒に残る。保存場所が公開されていないものがあり、**片付け（§7）をしても、完全には元に戻せないことがある。**
+- **プロジェクトの側に残るもの**は、自分で作るものだけ: 確認用のフォルダ（`$CHECK`、worktree の変種を試すなら `$CHECK-wt`）、その中の設定ファイル、ログのフォルダ（`$LOGDIR`）。このリポジトリ、slapex、E2E リポジトリには何も置かない。
+
+### 1.2 host ごとの一覧
+
+「ドキュメント」の列は、2026-11-27 に公式ドキュメントを取得して、本文への問い合わせで確かめたこと（全文を一字ずつ読んではいない。mcp のページは長く、取得できたのは途中まで）。「推測、記載なし」の列は、書かれていないことと、それを補った見込み。host のバイナリは、この文書を書くときにも、レビューのときにも、一度も起動していない。
+
+**Claude Code（CLI）** — 出典: <https://code.claude.com/docs/en/mcp>、<https://code.claude.com/docs/en/debug-your-config>、<https://code.claude.com/docs/en/settings>、<https://code.claude.com/docs/en/costs>
+
+| | ドキュメントで確かめたこと | 推測、または記載がないこと |
+|---|---|---|
+| プロジェクトに置くもの | `$CHECK/.mcp.json`（自分で作る） | |
+| host の user 側に残るもの | `~/.claude.json` が「trust の決定などの、プロジェクトごとの状態」を持つ。stdio の server に新しい版を尋ねるのを 7 日間省くことがある、という状態がある（§4.1） | project server の承認の選択の保存場所。trust は `~/.claude.json` の `projects["<path>"].hasTrustDialogAccepted` で表される（PR #5 のレビューの指摘。この文書の作者は確かめていない）。「7 日間省く」状態の保存場所と消し方。セッションの履歴が user 側に残る（推測） |
+| 承認、trust | 対話セッションは、project の server を使う前に承認を求める。`claude mcp list` は、承認前の project server には接続せず `⏸ Pending approval (run claude to approve)` と表示し、承認済みの server には接続して health を確かめる。`claude -p` は、承認を求めずに project の server を読み込む。`.claude/settings.local.json` の `enabledMcpjsonServers` での事前の承認は、trust 済みのフォルダでだけ効く | 承認の画面の選択肢の文言。新しいフォルダで出る trust の確認の文言 |
+| モデル、課金 | 待機中でも session recap と idle compaction が token を使うことがある。`claude -p "<プロンプト>"` はプロンプトを送る | 起動して `/mcp` を見て終了するだけなら、ほとんど使わない（推測）。`claude mcp list` はモデルを呼ばない（推測） |
+| 片付け | `claude mcp reset-project-choices` で承認の選択を戻せる（次の起動で、すべての project server についてもう一度聞かれる） | trust の記録と「7 日間省く」状態の消し方 |
+
+**Codex（CLI）** — 出典: <https://developers.openai.com/codex/mcp>（転送先 <https://learn.chatgpt.com/docs/extend/mcp?surface=cli>）、config reference
+
+| | ドキュメントで確かめたこと | 推測、または記載がないこと |
+|---|---|---|
+| プロジェクトに置くもの | `$CHECK/.codex/config.toml`（自分で作る） | |
+| host の user 側に残るもの | user 側の設定に `projects.<path>.trust_level`（`trusted` / `untrusted`）というキーがあり、「project または worktree」ごとに付く。tool 一覧のキャッシュがある。ログのフォルダは `log_dir`（既定は `$CODEX_HOME/log`） | trust を選ぶと、Codex が `~/.codex/config.toml` に書き込む（推測）。キャッシュの保存場所。セッションの履歴（推測） |
+| 承認、trust | project の `.codex/` の設定は、trust した project でだけ読み込まれる。tool の呼び出しには承認の設定（`default_tools_approval_mode`）がある | trust の与え方（初回の起動時に聞かれる、は推測）。server 単位の承認は書かれていない |
+| モデル、課金 | 使える tool 一覧のキャッシュがなければ、「thread の開始時」に server を起動する | TUI を開いただけで server が起動するのか、最初の発言（モデルを呼ぶ）が要るのかは分からない。`codex mcp list` が server を起動するかも書かれていない |
+| 片付け | | user 側の設定の `projects."<path>"` の項目を自分で消す（推測） |
+
+**Cursor（IDE）** — 出典: <https://cursor.com/docs/context/mcp>
+
+| | ドキュメントで確かめたこと | 推測、または記載がないこと |
+|---|---|---|
+| プロジェクトに置くもの | `$CHECK/.cursor/mcp.json`（自分で作る） | |
+| host の user 側に残るもの | | server の有効・無効の保存場所。最近開いたフォルダの履歴、workspace ごとの状態（推測） |
+| 承認、trust | 設定で server ごとに有効・無効を切り替える。無効の server は読み込まれない。tool の呼び出しは、既定で毎回承認を求める | 追加した直後に有効になっているか。フォルダを開いたときに trust の確認が出るか |
+| モデル、課金 | | server を有効にして tool の一覧が出るところまでは、モデルを呼ばない（推測） |
+| 片付け | | `probe` で始まる server を無効にしてからフォルダを消す。有効・無効の状態そのものの消し方は書かれていない |
+
+**cursor-agent（CLI）** — 出典: <https://cursor.com/docs/cli/mcp>、<https://cursor.com/docs/cli/reference/permissions>
+
+| | ドキュメントで確かめたこと | 推測、または記載がないこと |
+|---|---|---|
+| プロジェクトに置くもの | IDE と同じ `$CHECK/.cursor/mcp.json` | |
+| host の user 側に残るもの | `mcp enable <name>` は、server を「ローカルの承認済みの一覧」に足す。tool の許可は `<project>/.cursor/cli.json` か `~/.cursor/cli-config.json` に書く | 承認済みの一覧の保存場所 |
+| 承認、trust | 新しい server には確認が出る。`--approve-mcps` で確認を省ける。`mcp list` は対話メニューで、状態を見るだけでなく、server を有効にもできる。`mcp disable <name>` は、その server を「読み込まず、承認も求めない」状態にする | `mcp disable` が承認を取り消すのか、無効の印を足すだけなのか（ドキュメントの書き方は後者）。承認を取り消す方法 |
+| モデル、課金 | | `mcp list` と `mcp list-tools` はモデルを呼ばない（推測）。server を起動するかどうかも明記はない |
+| 片付け | | 承認済みの一覧から消す方法は書かれていない。`mcp disable` は server 名ごと（`probe`、`probe-notype`、変種のそれぞれ） |
+
+コマンド名は、ドキュメントでは `agent`。README と `progress.md` は `cursor-agent` と書いている。この Mac でどちらの名前で入っているかは、実行するときに確かめる。
+
+## 2. 道具
 
 `mcp-host-probe` は、記録用の stdio MCP server。host から普通の MCP server として起動され、受け取ったメッセージと、起動されたときの状況を、指定したファイル（JSON Lines）に追記する。
 
@@ -22,12 +83,7 @@
 | macOS 向けのビルド | `tools/mcp-host-probe/build-darwin.sh`（`bin/mcp-host-probe` に出力。`bin/` は gitignore 済み） |
 | この手順書 | `docs/host-protocol-probe.md` |
 
-```sh
-tools/mcp-host-probe/build-darwin.sh        # dev コンテナでクロスビルドする。ホストに Go は要らない
-bin/mcp-host-probe help
-```
-
-### 1.1 サブコマンドとフラグ
+### 2.1 サブコマンドとフラグ
 
 ```
 mcp-host-probe serve --log <絶対パス> [フラグ]     stdio の MCP server として動き、記録を追記する
@@ -36,22 +92,22 @@ mcp-host-probe summary <ログ>                      記録を、プロセスご
 
 | `serve` のフラグ | 内容 |
 |---|---|
-| `--log <絶対パス>`（必須） | 記録先。相対パスは受け付けない（cwd が確かめる対象なので、どこに書かれるか事前に分からない）。フォルダは先に作っておく。ファイルは追記で、権限は 0600 |
+| `--log <絶対パス>`（必須） | 記録先。相対パスは受け付けない（cwd が確かめる対象なので、どこに書かれるか事前に分からない）。フォルダは先に作っておく。ファイルは追記で、新しく作るときの権限は 0600 |
 | `--label <文字列>` | すべての記録に写す目印。host や変種を見分けるために付ける |
 | `--discover-error-code <整数>` | `server/discover` に返す JSON-RPC error の code（既定 `-32601`） |
 | `--discover-error-message <文字列>` | その error の message（既定 `Method not found`） |
 | `--discover-error-data <JSON>` | その error の `data`（省略可） |
 | `--initialize-version <版>` | `initialize` に、常にこの版で答える（既定は下の表） |
-| `--record-env <名前>` | この環境変数の値も記録する（繰り返し可）。名前が credential らしいもの（`TOKEN`、`SECRET`、`KEY`、`PASSWORD`、`AUTH` などを含む）は拒否する |
+| `--record-env <名前>` | この環境変数の値も記録する（繰り返し可）。制限は §2.3 |
 
-### 1.2 応答のしかた
+### 2.2 応答のしかた
 
 relay が D14 の当面の形（v1 は 2025-11-25 まで）で host に見せる応答に合わせてある。
 
 | 受け取ったもの | 応答 |
 |---|---|
 | `initialize` | 成功。`protocolVersion` は、要求が `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` ならそのまま、それ以外（`2026-07-28` など）なら `2025-11-25`（github-mcp-server v2.3.0 と同じ。調査メモ §3.5）。capabilities は `tools` だけ |
-| `server/discover` | JSON-RPC error（既定は `-32601 Method not found`。フラグで変えられる）。**成功の応答は作れない**（§8） |
+| `server/discover` | JSON-RPC error（既定は `-32601 Method not found`。フラグで変えられる）。**成功の応答は作れない**（§9） |
 | `ping` | `{}` |
 | `tools/list` | tool を1つ（`probe_ping`。引数なし） |
 | `tools/call`（`probe_ping`） | 決まった文言の text を返す。ほかの名前は `-32602` |
@@ -59,9 +115,17 @@ relay が D14 の当面の形（v1 は 2025-11-25 まで）で host に見せる
 | 通知、host からの response | 何も返さない（記録だけ） |
 | JSON でない行 / JSON-RPC のメッセージでない行、batch | `-32700` / `-32600`（`id` は `null`） |
 
-stdout は JSON-RPC 専用。診断は stderr（起動時に `mcp-host-probe: recording to <ログ>` の1行）。stdin が閉じるか、SIGTERM、SIGINT、SIGHUP を受けると、理由を記録して終了コード 0 で終わる。ログに書けない、stdout に書けない場合は、stderr に理由を出して終了コード 1 で終わる。
+stdout は JSON-RPC 専用。診断は stderr（起動時に `mcp-host-probe: recording to <ログ>` の1行）。
 
-### 1.3 記録するものと、しないもの
+| 終わり方 | 記録（`exit` の `reason`） | 終了コード |
+|---|---|---|
+| host が stdin を閉じた | `stdin_eof` | 0 |
+| SIGTERM、SIGINT、SIGHUP を受けた | `signal: terminated` など | 0 |
+| stdout に書けなかった（host が読む側を閉じた後に、リクエストだけが届いた） | `error: cannot write to stdout: ...`。stderr にも同じ理由を出す。probe は SIGPIPE を無視しているので、signal では終わらない | 1 |
+| ログに書けなかった、ログを開けなかった | stderr に理由（記録は残せない） | 1 |
+| SIGKILL で止められた | 記録なし | — |
+
+### 2.3 記録するものと、しないもの
 
 **記録に secret を入れない**ため、値を記録するものを絞ってある。
 
@@ -69,186 +133,288 @@ stdout は JSON-RPC 専用。診断は stderr（起動時に `mcp-host-probe: re
 |---|---|
 | 起動時: 引数、実行ファイルのパス、親の pid、cwd、cwd から上にたどって最初に `.git` があるフォルダ、stdin / stdout / stderr の種類（pipe、tty など） | |
 | 環境変数の**名前**（全部） | 環境変数の**値**（右の例外を除く全部） |
-| 値を記録する環境変数: `PATH`、`PWD`、`HOME`、`TMPDIR`、`SHELL`、`LANG`、`TERM`、`TERM_PROGRAM`、`__CFBundleIdentifier`、`XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR`、`CLAUDE_PROJECT_DIR`、`--record-env` で足したもの | |
+| 値を記録する環境変数: `PATH`、`PWD`、`HOME`、`TMPDIR`、`SHELL`、`LANG`、`TERM`、`TERM_PROGRAM`、`__CFBundleIdentifier`、`XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR`、`CLAUDE_PROJECT_DIR`。`--record-env` で足したもののうち、下の2つの条件を通ったもの | |
 | `mcp-repo-relay`、`git`、`op`、`docker` が PATH のどこで見つかるか。README §5.1 のフォルダ（`/opt/homebrew/bin`、`/usr/local/bin`）を末尾に補った場合はどうか | |
 | メッセージごと: 種類、`id`、メソッド名、`params` と `params._meta` の**キーの名前**、バイト数 | `params` の本文、tool の引数の値、`_meta` のほかの値 |
 | `initialize` の `protocolVersion`、`clientInfo`、`capabilities`。`_meta` の `io.modelcontextprotocol/protocolVersion`、`.../clientInfo`、`.../clientCapabilities` | |
 | `tools/call` の tool 名と、引数のキーの名前 | |
 | 返した応答: `id`、どのメソッドへの応答か、`initialize` で答えた版、error の code と message | |
-| 終了の理由（`stdin_eof`、`signal: ...`）と、起動からの時間 | |
+| 終了の理由と、起動からの時間 | |
 
-- **probe は何も実行しない。** `op`、`docker`、`git` は、PATH のフォルダにあるファイルの属性を見るだけで、起動しない。本物の `op` の承認ダイアログは出ない。
+**`--record-env` の制限。** 一度ログに入った値は取り消せないので、名前と値の両方で絞る。迷うものは、記録しない側に倒してある。
+
+1. **名前:** credential らしい名前は、起動の時点で拒否する（終了コード 2）。名前のどこかに `TOKEN`、`SECRET`、`PASS`、`KEY`、`CRED`、`AUTH`、`COOKIE`、`SESSION`、`PRIVATE`、`CERT`、`SIGN`、`JWT`、`BEARER`、`OTP`、`NONCE`、`SALT`、`SEED`、`URL`、`URI`、`DSN`、`CONN`、`LOGIN`、`API`、`WEBHOOK` を含むもの。または、`_` などで区切った語が `PAT`、`PIN`、`PW`、`PWD`、`PSK`、`SAS`、`SIG` に一致するもの（大文字小文字は区別しない）。`GITHUB_PAT`、`GH_PAT`、`OP_SESSION_*`、`DATABASE_URL`、`PGPASS` は、これで拒否される。
+2. **値:** 名前が通っても、値が次のどちらかの形でなければ、値の代わりに `<withheld: N bytes; ...>` と記録する。
+   - パス、または `:` で区切ったパスの並び。どの要素も `/` で始まり、最初のフォルダ（`/Users` など）がこの Mac に実在すること（`/` で始まるだけの不透明な文字列を通さないため）。
+   - 12 文字以内の、英数字と `.` と `-` だけの語（`1`、`auto`、`legacy`、`v2` など）。
+   - `ghp_`、`github_pat_`、`sk-`、`eyJ` など、よく知られた token の形で始まる値は、長さによらず記録しない。
+
+そのほか
+
+- **probe は何も実行しない。** `op`、`docker`、`git` は、PATH のフォルダにあるファイルの属性を見るだけで、起動しない。probe が原因で、本物の `op` の承認ダイアログが出ることはない。
+- 引数、label、`id`、メソッド名、tool 名、`protocolVersion`、`clientInfo`、`capabilities`、キーの名前は、届いたままの値が残る。
 - ログには、ユーザー名を含むパス（cwd、`HOME`、PATH）が入る。**ログはコミットしない。** PR や issue に貼るときは、要約（§5）から必要な行だけを写す。
+- ログのファイルは、新しく作るときだけ 0600 になる（すでにあるファイルの権限は変えない）。symlink はたどる。`$LOGDIR` は、自分で作った空のフォルダにする。
 
-## 2. 準備
+## 3. 準備
 
-**確認用の使い捨てのプロジェクトを作る。** このリポジトリ、slapex、E2E リポジトリでは行わない（host の設定ファイルをコミット対象のフォルダに置かないため）。
+ターミナルで、上から順に実行する。**確認用のフォルダは使い捨てにする。** このリポジトリ、slapex、E2E リポジトリでは行わない。
+
+### 3.1 probe を作り、フォルダを用意する
 
 ```sh
-PROBE="$HOME/projects/mcp-repo-relay/bin/mcp-host-probe"   # build-darwin.sh を実行した checkout の bin/
-CHECK="$HOME/tmp/mcp-host-probe-check"                     # 使い捨てのプロジェクト（場所は任意）
-LOGDIR="$HOME/tmp/mcp-host-probe-log"                      # ログの置き場。プロジェクトの外にする
+cd ~/projects/mcp-repo-relay
+tools/mcp-host-probe/build-darwin.sh                       # dev コンテナでクロスビルドする。ホストに Go は要らない
+
+PROBE="$HOME/projects/mcp-repo-relay/bin/mcp-host-probe"   # いま作ったもの
+CHECK="$HOME/tmp/mcp-host-probe-check"                     # 確認用のフォルダ（場所は任意。既存のリポジトリの外）
+LOGDIR="$HOME/tmp/mcp-host-probe-log"                      # ログの置き場。確認用のフォルダの外にする
+LOG="$LOGDIR/probe.jsonl"
 mkdir -p "$CHECK/sub/dir" "$LOGDIR"
 git -C "$CHECK" init
-"$PROBE" help                                              # 動くことを確かめる
+"$PROBE" help                                              # 使い方が出れば、動いている
 ```
 
-**設定ファイルには、probe とログの絶対パスを書く。** README §5.1 は「絶対パスを書かない」としているが、ここではわざと変えている。cwd と PATH が確かめる対象なので、どちらにも頼らずに probe を起動し、記録を書けるようにするため。設定の形（`command` と `args`）は §5.1 と同じ。
+以後の節のコマンドは、この4つの変数（`PROBE`、`CHECK`、`LOGDIR`、`LOG`）が入ったままの、同じターミナルで実行する。
 
-`server/discover` の error code の変種は、**server を複数登録して**一度の起動で試す。同じ probe を、フラグの違う別の server として並べる（ログは共有してよい。`--label` で見分ける）。
+**設定ファイルには、probe とログの絶対パスが入る。** README §5.1 は「絶対パスを書かない」としているが、ここではわざと変えている。cwd と PATH が確かめる対象なので、どちらにも頼らずに probe を起動し、記録を書けるようにするため。設定の形（`command` と `args`）は §5.1 と同じ。
 
-| server 名 | 追加のフラグ | 何を見るか |
-|---|---|---|
-| `probe` | なし（`-32601 Method not found`） | 第一候補。`server/discover` を知らない server が返す、ふつうの error |
-| `probe-32022` | `--discover-error-code -32022 --discover-error-message "unsupported protocol version" --discover-error-data '{"supported":["2025-11-25"],"requested":"2026-07-28"}'` | 2026-07-28 の仕様が定める「その版は未対応」の error（MCP Go SDK v1.8.0 の `CodeUnsupportedProtocolVersion`）。対応する版の一覧を付ける |
-| `probe-32603` | `--discover-error-code -32603 --discover-error-message "Internal error"` | 「未対応」以外の error でも `initialize` に戻るか |
+### 3.2 設定ファイルを作る（最初は `probe` だけ）
 
-**進め方は2段階にする。** まず `probe` だけを登録して起動する。要約の `first message` が `initialize` なら、その host は `server/discover` を使わないので、変種は要らない。`server/discover` なら、変種を足してもう一度起動する。
+次の3つをそのまま貼り付けると、絶対パスの入った設定ファイルができる。
 
-## 3. host ごとの設定例
-
-`<PROBE>`、`<LOGDIR>` は、§2 の絶対パスに置き換える。どのファイルも `$CHECK` の下に置く。
-
-**Claude Code: `$CHECK/.mcp.json`**
-
-```json
+```sh
+# Claude Code
+cat > "$CHECK/.mcp.json" <<EOF
 {
   "mcpServers": {
     "probe": {
-      "command": "<PROBE>",
-      "args": ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "claude-code"]
+      "command": "$PROBE",
+      "args": ["serve", "--log", "$LOG", "--label", "claude-code",
+               "--record-env", "MCP_PROTOCOL_NEGOTIATION", "--record-env", "MCP_SDK_GENERATION"]
+    }
+  }
+}
+EOF
+
+# Codex
+mkdir -p "$CHECK/.codex"
+cat > "$CHECK/.codex/config.toml" <<EOF
+[mcp_servers.probe]
+command = "$PROBE"
+args = ["serve", "--log", "$LOG", "--label", "codex"]
+EOF
+
+# Cursor（IDE と cursor-agent で共通）
+mkdir -p "$CHECK/.cursor"
+cat > "$CHECK/.cursor/mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe": {
+      "type": "stdio",
+      "command": "$PROBE",
+      "args": ["serve", "--log", "$LOG", "--label", "cursor"]
+    },
+    "probe-notype": {
+      "command": "$PROBE",
+      "args": ["serve", "--log", "$LOG", "--label", "cursor notype"]
+    }
+  }
+}
+EOF
+```
+
+- Claude Code の `--record-env` は、起動のたびに、プロトコルの設定（§4.1）が probe に届いたかを記録に残すためのもの（値は `auto`、`legacy`、`v2` などの短い語なので、§2.3 の条件を通る）。
+- Cursor のドキュメントは、stdio の server に `type: "stdio"` を必須としている。`probe` は `type` を付け、`probe-notype` は README §5.1 と同じ形（`type` なし）にしてある。`probe-notype` の記録も増えれば、§5.1 の形のままで動く。`probe` だけが増えるなら、README §5.1 の Cursor の例に `type` を足す必要がある。2つを分けておかないと、「`type` がなくて読み込まれなかった」のか「起動されたが何も送られなかった」のかを区別できない。
+- IDE と cursor-agent は同じファイルを読むので、label では見分けられない。片方ずつ実行し、片方を終えた時点でログを別名に移す（`mv "$LOG" "$LOGDIR/cursor-ide.jsonl"`）。
+
+### 3.3 変種の設定（`server/discover` を送る host だけ）
+
+`server/discover` の error code の変種は、**server を複数登録して**一度の起動で試す。同じ probe を、フラグの違う別の server として並べる（ログは共有してよい。`--label` で見分ける）。
+
+| server 名 | 返す error | 何を見るか |
+|---|---|---|
+| `probe` | `-32601 Method not found`（既定） | 第一候補。`server/discover` を知らない server が返す、ふつうの error |
+| `probe-32022` | `-32022 unsupported protocol version`、`data` に対応する版の一覧 | 2026-07-28 の仕様が定める「その版は未対応」の error（MCP Go SDK v1.8.0 の `CodeUnsupportedProtocolVersion`） |
+| `probe-32603` | `-32603 Internal error` | 「未対応」以外の error でも `initialize` に戻るか |
+
+要約（§5）の `first message` が `server/discover` だった host についてだけ、その host の設定ファイルを、変種入りのものに置き換える。
+
+```sh
+# Claude Code（変種入り）
+ENVARGS='"--record-env", "MCP_PROTOCOL_NEGOTIATION", "--record-env", "MCP_SDK_GENERATION"'
+cat > "$CHECK/.mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe": {
+      "command": "$PROBE",
+      "args": ["serve", "--log", "$LOG", "--label", "claude-code", $ENVARGS]
     },
     "probe-32022": {
-      "command": "<PROBE>",
-      "args": ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "claude-code 32022",
+      "command": "$PROBE",
+      "args": ["serve", "--log", "$LOG", "--label", "claude-code 32022", $ENVARGS,
                "--discover-error-code", "-32022",
                "--discover-error-message", "unsupported protocol version",
                "--discover-error-data", "{\"supported\":[\"2025-11-25\"],\"requested\":\"2026-07-28\"}"]
     },
     "probe-32603": {
-      "command": "<PROBE>",
-      "args": ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "claude-code 32603",
+      "command": "$PROBE",
+      "args": ["serve", "--log", "$LOG", "--label", "claude-code 32603", $ENVARGS,
                "--discover-error-code", "-32603", "--discover-error-message", "Internal error"]
     }
   }
 }
-```
+EOF
 
-**Codex: `$CHECK/.codex/config.toml`**
-
-```toml
+# Codex（変種入り）
+mkdir -p "$CHECK/.codex"
+cat > "$CHECK/.codex/config.toml" <<EOF
 [mcp_servers.probe]
-command = "<PROBE>"
-args = ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "codex"]
+command = "$PROBE"
+args = ["serve", "--log", "$LOG", "--label", "codex"]
 
 [mcp_servers.probe-32022]
-command = "<PROBE>"
-args = ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "codex 32022",
+command = "$PROBE"
+args = ["serve", "--log", "$LOG", "--label", "codex 32022",
         "--discover-error-code", "-32022",
         "--discover-error-message", "unsupported protocol version",
         "--discover-error-data", '{"supported":["2025-11-25"],"requested":"2026-07-28"}']
 
 [mcp_servers.probe-32603]
-command = "<PROBE>"
-args = ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "codex 32603",
+command = "$PROBE"
+args = ["serve", "--log", "$LOG", "--label", "codex 32603",
         "--discover-error-code", "-32603", "--discover-error-message", "Internal error"]
+EOF
 ```
 
-**Cursor（IDE と cursor-agent で共通）: `$CHECK/.cursor/mcp.json`**
+Cursor の変種は、`.cursor/mcp.json` の `probe` の項目を写して、名前を `probe-32022`、`probe-32603` にし、`args` に Claude Code の例と同じフラグを足す（`type` を付け、label を `cursor 32022` などにする）。
 
-```json
-{
-  "mcpServers": {
-    "probe": {
-      "type": "stdio",
-      "command": "<PROBE>",
-      "args": ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "cursor"]
-    },
-    "probe-notype": {
-      "command": "<PROBE>",
-      "args": ["serve", "--log", "<LOGDIR>/probe.jsonl", "--label", "cursor notype"]
-    }
-  }
-}
-```
+host は、設定ファイルを変えると、足した server について、承認をもう一度求めることがある。
 
-- Cursor のドキュメントは、stdio の server に `type: "stdio"` を必須としている。`probe` は `type` を付け、`probe-notype` は README §5.1 と同じ形（`type` なし）にしてある。`probe-notype` の記録も増えれば、§5.1 の形のままで動く。`probe` だけが増えるなら、README §5.1 の Cursor の例に `type` を足す必要がある。2つを分けておかないと、「`type` がなくて読み込まれなかった」のか「起動されたが何も送られなかった」のかを区別できない。
-- 変種は、Claude Code の例と同じフラグで足す（`type` を付け、label を `cursor 32022` などにする）。
-- IDE と cursor-agent は同じファイルを読むので、label では見分けられない。片方ずつ実行し、要約の `client` の行と時刻で見分ける（確実にするなら、片方を終えた時点でログを別名に移す）。
+## 4. host ごとの手順
 
-## 4. host ごとの手順と、起動に伴うこと
+**先に §1 を読む。** どの host も、手順の形は同じ。
 
-**ここから先は、ユーザーの確認を得てから行う。** 下の表の「出典」は、2026-11-27 に公式ドキュメントを取得して要約させたもの（原文を一字ずつ確かめてはいない）。「推測」は、ドキュメントに書かれていないことを補ったもので、実行して確かめる。host のバイナリは、この文書を書くときには一度も起動していない（`--help` も実行していない）。
+1. `$CHECK` で host を起動し、求められたら、フォルダの trust と、`probe` の承認（または有効化）を許可する。
+2. host の画面で、MCP server の状態を見る。プロンプトは送らない。
+3. host を終了する。
+4. ターミナルで `"$PROBE" summary "$LOG"` を実行し、§5 の読み方で、§6 の表に結果を書く。
 
-どの host でも、probe が起動されたかどうかは、ログが増えたかで分かる（`bin/mcp-host-probe summary <LOGDIR>/probe.jsonl`）。**ログが増えないときは、host が probe を起動していない**（承認や trust がまだ、server が無効、設定ファイルが読まれていない、`command` のパスの誤り）か、起動に失敗している（`--log` のフォルダがない、など）。host 側の MCP のログ（各節の「ログ」）で、probe が stderr に出す `mcp-host-probe: recording to ...` の行か、エラーの行を探す。**MCP の接続と `tools/list` まではモデルを呼ばずに進むはず**（推測）で、D14、cwd、PATH の確認はそこまでで足りる。`tools/call` を見たい場合だけ、host に「`probe_ping` という tool を呼んで」と頼む（モデルを呼ぶ。任意）。
+起動するたびに、§6.1 の「実行の記録」に1行足す（日付、host の版、起動のしかた）。あとで結果を読み違えないために要る。
+
+**ログが増えないとき。** `summary` が `has no records` と言う、またはかたまりが増えないのは、host が probe を起動していない（承認や trust がまだ、server が無効、設定ファイルが読まれていない、`command` のパスの誤り）か、起動に失敗している（`--log` のフォルダがない、など）。host 側の MCP のログ（各節に書いた場所）で、probe が stderr に出す `mcp-host-probe: recording to ...` の行か、エラーの行を探す。
+
+**`tools/call` も見たいとき（任意。モデルを呼ぶ）。** host に「`probe_ping` という tool を呼んで」と頼む。利用枠か課金を使う（§1.1）。D14、cwd、PATH の確認には要らない。
 
 ### 4.1 Claude Code（CLI）
 
-| 項目 | 内容 | 根拠 |
-|---|---|---|
-| 設定を置く場所 | `$CHECK/.mcp.json` | 出典: <https://code.claude.com/docs/en/mcp> |
-| 承認 | 対話セッションでは、プロジェクトの `.mcp.json` の server を初めて使うときに、承認を求められる。選択は `claude mcp reset-project-choices` で戻せる。選択の保存場所はドキュメントに書かれていない（推測: user 側の状態に保存される。つまり host が user 全体の状態を書き換える） | 出典: 同上、<https://code.claude.com/docs/en/debug-your-config> |
-| 承認を事前に与える方法 | `$CHECK/.claude/settings.local.json` の `enabledMcpjsonServers`（または `enableAllProjectMcpServers`）。フォルダが trust 済みのときだけ効く。新しいフォルダでは、フォルダを trust するかの確認も出る（文言は未確認） | 出典: 同上 |
-| 起動のしかた | `cd "$CHECK"` して `claude` を起動し、承認する。`/mcp` で接続の状態を見て、終了する。プロンプトは送らない | server がセッションの開始時に起動されるかは、ドキュメントに明記なし（推測: 開始時に接続する） |
-| モデルを呼ぶか | プロンプトを送らなければ、会話としては呼ばない（推測。起動時に裏で呼ぶものがあるかは未確認）。`claude -p "<プロンプト>"` は、承認を求めずにプロジェクトの server を読み込むが、モデルを呼ぶ | `-p` の挙動は出典: mcp のページ |
-| モデルを呼ばずに起動する候補 | `claude mcp list` は、server の状態（health）を表示する。接続して確かめていると読めるが、明記はない。承認前の server を起動するかも不明（推測の域） | 出典: mcp のページ（示唆のみ） |
-| プロトコルバージョン | ドキュメントに「v2 runtime では revision 2026-07-28 を名乗る」とあり、環境変数 `MCP_PROTOCOL_NEGOTIATION`（`auto` / `legacy`）と `MCP_SDK_GENERATION`（`v1` / `v2`）がある。**`server/discover` を先に送る host である可能性が高い。** `legacy` にすると `initialize` から始まるかは、実行して確かめる | 出典: mcp のページ（要約）。実測はまだ |
-| cwd と環境 | cwd は書かれていない。`command` と `args` の相対パスは、`.mcp.json` の場所ではなく、起動したフォルダを基準に解決される。stdio の server には `CLAUDE_PROJECT_DIR` が渡る（probe は値を記録する） | 出典: debug-your-config、mcp のページ |
-| ログ | `/mcp`、`claude mcp get <name>`、`claude --debug=mcp`（`--debug-file <path>` で出力先を指定） | 出典: 同上 |
+**先に知っておくこと: プロトコルの選び方が、起動ごと、server ごとに変わりうる。** ドキュメント（mcp のページの「MCP client runtimes」）によると、次のとおり。
 
-確かめたい変種: `claude` を `$CHECK` で起動、`$CHECK/sub/dir` で起動（`.mcp.json` が見つかるか、cwd はどこか）、`git worktree add` で作った worktree で起動。`MCP_PROTOCOL_NEGOTIATION=legacy claude` での起動（`server/discover` を送る場合だけ）。
+- Claude Code には v1 と v2 の2つの runtime があり、v2 が MCP の revision 2026-07-28 に対応する。`MCP_SDK_GENERATION`（`v1` / `v2`）を設定しなければ、**起動のたびに Claude Code がどちらかを選び**、終了まで変えない（どちらになるかは、版、provider、設定による）。
+- `MCP_PROTOCOL_NEGOTIATION`（`auto` / `legacy`）を設定しなければ、stdio の server には新しい版を尋ねる。ただし、**stdio の server に尋ねるのを 7 日間省くことがある**（例: 尋ねられた server が終了したとき）。`legacy` にすると、すべての server を従来の握手のままにする。更新した server に早く尋ね直させたいときは `auto` にする。
+- error を返しただけで「7 日間省く」状態になるかどうかは、書かれていない。この状態の保存場所と消し方も、書かれていない。
+- 新しい握手で使うメソッドの名前は、ドキュメントに出てこない。`server/discover` でない名前なら、probe は `-32601` を返し、記録にはその名前が残る（変種のフラグは効かない）。
+
+このため、**1回目の起動の結果で、2回目以降の最初のメッセージが変わりうる。** 「`first message` が `initialize` だったから、この host は `server/discover` を使わない」とは、1回の起動からは言えない（v1 の runtime が選ばれただけ、または省かれただけ、ということがある）。次の順番で測る。
+
+| 回 | 設定ファイル | 起動のしかた | 何が分かるか |
+|---|---|---|---|
+| A | §3.2（`probe` だけ） | `claude`（環境変数は設定しない）。**初めての1回だけ**が意味を持つ | 何も設定しない利用者が、最初に出会う挙動 |
+| B | §3.3（変種入り） | `MCP_SDK_GENERATION=v2 MCP_PROTOCOL_NEGOTIATION=auto claude` | 新しい握手を使う runtime が、error の code ごとに `initialize` へ戻るか。**D14 に必要なのはこの回** |
+| C | そのまま | `MCP_PROTOCOL_NEGOTIATION=legacy claude` | `legacy` にすれば `initialize` から始まるか（戻らない場合の回避策の候補） |
+| D | そのまま | `claude`（設定しない）を、もう一度 | A の後で「省く」状態になったか（A と違えば、なった） |
+
+手順（A の回。B〜D は、起動のコマンドだけが違う）
+
+1. 版を控える: `claude --version`。
+2. `cd "$CHECK"` して、表の「起動のしかた」のコマンドを実行する。
+3. フォルダを trust するかを聞かれたら、許可する。`.mcp.json` の server を使うかを聞かれたら、`probe`（B 以降は `probe-32022`、`probe-32603` も）を承認する。
+4. `/mcp` と入力し、`probe` の状態を見る（接続済みか、失敗か）。プロトコルの版を示す行が出ていれば、それも控える（出るかどうかは、取得したドキュメントの範囲では確かめられなかった）。
+5. `/exit` で終了する。プロンプトは送らない。
+6. `"$PROBE" summary "$LOG"` を実行する。`label` が `claude-code` のかたまりが増えている。`env values` に `MCP_PROTOCOL_NEGOTIATION` や `MCP_SDK_GENERATION` が出ていれば、その設定が probe のプロセスに届いている（生のログの `start.env` に値がある）。
+
+そのほか
+
+- **承認が済んだ後は、`claude mcp list` でも probe が起動されるはず**（ドキュメント: 承認済みの server には接続して health を確かめる。承認前は `⏸ Pending approval (run claude to approve)` と表示するだけで、接続しない）。対話セッションを開かずに握手を記録できるが、セッションのときと同じ握手になるかは分からないので、A〜D は対話セッションで測り、`claude mcp list` の結果は別の行として控える。
+- ログ: `/mcp`、`claude mcp get probe`、`claude --debug=mcp`（`--debug-file <path>` で出力先を指定）。
+- stdio の server には `CLAUDE_PROJECT_DIR` が渡る（ドキュメント。probe は値を記録する）。cwd はドキュメントに書かれていない。`command` と `args` の相対パスは、`.mcp.json` の場所ではなく、起動したフォルダを基準に解決される（ドキュメント）。
+- `--safe-mode` は、MCP server を含む自分の設定をまとめて無効にするので、この確認には使えない（probe も読み込まれない）。`--strict-mcp-config --mcp-config <file>` は、`.mcp.json` を読まずに、渡した server だけを読み込む。user 側の MCP server を一緒に動かしたくないときの手段になるが、プロジェクト単位の登録（README の D2）とは別の経路なので、使った場合はそう控える。
 
 ### 4.2 Codex（CLI）
 
-| 項目 | 内容 | 根拠 |
-|---|---|---|
-| 設定を置く場所 | `$CHECK/.codex/config.toml` | 出典: <https://developers.openai.com/codex/mcp>（転送先 <https://learn.chatgpt.com/docs/extend/mcp?surface=cli>） |
-| 承認 | プロジェクトの `.codex/` の設定は、**trust したプロジェクトでだけ**読み込まれる。user 側の設定に `projects.<path>.trust_level`（`trusted` / `untrusted`）というキーがある。どうやって trust するか（初回の確認か）は書かれていない（推測: 初回の起動時に聞かれ、選ぶと user 全体の設定に書き込まれる。つまり host が `~/.codex` の設定を書き換える）。server 単位の承認は書かれていない。tool の呼び出しには承認の設定（`default_tools_approval_mode`）がある | 出典: 同上、config reference（要約） |
-| 起動のしかた | `cd "$CHECK"` して `codex` を起動し、trust を求められたら許可する。`/mcp` で server を見て、終了する | 出典: `/mcp` は mcp のページ |
-| いつ server を起動するか | 使える tool 一覧のキャッシュがなければ、thread の開始時に起動する | 出典: mcp のページ（要約） |
-| モデルを呼ぶか | プロンプトを送らずに TUI を開くだけなら呼ばない（推測）。`codex mcp list` が server を起動するかは書かれていない | 記載なし |
-| プロトコルバージョン | 書かれていない | 記載なし。実行して確かめる |
-| cwd と環境 | `cwd` を省いたときの既定は書かれていない。server の項目に `cwd`、`env`、`env_vars`（親の環境から引き継ぐ変数の名前）がある。`env_vars` があるので、**既定では親の環境をすべては渡さない可能性がある**（推測）。probe の `env names` と `PATH` の行で分かる | 出典: 項目は config reference |
-| ログ | `/mcp`。ログのフォルダは `log_dir`（既定は `$CODEX_HOME/log`）。server の stderr がどこに出るかは書かれていない | 出典: config reference（要約） |
+1. 版を控える: `codex --version`。
+2. `cd "$CHECK"` して `codex` を起動する。
+3. このフォルダを trust するかを聞かれたら、許可する（trust しないと、`.codex/config.toml` は読み込まれない。ドキュメント）。聞かれずに始まり、probe も起動されない場合は、trust の与え方が違う。そこで止めて、Codex のドキュメントで確かめる（user 側の設定を書き換えることになるので）。
+4. `/mcp` と入力し、`probe` が出ているかを見る。
+5. 終了して、`"$PROBE" summary "$LOG"` を実行する。`label` が `codex` のかたまりを見る。
+6. かたまりがない場合: ドキュメントは「thread の開始時に server を起動する」としている。TUI を開いただけでは起動されず、最初の発言が要るのかもしれない。**発言するとモデルを呼ぶ**（§1.1）。試すなら、もう一度起動して「`probe_ping` という tool を呼んで」と送り、ログを見る。
 
-`cwd` の項目があるので、cwd が repo root にならない場合の回避策の候補になる（README §11-2）。`startup_timeout_sec` の既定は 10 秒。relay が 1Password の承認を待つ時間（README §6.2 の例は 120 秒）より短いので、M2 で扱いを決める必要がある（§9）。
+そのほか
+
+- ログ: `/mcp`。ログのフォルダは `log_dir`（既定は `$CODEX_HOME/log`）。server の stderr がどこに出るかは書かれていない。
+- server の項目に `cwd`、`env`、`env_vars`（親の環境から引き継ぐ変数の名前）がある。`env_vars` があるので、**既定では親の環境をすべては渡さない可能性がある**（推測）。`env names` と `PATH` の行で分かる。
+- `cwd` の項目があるので、cwd が repo root にならない場合の回避策の候補になる（README §11-2）。
+- `startup_timeout_sec` の既定は 10 秒。relay が 1Password の承認を待つ時間（README §6.2 の例は 120 秒）より短いので、M2 で扱いを決める（§10）。
 
 ### 4.3 Cursor（IDE）
 
-| 項目 | 内容 | 根拠 |
-|---|---|---|
-| 設定を置く場所 | `$CHECK/.cursor/mcp.json` | 出典: <https://cursor.com/docs/context/mcp> |
-| 項目 | stdio の server は `command`、`args`、`env`、`envFile`。**ドキュメントは `type: "stdio"` を必須としている**（README §5.1 の例には `type` がない。なくても動くかを、この確認で一緒に見る）。`command`、`args`、`env` で `${workspaceFolder}`、`${env:NAME}`、`${userHome}` などが使える | 出典: 同上 |
-| 承認 | 設定画面で server ごとに有効、無効を切り替える。無効の server は読み込まれない。追加した直後に有効になっているか、確認が出るかは書かれていない。tool の呼び出しは、既定で毎回承認を求める | 出典: 同上 |
-| 起動のしかた | `$CHECK` を Cursor で開き、設定の MCP の一覧で `probe` を有効にする。ログは Output パネルの「MCP Logs」 | 出典: 同上。server のプロセスをいつ起動するかは記載なし（推測: ウィンドウを開いたとき、または有効にしたとき） |
-| モデルを呼ぶか | server を有効にして tool 一覧が出るところまでは、呼ばない（推測） | 記載なし |
-| プロトコルバージョン、cwd、PATH | 書かれていない。`command` は「PATH にあるか、フルパス」とだけある | 記載なし。実行して確かめる |
+1. 版を控える（メニューの Cursor > About Cursor）。
+2. Cursor を起動し、File > Open Folder で `$CHECK` を開く（PATH の確認を兼ねるなら、起動のしかたも控える。§4.6）。フォルダの trust を聞かれたら、許可する。
+3. 設定の MCP server の一覧を開く（ドキュメントでは、サイドバーの Customize から server を切り替える、とある。版によって場所の名前が違う）。`probe` と `probe-notype` が並んでいるはず。無効なら、2つとも有効にする。
+4. tool の一覧（`probe_ping`）が出るか、エラーが出るかを見る。ログは、Output パネル（Cmd+Shift+U）で「MCP Logs」を選ぶ。
+5. Cursor を終了して、`"$PROBE" summary "$LOG"` を実行する。`label` が `cursor` と `cursor notype` のかたまりを見る。
+6. cursor-agent に進む前に、ログを移す: `mv "$LOG" "$LOGDIR/cursor-ide.jsonl"`（要約は `"$PROBE" summary "$LOGDIR/cursor-ide.jsonl"` で見られる）。
 
-`${workspaceFolder}` が使えるので、cwd が repo root にならない場合は `"args": ["github", "--root", "${workspaceFolder}"]` が回避策の候補になる（README §11-2）。
+そのほか
+
+- `command`、`args`、`env` で `${workspaceFolder}`、`${env:NAME}`、`${userHome}` などが使える（ドキュメント）。cwd が repo root にならない場合は、`"args": ["github", "--root", "${workspaceFolder}"]` が回避策の候補になる（README §11-2）。
+- server のプロセスをいつ起動するか（ウィンドウを開いたときか、有効にしたときか）、cwd、PATH、プロトコルバージョンは、ドキュメントに書かれていない。
 
 ### 4.4 cursor-agent（CLI）
 
-| 項目 | 内容 | 根拠 |
-|---|---|---|
-| 設定を置く場所 | IDE と同じ `$CHECK/.cursor/mcp.json` | 出典: <https://cursor.com/docs/cli/mcp> |
-| 承認 | 新しい server には確認が出る。`mcp enable <name>` は「ローカルの承認済みの一覧」に足す。`--approve-mcps` で確認を省ける。一覧の保存場所は書かれていない（推測: user 側の状態。つまり host が書き換える）。tool の許可は `<project>/.cursor/cli.json` か `~/.cursor/cli-config.json` の `Mcp(server:tool)` | 出典: 同上、<https://cursor.com/docs/cli/reference/permissions> |
-| 起動のしかた | `cd "$CHECK"` して `cursor-agent mcp list`（状態の一覧）、`cursor-agent mcp list-tools probe`（tool の一覧）。README と `progress.md` は `cursor-agent` と書いているが、ドキュメントのコマンド名は `agent`。この Mac でどちらの名前で入っているかは、実行する人が確かめる | 出典: cli/mcp のページ |
-| モデルを呼ぶか | `mcp list` と `mcp list-tools` は、server に接続するだけでモデルを呼ばないはず（推測。server を起動するかどうかも明記はない） | 記載なし |
-| プロトコルバージョン、cwd、PATH | 書かれていない | 記載なし。実行して確かめる |
+1. コマンド名と版を控える（`agent --version` または `cursor-agent --version`。§1.2 の注）。以下は `agent` と書く。
+2. `cd "$CHECK"` して `agent mcp list` を実行する。**対話メニューが開く。** 状態の一覧を見るだけでなく、server を有効にもできる画面なので、`probe` と `probe-notype` だけを見て（必要なら、この2つだけを有効にして）、ほかの server には触らずに閉じる。
+3. `agent mcp list-tools probe` を実行する。新しい server の確認が出たら、許可する。`probe_ping` が出れば、接続できている。`agent mcp list-tools probe-notype` も実行する。
+4. `"$PROBE" summary "$LOG"` を実行する。`label` が `cursor` と `cursor notype` のかたまりを見る（IDE の分は §4.3 の 6 で移してある）。
+5. かたまりがない場合は、`mcp list` と `mcp list-tools` が server を起動しないということ（ドキュメントに明記がない）。対話の `agent` を `$CHECK` で起動して、プロンプトを送らずに MCP の状態を見て終了し、もう一度 `summary` を見る。
 
-### 4.5 GUI からの起動（M4 の PATH の確認）
+### 4.5 サブフォルダと git worktree からの起動（cwd の確認。README §11-2）
 
-同じ設定のまま、host を GUI から起動して、`PATH` と `lookup` の行をターミナルからの起動と比べる。
+`$CHECK` で起動した結果が出た host について、起動するフォルダを変えて、`cwd` と `repo root from cwd` の行を比べる。
+
+**サブフォルダ:** `cd "$CHECK/sub/dir"` して、同じように host を起動する。設定ファイルが見つかるか（probe が起動されるか）と、cwd がどこになるか（`$CHECK` か、`$CHECK/sub/dir` か）を見る。host が、このフォルダを別のプロジェクトとして扱い、trust や承認をもう一度求めることがある（その記録も user 側に残る。§7）。
+
+**git worktree:** `$CHECK` には commit がなく、設定ファイルは追跡されていないので、ふつうの `git worktree add` はできず、できても設定ファイルは worktree に入らない。commit を作ると、コミットの署名の設定によっては 1Password の承認が出る。そのため、commit を作らずに worktree を作り、設定ファイルは手で写す。
+
+```sh
+git -C "$CHECK" worktree add --orphan -b probe-wt "$CHECK-wt"   # git 2.42 以降。commit なしで worktree を作る
+cp "$CHECK/.mcp.json" "$CHECK-wt/"
+cp -R "$CHECK/.codex" "$CHECK/.cursor" "$CHECK-wt/"
+ls -la "$CHECK-wt"                                              # .git がファイルになっていれば worktree
+```
+
+- **この3行は、まだ実行して確かめていない**（読んでの判断）。`--orphan` が使えない git なら、この変種は見送り、M4 で、すでに worktree のある実際のリポジトリで確かめる。
+- 設定ファイルの中の probe とログのパスは絶対パスなので、写すだけで動く。label は同じになるので、要約の `cwd` の行で見分ける。
+- `cd "$CHECK-wt"` して host を起動する。見るのは、`cwd` と `repo root from cwd` が `$CHECK-wt` になるか（worktree root になるか）。実際の運用では、`.mcp.json` などはコミットされていて worktree にも入る。ここで手で写しているのは、確認用のフォルダに commit がないため。
+- host は、worktree を別のプロジェクトとして扱い、trust や承認をもう一度求めるはず（Codex の `trust_level` は「project または worktree」ごと。ドキュメント）。
+
+### 4.6 GUI からの起動（M4 の PATH の確認）
+
+同じ設定のまま、host を GUI から起動して、`PATH` と `lookup` の行を、ターミナルからの起動と比べる。
 
 - Cursor: Dock、Finder、Spotlight から起動して `$CHECK` を開く（ターミナルの `cursor .` ではなく）。
 - Claude Code: デスクトップアプリや IDE の拡張から、`$CHECK` のセッションを開く（`.mcp.json` をターミナルの CLI と同じように読むかは、ドキュメントに明記がない）。
 
-見るのは次の点。`lookup op` と `lookup docker` が `(none)` で、括弧の中（README §5.1 のフォルダを補った場合）にパスが出ていれば、「GUI 経由の PATH は狭いが、補えば見つかる」ことになる（D20 の前提の確認）。`lookup git` が `/usr/bin/git` になるか（§5.1 の注意）。`__CFBundleIdentifier` の値で、どのアプリから起動されたかが分かる（生のログの `start.env`）。
+見るのは次の点。
+
+- `lookup op` と `lookup docker` が `(none)` で、括弧の中（README §5.1 のフォルダを補った場合）にパスが出ていれば、「GUI 経由の PATH は狭いが、補えば見つかる」ことになる（D20 の前提の確認）。
+- `lookup git` が `/usr/bin/git` になるか（§5.1 の注意）。
+- 生のログの `start.env` の `__CFBundleIdentifier` で、どのアプリから起動されたかが分かる。
 
 ## 5. 記録の読み方
 
 ```sh
-bin/mcp-host-probe summary "$LOGDIR/probe.jsonl"
+"$PROBE" summary "$LOG"
 ```
 
 probe のプロセス1つにつき、1つのかたまりが出る。host が probe を何回起動したかは、かたまりの数で分かる。
@@ -276,54 +442,91 @@ run 38624@2026-11-27T10:22:38.132243Z
 
 （上は、手で作った入力を macOS 向けのバイナリに流したときの出力をもとにした例で、host の実測ではない。パス、`lookup op`、`env`、`exit` の行は、説明のために書き換えてある。）
 
-| 行 | 読み方 |
-|---|---|
-| `client` | host が名乗った名前と版（`initialize` の `clientInfo`、または `_meta` の `clientInfo`） |
-| `first message` | 最初に届いたメッセージ。`initialize (protocolVersion X)` なら従来の方式、`server/discover (_meta protocolVersion X)` なら 2026-07-28 の方式。`(none ...)` は、起動しただけで何も送らなかった |
-| `server/discover` | probe が返した error の code と、**その次に届いたメッセージ**。`next: initialize (...)` なら、host は `initialize` に戻った。`the reply was not recorded` は、応答を stdout に書いた直後に probe が止められて、応答の記録が残らなかった場合（応答そのものは送っている）。`next: nothing` なら、戻らなかった（`exit` の行で、stdin を閉じたのか、signal で止めたのかを見る。別のかたまりが続いていれば、host は probe を起動し直している） |
-| `initialize` | host が要求した版と、probe が答えた版 |
-| `messages` | 届いたメッセージの順番 |
-| `cwd`、`repo root from cwd` | 起動時の cwd と、そこから上にたどって最初に `.git` があるフォルダ（`git rev-parse --show-toplevel` の近似。git は実行しない）。`$CHECK` と一致すれば、relay は cwd から repo root を求められる |
-| `PATH`、`lookup ...` | host が渡した PATH と、その PATH で各コマンドが見つかる場所。括弧の中は、README §5.1 のフォルダを末尾に補った場合の解決先（PATH のままの解決先と違うときだけ出る） |
-| `stdio` | stdin、stdout、stderr の種類。stderr が `pipe` なら host が読んでいる、`file` ならログに落としている、など |
-| `env values`、`env names` | 値を記録した環境変数と、host が渡した環境変数の名前の全部。host 固有の変数（プロジェクトのフォルダを指すものなど）が見つかったら、`--record-env <名前>` を足して起動し直すと、値も記録される |
-| `exit` | 終了の理由。`stdin_eof`（host が stdin を閉じた）、`signal: terminated` など。`(no exit record ...)` は、SIGKILL で止められたか、まだ動いている |
+| 行 | 読み方 | §6.2 のどの項目か |
+|---|---|---|
+| `client` | host が名乗った名前と版（`initialize` の `clientInfo`、または `_meta` の `clientInfo`） | 1 |
+| `first message` | 最初に届いたメッセージ。`initialize (protocolVersion X)` なら従来の方式、`server/discover (_meta protocolVersion X)` なら 2026-07-28 の方式。`(none ...)` は、起動しただけで何も送らなかった。ほかのメソッド名なら、その名前を控える | 2、3 |
+| `server/discover` | probe が返した error の code と、**その次に届いたメッセージ**。`next: initialize (...)` なら、host は `initialize` に戻った。`next: nothing` なら、戻らなかった（`exit` の行で、stdin を閉じたのか、signal で止めたのかを見る。別のかたまりが続いていれば、host は probe を起動し直している）。`the reply was not recorded` は、応答の記録がない場合: 応答を書いた直後に止められたか、stdout に書けなかった（後者は `exit` の行に `error: cannot write to stdout` と出る） | 4〜7 |
+| `initialize` | host が要求した版と、probe が答えた版 | 3、4 |
+| `messages` | 届いたメッセージの順番 | 2 |
+| `cwd`、`repo root from cwd` | 起動時の cwd と、そこから上にたどって最初に `.git` があるフォルダ（`git rev-parse --show-toplevel` の近似。git は実行しない）。起動したプロジェクト（`$CHECK` または `$CHECK-wt`）と一致すれば、relay は cwd から repo root を求められる | 8〜10 |
+| `PATH`、`lookup ...` | host が渡した PATH と、その PATH で各コマンドが見つかる場所。括弧の中は、README §5.1 のフォルダを末尾に補った場合の解決先（PATH のままの解決先と違うときだけ出る） | 11、12 |
+| `stdio` | stdin、stdout、stderr の種類。stderr が `pipe` なら host が読んでいる、`file` ならログに落としている、など | 14 |
+| `env values`、`env names` | 値を記録した環境変数と、host が渡した環境変数の名前の全部。host 固有の変数（プロジェクトのフォルダを指すものなど）が見つかったら、設定ファイルの `args` に `"--record-env", "<名前>"` を足して起動し直すと、値も記録される（§2.3 の条件を通るものだけ） | 13 |
+| `exit` | 終了の理由（§2.2 の表）。`(no exit record ...)` は、SIGKILL で止められたか、まだ動いている | 14 |
 
-生のログは1行1イベントの JSON（`event` が `start`、`recv`、`send`、`exit`）。項目の意味は `tools/mcp-host-probe/record.go` の型のコメントにある。`jq` があれば `jq -c 'select(.event=="recv") | .message' "$LOGDIR/probe.jsonl"` のように絞れる。
+生のログは1行1イベントの JSON（`event` が `start`、`recv`、`send`、`exit`）。項目の意味は `tools/mcp-host-probe/record.go` の型のコメントにある。`jq` があれば `jq -c 'select(.event=="recv") | .message' "$LOG"` のように絞れる。
 
-## 6. 確かめる項目と、結果の欄
+## 6. 結果を書く
 
-host を実行したら、ここに結果を書く（版と日付も）。README §11-2、§11-3 と D14 への反映は、この表をもとに行う。
+### 6.1 実行の記録
+
+host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A〜D）と環境変数も書く。
+
+| # | 日付 | host と版 | 起動したフォルダ、コマンド、環境変数 | 登録していた server | 要約の `run`（先頭の pid で足りる） | 聞かれたこと（trust、承認）、気づいたこと |
+|---|---|---|---|---|---|---|
+| 1 | | | | | | |
+| 2 | | | | | | |
+| 3 | | | | | | |
+
+### 6.2 確かめる項目と、結果の欄
 
 | # | 項目 | Claude Code | Codex | Cursor（IDE） | cursor-agent |
 |---|---|---|---|---|---|
 | 1 | host の版、`client` の行 | | | | |
-| 2 | 最初のメッセージ | | | | |
+| 2 | 最初のメッセージ（Claude Code は A〜D の回ごと） | | | | |
 | 3 | 名乗るプロトコルバージョン（`initialize` の値、または `_meta` の値） | | | | |
 | 4 | `server/discover` に `-32601` を返した後（`initialize` に戻るか。戻るときの版） | | | | |
 | 5 | 同、`-32022`（対応する版の一覧つき） | | | | |
 | 6 | 同、`-32603` | | | | |
 | 7 | probe を何回起動するか。error の後に起動し直すか | | | | |
-| 8 | cwd（repo root で起動したとき） | | | | |
+| 8 | cwd（`$CHECK` で起動したとき） | | | | |
 | 9 | cwd（サブフォルダで起動したとき。設定が見つかるかも） | | | | |
 | 10 | cwd（git worktree で起動したとき） | | | | |
 | 11 | PATH と `lookup`（ターミナルから起動） | | | | |
 | 12 | PATH と `lookup`（GUI から起動。M4） | | 対象外 | | 対象外 |
 | 13 | 渡される環境変数（親の環境の全部か、一部か。host 固有の名前） | | | | |
 | 14 | 終わり方（`exit` の行）、stderr の扱い（`stdio` の行） | | | | |
-| 15 | 承認、trust、モデルの呼び出しについて、§4 の「推測」が合っていたか | | | | |
+| 15 | §1.2 の「推測、記載なし」のうち、分かったこと（承認、trust、モデルの呼び出し、残ったもの） | | | | |
+| 16 | Cursor だけ: `probe-notype`（`type` なし）も起動されたか | 対象外 | 対象外 | | |
 
 2〜4 が D14 に必要な最小限。5〜7 は、2 が `server/discover` だった host だけ。
 
-### 結果を D14 にどう当てはめるか
+### 6.3 結果を D14 にどう当てはめるか
 
 | 結果 | 意味 |
 |---|---|
-| どの host も `initialize` を先に送る | D14 の当面の形（v1 は 2025-11-25 まで）のままでよい。host は `server/discover` を送らないので、relay が返す error は予防にとどまる |
+| どの host も、どの設定でも、`initialize` を先に送る | D14 の当面の形（v1 は 2025-11-25 まで）のままでよい。host は `server/discover` を送らないので、relay が返す error は予防にとどまる。Claude Code は、§4.1 の B の回（`v2` と `auto`）でも `initialize` だったときに限り、こう言える |
 | `server/discover` を先に送る host があり、error の後に `initialize` に戻る | 当面の形で成立する。relay が返す error code は、**すべての host が戻った code** から選ぶ（第一候補は `-32601`）。README の D14 に、host ごとの結果と選んだ code を書く |
-| `server/discover` を先に送り、どの code でも戻らない host がある | 当面の形では、その host で動かない。ユーザーの判断が要る: relay か hub でヘッダを作る（調査メモ §4.3 の案2。「中継は中身を解釈しない」原則を改める）、その host を v1 の対象から外す、host 側の設定で従来の方式に固定する（Claude Code の `MCP_PROTOCOL_NEGOTIATION=legacy` など。効くかは実測する） |
+| `server/discover` を先に送り、どの code でも戻らない host がある | 当面の形では、その host で動かない。ユーザーの判断が要る: relay か hub でヘッダを作る（調査メモ §4.3 の案2。「中継は中身を解釈しない」原則を改める）、その host を v1 の対象から外す、host 側の設定で従来の方式に固定する（Claude Code の `MCP_PROTOCOL_NEGOTIATION=legacy`。§4.1 の C の回で、効くかが分かる） |
+| 新しい握手のメソッドが `server/discover` ではなかった | probe の変種は効かない。記録に残ったメソッド名を控え、probe にそのメソッドへの応答を足してから、測り直す |
 
-## 7. 道具そのものを確かめた結果（2026-11-27）
+## 7. 片付け
+
+終わったら、次を自分で行う。**host の user 側の設定や状態に触れる操作は、エージェントに任せない。**
+
+**1. host が user 側に残したもの（先に行う）**
+
+フォルダを消す前でないとできない操作がある。host を起動したフォルダは、`$CHECK`、`$CHECK/sub/dir`、`$CHECK-wt` の3つまで。それぞれについて行う。
+
+| host | すること | 戻せないもの、分からないもの |
+|---|---|---|
+| Claude Code | フォルダを消す前に、起動したフォルダごとに `cd <フォルダ>` して `claude mcp reset-project-choices`（承認の選択を戻す。ドキュメント） | フォルダの trust の記録（`~/.claude.json` の、そのパスの項目。レビューの指摘では `projects["<path>"].hasTrustDialogAccepted`）。消すなら自分で編集する。「新しい版を尋ねるのを 7 日間省く」状態（保存場所と消し方の記載なし。`probe` という server 名や、probe のパスに結び付いている可能性がある。M2 以降で relay を同じ host につなぐときに影響するかは分からないので、D の回の結果を控えておく）。セッションの履歴 |
+| Codex | user 側の設定（`~/.codex/config.toml`）に、起動したフォルダの `projects."<path>"` の項目ができていれば、自分で消す（推測。`trust_level` は project または worktree ごとなので、3つのフォルダの分がありうる） | tool 一覧のキャッシュ、セッションの履歴、ログ（保存場所の記載なし） |
+| Cursor（IDE） | フォルダを消す前に、設定の MCP server の一覧で、`probe` で始まる server をすべて無効にする。最近開いたフォルダの一覧から `$CHECK` を外す | 有効・無効の状態の保存場所と消し方（記載なし）。workspace ごとの状態 |
+| cursor-agent | 承認済みの一覧から消す方法は、ドキュメントにない。`agent mcp disable <名前>` は、承認の取り消しではなく、「読み込まず、承認も求めない」状態にする操作（server 名ごと。`probe`、`probe-notype`、変種のそれぞれ）。フォルダごと消すなら、実行しなくてもよい | 承認済みの一覧の保存場所。IDE と状態を共有しているか |
+
+**2. 自分で作ったもの（最後に消す）**
+
+```sh
+rm -rf "$CHECK" "$CHECK-wt" "$LOGDIR"      # 必要な行を §6 に写してから。worktree は $CHECK ごと消える
+```
+
+`bin/mcp-host-probe` は gitignore 済みで、残しても害はない。
+
+§6.2 の 15 に、実際に残っていたもの（見つけた場所）を書いておくと、次に同じ確認をするときに、この節を直せる。
+
+## 8. 道具そのものを確かめた結果（2026-11-27）
 
 host は起動していない。次の方法で、probe 自体を確かめた。
 
@@ -331,9 +534,11 @@ host は起動していない。次の方法で、probe 自体を確かめた。
 |---|---|---|
 | 応答と記録（`initialize` の版の選び方、`server/discover` の error、`ping`、`tools/list`、`tools/call`、不正な入力、通知に返さないこと、usage の誤りで stdout に何も出さないこと） | テストのプロセスの中で、pipe ごしに JSON-RPC を1行ずつ送る（`main_test.go`） | `scripts/dev.sh check`（Linux のコンテナ）と `scripts/test-darwin.sh`（macOS）の両方で通る |
 | 値を記録しないこと | 環境変数、`initialize` の余分な項目、tool の引数、`_meta`、通知、JSON でない行に `github_pat_dummy...` を入れ、ログ、stdout、stderr のどこにも出ないことを確かめる | 同上 |
-| 別プロセスとしての動作（cwd、PATH、環境変数の名前、`lookup`、stdio が pipe であること、SIGTERM / SIGINT / SIGHUP での終了、SIGKILL のときは exit の記録がないこと） | テスト用バイナリ自身を probe として起動し直す（`process_test.go`。偽 upstream と同じやり方。テスト中に `go` を呼ばない）。環境変数は必要なものだけを渡す | 同上 |
+| `--record-env` の制限（§2.3） | 名前の規則（レビューが挙げた `GITHUB_PAT`、`GH_PAT`、`OP_SESSION_*`、`DATABASE_URL`、`PGPASS` を含む）と、値の規則（パスと短い語だけが通り、token の形、URL、長い文字列、`/` で始まるだけの文字列は通らない）を表で固定する | 同上 |
+| 別プロセスとしての動作（cwd、PATH、環境変数の名前、`lookup`、stdio が pipe であること、SIGTERM / SIGINT / SIGHUP での終了、SIGKILL のときは exit の記録がないこと、**stdout の読み手が閉じた後は、理由を記録して終了コード 1 で終わること**） | テスト用バイナリ自身を probe として起動し直す（`process_test.go`。偽 upstream と同じやり方。テスト中に `go` を呼ばない）。環境変数は必要なものだけを渡す | 同上 |
 | 独立した MCP client が probe と話せること、`server/discover` の error から `initialize` に戻ること | **MCP Go SDK v1.8.0 の client**（github-mcp-server v2.3.0 と同じ SDK）を、stdio で probe につなぐ（`TestSDKClient`）。この client は、既定で 2026-07-28 を使い、`server/discover` を先に送る | 下の表 |
 | macOS 向けのバイナリ | `tools/mcp-host-probe/build-darwin.sh` で作った `bin/mcp-host-probe` に、手で作った入力を流し、`summary` を見る | 動く。本物の `op` は実行されない（PATH の先頭に置いた stub の `op` の呼び出しの記録は 0 件） |
+| §3.2、§3.3 の設定ファイルの作り方 | 同じ heredoc を作業用のフォルダで実行し、できたファイルが JSON と TOML として読めること、`args` をそのまま probe に渡すと起動することを確かめる | 動く（`git init` と `git worktree add` は実行していない） |
 
 **MCP Go SDK v1.8.0 の client の挙動（参考。host そのものではない）**
 
@@ -348,30 +553,26 @@ host は起動していない。次の方法で、probe 自体を確かめた。
 
 SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` がどの error で失敗しても、`2025-11-25` の `initialize` に戻る作りになっている。調査メモ §4.3 の案1 にあった「どの error code で戻るかは未確認」は、**この SDK については、どの code でも戻る**と分かった。Claude Code、Codex、Cursor が同じ挙動かどうかは、§4 を実行して確かめる（どの host も Go SDK は使っていないと思われるので、参考にとどまる。これは推測）。
 
-## 8. 確かめられないこと、残したこと
+## 9. 確かめられないこと、残したこと
 
 - **`server/discover` の成功の応答は作っていない。** probe は 2026-07-28 の server としては振る舞えないので、2026-07-28 のまま動く host が、その後にどんなリクエスト（リクエストごとの `_meta` の中身など）を送るかは見られない。D14 の判断（error を返したら戻るか）には要らない。host が戻らない場合に、ヘッダを作る案を検討する段階で足す。
+- **stdout を読まれないまま応答がたまると、probe は書き込みで止まり、SIGTERM でも終わらない**（PR #5 のレビューでの実測。応答が約 64KB たまったとき）。この場合、`exit` の記録は出ず、止めるには SIGKILL が要る。stdout を読まない host は MCP の host として成り立たないので、直していない。
 - 記録するのは stdio の側だけ。HTTP 側（hub と upstream）の挙動は対象外。
 - `repo root from cwd` は、`.git` を探すだけの近似。`GIT_DIR` や `safe.directory` などの影響は見ない。
-- host の承認、trust、モデルの呼び出しについての §4 の記述は、ドキュメントの要約と推測。実行した結果で直す。
+- host についての §1.2、§4、§7 の記述は、ドキュメントの要約と推測。実行した結果で直す。§4.5 の worktree の作り方は、実行していない。
 - slapex の decision log 0053（Cursor の MCP 設定のパス）は、この作業では読んでいない。Cursor の手順を実行する前に見るとよい。
 
-## 9. 片付けと、後で反映すること
+## 10. 結果が出たら反映する場所
 
-**片付け**
-
-- `$CHECK` と `$LOGDIR` を消す（ログが要る場合は、必要な行を写してから）。
-- host 側に残るもの（host 自身が書いたもの）を戻す。Claude Code は `$CHECK` で `claude mcp reset-project-choices`。Codex は user 側の設定の `projects."<$CHECK のパス>"` の項目（推測。あれば消す）。cursor-agent は `mcp disable probe`。どれも user 全体の設定や状態に触れるので、ユーザーが行う。
-- `bin/mcp-host-probe` は gitignore 済みで、残しても害はない。
-
-**結果が出たら反映する場所**（この文書を作ったブランチでは、どれも変更していない）
+この文書を作ったブランチでは、どれも変更していない。
 
 - README §10 の D14（host ごとの結果、relay が返す error code、ヘッダを作るかどうか）、§11-2（cwd）、§11-3。
-- README §5.1 の Cursor の例に `type: "stdio"` が要るか（§4.3）。
-- `docs/manual-test.md` から、この文書へのリンク（CLAUDE.md は、手動の手順を `docs/manual-test.md` にまとめるとしている）。
+- README §5.1 の Cursor の例に `type: "stdio"` が要るか（§6.2 の 16）。
+- `docs/manual-test.md` から、この文書へのリンク（CLAUDE.md は、手動の手順を `docs/manual-test.md` にまとめるとしている）。CLAUDE.md のレイアウトの説明に `tools/mcp-host-probe` を足す。
 - Codex の `startup_timeout_sec`（既定 10 秒）と、relay が 1Password の承認を待つ時間の関係（M2 の設計で扱う）。
+- Claude Code の「新しい版を尋ねるのを 7 日間省く」挙動が relay にどう効くか（relay が error を返す設計だと、利用者の環境でこの状態になりうる。§4.1 の D の回の結果で判断する）。
 
-## 10. 決めたことと理由
+## 11. 決めたことと理由
 
 | 判断 | 理由 |
 |---|---|
@@ -379,11 +580,14 @@ SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` �
 | 名前は `mcp-host-probe` | MCP host を調べる道具だと名前で分かり、`mcp-repo-relay` と取り違えない |
 | ビルド用のスクリプトは `tools/mcp-host-probe/build-darwin.sh` | `scripts/build-darwin.sh` と同じ流儀（dev コンテナでクロスビルドし、`bin/` に出す）。`scripts/` に置かなかったのは、この作業では `scripts/` を変更しない取り決めだったため。`scripts/` に移すほうがよければ、後で移す |
 | 標準ライブラリだけで、JSON-RPC を自前で読む。MCP Go SDK は使わない | 届いたものを SDK の解釈を通さずに記録するため。error code を自由に変えるため。README §11-3 の「relay の中継は自前」と同じ読み方になるので、relay が受け取るものをそのまま見られる。SDK は、テストで相手役の client として使う（依存は増えていない） |
-| 環境変数は名前だけを記録し、値は決まった一覧と `--record-env` に限る。`--record-env` は credential らしい名前を拒否する | host がどんな変数を渡すかは分からず、token が入っていることがある。名前が分かれば、必要な値だけを後から足して取り直せる |
+| 環境変数は名前だけを記録し、値は決まった一覧と `--record-env` に限る | host がどんな変数を渡すかは分からず、token が入っていることがある。名前が分かれば、必要な値だけを後から足して取り直せる |
+| `--record-env` は、名前（credential らしいものを拒否）と、値（パスか短い語だけを残す）の両方で絞る | 名前の規則だけでは、取りこぼしをなくせない（PR #5 のレビューで、`GITHUB_PAT`、`OP_SESSION_*`、`DATABASE_URL` などが通ると指摘された）。確かめたいのは、フォルダを指す変数と、切り替えの変数（`auto`、`v2` など）なので、その形の値だけを残せば足りる。迷う名前と値は記録しない |
 | メッセージは、メソッド名、キーの名前、プロトコルの情報だけを記録する。`params` の本文は記録しない | 確かめたいのは握手の形で、本文ではない。tool の引数には、モデルが書いた任意の内容が入る |
 | `--log` は絶対パスだけ。設定例でも probe を絶対パスで書く | cwd と PATH が確かめる対象なので、どちらにも頼らない（README §5.1 の「絶対パスを書かない」からの、意図した逸脱） |
 | ログのフォルダは作らない（なければ失敗する） | パスの打ち間違いで、知らない場所にフォルダを作らないため（fail-loud） |
 | `op`、`docker`、`git` は実行せず、PATH のフォルダのファイルの属性だけを見る | 本物の `op` を呼ばない（CLAUDE.md）。`git` を実行すると、cwd によっては host のプロジェクトに触れる |
+| SIGPIPE を無視し、stdout に書けないときは、理由を記録して終了コード 1 で終わる | 無視しないと、Go のプログラムは、読み手のいない stdout への書き込みで SIGPIPE で終わり、記録にも stderr にも何も残らない（PR #5 のレビューでの実測）。host が先に stdout を閉じたことは、host の終わり方として知りたい情報 |
 | `server/discover` には error だけを返す | D14 で確かめたいのは、error を返したときの反応。成功の応答は、仕様の原文に当たらずに SDK のソースだけから作ることになるので、必要になってから足す |
 | `initialize` の版の選び方は github-mcp-server v2.3.0 に合わせる | relay は `initialize` を upstream に素通しするので、host が実際に受け取る応答と同じにしておく |
-| 手順書は `docs/manual-test.md` に足さず、新しいファイルにする | この作業では `docs/manual-test.md` を変更しない取り決めだったため。内容も、道具の説明を含めて長い。`docs/manual-test.md` からリンクする（§9） |
+| 手順書は `docs/manual-test.md` に足さず、新しいファイルにする | この作業では `docs/manual-test.md` を変更しない取り決めだったため。内容も、道具の説明を含めて長い。`docs/manual-test.md` からリンクする（§10） |
+| 手順は、ユーザー本人が実行する形で書く。host を起動する前に知っておくこと（§1）を先頭に置く | host の起動は、ユーザーのアカウントと user 側の状態に関わり、エージェントが代わりに行う操作ではない。何が残り、何が動くかを知らずに始めると、戻せないものが残る |
