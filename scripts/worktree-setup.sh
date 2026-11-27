@@ -14,9 +14,13 @@
 #     in .gitignore. That list must not name files with raw secrets.
 #   - File contents are never printed; only paths and actions are.
 #   - Existing files are kept unless --force is given.
+#   - Nothing is written through a symbolic link: a destination that is a
+#     symlink, or that would end up outside the destination directory because
+#     a parent directory is a symlink, is refused (also with --force).
 #
-# Exit status: 0 on success (missing source files are reported, not fatal),
-# 2 on a usage or allowlist error.
+# Exit status: 0 if every listed file is in place, 1 if a listed file is
+# missing in the source or a destination was refused (the session would then
+# work without those local settings), 2 on a usage or allowlist error.
 # Compatible with the bash 3.2 that ships with macOS.
 
 set -euo pipefail
@@ -96,9 +100,12 @@ if [ ! -f "${include_file}" ]; then
   exit 2
 fi
 
+dest_phys="$(cd "${dest_dir}" && pwd -P)"
+
 copied=0
 skipped=0
 missing=0
+refused=0
 
 while IFS= read -r raw || [ -n "${raw}" ]; do
   line="${raw%%#*}"
@@ -130,6 +137,26 @@ while IFS= read -r raw || [ -n "${raw}" ]; do
     continue
   fi
 
+  # Never write through a symlink. Check the destination itself and the
+  # nearest existing parent directory (a symlinked parent could lead outside).
+  if [ -L "${dst}" ]; then
+    echo "${self}: destination is a symbolic link, refused: ${line}" >&2
+    refused=$((refused + 1))
+    continue
+  fi
+  parent="$(dirname "${dst}")"
+  while [ ! -d "${parent}" ]; do
+    parent="$(dirname "${parent}")"
+  done
+  parent_phys="$(cd "${parent}" && pwd -P)"
+  case "${parent_phys}/" in
+    "${dest_phys}/"*) ;;
+    *)
+      echo "${self}: destination resolves outside the destination directory, refused: ${line}" >&2
+      refused=$((refused + 1))
+      continue ;;
+  esac
+
   if [ -e "${dst}" ] && [ "${force}" -ne 1 ]; then
     echo "${self}: exists, kept (use --force to overwrite): ${line}"
     skipped=$((skipped + 1))
@@ -147,9 +174,14 @@ while IFS= read -r raw || [ -n "${raw}" ]; do
 done < "${include_file}"
 
 if [ "${dry_run}" -eq 1 ]; then
-  echo "${self}: dry run, nothing was copied (would copy=${copied} skipped=${skipped} missing=${missing})"
+  echo "${self}: dry run, nothing was copied (would copy=${copied} skipped=${skipped} missing=${missing} refused=${refused})"
 else
-  echo "${self}: done (copied=${copied} skipped=${skipped} missing=${missing})"
+  echo "${self}: done (copied=${copied} skipped=${skipped} missing=${missing} refused=${refused})"
 fi
 echo "${self}:   source=${source_dir}"
 echo "${self}:   dest=${dest_dir}"
+
+if [ "${missing}" -gt 0 ] || [ "${refused}" -gt 0 ]; then
+  echo "${self}: some local files are not in place; this worktree would run without them" >&2
+  exit 1
+fi

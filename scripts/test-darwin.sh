@@ -59,14 +59,21 @@ build='set -eu
 out="$1"; shift
 rm -rf "$out"
 mkdir -p "$out"
-go list -f "{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" "$@" | sed -e "/^\$/d" -e "s#^$PWD/##" -e "s#^$PWD\$#.#" > "$out/packages.txt"
+# Not a pipeline: with `set -e` a failing `go list` stops here with its own
+# message and exit status.
+go list -f "{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" "$@" > "$out/packages.raw"
+sed -e "/^\$/d" -e "s#^$PWD/##" -e "s#^$PWD\$#.#" "$out/packages.raw" > "$out/packages.txt"
+rm -f "$out/packages.raw"
 while IFS= read -r dir; do
   mkdir -p "$(dirname "$out/$dir.test")"
   go test -c -o "$out/$dir.test" "./$dir"
 done < "$out/packages.txt"'
 
-"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" \
-  sh -c "${build}" sh "${out_rel}" "${patterns[@]}"
+if ! "${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" \
+  sh -c "${build}" sh "${out_rel}" "${patterns[@]}"; then
+  echo "${self}: listing the packages or compiling the test binaries failed (see the error above)" >&2
+  exit 1
+fi
 
 out="${repo_root}/${out_rel}"
 if [ ! -s "${out}/packages.txt" ]; then
