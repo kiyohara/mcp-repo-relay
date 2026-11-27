@@ -8,26 +8,38 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ---
 
-## 1. いまの状態（2026-11-27）
+## 1. いまの状態（2026-11-28）
 
 | マイルストーン | 状態 |
 |---|---|
 | M0（調査と雛形） | **完了。** PR #1（雛形）、#2（調査）、#3（開発環境のローカル化）、#4（op のモックと偽 upstream）を merge 済み |
-| M1（hub 単体） | 未着手。次に着手する |
+| M1（hub 単体） | **実装中。** 設計メモ（PR #6）を merge 済み。実装は11本の PR を3波に分け、第1波の6本が作業中 |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main には PR #1〜#5 が入っている（最新の merge は PR #5 の `a3e5a6b`）。CI は成功。
-- **M0 の後に進めた作業（2026-11-27）:**
+- main には PR #1〜#6 が入っている（最新の merge は PR #6 の `0dcf9a2`）。CI は成功。
+- **M0 の後に進めた作業（2026-11-27〜）:**
   - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
     - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
     - 実測の前に分かっていること（公式ドキュメントと、MCP の Go SDK での実測）: Claude Code の新しい runtime は stdio の server に 2026-07-28 を尋ねる。ただし問い合わせを7日間省くことがある。Go SDK の client は、`server/discover` にどの error code を返しても `initialize` に戻る。Codex の `startup_timeout_sec` の既定は 10 秒で、relay の承認待ち（README §6.2 の例は 120 秒）より短い。Cursor のドキュメントは `type: "stdio"` を必須としている（README §5.1 の例にはない）。
     - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトに `tools/mcp-host-probe`（CLAUDE.md の変更はユーザーの承認が要る）。M1 の README 反映の PR に含める。
-  - **PR #6（M1 の設計メモ `docs/design/m1-hub.md`）は draft**（ブランチ `m1-design`、HEAD `99912fe`）。レビューを2回行った。骨組みは成り立ち、D1〜D20 を覆す箇所はない。2回目の結論は「設計の変更はなく、追記3か所（upstream が自分で終わったときの後始末、upstream の出力への同時書き込みと secret を伏せる writer、偽の `docker` の仕様）を入れてから第1波を依頼する」。作者のワーカーが追記中。入ったら差分を確認させ、ユーザーに merge の確認を求める。
-    - ユーザーが 2026-11-27 に決めたこと（J1〜J8。すべて推奨どおり）: 最小の `hub` サブコマンドとシグナル停止を M1 に入れる。`op read` を reference ごとに呼ぶ。config のキーは提案の形（`command`、`${port}`、`ready_path`、`ready_timeout`。未知のキーと使われない secret はエラー。`docker_args` なし）。image がなければ失敗させて案内する（有無は secret の解決より前に確かめる）。hub が受けるリクエストは、ヘッダは許可したものだけ、パスは `/mcp` だけ（D21。パスを通すと `X-MCP-Tools` の絞り込みが外れることを実測した）。M1 では upstream が終わったら hub も終了する（M2 で見直す）。exec の子の環境は最小限と `[inject.env]`。exec 方式の port の取り合いで残る危険は受け入れて README §7 に明記する。
-    - **追記と差分の確認（2026-11-28）:** 2回目のレビューの追記3か所は入った（HEAD `8cb970f`。分け方は11本、3波になり、README の反映は `m1-readme` に分かれた）。差分の確認の結論は「1行の追記が3か所（R1〜R3）残る。設計の変更は不要で、入った後の再確認は要らない」（PR #6 の最新のコメント）。R1 は `procenv` の PATH が空のときの規則の限定、R2 は `cmd.WaitDelay`（孫プロセスが出力の pipe を持つと終了を検知できない。実測）、R3 は偽の `docker` に `rm -f` を失敗させる手段。依頼文に1行ずつ入れる点が6つ（m1〜m6。同じコメント）。
-    - 作者がユーザーに聞かずに決めた設計判断の案（D29〜D33）。差分の確認役の評価では、D29 の後半を除いて合意の範囲内: D29 前半 = hub は `op`、`docker`、upstream のコマンドを PATH の絶対パスのフォルダだけで探す。D30 = 運転中に upstream が終わると hub は終了コード 3。D31 = secret の取得は 90 秒で打ち切る（M4 で見直す）。D32 = config の構文エラーは「ファイル名:行番号」だけを出す（貼り間違えた token がエラーに写らないように）。D33 = socket を置くフォルダは自分だけが見えるものに限る（`hub --socket /tmp/x.sock` は失敗する）。
-    - **ユーザーが 2026-11-28 に決めたこと（すべて推奨どおり）:** (1) D29 の後半 = hub が起動する子プロセスに渡す PATH からも、空と相対のフォルダを除く。除いたらログに1行出す。(2) 停止の途中で upstream の後始末に失敗したら、hub は 0 以外で終わり、ログに残す（fail-loud）。(3) R1〜R3 と上の2点が入り、CI が通ったら PR #6 を merge してよい（再確認は挟まない）。D30〜D33 は利用者に見える形で伝えてあり、異論は出ていない。
-    - 実装の分け方（メモの案。追記で少し変わる）: 第1波は6本を並行（`m1-procenv`、`m1-config`、`m1-secret`、`m1-upstream-exec`、`m1-hub-server`、`m1-fakedocker`）、第2波は `m1-upstream-docker` と `m1-hub-run`、第3波は `m1-hub-run-docker` と `m1-hub-cli`。README への反映は別の PR。各 PR は、作者とは別のワーカーにレビューさせてから、ユーザーに merge の確認を求める。
+  - **PR #6（M1 の設計メモ `docs/design/m1-hub.md`）は merge 済み**（2026-11-28、merge commit `0dcf9a2`、main の CI は成功）。レビュー2回と差分の確認1回を経た。経過は PR #6 のコメント。**M1 の実装の仕様は、このメモ**（契約は §2、分け方と PR ごとの決まりは §9、ユーザーの決定と README に入れる変更は §10、設計判断の案 D21〜D33 も §10）。
+    - ユーザーが決めたこと（すべて推奨どおり）: 2026-11-27 の J1〜J8（メモ §10.1）。2026-11-28 の U1（hub が起動する子に渡す PATH からも、空と相対のフォルダを除き、除いたらログに1行出す）と U2（upstream の後始末に失敗したら、hub は 0 以外で終わり、ログに残す）。
+    - 作者が決めて、ユーザーに伝えてある細部（異論なし）: hub は `op`、`docker`、upstream のコマンドを PATH の絶対パスのフォルダだけで探す。運転中に upstream が終わると終了コード 3。secret の取得は 90 秒で打ち切る（M4 で見直す）。config の構文エラーは「ファイル名:行番号」だけを出す。socket を置くフォルダは自分だけのものに限る（`hub --socket /tmp/x.sock` は失敗する）。
+    - **merge の後にユーザーへ伝えること（2026-11-28 の報告に入れる）:** (1) U2 の終了コードは 4 に決まった（作者の判断）。(2) メモは、後始末の失敗（4）を、停止のときだけでなく、起動の失敗（2）や運転中の終了（3）より優先する。ユーザーの決定の文言（停止の途中）より広い。オーケストレーターは「fail-loud の範囲内の細部」と判断してそのまま merge した。狭める案（2 と 3 は番号を変えず、ログにだけ残す）はメモ §7 にあり、直すのは3か所。効くのは G、H、I（第2波以降）なので、それまでなら変えられる。(3) PATH の要素がすべて除かれると、子に `PATH=` が渡り、子は今いるフォルダを探す。対策は入れていない（メモ §11.2。D20 の補完が入る M3 で、PATH が空にならなくなる見込み）。
+  - **M1 の実装: 第1波の6本を 2026-11-28 に起動した。** worktree は `.claude/worktrees/agent-<id>`。共通の依頼文は scratchpad の `orchestrator/m1-wave1-common.md`（scratchpad が消えていたら、メモ §9.2 と CLAUDE.md から作り直す）。止まったワーカーは `SendMessage` に id を渡して再開する。
+
+    | PR | ブランチ | ワーカーの id | 状態 |
+    |---|---|---|---|
+    | P | `m1-procenv` | `a2fccb263114a348f` | 作業中 |
+    | A | `m1-config` | `a74c675aa6c962917` | 作業中 |
+    | B | `m1-secret` | `abfa9df9bde29e0ab` | 作業中 |
+    | C | `m1-upstream-exec` | `a68ea1bdd8a1511c1` | 作業中 |
+    | D | `m1-hub-server` | `aed9af85f5c2865f9` | 作業中 |
+    | E | `m1-fakedocker` | `a59b73adde12ecd58` | 作業中 |
+
+    - 進め方: PR ができたら、作者とは別のワーカーにレビューさせ（PR にコメントを1つ）、直しは作者に戻し、ユーザーに merge の確認を求める（まとめて聞く）。レビュー役は、PR ができた順に起動する（一度に6本を重ねない）。
+    - 第2波（3本）: F `m1-upstream-docker`（C と E の後）、G `m1-hub-run`（P、A、B、C、D の後。第1波の merge の直後に始める）、K `m1-readme`（E の後。`docs/manual-test.md` から host の手順書へのリンクと、CLAUDE.md の変更の案も含める）。第3波（2本）: H `m1-hub-run-docker`、I `m1-hub-cli`。
+    - CLAUDE.md に足す行の案（ユーザーの承認が要る。第1波の merge の確認と一緒に聞く）: レイアウトに `tools/mcp-host-probe`、`internal/procenv`、`internal/testutil/fakedocker`。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
