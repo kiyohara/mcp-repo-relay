@@ -28,7 +28,8 @@ services:
       # Keeps builds identical in every checkout. In a git worktree, .git is a
       # file that points outside the bind mount; Go 1.26.11 does not treat it
       # as a repository, so builds there succeed but carry no VCS stamp
-      # (measured 2026-11-27), unlike a build in the main checkout.
+      # (measured 2026-11-27). A build in the main checkout, where .git is a
+      # directory, may be stamped (not measured).
       GOFLAGS: -buildvcs=false
     # The Docker socket is deliberately not mounted. Tests that need `docker`
     # use a fake command in the container; the real one is exercised only by

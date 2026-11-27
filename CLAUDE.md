@@ -64,7 +64,7 @@
 
 ## secret の扱い
 
-- E2E 用 PAT は 1Password に保管し、`op://` の secret reference で参照する（README §14.4）。**raw の値を、環境変数、ファイル、コマンドライン引数に置かない。値を表示、ログ出力、テスト出力、コミットしない。** cloud で使っていた環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` は廃止した。
+- E2E 用 PAT は 1Password に保管し、`op://` の secret reference で参照する（README §14.4）。**raw の値を、環境変数、ファイル、コマンドライン引数に置かない。値を表示、ログ出力、テスト出力、コミットしない。** cloud で使っていた環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` は、もう使わない。
 - 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（README §14.3）を使う。本物の `op` は、手動の確認と、明示的に有効にした E2E に限り、ユーザーの確認を得てから呼ぶ。
 - 実装でも secret を log、コマンドライン引数、ファイル、エラーメッセージに出さない（README §7）。
 - `.worktreeinclude` には、raw secret を含むファイルを載せない。
