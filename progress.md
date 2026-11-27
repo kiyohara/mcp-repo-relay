@@ -197,9 +197,19 @@
 
 | 作業 | ブランチ | 担当 | 状態 |
 |---|---|---|---|
-| 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | 着手（2026-11-27） |
-| 上の PR のレビュー | — | ワーカー2（レビュー役） | ワーカー1の完了後 |
-| C: op のモックと偽 upstream | `m0-test-doubles`（`local-dev-switch` を土台にする） | ワーカー3 | ワーカー1の完了後 |
+| 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | **draft PR #3 を作成済み**（HEAD `e300a8a`、CI は成功）。レビュー中。merge はユーザーの確認待ち（CI の workflow の変更を含む） |
+| 上の PR のレビュー | — | ワーカー2（レビュー役） | 実行中（2026-11-27）。詳細は PR #3 のコメントに残す |
+| C: op のモックと偽 upstream | `m0-test-doubles`（`origin/local-dev-switch` から切り、PR の base も `local-dev-switch`） | ワーカー3 | 実行中（2026-11-27） |
+
+PR #3 で分かったこと（詳細は PR #3 の本文と、同ブランチの README §10、§14）:
+
+- README §10 の番号は、D12 = ローカル化と M4 の統合、D13 = P3、D14 = P1、D15 = Docker 開発環境、D16 = macOS のテスト方式、D17 = worktree の local 設定。
+- 開発用のコマンドは `scripts/dev.sh`（`check` が push 前の一式）、`scripts/build-darwin.sh`、`scripts/test-darwin.sh`、`scripts/dev-doctor.sh`、`scripts/worktree-setup.sh`。
+- `GOFLAGS=-buildvcs=false` は worktree では必須ではなかった（実測）。統一のために設定は残している。★節の「worktree の `.git` がコンテナから見えないため」という理由は実測と合わない。
+- upstream（github-mcp-server v2.3.0）はダミー token の形式を見る。GitHub の token の形式でない値は 400 になる。テストのダミー token は GitHub の形式にする（§5.1 の P2 の「ダミー値で足りる」への注記）。
+- digest 指定の image は、Docker Desktop で `--network host` なしに起動して ready になった（GitHub API への到達と 16 tool の一覧は未確認）。
+- サブエージェントの worktree は `.claude/worktrees/` にできる。`.gitignore` に入っていないので、PR #3 に足す。
+- 残っている確認: 本物の `op` がある状態での `scripts/dev-doctor.sh` の実行（ユーザーの確認が要る）。`mcp-repo-relay-e2e` のフォルダへの書き込み禁止の設定は未対応。
 
 github-mcp-server v2.3.0 の digest 指定の image は、オーケストレーターが pull する。
 
