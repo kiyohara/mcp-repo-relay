@@ -463,6 +463,15 @@ func TestValidationVariants(t *testing.T) {
 		{"idle_timeout negative", dockerHead + "[lifecycle]\nidle_timeout = \"-30m\"\n", one("lifecycle.idle_timeout", msgIdleTimeout)},
 		{"idle_timeout not a duration", dockerHead + "[lifecycle]\nidle_timeout = \"never\"\n", one("lifecycle.idle_timeout", msgDuration)},
 
+		// upstream.args: every element is a string.
+		{"args empty", dockerWith(`args = []`), nil},
+		{"args with tables only", dockerWith(`args = [{ a = 1 }, { b = 2 }]`), []Problem{
+			{Key: "upstream.args[0]", Message: msgStringNotTable},
+			{Key: "upstream.args[1]", Message: msgStringNotTable},
+		}},
+		{"args with a nested array", dockerWith(`args = ["http", ["--port", "1"]]`), one("upstream.args[1]", msgStringNotArray)},
+		{"args is a table", dockerHead + "[upstream.args]\na = 1\n", one("upstream.args", "must be an array of strings, not a table")},
+
 		// ${port} of an exec upstream.
 		{"exec: ${port} in a header does not count", "[upstream]\nkind = \"exec\"\ncommand = \"server\"\n[inject.headers]\n\"X-Port\" = \"${port}\"\n", []Problem{
 			{Key: "inject.headers.X-Port", Message: msgTmplNoPort},

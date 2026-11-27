@@ -228,6 +228,16 @@ func (v *validator) upstream(tbl map[string]any) Upstream {
 	}
 
 	if raw, ok := tbl["args"]; ok {
+		// The parser returns an array that holds only tables with its own
+		// type. Treat it like any other array, so that each element is
+		// reported.
+		if tables, ok := raw.([]map[string]any); ok {
+			list := make([]any, len(tables))
+			for i, tbl := range tables {
+				list[i] = tbl
+			}
+			raw = list
+		}
 		if list, ok := raw.([]any); !ok {
 			v.add("upstream.args", typeMessage("an array of strings", raw))
 		} else {
