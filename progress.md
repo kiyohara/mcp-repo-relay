@@ -1,0 +1,420 @@
+# progress.md — オーケストレーション用の引き継ぎノート
+
+このファイルは、mcp-repo-relay の開発を取りまとめるセッション（オーケストレーター）が、現在の状態・経緯・未決事項・次の手順を把握するためのもの。**仕様は README.md、作業ルールは CLAUDE.md、このファイルは「いまどこにいて次に何をするか」**を受け持つ。
+
+- 作成: 2026-11-27（Cowork のセッションで作成。そのセッションでの議論と調査の内容をすべて引き継ぐために書いた）
+- **2026-11-27 に開発を全面的にローカル環境へ移す方針転換を決めた（★節）。**
+- 2026-11-27: ローカルのオーケストレーター（Claude Code）が引き継いだ。引き継ぎ時の確認結果と、その後のユーザーの決定を、★節、§3、§4、§5、§6.0、§7 に反映した。
+- 更新ルール: 状態が変わるたび（PR の merge、判断の確定、セッションの起動・完了）に、オーケストレーターが §3〜§6 を更新してコミットする。確定した設計判断は README §10 にも書く。
+
+---
+
+## ★ 方針転換（2026-11-27）: 開発を全面的にローカル環境へ移す
+
+**この節は、このファイルの他の節と README / CLAUDE.md の cloud 前提の記述より優先する。** 他の節は経緯の記録として残してあるが、cloud を前提にした手順やルールは、ここに書いた方針で読み替えること。
+
+### 決定
+
+- Claude Code の cloud 環境での開発はやめ、**オーケストレーターもワーカーも、ユーザーの Mac 上のローカル Claude Code セッションで行う。**
+- 理由: cloud では制約が多すぎた。M0 の調査で次が判明した（§4、§8）。
+  - GitHub proxy が `Authorization` を差し替えるため、PAT の権限を検証できない
+  - GraphQL が常に 403 になり、allowlist 16 tool のうち REST で完結する8 tool しか検証できない（issue の close、review 系、`list_issues` などが不可）
+  - log 系 API の 302 を proxy がたどってしまい、log 取得の tool が失敗する
+  - Docker は bridge network からプロキシに届かず、`--network host` などの回避策が要る
+  - 複数リポジトリのセッションでは hook が動かない、常駐プロセスがキャッシュに残らない、など
+  - オーケストレーター（取りまとめ役）から cloud セッションの中身も GitHub の状態も見えず、運用が煩雑だった
+
+### ローカルに移して得るもの
+
+- 本物の GitHub API（ユーザーの `gh` 認証と、E2E 用 PAT）で 16 tool すべてを検証できる。PAT の権限（Checks なしで足りるか、Contents: No access で足りるか）も検証できる。
+- 本物の 1Password、Docker、MCP host（Claude Code / Codex / Cursor）を同じ環境で確かめられる。**README の M4a（cloud）と M4b（ローカル）は1つの M4 にまとめる。**
+- オーケストレーターがユーザーの `gh` で PR / CI / ブランチを直接確認し、操作できる。
+
+### 運用上の注意
+
+- **ワーカーの並行作業は git worktree で分ける。** 同じフォルダで複数のセッションが作業すると、互いの変更を上書きしうる。ワーカーごとに worktree を切る（Claude Code の worktree 機能、または `git worktree add ../mcp-repo-relay-wt/<branch> <branch>`）。小さな作業は、オーケストレーターがサブエージェント（worktree 分離）に任せてもよい。
+- セッションは Mac が起きている間しか動かない。
+- ローカルのセッションは、ユーザーの `gh`（全リポジトリへの権限）や 1Password に触れられる。**push、merge、PR 作成、本物の `op` の呼び出し、E2E リポジトリへの write は、引き続きユーザーの確認を得てから。**
+- **自動テスト（`go test`）では引き続き op のモックを使う。** 本物の `op` は承認ダイアログが出るため、手動確認と E2E（明示的に有効化したとき）に限る。
+- 手元で確かめられるのは macOS だけ。Linux は GitHub Actions の CI で担保する。
+- **コミットは 1Password 経由の SSH 署名**（`commit.gpgsign=true`、`gpg.format=ssh`）。コミットのたびに 1Password の承認が要りうる（少なくとも Claude Code のプロセスごとに、最初の署名で承認ダイアログが出る）。ワーカーのセッションでも同じなので、コミットはユーザーが在席しているときに行う。
+- **worktree には `.claude/settings.local.json` が引き継がれない**（gitignore 対象のため）。ワーカーは、追加フォルダ（`additionalDirectories`）と slapex への書き込み禁止（`deny`）の設定を失う。`mcp-repo-relay-e2e` のフォルダには、もともと書き込み禁止の設定がない。対策は `local-dev-switch` で検討する。slapex の `.worktreeinclude`（コピーするファイルの allowlist）と `.agents/scripts/worktree-setup.sh` が参考になる。
+- **開発に使うツール（2026-11-27 にユーザーが決定）: Go と github-mcp-server はローカルに入れず、Docker で動かす。**
+  - Go: slapex と同じく Docker（`golang:1.26`、`compose.yaml` の `dev` サービス）。コンテナの中で、ビルド（`GOOS=darwin GOARCH=arm64` で macOS 向けにクロスビルドして `bin/` に出力）、vet、golangci-lint v2.15.0、単体・結合テスト（op のモックと偽 upstream）を行う。
+  - github-mcp-server: バイナリは入れない。v2.3.0 の digest 指定の Docker image だけを使う（§4）。`exec` 方式は偽 upstream で検証する。cloud で必要だった `--network host` などの回避策は、Docker Desktop では不要の見込み（未確認）。
+  - ホストの Mac: できたバイナリの動作確認と E2E（本物の `op`、Docker Desktop 上の github-mcp-server、各 MCP host）。
+  - macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）の担保方法、`compose.yaml` の構成、golangci-lint の入れ方は検討中（§5.2）。
+  - 引き継ぎ時の確認結果（2026-11-27）: Docker 29.9.2（Docker Desktop、arm64）、1Password CLI 2.34.1、`gh` 2.106.0 がある。MCP host は `claude`、`codex`、`cursor`、`cursor-agent` がある。Go、golangci-lint、github-mcp-server のバイナリはない。github-mcp-server の Docker image は古い `:latest`（6か月前。digest は v2.3.0 の固定値と違う）だけなので、digest 指定で pull し直す。
+
+### 片付け（ユーザーが行う）
+
+- claude.ai/code の cloud 環境 `mcp-repo-relay`: **環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN`（PAT）を削除する。** 環境自体もアーカイブしてよい。→ これで §5.1 の P2 は解決。
+- E2E 用 PAT はローカルの E2E で使うので **1Password に保管する**（PAT の値を cloud から回収することはできないので、手元に控えがなければ再発行する）。ローカルの E2E では、PAT を 1Password の secret reference（`op://...`）で参照する。→ 2026-11-27: PAT の控えはユーザーの手元にある（再発行は不要）。cloud 環境の PAT はユーザーが削除する。
+- Claude GitHub App への2リポジトリのアクセス許可は、残しても外してもよい（ローカルの開発には不要）。
+
+### 書き換えが必要なもの（オーケストレーターの最初の仕事。§6.0）
+
+| 対象 | 変更内容 |
+|---|---|
+| README §11-8 | cloud の制約は「経緯の記録」として残し、開発はローカルで行うことを明記 |
+| README §12 | M4a / M4b を1つの M4 にまとめ、ローカルで 16 tool すべてと PAT の権限を検証する形に書き直す |
+| README §14 | 開発環境をローカル前提に書き直す（§14.1 のテスト層、§14.2 は「ローカル開発環境の準備」に差し替え、§14.4 の PAT の扱いを 1Password 参照に） |
+| README §15 | 「最初にやること」などの cloud 前提を外す |
+| README §10 | 方針転換を設計判断（D12 など）として記録 |
+| CLAUDE.md | cloud 前提のルール（GitHub proxy、`gh pr` の GraphQL 403、setup スクリプト、hook、E2E リポジトリを添付すること）を外し、worktree の運用と、ローカルで確認を求める操作を加える |
+| `scripts/cloud-session-setup.sh` | 削除するか、ローカルの前提条件を確認するスクリプト（例: `scripts/dev-doctor.sh`。docker / op / gh の有無とバージョン、github-mcp-server v2.3.0 の digest 指定の image があるか。Go と golangci-lint はコンテナの中にあるので、ホストでは確認しない）に置き換える |
+| `compose.yaml` と開発用の image（新規） | Docker での開発環境（`dev` サービス、golangci-lint v2.15.0、キャッシュ用の volume）。構成はユーザーと決めてから入れる |
+| CLAUDE.md の「ビルドとテスト」（A が追加する節） | ホストに Go がある前提の手順を、Docker 経由の手順に書き直す |
+| worktree の local 設定 | `.claude/settings.local.json` などの gitignore 対象の設定を worktree に配る方法（slapex の `.worktreeinclude` と worktree-setup を参考にする） |
+| README §5.3 の既知の誤りの一覧（このファイル §5.3） | 引き続き直す（cloud 由来のものは「cloud では」と限定して残すか削除） |
+| このファイル | §1、§3、§5、§6、§7 を新方針に合わせて更新し、この節の内容を各節に統合してよい |
+
+---
+
+## 0. 読む順番
+
+1. このファイル（全体。まず ★節の方針転換）
+2. CLAUDE.md（作業ルール）
+3. README.md（仕様。特に §3, §4, §10, §11, §12, §14, §15）
+4. `docs/investigation/m0-github-mcp-server.md`（`m0-investigation` ブランチ。merge 後は main）— M0 の調査結果。README の誤りを訂正している箇所がある（§5 参照）
+
+---
+
+## 1. 体制と役割
+
+| 役割 | 実体 | できること / やること |
+|---|---|---|
+| ユーザー | kiyohara（Tomokazu Kiyohara） | 判断、merge の承認、cloud 環境や GitHub の UI 操作、ローカル Mac での実機確認 |
+| オーケストレーター | **ローカル Mac 上の Claude Code セッション**（`~/projects/mcp-repo-relay` で起動） | 状態の把握、PR / CI のレビュー（ユーザーの `gh` 認証で）、ワーカーへの依頼文の作成、判断材料の整理、このファイルの更新。merge はユーザーの OK を得てから |
+| ワーカー | ~~Claude Code の cloud セッション~~ → **ローカルの Claude Code セッション（ワーカーごとに git worktree）**。★節を参照 | マイルストーンの実装・調査。1セッション = 1ブランチ = 1 draft PR |
+
+### 1.1 ワーカーの起動方法（ユーザーが行う）
+
+> 方針転換により、この節（cloud セッションでの起動）は使わない。ワーカーはローカルの Claude Code セッションを worktree ごとに起動する（★節）。経緯の記録として残す。
+
+- claude.ai/code で新しいセッションを開く。
+- **環境:** `mcp-repo-relay`
+- **リポジトリ:** `kiyohara/mcp-repo-relay` と `kiyohara/mcp-repo-relay-e2e` の**両方**を添付する（GitHub proxy は添付していないリポジトリへの API を 403 にする）
+- **最初のメッセージ:** オーケストレーターが用意した依頼文（§6 にテンプレートあり）を貼る
+- Claude Code の **Projects（Code タブ）は使えない**。ユーザーは Team プランで、2026-11 時点では Pro / Max 限定の beta のため。ワーカーは個別の cloud セッションとして起動する。
+- 未確認の可能性: ターミナルの `claude --cloud` で cloud セッションを起動できる（公式ドキュメント「From terminal to cloud」）。オーケストレーターから起動できるなら手間が減るので、使えるか確認する価値がある（使う場合も起動前にユーザーの了承を得る）。
+- cloud セッションの会話の中身はオーケストレーターから直接は読めない。成果はブランチ・PR・コミットで受け取る。会話を見たい場合は `claude --teleport` か claude.ai/code の画面。
+
+### 1.2 ユーザーの作業スタイル・好み
+
+- **ステップバイステップで進めたい。** 一度に多くを進めず、各ステップで確認を取る。「次のステップ」を明示して、ユーザーの OK を待つ。
+- 報告は日本語。コード、コメント、コミットメッセージ、エラーメッセージは英語（CLAUDE.md）。
+- Python はあまり好まない。実装言語は Go（slapex で Go・GoReleaser・Homebrew の知見がある）。
+- コミットメッセージに `Co-Authored-By: Claude ...` 行を付けてきた（ユーザーも受け入れている）。
+- 将来 GitHub で公開する可能性がある（いまは private）。
+
+---
+
+## 2. 背景（このプロジェクトが生まれた経緯）
+
+詳細は README §1〜§3。要点:
+
+- ユーザーの4リポジトリに、自作の GitHub MCP wrapper `github-op-integrated` がコピーされて散在していた（`.agents/mcp/github-op-integrated/`）。1Password CLI（`op run --env-file`）で PAT を解決し、`ghcr.io/github/github-mcp-server` を Docker の stdio で起動する bash script。目的は「操作ごとに `gh` を呼んで 1Password の承認が出る」のを減らすこと。
+- ローカルのパス: `~/projects/asahimaru`、`~/projects/seeos`、`~/projects/bizdate`、`~/projects/slapex`
+- 調査結果（2026-11-27）:
+  - 第1世代: asahimaru（2026-05-19 作成の元祖）、seeos（asahimaru のコピー）。config は `.agents/mcp/github-op-integrated/github.env`、CI read tool なし。
+  - 第2世代: slapex（2026-06-02 作成、2026-06-04 に config を `.config/github-op-integrated.conf` へ移動。decision log 0023）、bizdate（2026-09-06 に slapex からコピー）。wrapper は slapex と bizdate でバイト単位で同一。
+  - **最新・最充実は slapex**（最終 2026-09-24）。slapex にない改善: bizdate の README トラブルシュート表、asahimaru の未マージ branch `support-antigravity` の commit `7c1f695`（wrapper で `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` を補う）。
+- そこから「実装と config の分離（0023 の思想）を完成させる」→「セッションごとではなくリポジトリごとに MCP server を共有したい」→「汎用ツールとして独立させる」という流れで、mcp-repo-relay の構想になった。
+- 名前の検討: `github-mcp-op-integrated` は公式との誤認・`op` の曖昧さ・汎用性の点で不採用。`repomux` は既存の別プロジェクトがあり不採用。**公開前に GitHub / Homebrew / npm / Go module で名前の衝突を最終確認する**（README D10）。
+- 言語は Go に決定（README D9）。
+
+---
+
+## 3. 現在の状態（2026-11-27 時点）
+
+### 3.1 リポジトリ
+
+| リポジトリ | ローカル | 可視性 | 内容 |
+|---|---|---|---|
+| `kiyohara/mcp-repo-relay` | `~/projects/mcp-repo-relay` | private | 本体 |
+| `kiyohara/mcp-repo-relay-e2e` | `~/projects/mcp-repo-relay-e2e` | private | E2E の操作対象（README D11、§14.4）。fork ではない独立リポジトリ |
+
+`mcp-repo-relay` の main の履歴:
+
+| commit | 内容 |
+|---|---|
+| `bdc5f37` | README 初版（コンセプトと計画） |
+| `e4c50e3` | cloud でのテスト方法、op のモック仕様、E2E リポジトリ計画 |
+| `75c293b` | Checks 権限が fine-grained PAT で選べない件、cloud 環境の制約 |
+| `6afda64` | CLAUDE.md |
+
+`mcp-repo-relay-e2e`:
+
+| ref | commit | 内容 |
+|---|---|---|
+| `main` | `d2ec7ef` | README、`.github/workflows/e2e-ci.yml`（push / pull_request / workflow_dispatch で echo） |
+| `e2e-fixture` | `b0b8324` | main との差分は `fixture.txt` 1行のみ。PR 作成テスト用 |
+| ラベル | — | `e2e`（作成済み。2026-11-27 に `gh label list` で確認） |
+| データ | — | 調査時点で issue / PR は 0 件、workflow 1つ、run 2つ（2026-11-27 のローカルでの確認でも同じ） |
+
+### 3.2 GitHub / Claude 側の設定（ユーザーが UI で実施済み）
+
+- Claude GitHub App に2リポジトリへのアクセスを付与済み（https://github.com/settings/installations → Claude → Configure）。
+- **E2E 用 fine-grained PAT**（名前 `mcp-repo-relay-e2e` で案内した）: Repository access は `mcp-repo-relay-e2e` のみ。権限は Actions: Read、Commit statuses: Read、Issues: Read and write、Pull requests: Read and write、Metadata: Read。**Checks は fine-grained PAT では選べない**（GitHub App 専用）。有効期限は 30〜90 日で案内（実際の値は未確認）。
+- **Claude Code の cloud 環境 `mcp-repo-relay`**（案内した設定。実際の値はユーザーに確認すること）:
+  - Network access: Custom、Allowed domains に `pkg-containers.githubusercontent.com`、「Also include default list of common package managers」にチェック
+  - Environment variables: `MCP_RELAY_E2E_GITHUB_TOKEN=<PAT>`
+  - Setup script（**誤りあり。§5 と §6.2 で差し替え予定**）:
+    ```bash
+    #!/bin/bash
+    set -uo pipefail
+    GOBIN=/usr/local/bin go install github.com/github/github-mcp-server/cmd/github-mcp-server@latest &
+    (
+      dockerd >/tmp/dockerd-setup.log 2>&1 &
+      for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+      docker pull ghcr.io/github/github-mcp-server:latest || echo "docker pull failed" >&2
+    ) &
+    wait
+    ```
+
+### 3.3 マイルストーンの進み具合
+
+| マイルストーン | 状態 |
+|---|---|
+| M0 | **進行中**。A（雛形、PR #1）と B（調査、PR #2）の draft PR がレビュー済みで merge 待ち。C（op のモックと偽 upstream）は未着手（A の merge 後に開始） |
+| M1〜M5 | 未着手 |
+
+### 3.4 open なブランチ / PR
+
+| ブランチ / PR | HEAD | 内容 | レビュー結果 |
+|---|---|---|---|
+| `m0-scaffold`（A）、PR #1 | `e149654` | Go module（go 1.26.0 / toolchain go1.26.11）、`cmd/mcp-repo-relay`（`version` のみ動作）、`internal/{cli,version,config,state,secret,upstream,hub,relay}`、CI（build / vet / test / golangci-lint v2.15.0）、`.golangci.yml`、`scripts/cloud-session-setup.sh`、CLAUDE.md の「ビルドとテスト」節 | **merge してよい。** 後で直す点: setup スクリプトが確認する image が `:latest`（v2.3.0 の digest に合わせる）、token 未設定を FAIL 扱い（E2E は任意なので警告でよい）。CI は `test` と `lint` が pass（2026-11-27 に確認。action のバージョン checkout@v7、setup-go@v7、golangci-lint-action@v9 の実在も、これで確認できた） |
+| `m0-investigation`（B）、PR #2 | `cd58c73` | `docs/investigation/m0-github-mcp-server.md`（368行）と README §11 の更新 | **merge してよい。** 内容の要点は §4。CI の check はない（`ci.yml` が `m0-scaffold` にしかないため） |
+
+- レビュー結果の欄は Cowork セッションの判定。ローカルのオーケストレーターも 2026-11-27 に両方の差分を読み、merge を妨げる問題は見つけていない。
+- A と B は触るファイルが重ならない（A は README を変更しない取り決め）。**A（#1）を先に merge する。** #2 には CI がない。#1 を merge すると `ci.yml` が main に入り、以後は main への push で CI が走る。
+- どちらも draft なので、merge の前に ready にする。どちらも mergeable で、GitHub 上のレビューとコメントは 0 件。
+- cloud ワーカーのコミットは author が `Claude` で、GitHub 上は verified。main に branch protection はない。
+
+---
+
+## 4. M0 調査（B）の要点
+
+全文は `docs/investigation/m0-github-mcp-server.md`。対象は github-mcp-server **v2.3.0**。
+
+**設計どおりで成立したこと**
+
+- HTTP モードの token は **request ごとの `Authorization: Bearer` ヘッダだけ**（env の `GITHUB_PERSONAL_ACCESS_TOKEN` は読まない）→ D6（hub が secret を保持してヘッダ注入）はそのまま成立。upstream は secret なしで起動できる。
+- **stateless**。`Mcp-Session-Id` を発行せず、受け取っても無視。30並列で設定が混ざらない → 1 upstream を複数 relay で共有できる（§4.4 の前提成立）。idle 判定は最終リクエスト時刻で行う（§11-5）。
+- `X-MCP-Tools: <README §5.2 の16 tool>` でちょうど16 tool になる。allowlist 外の `tools/call` は `-32602 unknown tool` で拒否される。
+
+**設計に反映すべきこと（M1）**
+
+- upstream は**絞り込みの env / フラグなし**で起動し、絞り込みはヘッダ注入だけで行う（env を併用すると上限扱いになり、tool が黙って減る / 増える）。
+- GitHub プリセットでは `X-MCP-Toolsets` を注入しない（和集合になり allowlist 外の write tool が混ざる）。
+- 存在しない tool 名を1つでも `X-MCP-Tools` に入れると全リクエストが 400 → バージョン固定が必須。
+- 起動: `github-mcp-server http --listen-host 127.0.0.1 --port <port>`（`--listen-host` 省略は全インターフェイス bind なので必須）。ready 判定は `GET /.well-known/oauth-protected-resource` が 200。専用 health endpoint はない。SIGTERM で graceful 停止。
+- Docker: ENTRYPOINT `/server/github-mcp-server`、引数 `http`。`-p 127.0.0.1::8082` で loopback のランダム port。`docker port` で port を得る。distroless。
+- **cloud での Docker 方式**は bridge network からプロキシに届かないため `--network host` と `HTTPS_PROXY`、CA bundle のマウントが要る → `[upstream] docker_args` のような追加指定の手段が必要（M1 で決める。本番の既定にはしない）。
+- `GET /mcp` は 405（standalone SSE なし）。応答は常に SSE。通知は 202。HTTP エラー（401/400、本文 plain text）は relay で該当 `id` の JSON-RPC error に変換する。
+- 中継の実装は **自前（net/http + 行単位）を推奨**。MCP Go SDK の transport を使っても 2026-07-28 のヘッダ問題は解けず、エラー処理や standalone SSE の扱いが relay の要求と合わない（調査メモ §4）。
+
+**想定外だったこと（判断が必要。§5 と §6）**
+
+1. **cloud の GitHub proxy は `Authorization` を自分の認証情報に差し替える。** PAT / でたらめな token / token なしで結果が同じで、ユーザー自身の権限（admin 相当）で通る。→ cloud の E2E では PAT の権限を検証できない。
+2. **MCP プロトコル 2026-07-28** では、本文から `Mcp-Method` / `Mcp-Name` / `Mcp-Param-*` ヘッダを作る必要があり、「JSON-RPC を解釈しない」原則と衝突する。
+3. **cloud で検証できる tool が少ない。** REST だけで完結するのは16中8（`list_pull_requests`、`search_pull_requests`、`create_pull_request`、`add_issue_comment`、`add_reply_to_pull_request_comment`、`actions_list`、`actions_get`、`get_job_logs`）。一部 GraphQL: `issue_read`、`issue_write`、`search_issues`、`pull_request_read`、`update_pull_request`。全部 GraphQL: `list_issues`、`pull_request_review_write`、`add_comment_to_pending_review`。
+   - **issue の close（`issue_write` の state 更新）は GraphQL** → cloud の E2E では、後片付けの close をテストハーネスから REST（`PATCH /repos/{o}/{r}/issues/{n}`）で行う。
+   - **`search_issues` は issue が1件以上あると失敗する**（後続で GraphQL を呼ぶため）。E2E が issue を作った後は cloud で失敗する。
+   - **log 取得（`get_job_logs` の job_id 指定、`actions_get` の `get_workflow_run_logs_url`）は cloud で失敗**（proxy が 302 をたどってしまう）。ローカルでは動く見込み → M4b。
+4. **バージョン指定の誤り。** `go install github.com/github/github-mcp-server/cmd/github-mcp-server@latest` は **`/v2` がないため v1.14.0 が入る**（cloud 環境の `/usr/local/bin/github-mcp-server` は実際に v1.14.0 だった）。v2.3.0 の `go.mod` は Go 1.27.4 を要求する。
+
+**提案されたバージョン固定**
+
+| 方式 | 指定 |
+|---|---|
+| Docker | `ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`（tag v2.3.0 の multi-arch index） |
+| go install | `github.com/github/github-mcp-server/v2/cmd/github-mcp-server@v2.3.0` |
+| release バイナリ（cloud では exec 方式の E2E に推奨していた。ローカルでは使わない） | `https://github.com/github/github-mcp-server/releases/download/v2.3.0/github-mcp-server_Linux_x86_64.tar.gz` など |
+| release バイナリ（macOS。参考） | `github-mcp-server_Darwin_arm64.tar.gz`（Apple Silicon）、`github-mcp-server_Darwin_x86_64.tar.gz`。ローカルではバイナリを入れない方針なので、いまは使わない（★節） |
+
+2026-11-27 のローカルでの確認: v2.3.0 は Latest のままで、v2.3.x は出ていない。
+
+---
+
+## 5. 未決事項と、README の既知の誤り
+
+### 5.1 ユーザーの判断待ち（Cowork セッションでの推奨つき）
+
+| # | 論点 | 選択肢 | 推奨 |
+|---|---|---|---|
+| P1 | MCP プロトコル 2026-07-28 の扱い（ローカルなら host が実際に使うバージョンをすぐ確かめられるので、案3の「確かめてから決める」が早く済む） | 案1: v1 は 2025-11-25 までに限り、`server/discover` には「未対応」の JSON-RPC error を返して host を `initialize` に戻らせる。案2: relay / hub で本文からヘッダを作る（「解釈しない」原則を §10 で改める）。案3: M4b で host が実際に使うバージョンを確かめてから決め、それまでは案1で実装 | **案3**。小さく作り、必要が確認できてから広げる。どの error code で host が fallback するかは実装時と M4b で確認 |
+| P2 | ~~cloud 環境に置いた E2E 用 PAT~~ **解決（方針転換により cloud 環境から削除する。PAT は 1Password に保管してローカルの E2E で使う）** | 残す / 削除する | **cloud 環境の環境変数から削除。** proxy が差し替えるので cloud では意味がなく、漏洩リスクだけ残る。upstream に送る token はダミー値で足りる。PAT の権限検証は M4b（ローカル）で行う。PAT 自体は M4b 用に 1Password に保管するか、そのとき再発行 |
+| P3 | ~~github-mcp-server のバージョン~~ **決定（2026-11-27）: v2.3.0 の digest 指定の Docker image だけを使う。バイナリは入れない** | v2.3.0（digest 固定）に固定する | **提案どおり固定。** E2E（M4）の前に patch（v2.3.x）が出ていないか確認し、上げる場合は調査メモ §3 と §5 の実測をやり直す |
+
+P2 を採用すると、CLAUDE.md・README §14.2 / §14.4・`scripts/cloud-session-setup.sh` の「`MCP_RELAY_E2E_GITHUB_TOKEN` の有無を確認」も合わせて直す（E2E は「ダミー token でも通る」前提にし、token を注入しないと upstream が 401 を返すことで注入を検証する）。
+
+### 5.2 そのほかの未決事項（README §11 などに記載。急がない）
+
+- **cloud での Docker 方式の指定手段**（`[upstream] docker_args` など）→ M1 で決める。
+- **MCP host ごとの起動時の cwd**（README §11-2）→ M4b。
+- **TTY のない hub から `op read` したときの 1Password 承認ダイアログ**（§11-4）→ M4b。
+- **socket パスの長さと配置**（§6.1、§11-6）→ M2。
+- **ライセンス**（MIT 想定、§11-7）→ M5 まで。
+- **key の単位**（既定は `--show-toplevel` = worktree ごと。将来 `--git-common-dir` の共有オプション）→ README §6.4。
+- **移行時に server 名を `github-op-integrated` のまま残すか**（README §13）→ 移行時。
+- **名前の最終確認**（D10）→ 公開前。
+- **`progress.md` の扱い**（削除する / 公開しない場所へ移す / 公開用に書き直す）→ 公開前に決める。secret の値は含まないが、プランの種別、ローカルのパス、cloud 環境の設定が書かれている。
+- **macOS 固有の挙動の担保方法**（コンテナで `GOOS=darwin go test -c` で作ったテスト用バイナリを Mac で実行する / CI に macOS のランナーを足す）、**`compose.yaml` の構成**、**golangci-lint v2.15.0 をコンテナに入れる方法** → オーケストレーターが提案し、`local-dev-switch` で決める。
+- **ローカルの E2E が PAT を受け取る経路**（本物の `op` で読む / op のモックの fixture に渡す）→ `local-dev-switch` または M4 で決める。
+
+### 5.3 README の既知の誤り（M0 の後続作業で直す）
+
+| 箇所 | 誤り | 正 |
+|---|---|---|
+| §11-8 | 「自分で設定した token（`GH_TOKEN` など）は、そのまま通る」 | cloud の GitHub proxy は `Authorization` を差し替える（調査メモ §6）。公式ドキュメントの記述と実測が違った |
+| §14.2 | setup script の `go install ...github-mcp-server/cmd/...@latest` と `docker pull ...:latest` | `/v2` 付きで v2.3.0、または release バイナリ。image は digest 固定（§6.2 の新しい setup script） |
+| §14.2 | `pkg-containers.githubusercontent.com` が必要という推測 | 調査では ghcr からの pull は既定の許可リストで成功していた。追加が本当に必要だったかは未確認（害はない） |
+| §14.4 | 「E2E が通ることが、推奨権限で足りることの確認になる」 | cloud では成り立たない。PAT の権限の検証は M4b |
+| §14.4 / §12 M4a | 「テストの最後に close する」を E2E の tool で行う想定 | issue の close は GraphQL なので、cloud ではハーネスから REST で行う |
+| §12 M4a | cloud で issue の作成・コメント、PR、CI の read を一通り検証 | 検証できるのは REST の8 tool と一部メソッドだけ（§4 の 3）。M4a / M4b の分担を見直す |
+| §5.2 / §4.4 | `Mcp-Session-Id` を数えて idle 判定 | github-mcp-server は stateless。idle は最終リクエスト時刻で判定 |
+| §5.2 の例 | `args = ["http"]`、`port = 8082` | 正しい（確認済み）。ただし exec 方式では `--listen-host 127.0.0.1 --port <random>` を付ける |
+| §14 | 依存「MCP の Go SDK はテスト用の偽 upstream で使う」 | 方針どおり。relay 本体は自前実装（推奨） |
+
+---
+
+## 6. 次の手順（キュー）
+
+各ステップでユーザーの OK を取ってから進む。
+
+### 6.0 方針転換に伴う作業（最優先）
+
+`local-dev-switch` が main に入るまでの暫定ルール（CLAUDE.md の冒頭にも記載）: push はユーザーの了承後、`scripts/cloud-session-setup.sh` は実行しない、ワーカーは起動しない。
+
+1. `progress.md`（このファイル）、`CLAUDE.md`、`.gitignore` の3ファイルを、**main に直接コミット**して push する（ユーザーの確認後。コミットメッセージ案と差分を先に見せる）。
+2. PR を **A（#1）→ B（#2）の順**に merge する（ユーザーの OK を得て）。#2 には CI がないので A が先（§3.4）。方法は merge commit で、merge 後にブランチを削除する（§7）。どちらも draft なので、先に ready にする。merge の前に、オーケストレーターが `internal/cli` と setup スクリプトを読んで所見を出す。方針転換の書き換えは A / B の内容に重なるので、**先に merge してから**書き換える。
+3. 片付け（★節の「片付け」）: cloud 環境の PAT はユーザーが削除する。PAT は控えがあるので、1Password に保管する。
+4. ローカルの開発環境を整える（★節の「開発に使うツール」）。Go と github-mcp-server はローカルに入れない。v2.3.0 の digest 指定の image を pull する（ユーザーの OK を得て）。`compose.yaml` は 5 で入れる。
+5. ★節の「書き換えが必要なもの」を、1つの PR（branch `local-dev-switch`）で行う。オーケストレーター自身が行ってよい（ドキュメント中心のため）。§5.3 の README の誤りの修正と、P1 / P3 の判断の記録もここで一緒に行ってよい。`compose.yaml` と開発用の image、worktree の local 設定の配り方もここに含める。
+6. その後、C（テスト用の代役）をワーカーに依頼する（§6.3 のテンプレートから cloud 前提の記述を外して使う）。
+
+### 6.1 いますぐ（方針転換前に書いたもの。§6.0 が優先）
+
+1. `progress.md`（このファイル）と CLAUDE.md の追記をコミットして push する。
+2. A（`m0-scaffold`）と B（`m0-investigation`）の PR を ready にし、CI が通ることを確認して、**ユーザーの OK を得て** merge する。
+3. ユーザーに P1〜P3 の判断をもらう（§5.1）。決まったら README §10 に記録する（例: D12 = P1、D13 = P3）。
+
+### 6.2 ~~判断後: cloud 環境の setup script の差し替え~~（方針転換により不要。v2.3.0 の取得方法の参考として残す）
+
+P3 を採用した場合の新しい setup script（オーケストレーターはこれを提示し、ユーザーが claude.ai/code の環境設定で差し替える）:
+
+```bash
+#!/bin/bash
+set -uo pipefail
+GMS_VERSION=v2.3.0
+GMS_DIGEST=sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6
+
+# exec 方式の E2E 用: release のバイナリ（Go の toolchain 不要、version が埋め込まれている）
+(
+  case "$(uname -m)" in
+    x86_64) arch=x86_64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) echo "unsupported arch: $(uname -m)" >&2; exit 0 ;;
+  esac
+  tmp="$(mktemp -d)"
+  if curl -fsSL "https://github.com/github/github-mcp-server/releases/download/${GMS_VERSION}/github-mcp-server_Linux_${arch}.tar.gz" | tar -xz -C "$tmp"; then
+    install -m 0755 "$(find "$tmp" -type f -name github-mcp-server | head -n1)" /usr/local/bin/github-mcp-server
+  else
+    echo "github-mcp-server download failed" >&2
+  fi
+) &
+
+# docker 方式の E2E 用: digest 固定の image をキャッシュに載せる
+(
+  dockerd >/tmp/dockerd-setup.log 2>&1 &
+  for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+  docker pull "ghcr.io/github/github-mcp-server@${GMS_DIGEST}" || echo "docker pull failed" >&2
+) &
+wait
+```
+
+- release の tar.gz の中身の構成（バイナリがトップレベルか）は未確認なので `find` で拾っている。最初の実行で動作を確認する。
+- setup script を変えると環境のキャッシュが作り直される。既存の古いバイナリ（v1.14.0）は上書きされる。
+- P2 を採用したら、同じ画面で環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` を削除する。
+
+### 6.3 判断後: ワーカーに後始末と C を依頼
+
+> 方針転換により、「M0 の後始末」は §6.0 の 5（`local-dev-switch`）に吸収する。C の依頼文は、ワーカーがローカルの worktree で作業する前提に直して使う（cloud・GitHub proxy・setup スクリプトへの言及を外す）。
+
+二つに分けるか、一つにまとめるかはオーケストレーターが判断してよい（ファイルが重ならないので並行も可）。依頼文のテンプレート:
+
+**ワーカー「M0 の後始末」**（branch `m0-followup`）
+
+```markdown
+M0 の後始末をお願いします。branch は `m0-followup` です。最初に progress.md の §4 と §5 を読んでください。
+
+- README の既知の誤り（progress.md §5.3 の表）をすべて直す。調査メモ `docs/investigation/m0-github-mcp-server.md` を根拠として参照する。
+- 確定した判断（P1: <ユーザーの決定>、P2: <決定>、P3: <決定>）を README §10 に D12 以降として追記する。
+- `scripts/cloud-session-setup.sh`: 確認する image を v2.3.0 の digest に合わせる。github-mcp-server のバイナリの version が v2.3.0 であることを確認する。<P2 を採用した場合: MCP_RELAY_E2E_GITHUB_TOKEN の確認を削除する / 採用しない場合: 未設定は FAIL ではなく警告にする>。
+- README §14.2 の setup script を、progress.md §6.2 の内容に合わせる。
+- §12 の M4a / M4b の分担を、調査結果（cloud で検証できる tool の範囲、PAT 権限の検証は M4b）に合わせて書き直す。
+
+Go のコードは触らないでください。終わったら draft PR を作って報告してください。
+```
+
+**ワーカー「C: テスト用の代役」**（branch `m0-test-doubles`、A の merge 後）
+
+```markdown
+README の M0 のうち「テスト用の代役」を担当してください。branch は `m0-test-doubles` です。最初に progress.md の §4 を読んでください。
+
+- README §14.3 の op のモック（`testdata/bin/op`）と、その Go のテスト（正常系、`OP_MOCK_DELAY`、`OP_MOCK_FAIL=denied|timeout|not_found|locked`、`OP_MOCK_CALL_LOG`）。本物の `op` の出力形式と終了コードは cloud では確認できないので、想定した形式をテストに明記し、M4b で本物と照合する項目として `docs/manual-test.md` に書く。
+- 偽 upstream の雛形（MCP Go SDK を使ってよい）。github-mcp-server v2.3.0 の HTTP モードの挙動（調査メモ §3）に合わせる: stateless、`Authorization` がなければ 401、応答は SSE、通知は 202、`GET` は 405、`/.well-known/oauth-protected-resource` が認証なしで 200。tool は「受け取ったリクエストヘッダ（`Authorization` はマスクした上で有無と一致判定だけ）を返す」ものを1つ。
+- どちらも M1 の結合テストで使う前提で、`internal/testutil/...` など再利用しやすい場所に置く。
+
+README は変更しないでください（別ブランチで後始末を進めています）。終わったら draft PR を作って報告してください。
+```
+
+### 6.4 その後
+
+- M0 の完了条件（README §12）を満たしたら、M1 の依頼文を作る（P1 の決定と、§4 の「設計に反映すべきこと」を含める）。
+- M1 の主な論点: config（TOML）のスキーマ確定（`[upstream]` の exec / docker、`docker_args`、`[inject.headers]`、`[secrets]`）、op provider、upstream の起動と ready 判定、unix socket の reverse proxy とヘッダ注入、SSE を素通しで流すこと。
+
+---
+
+## 7. オーケストレーターの運用ルール
+
+- **状態の把握:** セッション開始時に `git fetch --all --prune`、`gh pr list`、`gh run list`、必要なら `gh pr view <n> --comments`、`gh pr checks <n>` で現状を確かめ、このファイルとの差分をユーザーに報告する。
+- **レビュー:** ワーカーの PR は、README の仕様と CLAUDE.md のルール（secret、stdout、fail-loud、README を触らない取り決めなど）に照らしてレビューし、「merge してよいか」「後で直す点」「ユーザーの判断が要る点」に分けて報告する。
+- **merge:** ユーザーの OK を得てから行う。方法は **merge commit**（slapex と同じ。2026-11-27 にユーザーが決定）。merge 後のブランチは削除する。
+- **ワーカーへの依頼:** 依頼文を作ってユーザーに渡す（§6 のテンプレートを流用）。依頼文には、担当範囲、ブランチ名、触ってはいけないファイル、終わったら draft PR と報告、を必ず入れる。並行させるワーカー同士は触るファイルが重ならないようにする。
+- **記録:** 確定した設計判断は README §10、調査結果は `docs/investigation/`、状態と次の手順はこのファイル。
+- **自分で実装しない:** オーケストレーターは原則としてコードを書かない（小さな修正やドキュメントの更新は可。その場合もブランチと PR を使うか、ユーザーに確認する）。
+- **ローカルでしかできないこと（M4b）:** 本物の 1Password、MCP host ごとの挙動、GUI 経由の PATH。オーケストレーター自身がローカルにいるので、M4b の実機確認は**オーケストレーターがユーザーと一緒に行う**のが自然。
+
+---
+
+## 8. 学んだこと・落とし穴（これまでの作業から）
+
+- **fine-grained PAT には Checks 権限がない**（API ドキュメントには書いてあるが、選べるのは GitHub App のみ）。slapex / bizdate の README の「Checks: read」も誤り。移行時に直す。
+- **cloud の GitHub proxy**: GraphQL は常に 403、添付していないリポジトリは 403、`Authorization` を差し替える、log 系 API の 302 をたどってしまう。`gh pr` / `gh issue` は GraphQL なので cloud では使えない（`gh api` の REST か組み込みの GitHub tool）。
+- **network secret は GitHub 宛てには使えない**（GitHub proxy が優先）。
+- **複数リポジトリを添付した cloud セッションでは `.claude/settings.json` の hook が動かない** → セッション準備はスクリプト（`scripts/cloud-session-setup.sh`）を明示的に実行。
+- **環境のキャッシュはファイルだけ**（常駐プロセスは残らない）→ `dockerd` はセッションごとに起動。setup script は約5分以内に終わらないとキャッシュされない。setup script はキャッシュがあると再実行されない（変更すると作り直し）。
+- **github-mcp-server の v2 は module path に `/v2` が要る。** `@latest` だけでは v1 系が入る。
+- **cloud の Docker（bridge network）からはプロキシに届かない** → `--network host` と `HTTPS_PROXY`、CA bundle（`/root/.ccr/ca-bundle.crt`）が必要。
+- **golangci-lint は対象の Go バージョン以上でビルドされたものが必要**（CLAUDE.md に対処を記載済み）。
+- Cowork セッション側の反省: cloud 側で編集したファイルを Mac に書き戻した際、編集途中の古い版が書き込まれ、初回コミット `bdc5f37` で README の一部更新が欠けた（`e4c50e3` で修正済み）。ファイルを書き戻したら、両側のハッシュを照合すること。
+- 公式ドキュメントの記述と実測が食い違うことがある（Checks 権限、GitHub proxy の token の扱い）。重要な前提は実測で確かめる。
+
+---
+
+## 9. 参照
+
+- README.md / CLAUDE.md / `docs/investigation/m0-github-mcp-server.md`
+- slapex の関連資料（ローカル `~/projects/slapex`）:
+  - `.agents/mcp/github-op-integrated/`（README、wrapper、config-examples）、`.config/github-op-integrated.conf.example`
+  - `doc/design/decision-log/0023-project-mcp-config.md`、`0051-worktree-local-config-provisioning.md`、`0053-cursor-mcp-config-path.md`
+  - `doc/guidelines/agent-configuration-management.md`（「MCP server 共通資材管理」）、`doc/guidelines/github-mcp-guidelines.md`
+  - `.goreleaser.yaml`、`.github/workflows/release.yml`（配布基盤。homebrew_casks を使っている）
+- bizdate `.agents/mcp/github-op-integrated/README.md`（トラブルシュート表）
+- asahimaru `support-antigravity` branch の `7c1f695`（PATH の補完）
+- Homebrew tap: `~/projects/homebrew-tap`（`kiyohara/homebrew-tap`）
+- Claude Code cloud 環境のドキュメント: https://code.claude.com/docs/en/cloud-environments
+- Claude Code Projects（Team では未提供）: https://code.claude.com/docs/en/claude-projects
