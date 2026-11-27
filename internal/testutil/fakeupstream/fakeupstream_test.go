@@ -340,6 +340,14 @@ func TestAcceptMustListBothMediaTypes(t *testing.T) {
 	}
 }
 
+func TestContentTypeMustBeJSON(t *testing.T) {
+	url := start(t)
+	r := do(t, http.MethodPost, url+"/mcp", initializeMsg, "Authorization", dummyAuth, "Content-Type", "text/plain")
+	if r.status != http.StatusUnsupportedMediaType {
+		t.Errorf("status = %d, want 415", r.status)
+	}
+}
+
 func TestNotificationIsAccepted(t *testing.T) {
 	url := start(t)
 	r := do(t, http.MethodPost, url+"/mcp", initializedMsg, "Authorization", dummyAuth)
