@@ -195,6 +195,14 @@
 
 ### 3.4 進行中の作業（2026-11-27 以降）
 
+**2026-11-27 時点の要約:**
+
+- **PR #3（`local-dev-switch`）は merge 済み**（merge commit `d5ef71b`。ユーザーの確認後にオーケストレーターが merge。ブランチは削除済み。merge 後の main の CI は成功）。CLAUDE.md と README はローカル開発前提の版になった。開発用のコマンドは CLAUDE.md の「ビルドとテスト」、設計判断は README §10 の D12〜D19。
+- **PR #4（`m0-test-doubles`、C）は draft**。base を `main` に付け替えた。CI は成功。レビュー中。残りは、レビュー指摘への対応と、README の追随（op のモックの置き場所、`Accept` ヘッダ、`docs/test-doubles.md` への案内、CLAUDE.md のレイアウトに `internal/testutil`）。その後にユーザーへ merge の確認を求める。
+- PR #4 の merge で M0 は完了。その後に、このファイルの整理（終わった経緯を要約するか `docs/` に移す）と、M1 の依頼文の作成を行う。M1 の前に、各 MCP host が stdio で使うプロトコルバージョンの確認（D14）を別のワーカーに切り出す。
+
+以下の表と箇条書きは、ここまでの経過の記録。
+
 | 作業 | ブランチ | 担当 | 状態 |
 |---|---|---|---|
 | 開発環境のローカル化（★節の書き換え対象の表と §5.3） | `local-dev-switch` | ワーカー1（サブエージェント、worktree） | **draft PR #3 を作成済み**（HEAD `e300a8a`、CI は成功）。レビュー中。merge はユーザーの確認待ち（CI の workflow の変更を含む） |
