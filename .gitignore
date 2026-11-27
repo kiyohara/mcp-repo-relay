@@ -1,0 +1,8 @@
+# build outputs
+/dist/
+/bin/
+*.test
+coverage.out
+
+# OS / editor
+.DS_Store
