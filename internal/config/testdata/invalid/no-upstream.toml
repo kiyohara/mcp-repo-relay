@@ -1,0 +1,3 @@
+# The [upstream] table is required.
+[lifecycle]
+idle_timeout = "30m"

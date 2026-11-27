@@ -1,0 +1,5 @@
+# upstream.image: must not start with "-" (it would be read as a flag of docker run).
+[upstream]
+kind  = "docker"
+image = "--privileged"
+port  = 8082

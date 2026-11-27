@@ -1,0 +1,7 @@
+# upstream.path and upstream.ready_path: start with "/", no "?", "#", whitespace or control characters.
+[upstream]
+kind       = "docker"
+image      = "example.test/server:1"
+port       = 8082
+path       = "mcp"
+ready_path = "/ready?probe=1"

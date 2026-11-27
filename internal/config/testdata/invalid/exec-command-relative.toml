@@ -1,0 +1,5 @@
+# upstream.command: a name without "/" or an absolute path. Relative paths are refused.
+[upstream]
+kind    = "exec"
+command = "./bin/server"
+args    = ["--port", "${port}"]

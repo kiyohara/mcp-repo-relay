@@ -1,0 +1,24 @@
+# Types are strict: no value is converted.
+[upstream]
+kind          = "docker"
+image         = 8082
+args          = "http"
+port          = "8082"
+path          = 1.5
+ready_path    = true
+ready_timeout = 30
+
+[secrets]
+A_TOKEN = 2026-11-28
+
+[inject.headers]
+"X-MCP-Readonly" = true
+"X-Number"       = 1
+
+[inject.env]
+DEBUG  = false
+LEVEL  = ["a"]
+NESTED = { a = "b" }
+
+[lifecycle]
+idle_timeout = 1800

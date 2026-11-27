@@ -1,0 +1,17 @@
+# [inject.headers]: names are HTTP tokens and unique without regard to case.
+# The last name is a valid token.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[inject.headers]
+"X Space"     = "a"
+"X:Colon"     = "a"
+"X-Ünï"       = "a"
+""            = "a"
+"X-Line\nTwo" = "a"
+"X-Dup"       = "a"
+"x-dup"       = "b"
+"X-DUP"       = "c"
+"X.Fine!#$%&'*+-^_`|~" = "a"

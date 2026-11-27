@@ -1,0 +1,9 @@
+# An exec upstream has to receive ${port} in upstream.args or in [inject.env].
+# "$${port}" is the literal text "${port}", not a placeholder.
+[upstream]
+kind    = "exec"
+command = "server"
+args    = ["http", "$${port}", "{port}", "$port"]
+
+[inject.env]
+PORT = "8082"

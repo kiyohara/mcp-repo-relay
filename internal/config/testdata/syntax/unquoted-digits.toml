@@ -1,0 +1,8 @@
+# A value without quotes: digits only, too long for an integer.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = 123456789012345678901234567890

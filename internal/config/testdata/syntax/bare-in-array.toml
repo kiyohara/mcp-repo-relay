@@ -1,0 +1,8 @@
+# A bare value inside an array.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[inject]
+env = ["http", QwErTyUiOpAs]

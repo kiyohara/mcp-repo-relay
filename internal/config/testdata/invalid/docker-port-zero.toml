@@ -1,0 +1,5 @@
+# upstream.port: 1 to 65535.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 0

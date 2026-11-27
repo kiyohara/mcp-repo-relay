@@ -1,0 +1,4 @@
+# upstream.kind must be "docker" or "exec". The other keys are still checked for their form.
+[upstream]
+kind  = "podman"
+image = "-bad image"

@@ -1,0 +1,9 @@
+# The same key twice (line 9).
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = "QwErTyUiOpAs"
+API_TOKEN = "ZxCvBnMkLjHg"

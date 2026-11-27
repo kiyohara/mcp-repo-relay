@@ -1,0 +1,4 @@
+# A docker upstream needs image and port, and cannot have command.
+[upstream]
+kind    = "docker"
+command = "server"

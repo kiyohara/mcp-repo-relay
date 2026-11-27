@@ -1,0 +1,8 @@
+# A value without quotes: the made-up token.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = github_pat_dummyA1

@@ -33,7 +33,7 @@ const (
 	msgPortRange       = "must be between 1 and 65535"
 	msgPathSlash       = `must start with "/"`
 	msgPathChars       = `must not contain "?", "#", whitespace or control characters`
-	msgDuration        = `must be a duration such as "30s" or "5m"`
+	msgDuration        = `must be a duration in quotes, such as "30s" or "5m"`
 	msgReadyTimeout    = "must be between 1s and 5m"
 	msgIdleTimeout     = "must be greater than zero"
 	msgExecNeedsPort   = "an exec upstream needs ${port} here or in an [inject.env] value"
@@ -185,12 +185,13 @@ func (v *validator) upstream(tbl map[string]any) Upstream {
 	case u.Kind == KindDocker && imageSt == absent:
 		v.add("upstream.image", msgRequiredForDocker)
 	case imageSt == valid:
-		switch {
-		case image == "":
+		if image == "" {
 			v.add("upstream.image", msgEmpty)
-		case strings.ContainsFunc(image, unicode.IsSpace):
+		}
+		if strings.ContainsFunc(image, unicode.IsSpace) {
 			v.add("upstream.image", msgImageWhitespace)
-		case strings.HasPrefix(image, "-"):
+		}
+		if strings.HasPrefix(image, "-") {
 			v.add("upstream.image", msgImageDash)
 		}
 		u.Image = image
@@ -456,14 +457,22 @@ func (v *validator) intAt(tbl map[string]any, parent, name string) (int64, prese
 	return n, valid
 }
 
+// durationAt reads a duration in the form of time.ParseDuration. A value of
+// another type gets the same message as a string that is not a duration (the
+// hint to add quotes alone would lead to "30", which is not one either).
 func (v *validator) durationAt(tbl map[string]any, parent, name string) (time.Duration, presence) {
-	s, st := v.stringAt(tbl, parent, name)
-	if st != valid {
-		return 0, st
+	raw, ok := tbl[name]
+	if !ok {
+		return 0, absent
+	}
+	s, ok := raw.(string)
+	if !ok {
+		v.add(joinKey(parent, name), msgDuration)
+		return 0, invalid
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		// The error of time.ParseDuration quotes its input.
+		// The error of time.ParseDuration quotes its input: do not wrap it.
 		v.add(joinKey(parent, name), msgDuration)
 		return 0, invalid
 	}

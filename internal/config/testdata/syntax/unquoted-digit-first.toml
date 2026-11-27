@@ -1,0 +1,8 @@
+# A value without quotes that starts with a digit.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = 9zYxWvUtSrQpOnMl

@@ -1,0 +1,26 @@
+# Unknown keys and tables are errors at every level. Keys are case-sensitive.
+# Nothing below an unknown table is checked.
+title = "x"
+
+[upstream]
+kind        = "docker"
+image       = "example.test/server:1"
+port        = 8082
+docker_args = ["--network", "host"]   # deliberately not supported (design notes §3.3)
+Image       = "keys are case-sensitive"
+
+[upstream.extra]
+anything = 1
+
+[inject]
+header = "a typo of headers"
+
+[inject.cookies]
+a = "b"
+
+[lifecycle]
+idle_timeout = "30m"
+idle         = "30m"
+
+[server]
+name = 1

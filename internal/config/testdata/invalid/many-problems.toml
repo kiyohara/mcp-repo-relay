@@ -1,0 +1,14 @@
+# Several problems at once: all of them are reported, sorted by key and then by message.
+colour = "blue"
+
+[upstream]
+kind    = "exec"
+command = "bin/server"
+port    = 8082
+
+[secrets]
+B_TOKEN = "token"
+A_TOKEN = "op://Vault/Item/token"
+
+[inject.headers]
+"Host" = "${port}${nope}"

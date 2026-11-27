@@ -1,0 +1,11 @@
+# The same table twice (line 10).
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = "QwErTyUiOpAs"
+
+[secrets]
+OTHER = "ZxCvBnMkLjHg"

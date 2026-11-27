@@ -1,0 +1,25 @@
+# [inject.headers] values: ${secrets.NAME} only, the secret has to be defined, and the
+# fixed text has no control characters.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = "op://Vault/Item/token"
+
+[inject.headers]
+"Authorization" = "Bearer ${secrets.API_TOKEN}"
+"X-Port"        = "${port}"
+"X-Undefined"   = "${secrets.NOT_DEFINED}"
+"X-Lower-Name"  = "${secrets.api_token}"
+"X-Unknown"     = "${env.HOME}"
+"X-Empty"       = "${}"
+"X-Bad-Name"    = "${secrets.A-B}"
+"X-Nested"      = "${secrets.${port}}"
+"X-Unclosed"    = "Bearer ${secrets.API_TOKEN"
+"X-Tab"         = "a\tb"
+"X-Newline"     = "a\nX-Injected: 1"
+"X-Del"         = "a\u007Fb"
+"X-Nul"         = "a\u0000b"
+"X-Raw-Token"   = "github_pat_dummyA1 ${port} ${oops}"
