@@ -228,7 +228,7 @@ EOF
 - Cursor のドキュメントは、stdio の server に `type: "stdio"` を必須としている。`probe` は `type` を付け、`probe-notype` は README §5.1 と同じ形（`type` なし）にしてある。`probe-notype` の記録も増えれば、§5.1 の形のままで動く。`probe` だけが増えるなら、README §5.1 の Cursor の例に `type` を足す必要がある。2つを分けておかないと、「`type` がなくて読み込まれなかった」のか「起動されたが何も送られなかった」のかを区別できない。
 - IDE と cursor-agent は同じファイルを読むので、label では見分けられない。片方ずつ実行し、片方を終えた時点でログを別名に移す（`mv "$LOG" "$LOGDIR/cursor-ide.jsonl"`）。
 
-### 3.3 変種の設定（`server/discover` を送る host だけ）
+### 3.3 変種の設定（`server/discover` を送る host と、Claude Code）
 
 `server/discover` の error code の変種は、**server を複数登録して**一度の起動で試す。同じ probe を、フラグの違う別の server として並べる（ログは共有してよい。`--label` で見分ける）。
 
@@ -238,7 +238,7 @@ EOF
 | `probe-32022` | `-32022 unsupported protocol version`、`data` に対応する版の一覧 | 2026-07-28 の仕様が定める「その版は未対応」の error（MCP Go SDK v1.8.0 の `CodeUnsupportedProtocolVersion`） |
 | `probe-32603` | `-32603 Internal error` | 「未対応」以外の error でも `initialize` に戻るか |
 
-要約（§5）の `first message` が `server/discover` だった host についてだけ、その host の設定ファイルを、変種入りのものに置き換える。
+要約（§5）の `first message` が `server/discover` だった host について、その host の設定ファイルを、変種入りのものに置き換える。**Claude Code は例外で、最初の回（§4.1 の A）の結果が `initialize` でも、B の回の前に必ず置き換える。** Claude Code は、1回の起動の `initialize` からは「`server/discover` を使わない」と言えないため（§4.1）。
 
 ```sh
 # Claude Code（変種入り）
@@ -319,12 +319,12 @@ host は、設定ファイルを変えると、足した server について、�
 
 | 回 | 設定ファイル | 起動のしかた | 何が分かるか |
 |---|---|---|---|
-| A | §3.2（`probe` だけ） | `claude`（環境変数は設定しない）。**初めての1回だけ**が意味を持つ | 何も設定しない利用者が、最初に出会う挙動 |
+| A | §3.2（`probe` だけ） | `claude`（環境変数は設定しない）。**初めての1回だけ**が意味を持つ | 何も設定しない利用者が、最初に出会う挙動。どちらの runtime が選ばれたかは、記録からは分からない。`initialize` から始まっても、`server/discover` を使わない host だとは言えない |
 | B | §3.3（変種入り） | `MCP_SDK_GENERATION=v2 MCP_PROTOCOL_NEGOTIATION=auto claude` | 新しい握手を使う runtime が、error の code ごとに `initialize` へ戻るか。**D14 に必要なのはこの回** |
 | C | そのまま | `MCP_PROTOCOL_NEGOTIATION=legacy claude` | `legacy` にすれば `initialize` から始まるか（戻らない場合の回避策の候補） |
-| D | そのまま | `claude`（設定しない）を、もう一度 | A の後で「省く」状態になったか（A と違えば、なった） |
+| D | そのまま | `MCP_SDK_GENERATION=v2 claude`（`MCP_PROTOCOL_NEGOTIATION` は設定しない） | B で error を返された後に「省く」状態になったか。runtime を B と同じ `v2` に固定して、B と比べる: B では `server/discover` から始まった server が、D では `initialize` から始まれば、省かれている。runtime を固定せずに A と比べると、選ばれた runtime が違っただけかもしれず、区別できない |
 
-手順（A の回。B〜D は、起動のコマンドだけが違う）
+手順（A の回。B の前に、設定ファイルを §3.3 のものに置き換える。B〜D は、起動のコマンドが違う）
 
 1. 版を控える: `claude --version`。
 2. `cd "$CHECK"` して、表の「起動のしかた」のコマンドを実行する。
@@ -490,7 +490,7 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 | 15 | §1.2 の「推測、記載なし」のうち、分かったこと（承認、trust、モデルの呼び出し、残ったもの） | | | | |
 | 16 | Cursor だけ: `probe-notype`（`type` なし）も起動されたか | 対象外 | 対象外 | | |
 
-2〜4 が D14 に必要な最小限。5〜7 は、2 が `server/discover` だった host だけ。
+2〜4 が D14 に必要な最小限。5〜7 は、2 が `server/discover` だった host だけ。**Claude Code は、2 の結果によらず、§4.1 の B の回（`v2` と `auto`）で 4〜7 を測る。**
 
 ### 6.3 結果を D14 にどう当てはめるか
 
