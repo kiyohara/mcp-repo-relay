@@ -1,0 +1,52 @@
+# CLAUDE.md
+
+このリポジトリで作業するエージェント向けのルール。cloud セッションでもローカルでも適用する。
+
+## 仕様と目的
+
+- README.md が仕様書。作業前に、担当範囲に関係する節（特に §3, §4, §10, §11, §12 の該当マイルストーン, §14, §15）を読むこと。
+- 設計判断を変える必要が出たら、README §10 に変更内容と理由を追記する。大きな方針変更（例: D6 の「secret は hub が保持してヘッダで注入する」を崩す）は、実装を進める前に報告してユーザーの判断を仰ぐこと。
+
+## リポジトリ
+
+- `kiyohara/mcp-repo-relay`（このリポジトリ）: 実装はすべてここ。
+- `kiyohara/mcp-repo-relay-e2e`: E2E の操作対象専用。**コードを push しない。`main` と `e2e-fixture` branch を変更しない。**
+  - M4a より前は read のみ。M4a 以降に issue / PR を作る場合は必ず `e2e` ラベルを付け、テストの最後に close する。PR は `e2e-fixture` → `main` で作り、merge しない。
+  - cloud セッションでは、このリポジトリもセッションに添付されていないと GitHub proxy が 403 を返す。
+
+## ブランチと PR
+
+- `main` から作業ブランチを切る（名前の例: `m0-scaffold`、`m1-hub-proxy`）。1セッションにつき PR は1つ、draft で作る。PR タイトルの先頭にマイルストーンを付ける（例: `[M0] Scaffold Go module and CI`）。
+- **merge、force-push、作成済みの CI workflow の変更は、ユーザーに確認してから行う。**
+- `gh pr` / `gh issue` は GraphQL を使うため、cloud の GitHub proxy では 403 になる。組み込みの GitHub tool か `gh api` の REST endpoint を使う。
+- 作業途中でも、区切りごとに commit して push する（cloud の sandbox が再開できない場合に未コミットの変更が失われるため）。
+- コミットメッセージ、コードのコメント、エラーメッセージは英語。ユーザーへの報告は日本語。
+
+## セッション開始時
+
+- `scripts/cloud-session-setup.sh` があれば最初に実行する（`dockerd` の起動など。冪等）。
+- 複数リポジトリを添付した cloud セッションでは `.claude/settings.json` の hook が動かないので、hook に頼らない。
+
+## secret の扱い
+
+- E2E 用 PAT は環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN`。**値を表示、ログ出力、テスト出力、コミットしない。** 存在確認は `[ -n "$MCP_RELAY_E2E_GITHUB_TOKEN" ]` で行う。
+- 実装でも secret を log、コマンドライン引数、ファイル、エラーメッセージに出さない（README §7）。
+
+## 実装上の原則（README §15）
+
+- relay の stdout は MCP の JSON-RPC 専用。診断メッセージは stderr へ出す。
+- 中継は JSON-RPC の中身を解釈せず素通しする（v1）。
+- fail-loud。失敗時に暗黙の代替手段へ切り替えない。
+
+## できないことに当たったとき
+
+- 必要なもの（リポジトリ、secret、API、ツール、ネットワーク）に届かない場合は、何が足りないかを具体的に報告して止まる。勝手に代用、モック化、推測で進めない（ただし README §14.3 の op のモックは、設計上のテスト用の代役なので使ってよい）。
+- 本物の 1Password、MCP host ごとの挙動、GUI 経由の PATH など、ローカルの Mac でしか確認できないこと（README の M4b）は cloud で再現しようとしない。手順書（`docs/manual-test.md`）にまとめて報告する。
+
+## 完了時の報告
+
+- 変更の要約、PR のリンク、テスト結果、README に反映した内容、ユーザーに判断してほしいこと、次の作業の前に気になる点。
+
+## ビルドとテスト
+
+（M0 の雛形作成時に追記する）
