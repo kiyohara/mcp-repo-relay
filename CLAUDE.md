@@ -58,4 +58,12 @@
 
 ## ビルドとテスト
 
-（M0 の雛形作成時に追記する）
+- Go は `go.mod` の `go` / `toolchain` 行に従う（Go 1.26 系）。`GOTOOLCHAIN=auto`（既定値）のままにしておけば、手元の Go が古くても必要な toolchain が自動で取得される。`CGO_ENABLED=0`。
+- ビルド: `go build ./...`（バイナリを作る場合は `go build -o bin/mcp-repo-relay ./cmd/mcp-repo-relay`。`bin/` は `.gitignore` 済み）
+- 動作確認: `go run ./cmd/mcp-repo-relay version`
+- テスト: `go test ./...`
+- vet: `go vet ./...`
+- lint: `golangci-lint run`（設定は `.golangci.yml`。v2 系）
+  - golangci-lint は、対象の Go バージョン以上の Go でビルドされたものが必要。CI は `.github/workflows/ci.yml` で固定したバージョンを使う。cloud 環境に入っているものが古くて `the Go language version ... is lower than the targeted Go version` で失敗する場合は、CI と同じバージョンを入れる: `GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`
+- push の前に `go build ./... && go vet ./... && go test ./... && golangci-lint run` を通す。CI（`.github/workflows/ci.yml`）も同じ内容を実行する。
+- レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,state,secret,upstream,hub,relay}`（M1 以降で実装）。
