@@ -16,22 +16,16 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | M1（hub 単体） | 未着手。次に着手する |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main の HEAD は PR #4 の merge commit `28211ae`（とこのファイルの更新）。CI は成功。
-- 実行中のワーカー（2026-11-27 に起動。どちらも draft PR を作るところまで）:
-  - `m2-host-protocol-probe`: **draft PR #5 を作成済み**（HEAD `acf9c93`、CI は成功）。記録用の stdio MCP server（`tools/mcp-host-probe/`）と手順書（`docs/host-protocol-probe.md`）。レビューを実行中。host はまだ一度も起動していない（起動はユーザーの確認が要る。承認や trust の確認と、host による user 側の状態の書き換えを伴う）。
-    - 作者の報告（host の実測はまだ。host のドキュメントの要約は未検証）: Claude Code はドキュメント上 2026-07-28 を名乗り、`server/discover` を先に送る可能性が高い。MCP の Go SDK の client は、`server/discover` にどの error code を返しても `initialize` に戻る。
-    - M2 の未決事項に足す候補: Codex の `startup_timeout_sec` の既定は 10 秒で、relay の承認待ち（README §6.2 の例は 120 秒）より短い。README §5.1 の Cursor の例に `type: "stdio"` が要るかもしれない。
-    - **レビュー（2026-11-27）: 「直してから merge」。道具は安全で正しく動く。直す点は主に手順書**（PR #5 のコメント）。作者のワーカーに戻した。手順書は、ユーザー本人が実行する前提に書き直させている。
-    - レビューで分かったこと: 確認用のフォルダで host を起動すると、ユーザー自身の user 側の MCP server、hook、plugin も動く（本物の `op` やモデルに届きうる）。このため、host の起動はワーカーに任せず、ユーザー本人に手順書に沿って実行してもらう方向で相談する。Claude Code は、プロトコルの問い合わせを7日間省くことがある（測る順番に注意が要る）。
-    - **修正と再レビュー（2026-11-27）: 修正は済（HEAD `d6586c6`、CI は成功）。再レビューは「まだ直す点がある（1点）」。** 手順書のコマンドと同じ行にある `# コメント` のせいで、対話の zsh の既定では変数が空のままになり、次の `git init` がこのリポジトリ自身に対して走る。同じ行にコメントを置かず、代入の直後に `echo` で確かめる行を入れる。署名が通るようになったら作者のワーカーに戻す。
-    - ユーザーが手順を実行する所要の見込み（再レビュー役）: D14 の最小限で 60〜90 分、全部で 2〜2.5 時間。注意点: user 側の MCP server も動くので、Claude Code は `--strict-mcp-config` で避ける。プロンプトは送らない。Claude Code の「7日間省く」状態は消し方が公開されていないので、判断は runtime を指定した回で行う。
-    - **最終状態（2026-11-27）: HEAD `89e2ffd`、CI は成功、mergeable。ユーザーに merge の確認を求めている。** 手順書の全ブロックからコメントを外し、変数が空なら止まる形にした。作者が、全ブロックを対話の zsh の既定と bash で、使い捨てのフォルダで流して確かめた（host のコマンドは置き換えて実行）。この最後の改訂（手順書だけ）は、独立のレビューを受けていない。所要の見込みは、最小限で30〜45分、全部で2時間ほど。
-    - merge 後に要る追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトに `tools/mcp-host-probe`（CLAUDE.md の変更はユーザーの承認が要る）。
-  - `m1-design` のレビュー（2026-11-27）: **「直してから進む」。骨組みは成り立ち、D1〜D20 を覆す箇所はない。** package 間の契約（§2.2）が並行実装には足りないので、作者のワーカーに直させている（PR #6 のコメント）。判断事項 J1〜J8 は、**2026-11-27 にユーザーがすべて推奨どおりに決定した**: J1 最小の `hub` サブコマンドとシグナル停止を M1 に入れる。J2 `op read` を reference ごとに。J3 config のキーは提案の形（`command`、`${port}`、`ready_path`、`ready_timeout`。未知のキーと使われない secret はエラー。`docker_args` なし。docker の `[inject.env]` の `PATH`、`HOME`、`DOCKER_*` と `command` の相対パスはエラー）。J4 image がなければ失敗させて案内（有無は secret の解決より前に確かめる）。J5 ヘッダは許可したものだけ、パスは `/mcp` だけ（D21）。J6 M1 では upstream が終わったら hub も終了（M2 で見直す）。J7 exec の子の環境は最小限と `[inject.env]`。J8 exec 方式の port の取り合いで残る危険は受け入れて README §7 に明記。作者のワーカーに伝えた。レビューの実測で、upstream の URL のパス（`/x/all` など）を通すと `X-MCP-Tools` の絞り込みが外れることが分かった（パスの制限は必須。新しい設計判断 D21 にする）。
-  - `m1-design` の改訂（2026-11-27）: レビューの指摘と J1〜J8 の決定を反映して push 済み（HEAD `a387025`）。package 間の契約の宣言は、コンテナでコンパイルが通ることを確かめてある。実装の分け方は3波に見直した（第1波6本: `m1-procenv`、`m1-config`、`m1-secret`、`m1-upstream-exec`、`m1-hub-server`、`m1-fakedocker`。第2波2本: `m1-upstream-docker`、`m1-hub-run`。第3波2本: `m1-hub-run-docker`、`m1-hub-cli`）。新しい設計判断は D21〜D30 の案（D22 以降は仮の番号）。最後の小さな修正（5行。`${port}` の展開の順番の誤りを含む）のコミットが、署名の失敗で止まっていた。
-  - `m1-design` の再レビュー（2026-11-27）: 止まっていた5行は入った（HEAD `99912fe`）。**再レビューの結論は「直してから依頼する。設計の変更はなく、追記3か所（N1〜N3）だけ」**（PR #6 の最新のコメント）。N1 は upstream が自分で終わったときの後始末、N2 は upstream の出力への同時書き込みと secret を伏せる writer、N3 は偽の `docker` の仕様。作者のワーカーに戻した。第1波の PR ごとの「担当者任せになる点」もメモに書き込ませている。README への反映は別の PR に分ける。
-    - merge の確認のときにユーザーへ伝えること: PATH の規則の設計判断の案（M1 の `procenv` の範囲に絞らせている）と、「socket の親フォルダが自分だけのものでなければエラー」（`hub --socket` を `/tmp` の直下に向けると失敗する）。
-  - `m1-design`: **draft PR #6 を作成済み**（HEAD `f02a762`）。M1 の設計メモ（`docs/design/m1-hub.md`）。レビューの結論を受けて、ユーザーの判断が要る点（メモの J1〜J7: `hub` サブコマンドを M1 に入れるか、`op read` か `op inject` か、config のキー、image がないときの扱い、クライアントのヘッダとパスの制限、upstream が終わったときの扱い、exec の子の環境）をまとめて相談する。実装の分け方の案は、第1波5本（config、secret、upstream-exec、hub-server、偽の docker）を並行、第2波2本（upstream-docker、hub の組み立て）。
+- main には PR #1〜#5 が入っている（最新の merge は PR #5 の `a3e5a6b`）。CI は成功。
+- **M0 の後に進めた作業（2026-11-27）:**
+  - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
+    - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
+    - 実測の前に分かっていること（公式ドキュメントと、MCP の Go SDK での実測）: Claude Code の新しい runtime は stdio の server に 2026-07-28 を尋ねる。ただし問い合わせを7日間省くことがある。Go SDK の client は、`server/discover` にどの error code を返しても `initialize` に戻る。Codex の `startup_timeout_sec` の既定は 10 秒で、relay の承認待ち（README §6.2 の例は 120 秒）より短い。Cursor のドキュメントは `type: "stdio"` を必須としている（README §5.1 の例にはない）。
+    - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトに `tools/mcp-host-probe`（CLAUDE.md の変更はユーザーの承認が要る）。M1 の README 反映の PR に含める。
+  - **PR #6（M1 の設計メモ `docs/design/m1-hub.md`）は draft**（ブランチ `m1-design`、HEAD `99912fe`）。レビューを2回行った。骨組みは成り立ち、D1〜D20 を覆す箇所はない。2回目の結論は「設計の変更はなく、追記3か所（upstream が自分で終わったときの後始末、upstream の出力への同時書き込みと secret を伏せる writer、偽の `docker` の仕様）を入れてから第1波を依頼する」。作者のワーカーが追記中。入ったら差分を確認させ、ユーザーに merge の確認を求める。
+    - ユーザーが 2026-11-27 に決めたこと（J1〜J8。すべて推奨どおり）: 最小の `hub` サブコマンドとシグナル停止を M1 に入れる。`op read` を reference ごとに呼ぶ。config のキーは提案の形（`command`、`${port}`、`ready_path`、`ready_timeout`。未知のキーと使われない secret はエラー。`docker_args` なし）。image がなければ失敗させて案内する（有無は secret の解決より前に確かめる）。hub が受けるリクエストは、ヘッダは許可したものだけ、パスは `/mcp` だけ（D21。パスを通すと `X-MCP-Tools` の絞り込みが外れることを実測した）。M1 では upstream が終わったら hub も終了する（M2 で見直す）。exec の子の環境は最小限と `[inject.env]`。exec 方式の port の取り合いで残る危険は受け入れて README §7 に明記する。
+    - merge の確認のときにユーザーへ伝えること: PATH の規則の設計判断の案（M1 の `procenv` の範囲に絞らせている）、「socket の親フォルダが自分だけのものでなければエラー」（`hub --socket` を `/tmp` の直下に向けると失敗する）。
+    - 実装の分け方（メモの案。追記で少し変わる）: 第1波は6本を並行（`m1-procenv`、`m1-config`、`m1-secret`、`m1-upstream-exec`、`m1-hub-server`、`m1-fakedocker`）、第2波は `m1-upstream-docker` と `m1-hub-run`、第3波は `m1-hub-run-docker` と `m1-hub-cli`。README への反映は別の PR。各 PR は、作者とは別のワーカーにレビューさせてから、ユーザーに merge の確認を求める。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
