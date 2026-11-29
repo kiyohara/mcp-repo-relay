@@ -28,17 +28,36 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
     - **merge の後にユーザーへ伝えて、決まったこと（2026-11-28）:** (1) U2 の終了コードは 4（作者の判断）。(2) 後始末の失敗（4）は、停止のときだけでなく、起動の失敗（2）や運転中の終了（3）より優先する。ユーザーの決定の文言（停止の途中）より広いが、**ユーザーが「そのままでよい」と決めた**（狭める案はメモ §7 の「採らなかった案」）。(3) PATH の要素がすべて除かれると、子に `PATH=` が渡り、子は今いるフォルダを探す。対策は入れていない（メモ §11.2。D20 の補完が入る M3 で、PATH が空にならなくなる見込み）。ユーザーに伝えてあり、異論は出ていない。
   - **M1 の実装: 第1波の6本を 2026-11-28 に起動した。** 同じ日に Fable の利用上限で、B、C、D、E と PR #8 のレビュー役が止まり、**2026-11-30 に、同じワーカーをそのまま再開した**（方針は §5.3）。worktree は `.claude/worktrees/agent-<id>`。共通の依頼文は scratchpad の `orchestrator/m1-wave1-common.md`、レビュー役のものは `orchestrator/m1-review-common.md`（scratchpad が消えていたら、メモ §9.2 と CLAUDE.md から作り直す）。止まったワーカーは `SendMessage` に id を渡して再開する。
 
-    | PR | ブランチ | PR | ワーカーの id | 状態（2026-11-30） |
-    |---|---|---|---|---|
-    | P | `m1-procenv` | #7 | `a2fccb263114a348f` | **レビュー済み、merge の確認待ち。** 推奨のテスト1件も入った（HEAD `1bbfdb7`、CI 成功） |
-    | A | `m1-config` | #8 | `a74c675aa6c962917` | 実装は完了（HEAD `56cd607`）。レビュー中（レビュー役 `ac93d61402c84b882`、再開済み） |
-    | B | `m1-secret` | #10 | `abfa9df9bde29e0ab` | 作業中（再開済み） |
-    | C | `m1-upstream-exec` | #12 | `a68ea1bdd8a1511c1` | 作業中（再開済み） |
-    | D | `m1-hub-server` | #9 | `aed9af85f5c2865f9` | 作業中（再開済み。止まった時点で未コミットの変更が2ファイル） |
-    | E | `m1-fakedocker` | #11 | `a59b73adde12ecd58` | 作業中（再開済み。止まった時点で未コミットの変更が2ファイル） |
+    | PR | ブランチ | PR | 作者の id | レビュー役の id（Opus 5.5） | 状態（2026-11-30） |
+    |---|---|---|---|---|---|
+    | P | `m1-procenv` | #7 | `a2fccb263114a348f` | （Fable。終了、worktree 削除済み） | **merge の確認待ち**（HEAD `1bbfdb7`、CI 成功） |
+    | A | `m1-config` | #8 | `a74c675aa6c962917` | （Fable。終了、worktree 削除済み） | **merge の確認待ち**（HEAD `8b47a8c`、CI 成功。推奨のテスト3件が入った） |
+    | B | `m1-secret` | #10 | `abfa9df9bde29e0ab` | `a3ef2604f4de0ff19` | 再レビューは「merge してよい」（HEAD `2b32383`）。**C のレビューで group への SIGKILL の考え方が変わらないことを確かめてから、確認待ちに入れる** |
+    | C | `m1-upstream-exec` | #12 | `a68ea1bdd8a1511c1` | `ae843b0f17223e9e0` | レビュー中（HEAD `f18099f`） |
+    | D | `m1-hub-server` | #9 | `aed9af85f5c2865f9` | `aaff87b630c53e10f` | レビューは「設計の判断が要る」（HEAD `7b2ca6b`）。漏れの経路の追加の確認をレビュー役に依頼中。結果を見て作者に戻す |
+    | E | `m1-fakedocker` | #11 | `a59b73adde12ecd58` | `a0f1798bf49820cd5` | レビュー中（HEAD `68a5e03`） |
 
-    - **設計メモに後でまとめて入れる直し**（第2波の前に、新しい Opus のワーカーに1本の PR で任せる）: 一覧は scratchpad の `orchestrator/m1-memo-fixes.md`。P のレビューから4点（`PATH=` の扱い、`filepath.Join` で畳むこと、symlink ごしの `..`、G の warn に「残った要素の数」の属性を足す）。A の作者から2点（§3 の fixture の一覧の「16進40桁」は CLAUDE.md の決まりとぶつかる。§2.2 の「`Template.String()` はログに出してよい」は、raw token を直接書いた config で成り立たない）。A のレビューの結果を待って確定する。
-    - **第1波の報告のときに、ユーザーにまとめて聞くこと:** 各 PR の merge。CLAUDE.md のレイアウトに足す行（下）。race detector を有効にするか（`dev` コンテナも CI も `CGO_ENABLED=0` で、`-race` は走っていない。有効にするには `dev` の image と CI の workflow の変更が要る）。
+    - **第1波でオーケストレーターが決めたこと（ユーザーへの報告に入れる。異論があれば戻せる）:**
+      - B: 取り消しと期限切れでは、`op` 本体が終わった後も、group に残りがあれば group に SIGKILL を送る（レビューの案 A。C と同じ考え方）。成功の経路では kill しない（本物の `op` が補助のプロセスを残す作りかを確かめていない。M4 で見る）。
+      - B: `env:` の参照は、エラーのどの Kind にも写さない（名前の場所に token を貼り間違えると、エラーに出るため）。メモ §4.2 の「エラーには参照を入れてよい」を、`env:` について狭めた。
+      - B: `WaitDelay` は `KillGrace` + 1s のまま（縮める案は、M4 で本物の `op` の所要を見てから）。
+      - D: **upstream が決められるバイト列を、hub 自身が書くものに出さない**（新しい決まり。README §7 の下。メモに D の番号で入れる）。`http.Transport` は、upstream がリクエストより先に送ったバイト列を、標準の `log` に引用つきで出す（レビューが再現。ダミーの token が出た）。対処: keep-alive はやめない（レビューの案 A は採らない。経路が狭まるだけで、upstream に届くヘッダとメモ §6.3 が変わる）。hub のプロセスの入口（I の CLI）で、標準の `log` の出力先を「中身を出さず、固定の1行だけを出す writer」に向ける。`Redactor` には頼らない（config に token を直接書いた場合、`Redactor` はその値を知らない）。hub のプロセスでは `slog.SetDefault` を使わない（slog と標準の `log` はつながっている）。G の `TestMain` で、標準の logger に書かれたらテストを失敗させる。hub のプロセスを相手に、upstream の役がダミーの token 入りの余分なバイト列を書き、stderr に出ないことを確かめるテストを、G か I に1本持たせる。
+      - D: `Activity()` の時刻を、リクエストが終わった時点でも更新するか（長い SSE の直後に idle と見なされうる）は、メモ §2.2 と §6.3 で決める（使うのは M3）。D の merge は止めない。
+    - **設計メモに後でまとめて入れる直し**（第2波の前に、新しい Opus のワーカーに1本の PR で任せる。細部は各 PR のレビューのコメント。作業用の一覧は scratchpad の `orchestrator/m1-memo-fixes.md` にもある）:
+      - P（PR #7 のコメント）: §2.2 か §2.3 に `PATH=`（空の値）の扱い。§2.3 の「`<要素>/<name>` のまま」を `filepath.Join` の挙動に合わせる。§11.2 に symlink ごしの `..`。§2.1 の G の warn に「残った要素の数」の属性を足す。
+      - A（PR #8）: §2.2 の `Template.String()` の「ログに出してよい」をやめる。§2.4 の「ログに出してよいもの」から `Args` を外す。§3 の「16進40桁」「行番号が合う」「10 種類」。§3.1 に空の `image` と `command`、Unicode の区分、NUL、`path` の意味。
+      - B（PR #10）: §4 の【実測: `cmd.Cancel` と `WaitDelay`】は実装と違う（signal は自前で group に送る）。期限切れから戻るまでの最悪は約 2×`KillGrace` + 1s（M2 の relay の待ち時間に効く）。§4.2 の `env:` の参照。§8 の代役に `fake-op`。成功の経路で group に子が残る場合を §11.2 に（M4）。
+      - C（PR #12。レビュー待ち）: §8 と §11.2 の「exec では後始末の失敗を作れない」は、確認の側では成り立たない（zombie と signal 0）。§2.4 の `Output` を包む writer、`ErrWaitDelay` は終了コード 0 のときだけ、`Env` の fmt の限界。
+      - D（PR #9）: §6.3（`Activity` の定義、`Drain` は ctx を約 1s 超える、dial を断ったときは 503 `upstream_exited`、停止中を優先、trailer の `X-Relay-Error`）。§6.4（検査は4つ、順番、macOS の上限 103 バイトは実測済み）。§6.1（health の 503 に `X-Relay-Error` なし）。M2 への申し送り（`net/http` 自身が返す 400、431、501 と `OPTIONS *` の 200 には印がない）。上の「upstream のバイト列を出さない」の決まりを §6.3、§7、§9 の G と I の行に。
+      - E（PR #11。レビュー待ち）: `--listen-host`、`--port` の省略、`crash_after` の起点、メモにない helper。
+      - **G、H、I の依頼文に入れる決まり:** `*config.Config`、`Pair`、`Template`、`[]Template`、secret の `Error.Ref` を、ログ、エラー、`%v`、`%#v` に渡さない。漏れのテストに「検証を通る config のヘッダの値と `args` にダミーの token を直接書いた場合」を足す。G は `Resolver.Check` を必ず通す。`KindFailed` のときは `Detail` と `ExitCode` を error のレベルで1行出す。`PhaseSecrets` に振る前に `Run` の `ctx` を先に見る。URL は `url.URL{Path: ...}` で作る。`CheckSocketPath` の4つ目のエラーの Phase を決める。I は複数行の `*config.Error` の接頭辞の付け方を決める。`testSocketPath` を使うテストの名前は約 31 文字まで（下の相談の結果で変わる）。D の PR の本文にある helper の名前を使い回す。
+      - K: `docs/test-doubles.md` に `fake-op`（B）を載せる。題と「どちらも…」の文、§5 の「偽の `docker`」の項目を直す（E）。
+    - **第1波の報告のときに、ユーザーにまとめて聞くこと:**
+      - 各 PR の merge。
+      - CLAUDE.md のレイアウトに足す行（下）。
+      - race detector を有効にするか（`dev` コンテナも CI も `CGO_ENABLED=0` で、`-race` は走っていない。B、C、D の作者が、コンテナで `CGO_ENABLED=1` を付けて実行でき、通った。image の作り直しは要らないらしい。CI の workflow と `compose.yaml` か `scripts/dev.sh` の変更になる）。
+      - config のキー名（`=` の左）に token を書いた場合の扱い。(a) 受け入れて README §7 に明記し、テストで固定する（レビューの推奨。いまの挙動）。(b) 加えて、利用者が名前を決める3つの table では、検査に落ちた名前をエラーに出さない。(c) token の形で断る（勧めない）。
+      - socket のテストの置き場所。`t.TempDir()` はテスト名をパスに含むので、macOS（上限 103 バイト）では、テスト名が約 31 文字までしか収まらない。緩めるには `os.MkdirTemp` と `t.Cleanup` にするしかなく、CLAUDE.md の「socket と lock は `t.TempDir()` の下」の文言を変えることになる。
     - 第2波（3本）: F `m1-upstream-docker`（C と E の後）、G `m1-hub-run`（P、A、B、C、D の後。第1波の merge の直後に始める）、K `m1-readme`（E の後。`docs/manual-test.md` から host の手順書へのリンクと、CLAUDE.md の変更の案も含める）。第3波（2本）: H `m1-hub-run-docker`、I `m1-hub-cli`。
     - CLAUDE.md に足す行の案（ユーザーの承認が要る。第1波の merge の確認と一緒に聞く）: レイアウトに `tools/mcp-host-probe`、`internal/procenv`、`internal/testutil/fakedocker`。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
