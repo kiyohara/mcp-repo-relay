@@ -53,9 +53,11 @@ const (
 	pollEvery     = 10 * time.Millisecond
 )
 
-// baseEnv is deliberately narrow: it has no directory that could hold a real
-// `docker` (Docker Desktop and Homebrew install it in /usr/local/bin or
-// /opt/homebrew/bin).
+// baseEnv is deliberately narrow. On a Mac it has no directory that holds a
+// real `docker` (Docker Desktop and Homebrew install it in /usr/local/bin or
+// /opt/homebrew/bin). On Linux /usr/bin can hold one, for example on a CI
+// runner; the tests do not depend on its absence, because the directory of
+// the fake always comes first and nothing else is run by name.
 var baseEnv = []string{"PATH=/usr/bin:/bin"}
 
 type result struct {
@@ -1039,25 +1041,68 @@ func TestContainerNameInUse(t *testing.T) {
 // by the file.
 func TestKilledContainerIsGone(t *testing.T) {
 	t.Parallel()
-	f := fakedocker.New(t)
-	env := f.Env(baseEnv)
-	c := start(t, f, env, runArgs("c1", nil)...)
-	waitContainer(t, f, "c1")
-	if err := c.cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
+	// Each case is the first thing that looks at the leftover file: whoever
+	// looks first also removes it.
+	tests := []struct {
+		name  string
+		check func(t *testing.T, f *fakedocker.Fake, env []string)
+	}{
+		{"Containers", func(t *testing.T, f *fakedocker.Fake, _ []string) {
+			wantNoContainers(t, f)
+		}},
+		{"port", func(t *testing.T, f *fakedocker.Fake, env []string) {
+			wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
+		}},
+		{"stop", func(t *testing.T, f *fakedocker.Fake, env []string) {
+			wantDockerError(t, docker(t, f, env, "stop", "c1"), fakedocker.ExitDockerError)
+		}},
+		{"rm -f", func(t *testing.T, f *fakedocker.Fake, env []string) {
+			if got := docker(t, f, env, "rm", "-f", "c1"); got != (result{}) {
+				t.Errorf("rm -f: got %+v, want status 0 and no output", got)
+			}
+		}},
+		// The name is free again: a new container replaces the leftover.
+		{"run with the same name", func(t *testing.T, f *fakedocker.Fake, env []string) {
+			c := start(t, f, env, runArgs("c1", nil)...)
+			info := waitContainer(t, f, "c1")
+			if info.PID != c.cmd.Process.Pid {
+				t.Errorf("container = %+v, want the new process %d", info, c.cmd.Process.Pid)
+			}
+			waitReady(t, info)
+			if got := docker(t, f, env, "stop", "c1"); got != (result{stdout: "c1\n"}) {
+				t.Errorf("stop: %+v", got)
+			}
+			if code := c.wait(t); code != 0 {
+				t.Errorf("exit code = %d, want 0; stderr: %s", code, c.stderr.String())
+			}
+		}},
 	}
-	c.wantKilled(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := fakedocker.New(t)
+			env := f.Env(baseEnv)
+			c := start(t, f, env, runArgs("c1", nil)...)
+			waitContainer(t, f, "c1")
+			if err := c.cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			c.wantKilled(t)
+			// The file is still there; nothing has looked at it yet.
+			leftover := filepath.Join(f.StatePath(), "c1.json")
+			if _, err := os.Stat(leftover); err != nil {
+				t.Fatalf("the state file of the killed container: %v", err)
+			}
 
-	wantNoContainers(t, f)
-	wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
-	wantDockerError(t, docker(t, f, env, "stop", "c1"), fakedocker.ExitDockerError)
-	if got := docker(t, f, env, "rm", "-f", "c1"); got != (result{}) {
-		t.Errorf("rm -f: got %+v, want status 0 and no output", got)
+			tt.check(t, f, env)
+			wantNoContainers(t, f)
+			// After the first look, every command agrees.
+			wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
+			if got := docker(t, f, env, "rm", "-f", "c1"); got != (result{}) {
+				t.Errorf("rm -f afterwards: got %+v, want status 0 and no output", got)
+			}
+		})
 	}
-
-	// The name is free again.
-	start(t, f, env, runArgs("c1", nil)...)
-	waitReady(t, waitContainer(t, f, "c1"))
 }
 
 func TestTwoContainers(t *testing.T) {

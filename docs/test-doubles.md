@@ -307,7 +307,9 @@ if len(f.Containers()) != 0 { ... }          // コンテナ（プロセス）�
 
 **本物の `docker` に届かせないための決まり**
 
-開発機の Mac には本物の `docker` が入っている（この Mac では `/usr/local/bin/docker`）。コンテナと CI にはないので、届いてしまう誤りは Mac でしか表に出ない。op のモック（§1.1）と同じ考え方で防ぐ。
+開発機の Mac には本物の `docker` が入っている（Docker Desktop や Homebrew が、`/usr/local/bin` や `/opt/homebrew/bin` に置く）。開発用のコンテナにはないので、届いてしまう誤りは、コンテナのテストでは表に出ない。op のモック（§1.1）と同じ考え方で防ぐ。
+
+- **`/usr/bin:/bin` だけの PATH でも、`docker` がないとは限らない。** Linux では `/usr/bin/docker` に入っていることがある（CI の runner は `ubuntu-latest`。この文書を書いたときには、runner の中を確かめていない）。偽物を先頭に置くテストは、後ろに何があっても偽物に届く。「`docker` が PATH にない」場合を試すテストは、PATH を空のフォルダだけにし、`fakedocker.Resolve` の `ok` が false であることを確かめてから実行する（`op` の場合と同じ。設計メモ §8）。
 
 - **テストは、`docker` を名前で実行する前に、解決先が偽物であることを確かめる。** `f.RequireFirstInPath(t, pathList)` は、PATH の値を渡すと、`docker` の解決先がこの偽物でなければテストを失敗させる。`fakedocker.Resolve(pathList)` は、解決先のパスを返すだけ。どちらも、何も実行しない。
 - 土台の環境変数に `os.Environ()` をそのまま使わない。
@@ -395,6 +397,7 @@ helper の一覧（`_test.go` から使う）
 ### 6.5 本物の Docker と違うところ、確かめられないこと
 
 - **「`docker run` の CLI だけが終わって、コンテナが残る」場面は作れない**（コンテナが `docker run` のプロセスそのものなので）。本物では、CLI を SIGKILL してもコンテナは動き続ける（設計メモ §2.4）。`Done` の後の `Stop` が `rm -f` を呼ぶことは、`crash_after` の後で `Calls()` の最後を見て確かめる（設計メモ §8）。
+- **SIGKILL されたときの `docker run` の終わり方が違う。** `docker stop` の時間切れや `docker rm -f` で SIGKILL されると、偽物の `docker run` はシグナルで終わる（Go の `ExitCode()` は -1）。本物の attached の `docker run` は、コンテナの終了コード（SIGKILL なら 137 の見込み。確かめていない）で、ふつうに終わるはず。テストは、この場合の終了コードやシグナルの名前を期待値にしない。
 - `docker run` の引数の綴りは、本物より厳しい（§6.2）。
 - **`--listen-host` の扱いは、本物のコンテナと逆。** 偽物は、偽 upstream の規則を写しているので、`--listen-host 127.0.0.1` を通し、`0.0.0.0` を終了コード 2 で断る。本物のコンテナでは、loopback に bind すると port の公開ごしに届かず、全インターフェイスに bind するのが正しい。GitHub のプリセットは `args = ["http"]` で、`--listen-host` を付けないので、当たらない。
 - `--port` を省略したときは、コンテナの port を問わずに受け付ける。本物は、`--port` なしでは 8082 で listen するので、`-p` のコンテナの port が 8082 でなければ届かない。
