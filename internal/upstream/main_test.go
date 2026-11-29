@@ -87,6 +87,7 @@ func witness() (net.Listener, int, error) {
 //
 //	GET /ready       200, or with -redirect a 302 to /target
 //	GET /target      200
+//	GET /stream      200 and a body that never ends
 //	GET /env         its environment as a JSON array
 //	GET /cwd         its working directory
 //	GET /exit?code=N answers, then exits with code N
@@ -142,6 +143,13 @@ func testChildMain(args []string) int {
 				fmt.Fprintln(w, "ready")
 			case "/target":
 				fmt.Fprintln(w, "target")
+			case "/stream":
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				<-r.Context().Done()
 			case "/env":
 				_ = json.NewEncoder(w).Encode(os.Environ())
 			case "/cwd":

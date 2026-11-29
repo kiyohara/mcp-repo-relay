@@ -620,6 +620,22 @@ func TestReadyStatus(t *testing.T) {
 	})
 }
 
+// A GET on an MCP endpoint may be answered with an event stream that stays
+// open. The response has arrived, so the upstream is ready at once, not when
+// the attempt runs out of time.
+func TestReadyWithAStreamThatNeverEnds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	opts := h.opts()
+	opts.ReadyPath = "/stream"
+	opts.ReadyAnyStatus = true
+	began := time.Now()
+	h.start(h.childSpec(true), opts)
+	if elapsed := time.Since(began); elapsed >= readyAttemptTimeout {
+		t.Errorf("StartExec took %v: it waited for the end of the stream", elapsed)
+	}
+}
+
 func TestReadyDoesNotFollowRedirects(t *testing.T) {
 	t.Parallel()
 

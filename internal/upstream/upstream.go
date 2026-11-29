@@ -447,6 +447,10 @@ func readyAttempt(ctx context.Context, target string, anyStatus bool, timeout ti
 	if err != nil {
 		return readyFailure(cmp.Or(ctx.Err(), err))
 	}
+	// The status is all that matters. Close the connection first: closing the
+	// body alone reads it to the end, and the answer may be a stream that
+	// never ends (a GET on an MCP endpoint can be answered with one).
+	_ = conn.Close()
 	_ = resp.Body.Close()
 	if anyStatus || resp.StatusCode == http.StatusOK {
 		return nil
