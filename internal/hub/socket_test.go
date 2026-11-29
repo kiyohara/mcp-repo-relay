@@ -79,6 +79,21 @@ func TestListenUnix(t *testing.T) {
 		t.Errorf("mode of the socket is %04o, want 0600", perm)
 	}
 
+	// For the record (run with -v): the mode a socket has right after bind,
+	// before ListenUnix restricts it. It depends on the umask, so nothing
+	// is asserted. This window is why the directory has to be private.
+	rawPath := filepath.Join(filepath.Dir(path), "raw.sock")
+	if raw, err := net.Listen("unix", rawPath); err != nil {
+		t.Errorf("net.Listen: %v", err)
+	} else {
+		if info, err := os.Lstat(rawPath); err != nil {
+			t.Errorf("Lstat: %v", err)
+		} else {
+			t.Logf("mode of a socket right after bind on %s: %04o", runtime.GOOS, info.Mode().Perm())
+		}
+		_ = raw.Close()
+	}
+
 	// It is a working listener.
 	accepted := make(chan error, 1)
 	go func() {
