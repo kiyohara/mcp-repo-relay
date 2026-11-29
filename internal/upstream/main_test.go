@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -41,7 +42,20 @@ const exitTestChildLifetime = 3
 func TestMain(m *testing.M) {
 	fakeupstream.RunIfChild()
 	runIfTestChild()
-	os.Exit(m.Run())
+
+	// Nothing in this package may write to the standard logger: net/http does
+	// so on its own in some corners, quoting bytes of the other side, and in
+	// the hub that would be output of the upstream that nobody redacts.
+	var standardLog recorder
+	log.SetOutput(&standardLog)
+	code := m.Run()
+	if written := standardLog.String(); written != "" {
+		fmt.Fprintf(os.Stderr, "FAIL: the standard logger was written to during the tests:\n%s", written)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
 }
 
 func runIfTestChild() {

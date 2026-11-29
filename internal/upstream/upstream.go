@@ -1,6 +1,8 @@
 package upstream
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -346,21 +348,14 @@ const (
 // response if anyStatus is set, otherwise status 200. It tries every
 // readyInterval, gives one request readyAttemptTimeout, and gives up after
 // timeout. Redirects are not followed and the proxy settings of the
-// environment are not used.
+// environment are not used: each request is written to its own connection to
+// the address in target, without http.Client (see readyAttempt).
 //
 // exited must be closed when the supervised process is gone. A process that
 // has exited is never ready, even when something answers on its port
 // (docs/design/m1-hub.md §5.1), so exited is also checked after a successful
 // request. When ctx has ended and the process has exited, ctx wins.
 func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
-	client := &http.Client{
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	defer client.CloseIdleConnections()
-
 	// A request in flight ends when ctx ends and when the process exits.
 	attemptCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -383,7 +378,7 @@ func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.
 		if remaining <= 0 {
 			return readyTimedOut, lastErr
 		}
-		err := readyAttempt(attemptCtx, client, target, anyStatus, min(remaining, readyAttemptTimeout))
+		err := readyAttempt(attemptCtx, target, anyStatus, min(remaining, readyAttemptTimeout))
 		if ctx.Err() != nil {
 			return readyCanceled, ctx.Err()
 		}
@@ -410,18 +405,47 @@ func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.
 	}
 }
 
-// readyAttempt sends one readiness request. Its errors do not contain the
-// URL (the path comes from the config).
-func readyAttempt(ctx context.Context, client *http.Client, target string, anyStatus bool, timeout time.Duration) error {
+// readyResponseLimit bounds how much of a response to a readiness request is
+// read. Only the status line matters; a peer that never ends its header must
+// not fill the memory.
+const readyResponseLimit = 64 << 10
+
+// readyAttempt sends one readiness request on a connection of its own and
+// reads the head of the response. Its errors are made of fixed words (see
+// readyFailure).
+//
+// It does not use http.Client. http.Transport writes to the standard logger
+// when the other side sends bytes before the request ("Unsolicited response
+// received on idle HTTP channel starting with ..."), quoting them: output of
+// the child would reach stderr of the hub past the writer that redacts it
+// (measured 2026-11-30). Without a client there is also nothing that could
+// follow a redirect or pick up a proxy from the environment.
+func readyAttempt(ctx context.Context, target string, anyStatus bool, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return withoutURL(err)
+		return readyFailure(err)
 	}
-	resp, err := client.Do(req)
+	req.Close = true
+
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", req.URL.Host)
 	if err != nil {
-		return withoutURL(err)
+		return readyFailure(err)
+	}
+	defer func() { _ = conn.Close() }()
+	// The end of ctx (the limit of the attempt, the caller's ctx, the exit of
+	// the process) unblocks the write and the read.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+
+	if err := req.Write(conn); err != nil {
+		return readyFailure(cmp.Or(ctx.Err(), err))
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, readyResponseLimit)), req)
+	if err != nil {
+		return readyFailure(cmp.Or(ctx.Err(), err))
 	}
 	_ = resp.Body.Close()
 	if anyStatus || resp.StatusCode == http.StatusOK {
@@ -430,13 +454,24 @@ func readyAttempt(ctx context.Context, client *http.Client, target string, anySt
 	return fmt.Errorf("the readiness request was answered with status %d", resp.StatusCode)
 }
 
-// withoutURL strips the *url.Error wrapper, whose message repeats the URL.
-func withoutURL(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
+// readyFailure turns the error of a readiness request into fixed words.
+// The errors of net and net/http cannot go into a message as they are: they
+// can repeat the URL (the path comes from the configuration), and for a
+// response that is not HTTP they quote what the other side sent (output of
+// the child).
+func readyFailure(err error) error {
+	var errno syscall.Errno
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("the readiness request timed out")
+	case errors.Is(err, context.Canceled):
+		return errors.New("the readiness request was canceled")
+	case errors.As(err, &errno):
+		// For example "connection refused": nothing listens on the port yet.
+		return errors.New("the readiness request failed: " + errno.Error())
+	default:
+		return errors.New("the readiness request got no valid HTTP response")
 	}
-	return err
 }
 
 // isClosed reports whether ch is closed, without blocking.

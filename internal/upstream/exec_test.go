@@ -128,17 +128,38 @@ func (h *harness) procs() []proc {
 // proc waits until the process with the role has announced itself.
 func (h *harness) proc(role string) proc {
 	h.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	p, ok := h.waitProc(role, 10*time.Second)
+	if !ok {
+		h.t.Fatalf("the %s process did not announce itself", role)
+	}
+	return p
+}
+
+// waitProc is proc without failing the test, so that other goroutines can
+// use it.
+func (h *harness) waitProc(role string, timeout time.Duration) (proc, bool) {
+	deadline := time.Now().Add(timeout)
 	for {
 		for _, p := range h.procs() {
 			if p.role == role {
-				return p
+				return p, true
 			}
 		}
 		if time.Now().After(deadline) {
-			h.t.Fatalf("the %s process did not announce itself", role)
+			return proc{}, false
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// requireAnnouncedGone fails the test if a process that has announced itself
+// is still running. For tests in which StartExec failed after a short time:
+// on a slow machine the child may have been stopped before it could announce
+// itself, and then there is nothing to look at.
+func (h *harness) requireAnnouncedGone() {
+	h.t.Helper()
+	for _, p := range h.procs() {
+		requireGone(h.t, "the "+p.role, p.witness)
 	}
 }
 
@@ -486,7 +507,7 @@ func TestExitWhileRunning(t *testing.T) {
 	t.Run("exit code 3", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
-		spec := h.fakeSpec(fakeupstream.EnvMaxLifetime + "=1s") // the later entry wins
+		spec := h.fakeSpec(fakeupstream.EnvMaxLifetime + "=2s") // the later entry wins
 		opts := h.opts()
 		opts.ReadyPath = fakeReadyPath
 		up := h.start(spec, opts)
@@ -558,7 +579,7 @@ func TestReadyTimeout(t *testing.T) {
 	if elapsed < opts.ReadyTimeout || elapsed > 10*time.Second {
 		t.Errorf("StartExec took %v, want a little more than ReadyTimeout (%v)", elapsed, opts.ReadyTimeout)
 	}
-	requireGone(t, "the child", h.proc("child").witness)
+	h.requireAnnouncedGone()
 }
 
 func TestReadyStatus(t *testing.T) {
@@ -585,7 +606,7 @@ func TestReadyStatus(t *testing.T) {
 		if out := h.out.String(); !strings.Contains(out, "request GET /missing\n") {
 			t.Errorf("the child did not see the readiness request:\n%s", out)
 		}
-		requireGone(t, "the child", h.proc("child").witness)
+		h.requireAnnouncedGone()
 	})
 
 	t.Run("any status is ready when asked", func(t *testing.T) {
@@ -637,17 +658,43 @@ func TestReadyDoesNotFollowRedirects(t *testing.T) {
 func TestStartCanceled(t *testing.T) {
 	t.Parallel()
 
-	run := func(t *testing.T, ctx context.Context, want error) {
-		t.Helper()
+	t.Run("canceled", func(t *testing.T) {
+		t.Parallel()
 		h := newHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// Cancel once the child is known to run, so that the test can see it go.
+		go func() {
+			h.waitProc("child", 10*time.Second)
+			cancel()
+		}()
+		up, err := StartExec(ctx, h.childSpec(false), h.opts()) // never listens
+		if err == nil {
+			h.stopAtCleanup(up)
+			t.Fatal("StartExec succeeded")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want one that wraps context.Canceled", err)
+		}
+		if errors.Is(err, ErrLeftBehind) {
+			t.Fatalf("error wraps ErrLeftBehind: %v", err)
+		}
+		requireGone(t, "the child", h.proc("child").witness)
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
 		began := time.Now()
 		up, err := StartExec(ctx, h.childSpec(false), h.opts()) // never listens
 		if err == nil {
 			h.stopAtCleanup(up)
 			t.Fatal("StartExec succeeded")
 		}
-		if !errors.Is(err, want) {
-			t.Fatalf("error = %v, want one that wraps %v", err, want)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want one that wraps context.DeadlineExceeded", err)
 		}
 		if errors.Is(err, ErrLeftBehind) {
 			t.Fatalf("error wraps ErrLeftBehind: %v", err)
@@ -655,22 +702,7 @@ func TestStartCanceled(t *testing.T) {
 		if elapsed := time.Since(began); elapsed > 10*time.Second {
 			t.Errorf("StartExec took %v after its ctx ended", elapsed)
 		}
-		requireGone(t, "the child", h.proc("child").witness)
-	}
-
-	t.Run("canceled", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		time.AfterFunc(300*time.Millisecond, cancel)
-		run(t, ctx, context.Canceled)
-	})
-
-	t.Run("deadline", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		run(t, ctx, context.DeadlineExceeded)
+		h.requireAnnouncedGone()
 	})
 
 	t.Run("before the start", func(t *testing.T) {

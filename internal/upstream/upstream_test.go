@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -252,6 +253,57 @@ func TestWaitReadyNoticesExit(t *testing.T) {
 	}
 	if elapsed := time.Since(began); elapsed > readyAttemptTimeout {
 		t.Errorf("waitReady took %v to notice the exit", elapsed)
+	}
+}
+
+// What the other side sends instead of HTTP must not show up in the error:
+// it is output of the child.
+func TestWaitReadyErrorHasNoPeerBytes(t *testing.T) {
+	t.Parallel()
+	const garbage = "NOT-HTTP-github_pat_dummyA1"
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte(garbage + " and more\r\n\r\n"))
+			_ = conn.Close()
+		}
+	}()
+
+	const readyPath = "/ready-path-from-the-config"
+	outcome, err := waitReady(context.Background(), "http://"+listener.Addr().String()+readyPath, true, 300*time.Millisecond, make(chan struct{}))
+	if outcome != readyTimedOut || err == nil {
+		t.Fatalf("waitReady = %v, %v; want readyTimedOut and the error of the last attempt", outcome, err)
+	}
+	for _, value := range []string{garbage, "NOT-HTTP", readyPath, listener.Addr().String()} {
+		if strings.Contains(err.Error(), value) {
+			t.Errorf("the error contains %q: %v", value, err)
+		}
+	}
+}
+
+func TestReadyFailureWording(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("Get %q: %w", "http://127.0.0.1:1/secret-path", context.DeadlineExceeded), "the readiness request timed out"},
+		{context.Canceled, "the readiness request was canceled"},
+		{&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, "the readiness request failed: " + syscall.ECONNREFUSED.Error()},
+		{errors.New(`malformed HTTP response "secret"`), "the readiness request got no valid HTTP response"},
+	}
+	for _, tt := range tests {
+		if got := readyFailure(tt.err).Error(); got != tt.want {
+			t.Errorf("readyFailure(%v) = %q, want %q", tt.err, got, tt.want)
+		}
 	}
 }
 
