@@ -719,6 +719,9 @@ func TestRouting(t *testing.T) {
 				if _, ok := record["duration"]; !ok {
 					t.Errorf("request log line without a duration: %v", record)
 				}
+				if _, ok := record["aborted"]; ok {
+					t.Errorf("request log line of a complete response says aborted: %v", record)
+				}
 				switch {
 				case record["path"] == "/x/all" && record["method"] == "POST":
 					notFound = record["status"] == float64(404) && record["relay_error"] == codeNotFound
@@ -1072,6 +1075,14 @@ func TestUpstreamCutMidStream(t *testing.T) {
 	eventually(t, "the handler to return", func() bool {
 		_, inFlight := h.Server.Activity()
 		return inFlight == 0
+	})
+	eventually(t, "the request log line that says aborted", func() bool {
+		for _, record := range h.Logs.records(t) {
+			if record["msg"] == "request" && record["status"] == float64(200) && record["aborted"] == true {
+				return true
+			}
+		}
+		return false
 	})
 	// The hub keeps working.
 	if status, _ := h.health(t); status != http.StatusOK {
@@ -1501,13 +1512,29 @@ func TestStoppingWins(t *testing.T) {
 }
 
 func TestShutdown(t *testing.T) {
-	up := startUpstream(t, nil)
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	up := startUpstream(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-time.After(testTimeout):
+			t.Error("the request to the upstream was not canceled")
+		}
+	}))
 	h := startHub(t, up.URL, nil)
-	echo(t, h.post(t, callEchoBody))
 
-	// A connection that sends nothing: Shutdown waits for it until ctx is
-	// done and then closes it. That is not an error.
-	idle := h.dial(t)
+	// A request that the upstream never answers, and no Drain before the
+	// Shutdown: Shutdown waits for the connection until ctx is done and then
+	// closes it. That is what it is specified to do, not an error.
+	held := h.dial(t)
+	if _, err := io.WriteString(held, rawRequest("POST", "/mcp", callEchoBody, "Content-Type: application/json")); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed(t, "the request to reach the upstream", started)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if err := h.Server.Shutdown(ctx); err != nil {
@@ -1523,11 +1550,20 @@ func TestShutdown(t *testing.T) {
 		_ = conn.Close()
 		t.Error("the socket still accepts connections")
 	}
-	if _, err := idle.Read(make([]byte, 1)); err == nil {
-		t.Error("the connection that was left is still open")
+
+	// The connection was closed without an answer, and with it the request
+	// to the upstream ended.
+	if n, err := held.Read(make([]byte, 1)); err == nil {
+		t.Errorf("read %d bytes from the connection that was left, want it closed", n)
 	} else if errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("the connection that was left was not closed: %v", err)
 	}
+	waitClosed(t, "the upstream to see the request canceled", canceled)
+	eventually(t, "the handler to return", func() bool {
+		_, inFlight := h.Server.Activity()
+		return inFlight == 0
+	})
+
 	// Shutdown again (startHub's cleanup does) is harmless.
 	if err := h.Server.Shutdown(context.Background()); err != nil {
 		t.Errorf("second Shutdown: %v", err)
@@ -1552,6 +1588,119 @@ func TestNewServerPanics(t *testing.T) {
 	}
 	// The zero values of everything else are fine.
 	NewServer(ServerOptions{Upstream: valid, UpstreamPath: "/mcp"})
+}
+
+func TestClientGone(t *testing.T) {
+	// A client that goes away takes its request to the upstream with it.
+	canceled := make(chan struct{})
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: one\n\n")
+		flush(t, w)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-time.After(testTimeout):
+			t.Error("the request to the upstream was not canceled")
+		}
+	}))
+	h := startHub(t, up.URL, nil)
+
+	conn := h.dial(t)
+	if _, err := io.WriteString(conn, rawRequest("POST", "/mcp", callEchoBody, "Content-Type: application/json")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "POST"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if line, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || line != "data: one\n" {
+		t.Fatalf("first line %q, %v", line, err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	waitClosed(t, "the upstream to see the request canceled", canceled)
+	eventually(t, "the handler to return", func() bool {
+		_, inFlight := h.Server.Activity()
+		return inFlight == 0
+	})
+}
+
+func TestBodySize(t *testing.T) {
+	// The hub has no limit of its own and does not hold the body back: the
+	// upstream's limit (5 MiB, as the real one) is what the client meets.
+	up := startUpstream(t, nil)
+	h := startHub(t, up.URL, nil)
+	const limit = 5 << 20
+	ping := func(size int) string {
+		const head, tail = `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"`, `"}}`
+		return head + strings.Repeat("x", size-len(head)-len(tail)) + tail
+	}
+
+	r := h.post(t, ping(limit))
+	if r.Status != http.StatusOK || len(sseResults(t, r.Body)) != 1 {
+		t.Errorf("a body of exactly 5 MiB: status %d, want the upstream's 200", r.Status)
+	}
+	if got := up.last(t).Header.Get("Content-Length"); got != fmt.Sprint(limit) {
+		t.Errorf("upstream got Content-Length %q, want %d", got, limit)
+	}
+
+	r = h.post(t, ping(limit+1))
+	if r.Status != http.StatusRequestEntityTooLarge || r.Header.Get(relayErrorHeader) != "" {
+		t.Errorf("a body of 5 MiB and one byte: status %d, X-Relay-Error %q; want the upstream's 413 as it is", r.Status, r.Header.Get(relayErrorHeader))
+	}
+}
+
+func TestServerSettings(t *testing.T) {
+	// Settings from the design notes (§6.2) that no request in a test can
+	// show in reasonable time.
+	logs := &logBuffer{}
+	s := NewServer(ServerOptions{
+		Upstream:     &url.URL{Scheme: "http", Host: "127.0.0.1:1"},
+		UpstreamPath: "/mcp",
+		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
+	})
+
+	if got := s.http.ReadHeaderTimeout; got != 10*time.Second {
+		t.Errorf("ReadHeaderTimeout = %v, want 10s", got)
+	}
+	if s.http.ReadTimeout != 0 || s.http.WriteTimeout != 0 {
+		t.Errorf("ReadTimeout = %v, WriteTimeout = %v; want none: an SSE response may stay open", s.http.ReadTimeout, s.http.WriteTimeout)
+	}
+	if s.transport.Proxy != nil {
+		t.Error("the transport has a Proxy function, want none (no proxy from the environment)")
+	}
+	if !s.transport.DisableCompression {
+		t.Error("the transport would ask for gzip itself")
+	}
+	if got := s.transport.ResponseHeaderTimeout; got != 0 {
+		t.Errorf("ResponseHeaderTimeout = %v, want none: a tool call may take long", got)
+	}
+	if s.proxy.FlushInterval != -1 {
+		t.Errorf("FlushInterval = %v, want -1", s.proxy.FlushInterval)
+	}
+	if s.proxy.Rewrite == nil || s.proxy.Director != nil { //nolint:staticcheck // Director must stay unset: see NewServer.
+		t.Error("the proxy must use Rewrite and no Director")
+	}
+
+	// What net/http itself reports goes to the Logger, not to the standard
+	// log (stderr).
+	s.http.ErrorLog.Print("from the server")
+	s.proxy.ErrorLog.Print("from the proxy")
+	var messages []any
+	for _, record := range logs.records(t) {
+		if record["level"] != "WARN" {
+			t.Errorf("level %v, want WARN", record["level"])
+		}
+		messages = append(messages, record["msg"])
+	}
+	if !slices.Equal(messages, []any{"from the server", "from the proxy"}) {
+		t.Errorf("the Logger got %v", messages)
+	}
 }
 
 // ---- the whole way ----

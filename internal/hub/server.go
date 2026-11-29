@@ -353,24 +353,19 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	// panics with http.ErrAbortHandler, which the HTTP server expects).
 	defer s.logRequest(r, rec, start)
 
-	switch r.URL.Path {
-	case healthPath:
-		if r.Method != http.MethodGet {
-			rec.Header().Set("Allow", http.MethodGet)
-			refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the health endpoint accepts GET only")
-			return
-		}
+	switch {
+	case r.URL.Path == healthPath && r.Method == http.MethodGet:
 		s.serveHealth(rec)
-	case mcpPath:
-		switch r.Method {
-		case http.MethodPost, http.MethodGet, http.MethodDelete:
-			s.forward(rec, r)
-		default:
-			rec.Header().Set("Allow", "POST, GET, DELETE")
-			refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the MCP endpoint accepts POST, GET and DELETE only")
-		}
-	default:
+	case r.URL.Path == healthPath:
+		rec.Header().Set("Allow", http.MethodGet)
+		refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the health endpoint accepts GET only")
+	case r.URL.Path != mcpPath:
 		refuse(rec, http.StatusNotFound, codeNotFound, "the hub serves "+mcpPath+" and "+healthPath+" only")
+	case r.Method == http.MethodPost || r.Method == http.MethodGet || r.Method == http.MethodDelete:
+		s.forward(rec, r)
+	default:
+		rec.Header().Set("Allow", "POST, GET, DELETE")
+		refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the MCP endpoint accepts POST, GET and DELETE only")
 	}
 	rec.finished = true
 }
