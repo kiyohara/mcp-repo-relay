@@ -138,6 +138,16 @@ func TestSyntaxErrorsShowOnlyTheLine(t *testing.T) {
 			if cerr.Source != neutralSource {
 				t.Errorf("Source = %q, want %q", cerr.Source, neutralSource)
 			}
+			// The error of the parser must not be reachable from the *Error:
+			// a caller that unwraps it could print the parser's own message.
+			if inner := errors.Unwrap(err); inner != nil {
+				t.Errorf("errors.Unwrap(err) = %T, want nil", inner)
+			}
+			var pe toml.ParseError
+			var pep *toml.ParseError
+			if errors.As(err, &pe) || errors.As(err, &pep) {
+				t.Errorf("errors.As finds the error of the parser in the *Error")
+			}
 			want := []Problem{{Line: c.line, Message: "invalid TOML syntax"}}
 			if len(cerr.Problems) != 1 || cerr.Problems[0] != want[0] {
 				t.Fatalf("Problems = %+v, want %+v", cerr.Problems, want)

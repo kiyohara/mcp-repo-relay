@@ -465,7 +465,13 @@ func TestValidationVariants(t *testing.T) {
 
 		// upstream.args: every element is a string.
 		{"args empty", dockerWith(`args = []`), nil},
-		{"args with tables only", dockerWith(`args = [{ a = 1 }, { b = 2 }]`), []Problem{
+		{"args with inline tables only", dockerWith(`args = [{ a = 1 }, { b = 2 }]`), []Problem{
+			{Key: "upstream.args[0]", Message: msgStringNotTable},
+			{Key: "upstream.args[1]", Message: msgStringNotTable},
+		}},
+		// [[upstream.args]] is decoded with another type than an array in
+		// brackets; it is reported the same way.
+		{"args as an array of tables", dockerHead + "[[upstream.args]]\na = 1\n[[upstream.args]]\nb = 2\n", []Problem{
 			{Key: "upstream.args[0]", Message: msgStringNotTable},
 			{Key: "upstream.args[1]", Message: msgStringNotTable},
 		}},
@@ -503,6 +509,92 @@ func TestValidationVariants(t *testing.T) {
 			got := problemsOf(t, []byte(c.doc), "v.toml")
 			if !reflect.DeepEqual(got, c.want) {
 				t.Errorf("problems:\n got: %s\nwant: %s", formatProblems(got), formatProblems(c.want))
+			}
+		})
+	}
+}
+
+// This test records the behaviour as it is now; it does not say that the
+// behaviour is the right one. Whether to change it is an open question.
+//
+// Only values are kept out of errors. A key is shown, so a token that was
+// written on the left of "=" by mistake comes back in the error when the key
+// has a problem. In [inject.headers] and [inject.env] a bare token has the
+// form of a valid name, so it is accepted without any error.
+func TestTokenWrittenAsKeyName(t *testing.T) {
+	shown := []struct {
+		name string
+		doc  string
+		want []Problem
+	}{
+		{
+			"name of a secret",
+			dockerHead + "[secrets]\n" + dummyToken + " = \"op://Vault/Item/token\"\n",
+			[]Problem{{Key: "secrets." + dummyToken, Message: msgSecretUnused}},
+		},
+		{
+			"name of a secret, name and value swapped",
+			dockerHead + "[secrets]\n" + dummyToken + " = \"GITHUB_TOKEN\"\n",
+			[]Problem{
+				{Key: "secrets." + dummyToken, Message: msgSecretUnused},
+				{Key: "secrets." + dummyToken, Message: msgSecretRef},
+			},
+		},
+		{
+			"unknown key at the top level",
+			dummyToken + " = \"x\"\n" + dockerHead,
+			[]Problem{{Key: dummyToken, Message: msgUnknownKey}},
+		},
+		{
+			"unknown key in [upstream]",
+			dockerHead + dummyToken + " = \"x\"\n",
+			[]Problem{{Key: "upstream." + dummyToken, Message: msgUnknownKey}},
+		},
+		{
+			"header name that is not a token, name and value swapped",
+			dockerHead + "[inject.headers]\n\"Bearer " + dummyToken + "\" = \"Authorization\"\n",
+			[]Problem{{Key: `inject.headers."Bearer ` + dummyToken + `"`, Message: msgHeaderName}},
+		},
+		{
+			"environment variable name that is not a name",
+			dockerHead + "[inject.env]\n\"" + dummyToken + " \" = \"x\"\n",
+			[]Problem{{Key: `inject.env."` + dummyToken + ` "`, Message: msgName}},
+		},
+	}
+	for _, c := range shown {
+		t.Run(c.name, func(t *testing.T) {
+			// problemsOf is not used here: it fails when the token is in the error.
+			_, err := Parse([]byte(c.doc), "v.toml")
+			var cerr *Error
+			if !errors.As(err, &cerr) {
+				t.Fatalf("Parse = %v, want *Error", err)
+			}
+			if !reflect.DeepEqual(cerr.Problems, c.want) {
+				t.Errorf("problems:\n got: %s\nwant: %s", formatProblems(cerr.Problems), formatProblems(c.want))
+			}
+			if !strings.Contains(err.Error(), dummyToken) {
+				t.Errorf("Error() does not show the key any more; update this test and the notes on key names")
+			}
+		})
+	}
+
+	accepted := []struct {
+		name string
+		doc  string
+	}{
+		{"bare header name", dockerHead + "[inject.headers]\n" + dummyToken + " = \"x\"\n"},
+		{"bare environment variable name", dockerHead + "[inject.env]\n" + dummyToken + " = \"x\"\n"},
+	}
+	for _, c := range accepted {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(c.doc), "v.toml")
+			if err != nil {
+				t.Fatalf("Parse does not accept the name any more; update this test and the notes on key names")
+			}
+			names := pairs(cfg.Headers)
+			names = append(names, pairs(cfg.Env)...)
+			if want := []string{dummyToken + "=x"}; !reflect.DeepEqual(names, want) {
+				t.Errorf("the Config has %d entries, want the one with the token as its name", len(names))
 			}
 		})
 	}
