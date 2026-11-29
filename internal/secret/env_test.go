@@ -1,7 +1,11 @@
 package secret_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/secret"
@@ -63,6 +67,66 @@ func TestEnvCheck(t *testing.T) {
 
 	// A nil environment is an empty one.
 	requireKind(t, (&secret.EnvProvider{}).Check("env:SET"), secret.KindNotSet)
+}
+
+// A token pasted after "env:" is a well-formed reference: the form of a
+// GitHub token is also the form of a variable name. No message repeats the
+// name of the variable, so the token does not get into errors and logs. The
+// name of the secret says which entry of the config is meant.
+func TestEnvReferenceIsNotRepeated(t *testing.T) {
+	ref := "env:" + dummyToken
+	if err := (&secret.EnvProvider{Env: []string{dummyToken + "=x"}}).Check(ref); err != nil {
+		t.Fatalf("the reference of this test is not well-formed: Kind %v", asError(t, err).Kind)
+	}
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	unset := &secret.EnvProvider{Env: []string{"OTHER=x"}}
+	set := &secret.EnvProvider{Env: []string{dummyToken + "=x"}}
+	named := map[string]string{"tok": ref}
+
+	type result struct {
+		err  error
+		kind secret.Kind
+	}
+	results := map[string]result{}
+	results["EnvProvider.Check"] = result{unset.Check(ref), secret.KindNotSet}
+	_, err := unset.Resolve(ctx, []string{ref})
+	results["EnvProvider.Resolve"] = result{err, secret.KindNotSet}
+	_, err = set.Resolve(canceled, []string{ref})
+	results["EnvProvider.Resolve, canceled"] = result{err, secret.KindCanceled}
+	results["Resolver.Check"] = result{secret.NewResolver(unset).Check(named), secret.KindNotSet}
+	_, err = secret.NewResolver(unset).Resolve(ctx, named)
+	results["Resolver.Resolve"] = result{err, secret.KindNotSet}
+	_, err = secret.NewResolver(set).Resolve(canceled, named)
+	results["Resolver.Resolve, canceled"] = result{err, secret.KindCanceled}
+
+	for name, r := range results {
+		if e := asError(t, r.err); e.Kind != r.kind {
+			t.Errorf("%s: Kind = %v, want %v", name, e.Kind, r.kind)
+			continue
+		}
+		wrapped := fmt.Errorf("resolving secrets: %w", errors.Join(r.err))
+		for _, verb := range []string{"%v", "%+v", "%s", "%q"} {
+			requireNoLeak(t, name+" with "+verb, fmt.Sprintf(verb, r.err), dummyToken)
+			requireNoLeak(t, name+", wrapped, with "+verb, fmt.Sprintf(verb, wrapped), dummyToken)
+		}
+		requireNoLeak(t, name+" Error()", r.err.Error(), dummyToken)
+
+		var text, structured bytes.Buffer
+		for _, logger := range []*slog.Logger{
+			slog.New(slog.NewTextHandler(&text, nil)),
+			slog.New(slog.NewJSONHandler(&structured, nil)),
+		} {
+			logger.Error("failed", "error", r.err, "wrapped", wrapped)
+			logger.Error(r.err.Error())
+		}
+		requireNoLeak(t, name+" in the text log", text.String(), dummyToken)
+		requireNoLeak(t, name+" in the JSON log", structured.String(), dummyToken)
+		if text.Len() == 0 || structured.Len() == 0 {
+			t.Errorf("%s: nothing was logged", name)
+		}
+	}
 }
 
 func TestEnvResolve(t *testing.T) {

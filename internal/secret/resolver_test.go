@@ -34,10 +34,11 @@ func joined(t *testing.T, err error) []*secret.Error {
 
 func TestResolverCheckReturnsEveryProblem(t *testing.T) {
 	m := opmock.New(t)
+	m.SetSecret(refToken, dummyToken)
 	env := &secret.EnvProvider{Env: []string{"SET=" + dummyToken}}
-	// As the hub registers it when op is not looked up yet: without a path.
-	op := &secret.OpProvider{}
-	r := secret.NewResolver(env, op)
+	// With a provider that could run the mock: the call log at the end shows
+	// that Check ran nothing. (Check without a path is in the next test.)
+	r := secret.NewResolver(env, mockProvider(t, m))
 
 	named := map[string]string{
 		"a_short_op":  "op://Vault/Item",
@@ -71,7 +72,7 @@ func TestResolverCheckReturnsEveryProblem(t *testing.T) {
 				i, got[i].Name, got[i].Kind, got[i].Ref, w.name, w.kind, named[w.name])
 		}
 	}
-	// errors.As finds the first one, errors.Is nothing unrelated.
+	// errors.As finds the first one.
 	if e := asError(t, err); e.Name != "a_short_op" {
 		t.Errorf("errors.As finds the problem of %q first", e.Name)
 	}
@@ -82,6 +83,8 @@ func TestResolverCheckReturnsEveryProblem(t *testing.T) {
 }
 
 func TestResolverCheckWithoutProblems(t *testing.T) {
+	// As the hub registers the op provider before it has looked up op:
+	// without a path.
 	r := secret.NewResolver(&secret.EnvProvider{Env: []string{"SET=x"}}, &secret.OpProvider{})
 	for name, named := range map[string]map[string]string{
 		"nil":   nil,
@@ -116,6 +119,8 @@ func TestResolverCheckWithoutProviderForScheme(t *testing.T) {
 
 // A secret pasted where a reference belongs must not come back in the error
 // text (the config rejects it earlier; this is the second line of defence).
+// These are the malformed cases; a token after "env:" that is well-formed is
+// in TestEnvReferenceIsNotRepeated.
 func TestResolverDoesNotRepeatRejectedReferences(t *testing.T) {
 	m := opmock.New(t)
 	r := secret.NewResolver(&secret.EnvProvider{}, mockProvider(t, m))

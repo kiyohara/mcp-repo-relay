@@ -63,9 +63,12 @@ type Error struct {
 	// Name is the name of the secret. A Resolver sets it; a Provider leaves it
 	// empty.
 	Name string
-	// Ref is the reference as it was given. Error does not print it for
-	// KindInvalidRef and KindUnsupportedScheme, where it can be anything that
-	// was written in place of a reference.
+	// Ref is the reference as it was given. Error() prints it only when it is
+	// a well-formed op:// reference. It does not print what was rejected as a
+	// reference (KindInvalidRef, KindUnsupportedScheme), which can be
+	// anything, and it does not print an env: reference: a token pasted after
+	// "env:" has the form of a variable name. Whoever logs Ref itself, or
+	// prints the struct with %#v, has to keep that in mind.
 	Ref string
 	// ExitCode is the exit code of the executable (KindFailed only; -1 when a
 	// signal ended it).
@@ -80,8 +83,8 @@ type Error struct {
 }
 
 // Error returns a message with the name of the secret and, for a well-formed
-// reference, the reference. It contains no secret value and no output of the
-// executable.
+// op:// reference, the reference. It contains no secret value, no output of
+// the executable and no name of an environment variable.
 func (e *Error) Error() string {
 	if e == nil {
 		return "<nil>"
@@ -90,24 +93,31 @@ func (e *Error) Error() string {
 	if e.Name != "" {
 		b.WriteString("secret " + strconv.Quote(e.Name) + ": ")
 	}
-	ref := strconv.Quote(e.Ref)
+	// What was being read, in words that are safe to print.
+	source := "the secret"
+	switch SchemeOf(e.Ref) {
+	case opScheme:
+		source = strconv.Quote(e.Ref)
+	case envScheme:
+		source = "the environment variable"
+	}
 	switch e.Kind {
 	case KindInvalidRef:
 		b.WriteString("invalid secret reference")
 	case KindUnsupportedScheme:
 		b.WriteString("secret reference has no supported scheme")
 	case KindUnavailable:
-		b.WriteString("cannot start the command that reads " + ref)
+		b.WriteString("cannot start the command that reads " + source)
 	case KindTimeout:
-		b.WriteString("timed out reading " + ref)
+		b.WriteString("timed out reading " + source)
 	case KindCanceled:
-		b.WriteString("canceled while reading " + ref)
+		b.WriteString("canceled while reading " + source)
 	case KindFailed:
-		b.WriteString("reading " + ref + " failed")
+		b.WriteString("reading " + source + " failed")
 	case KindNotSet:
-		b.WriteString("the environment variable of " + ref + " is not set or is empty")
+		b.WriteString("the environment variable is not set or is empty")
 	case KindInvalidValue:
-		b.WriteString("reading " + ref + " returned an unusable value")
+		b.WriteString("reading " + source + " returned an unusable value")
 	default:
 		b.WriteString("secret error (" + e.Kind.String() + ")")
 	}
