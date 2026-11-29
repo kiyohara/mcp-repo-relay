@@ -681,7 +681,7 @@ func TestOpDetail(t *testing.T) {
 		{"last line", "one\ntwo\nthree\n", "three"},
 		{"no line break at the end", "one\ntwo", "two"},
 		{"empty lines at the end", "one\nreal\n\n   \n\t\n", "real"},
-		{"control characters", "\x1b[31m[ERROR]\x1b[0m bad\tthing\r\n", "[31m[ERROR][0m badthing"},
+		{"control characters", "\x1b[31m[ERROR]\x1b[0m bad\tthing\r\n", "[31m[ERROR] [0m bad thing"},
 		{"cut to 300 characters", "short\n" + long + "\n", strings.Repeat("é", 300)},
 		{"only the end of a long stderr is kept", strings.Repeat("x", 10000) + "\nthe end\n", "the end"},
 		{"nothing", "", ""},

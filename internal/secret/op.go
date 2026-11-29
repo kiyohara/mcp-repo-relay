@@ -86,11 +86,12 @@ func validOpRef(ref string) bool {
 // that a refused approval is not followed by another prompt. Nothing runs
 // unless every reference is well-formed and Path is absolute.
 //
-// When ctx ends while op runs, the process group of op gets SIGTERM and,
-// after KillGrace, SIGKILL. The result is then KindTimeout or KindCanceled,
-// whatever op did in the end. The same holds when ctx is done before an op
-// is started. An op that finished before ctx ended is judged by its exit
-// code and output.
+// When ctx ends while op runs, the process group of op gets SIGTERM. What is
+// left of the group gets SIGKILL after KillGrace, or as soon as op itself has
+// ended and nothing holds its output. The result is then KindTimeout or
+// KindCanceled, whatever op did in the end. The same holds when ctx is done
+// before an op is started. An op that finished before ctx ended is judged by
+// its exit code and output, and what it started is left alone.
 func (p *OpProvider) Resolve(ctx context.Context, refs []string) ([]Value, error) {
 	for _, ref := range refs {
 		if err := p.Check(ref); err != nil {
@@ -139,9 +140,10 @@ func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
 		// Its own process group: the signals below reach what op started, and
 		// a Ctrl-C in the terminal of a foreground hub does not reach op.
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
-		// Bounds Wait when something outside the process group still holds
-		// the output pipes after op has exited. It is longer than the kill
-		// grace so that SIGKILL to the group comes first.
+		// Bounds Wait when something still holds the output pipes after op
+		// has exited. It is longer than the kill grace so that, after an
+		// interruption, a holder inside the group gets SIGKILL at the end of
+		// the grace and only a holder outside the group runs into this.
 		WaitDelay: grace + pipeGrace,
 	}
 	if err := cmd.Start(); err != nil {
@@ -180,14 +182,23 @@ func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
 }
 
 // waitOrInterrupt waits for the result of cmd.Wait, which arrives on waited.
-// When ctx ends first, it sends SIGTERM to the process group pgid and, if
-// Wait has still not returned after grace, SIGKILL. interrupted reports
-// whether it sent a signal.
+// When ctx ends first, it stops the process group pgid: SIGTERM, and then
+// SIGKILL for what is left of the group, as soon as Wait has returned or when
+// grace is over, whichever comes first. interrupted reports whether it sent a
+// signal. An op that finished before ctx ended is left alone, and so is what
+// it started.
 //
-// The group is signaled only while Wait has not returned, that is while op
-// itself, or something in its group that holds its output, is still there.
-// After Wait has returned, op has been reaped and its ID may belong to
-// another process.
+// Wait returns when op has exited and nothing holds its output any more. If
+// op ends on SIGTERM while something it started ignores the signal, that
+// process is killed right then, without the rest of the grace: it has had
+// SIGTERM with the group, and nobody would be left to wait for it.
+//
+// Not signaling a process ID that has been reused is best effort. op may
+// already have been reaped when a signal is sent (Wait reaps op before it
+// waits for the output, and can return between the look at waited and the
+// signal). killGroupIfLeft therefore asks first: as long as a group has a
+// member, its ID is not given to another process. What remains is the moment
+// between that question and the SIGKILL.
 func waitOrInterrupt(ctx context.Context, waited <-chan error, pgid int, grace time.Duration) (interrupted bool, waitErr error) {
 	select {
 	case err := <-waited:
@@ -204,15 +215,12 @@ func waitOrInterrupt(ctx context.Context, waited <-chan error, pgid int, grace t
 	defer timer.Stop()
 	select {
 	case err := <-waited:
+		killGroupIfLeft(pgid)
 		return true, err
 	case <-timer.C:
 	}
-	select {
-	case err := <-waited:
-		return true, err
-	default:
-	}
-	signalGroup(pgid, syscall.SIGKILL)
+	killGroupIfLeft(pgid)
+	// Bounded by WaitDelay when something outside the group holds the output.
 	return true, <-waited
 }
 
@@ -220,9 +228,23 @@ func waitOrInterrupt(ctx context.Context, waited <-chan error, pgid int, grace t
 // group may be gone already.
 func signalGroup(pgid int, sig syscall.Signal) {
 	if pgid <= 1 {
-		return
+		return // never "every process" (-1) or the group of this process (0)
 	}
 	_ = syscall.Kill(-pgid, sig)
+}
+
+// killGroupIfLeft sends SIGKILL to the process group pgid unless the group
+// has no member any more (signal 0 answers ESRCH). Members that are dead but
+// not reaped count as members where the system says so; SIGKILL does them no
+// harm.
+func killGroupIfLeft(pgid int) {
+	if pgid <= 1 {
+		return
+	}
+	if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
 // headBuffer keeps the first limit bytes written to it and notes whether more
@@ -268,13 +290,14 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 }
 
 // detailFromStderr returns the last line of stderr that has anything to show,
-// without control characters and cut to maxDetailRunes characters.
+// with a space in place of every control character (a tab between two words
+// keeps them apart) and cut to maxDetailRunes characters.
 func detailFromStderr(stderr []byte) string {
 	lines := bytes.Split(stderr, []byte("\n"))
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
-				return -1
+				return ' '
 			}
 			return r
 		}, strings.ToValidUTF8(string(lines[i]), "�"))

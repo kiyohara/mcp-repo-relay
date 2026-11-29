@@ -203,6 +203,22 @@ func TestOpCancelKillsChildThatHoldsOutput(t *testing.T) {
 	}
 }
 
+// op itself ends on SIGTERM at once. Its child ignores SIGTERM and holds
+// nothing of op's output, so nothing keeps the provider waiting. The child
+// must not be left behind: what remains of the group gets SIGKILL as soon as
+// op is gone, without the grace (it has had SIGTERM with the group).
+func TestOpCancelKillsChildThatOutlivesOp(t *testing.T) {
+	t.Parallel()
+	// Long: the child must be gone long before the grace would end.
+	elapsed, alive := cancelWhileRunning(t, "child-ignores-term", slow)
+	if elapsed >= soon {
+		t.Errorf("Resolve returned %v after the cancellation; SIGTERM did not end op", elapsed)
+	}
+	if !alive.waitNoWriters(soon) {
+		t.Error("the child of op is still running after op ended: the rest of the process group was not killed")
+	}
+}
+
 // KillGrace 0 means 2 seconds.
 func TestOpDefaultKillGrace(t *testing.T) {
 	t.Parallel()
