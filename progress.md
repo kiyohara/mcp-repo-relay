@@ -16,7 +16,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | M1（hub 単体） | **実装中。** 設計メモ（PR #6）を merge 済み。実装は11本の PR を3波に分け、**第1波の6本（PR #7〜#12）と、PR #13〜#16、#19 は 2026-11-30 に merge 済み**。**第2波の3本（#17、#18、#20）も 2026-11-30 に merge 済み。第3波（H、I）が作業中。** この2本で M1 の実装がそろう |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main には PR #1〜#20 が入っている（最新の merge は PR #20 の `7b3ab49`）。まとめた main で、`scripts/dev.sh check`（race の step を含む）と `scripts/test-darwin.sh`（10 パッケージ）が通ることを手元で確かめた（stub の `op` は呼ばれていない）。
+- main には PR #1〜#20 と #22 が入っている（最新の merge は PR #22 の `9d52daf`。コードは PR #20 の時点と同じ）。PR #20 までをまとめた main で、`scripts/dev.sh check`（race の step を含む）と `scripts/test-darwin.sh`（10 パッケージ）が通ることを手元で確かめた（stub の `op` は呼ばれていない）。CI の `test` job は、race の step が入り、`hub.Run` と docker のテストが増えて、約 3分になった（課金の単位で 3分）。
 - **M0 の後に進めた作業（2026-11-27〜）:**
   - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
     - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
@@ -79,7 +79,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       | G | `m1-hub-run` | - | **PR #17、merge 済み**（`3785fb3`）。Phase と終了コードの表は PR の本文 |
       | K | `m1-readme` | - | **PR #20、merge 済み**（`7b3ab49`）。README §10 に D21〜D42。**PR の本文に CLAUDE.md の変更の案が3点ある**（D21 への参照、`docker` を実行する前の確認と socket の 0700 のフォルダ、D34。ユーザーの承認が要る。race の2行と一緒に文案を見せる） |
       | I | `m1-hub-cli` | `a1c5aca82844e5112` | 作業中（2026-11-30 に起動）。**I を先に merge する** |
-      | H | `m1-hub-run-docker` | `aa7c433562256940f` | 作業中（2026-11-30 に起動）。README の Status と §12 の M1 も直す。**最後に merge する** |
+      | H | `m1-hub-run-docker` | `aa7c433562256940f` | **PR #21、レビュー中**（レビュー役 `a55e93f499986f3c3`）。作者が決めた3点（`--port` と `-p` の揃え方: hub は `args` を読まず、`${port}` と `ContainerPort` を `upstream.port` にする。取り消しの判定。案内を出さない条件を errno で見分ける）を評価させている。範囲の外の `run_test.go` を最小限変えた。**merge のときに直す点: README の完了の日付（仮に 2026-11-30）と、I の PR の番号（ブランチ名で書いてある）。最後に merge する** |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
     - **設計メモの未決3点を、オーケストレーターが決めた（2026-11-30。ユーザーへの報告に入れる。異論があれば戻せる）:** (1) `image`、`command`、`args` の NUL は config の検証で断る。(2) `path` と `ready_path` の `%` は config の検証で断る（転送と ready の確認で `%` の読み方が違うため。v1 では書けないことにする）。(3) `config.Template` に `Formatter` や `LogValuer` は足さない（ユーザーの決定 4 と同じ線。漏れが見つかったら見直す）。実装は `m1-config-followup`。
@@ -98,7 +98,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
     - 2026-11-30: ユーザーの確認を得て、#15、#19、#14、#16 をこの順で merge した。worktree とブランチ（作者4、レビュー役4）は削除済み。共通の依頼文2つ（`m1-wave2-common.md`、`m1-review-common.md`）は、race、不安定なテスト、config の値の範囲について直した。
     - 2026-11-30: ユーザーの確認を得て、#17、#18、#20 をこの順で merge した。worktree とブランチ（作者3、レビュー役3）は削除済み。
     - **M1 の後片付け（第3波の後に、小さな PR で）:** (1) テストが起動する子に `GORACE=atexit_sleep_ms=0` を渡す（D42。H と I のテストのファイルと重なるので、第3波の後）。(2) 設計メモの古い記述を直す（「PR #18 で実装中」、PR #19 が入る前の NUL と `%` の記述、D36 の理由、PR #17 の名前。一覧は PR #16 と #20 の再レビューのコメント）。(3) macOS で race を走らせるか（未決。darwin の race は cgo を要さず、クロスビルドは通る。Mac での実行は未確認）。
-    - **CLAUDE.md の race の2行**（`check` の内容に race を足す1行の変更と、「race は Linux だけ」の1行の追加）は、2026-11-30 に文案をユーザーに見せた。**承認の返事はまだない**（merge の返事だけが来た）。承認が出たら、CLAUDE.md だけの PR にして merge する。
+    - **CLAUDE.md の変更（5か所）は、ユーザーの承認を得て 2026-11-30 に merge した**（PR #22、`9d52daf`）。中継の原則と D21、hub が自分で書くものに出さないもの（token を書きうる config の値、`env:` の名前、upstream のバイト列、`slog.SetDefault`）、socket の 0700 のフォルダ、`docker` を実行する前の確認、race detector。経緯: 最初の文案はユーザーから「再考の機会」として差し戻され、merge 済みの README と PR #20 の本文の元の案を読み直して作り直した（最初の案は、元の案を読まずに書いていた）。**教訓: 「レビュー済み」と言えるのは、レビュー役が実際に見た文面だけ。**
     - **第3波の順番:** I を先に merge し、H を最後に merge する（README の Status と §12 は H が直す）。H と I の依頼文に入れる申し送りは、PR #17、#18 の本文とレビューのコメント、設計メモ §9.3。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）は、2026-11-30 に直した（socket の文言、race のかけ方、Opus の署名、優先の順）。race の PR が入ったら、race の項をもう一度直す。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
