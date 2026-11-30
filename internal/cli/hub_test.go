@@ -20,6 +20,7 @@ import (
 
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 )
 
@@ -430,7 +431,9 @@ type hubSetup struct {
 }
 
 // The server definition. The upstream is the cli-test-upstream role; the
-// token comes from an env: reference, so op is never looked up.
+// token comes from an env: reference, so op is never looked up. The
+// upstream role exits with status 0 when the hub stops it, and GORACE turns
+// off its sleep at exit under the race detector (raceexit).
 const hubConfig = `
 [upstream]
 kind = "exec"
@@ -444,6 +447,9 @@ TOKEN = "env:` + tokenEnv + `"
 
 [inject.headers]
 "Authorization" = "Bearer ${secrets.TOKEN}"
+
+[inject.env]
+` + raceexit.Name + ` = "` + raceexit.Value + `"
 `
 
 // newHubSetup writes the server definition with more arguments for the
@@ -471,14 +477,16 @@ func (s *hubSetup) writeConfig(text string) {
 // env returns the environment of the hub process: nothing of the test
 // process. PATH is an empty directory, and the test makes sure that `op`
 // resolves to nothing there (the definitions use no op:// reference, so
-// the hub does not look for it either).
+// the hub does not look for it either). GORACE turns off the sleep of the
+// hub at exit under the race detector (raceexit); it does not reach the
+// exec upstream, which gets only the base variables and [inject.env].
 func (s *hubSetup) env() []string {
 	s.t.Helper()
 	path := s.t.TempDir()
 	if found, ok := opmock.Resolve(path); ok {
 		s.t.Fatalf("op resolves to %s in a PATH that should have none", found)
 	}
-	return []string{"PATH=" + path, "HOME=" + s.dir, tokenEnv + "=" + s.token}
+	return []string{"PATH=" + path, "HOME=" + s.dir, tokenEnv + "=" + s.token, raceexit.Entry}
 }
 
 // hubProcess is a running hub process.

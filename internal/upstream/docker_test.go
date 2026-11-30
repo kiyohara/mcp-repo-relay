@@ -22,6 +22,7 @@ import (
 
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // The tests of StartDocker run the fake docker (docs/test-doubles.md §6),
@@ -1231,7 +1232,10 @@ func (h *dockerHarness) hangingSpec(dir string, hang ...string) DockerSpec {
 	h.t.Helper()
 	s := h.spec()
 	s.DockerPath = fakeupstream.Executable(h.t)
-	s.CLIEnv = append(s.CLIEnv, testDockerHangEnv+"="+strings.Join(hang, ","), testDockerWitnessEnv+"="+dir)
+	// This docker is the test binary itself, without the shim that turns off
+	// the sleep at exit under the race detector: the environment does it
+	// here (raceexit).
+	s.CLIEnv = append(s.CLIEnv, testDockerHangEnv+"="+strings.Join(hang, ","), testDockerWitnessEnv+"="+dir, raceexit.Entry)
 	return s
 }
 
