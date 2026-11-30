@@ -300,6 +300,33 @@ func TestParseDockerPort(t *testing.T) {
 	}
 }
 
+// The limit of a docker command must not look like the end of the caller's
+// ctx; only the error of a start is kept for errors.Is.
+func TestCLIResultFailure(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		res  cliResult
+		want string
+	}{
+		{cliResult{code: 1}, "docker port exited with code 1"},
+		{cliResult{code: -1, err: context.DeadlineExceeded}, "docker port did not finish in time"},
+		{cliResult{code: -1, err: context.Canceled}, "docker port was canceled"},
+		{cliResult{code: -1, err: spawnError(&fs.PathError{Op: "fork/exec", Path: "/secret/path", Err: fs.ErrNotExist})}, "docker port could not be started: fork/exec: file does not exist"},
+	}
+	for _, tt := range tests {
+		err := tt.res.failure("docker port")
+		if err.Error() != tt.want {
+			t.Errorf("failure = %q, want %q", err, tt.want)
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			t.Errorf("failure %q wraps the error of a context", err)
+		}
+	}
+	if err := (cliResult{code: -1, err: spawnError(&fs.PathError{Op: "fork/exec", Path: "/x", Err: fs.ErrNotExist})}).failure("docker"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failure %q does not wrap the error of the start", err)
+	}
+}
+
 func TestBoundedBuffer(t *testing.T) {
 	t.Parallel()
 	b := &boundedBuffer{limit: 4}
@@ -798,6 +825,29 @@ func TestDockerLeftBehind(t *testing.T) {
 		waitDone(t, up)
 		requireLeftBehind(t, up.Stop(context.Background()))
 		requireExitError(t, up.Err(), fakedocker.ExitDockerError, "")
+	})
+
+	// Neither docker stop nor rm -f does anything, so docker run does not
+	// exit: the cleanup kills the CLI, and still cannot confirm.
+	t.Run("Stop when docker run does not exit", func(t *testing.T) {
+		t.Parallel()
+		h := newDockerHarness(t)
+		h.allowLeft = true
+		h.hooks = fastHooks()
+		h.hooks.runExitWait = 300 * time.Millisecond
+		h.fake.SetFail(fakedocker.FailStopFails, fakedocker.FailRmFails)
+		up := h.mustStart(h.spec(), h.opts())
+		requireLeftBehind(t, up.Stop(context.Background()))
+		if !isClosed(up.Done()) {
+			t.Error("Done is not closed: the docker run CLI was not killed")
+		}
+		if err := up.Err(); err != nil {
+			t.Errorf("Err() = %v, want nil (Stop came before Done)", err)
+		}
+		h.requireLastCall("rm", "-f", testContainer)
+		if !strings.Contains(h.logs.String(), "sending SIGKILL to its process group") {
+			t.Error("the log does not say that the CLI was killed")
+		}
 	})
 
 	t.Run("cleanup after a failed start", func(t *testing.T) {

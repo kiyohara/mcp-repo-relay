@@ -491,6 +491,11 @@ func parseDockerPort(out []byte, overflow bool) (int, bool) {
 }
 
 func (u *dockerUpstream) Stop(ctx context.Context) error {
+	if ctx.Err() != nil {
+		// Before the cleanup starts, so that it does not begin with a
+		// graceful docker stop that nobody can wait for.
+		u.forceOnce.Do(func() { close(u.force) })
+	}
 	u.stopOnce.Do(func() {
 		u.mu.Lock()
 		running := !isClosed(u.done)
@@ -537,7 +542,10 @@ func (u *dockerUpstream) terminate(running bool) error {
 			select {
 			case <-u.done:
 			case <-limit.C:
-				return u.leftBehind("docker run (pid " + strconv.Itoa(u.pid) + ") did not exit after SIGKILL")
+				// The container may still be removed: rm -f on every path.
+				return errors.Join(
+					u.leftBehind("docker run (pid "+strconv.Itoa(u.pid)+") did not exit after SIGKILL"),
+					u.confirmRemoved())
 			}
 		}
 	}
@@ -662,15 +670,17 @@ type cliResult struct {
 func (r cliResult) ok() bool { return r.err == nil && r.code == 0 }
 
 // failure describes a result that is not ok, in fixed words and the exit
-// code. what names the command.
+// code. what names the command. Only the error of a start is wrapped: a
+// command that ran out of its own time limit must not look like the end of
+// the caller's ctx, which the callers check and wrap themselves.
 func (r cliResult) failure(what string) error {
 	switch {
 	case r.err == nil:
 		return errors.New(what + " exited with code " + strconv.Itoa(r.code))
 	case errors.Is(r.err, context.DeadlineExceeded):
-		return fmt.Errorf("%s did not finish in time: %w", what, r.err)
+		return errors.New(what + " did not finish in time")
 	case errors.Is(r.err, context.Canceled):
-		return fmt.Errorf("%s was canceled: %w", what, r.err)
+		return errors.New(what + " was canceled")
 	default:
 		return fmt.Errorf("%s could not be started: %w", what, r.err)
 	}
