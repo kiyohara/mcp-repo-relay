@@ -13,10 +13,10 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | マイルストーン | 状態 |
 |---|---|
 | M0（調査と雛形） | **完了。** PR #1（雛形）、#2（調査）、#3（開発環境のローカル化）、#4（op のモックと偽 upstream）を merge 済み |
-| M1（hub 単体） | **実装は完了（2026-11-30）。** 設計メモ（PR #6）と、実装の PR #7〜#23 を merge 済み。exec と docker の両方で、完了条件の自動テストが通る。実物（Docker、`op`、MCP host）での確認は M4。**後片付けの PR が2本、作業中**（race のもとでのテストの時間、設計メモと README の直し） |
+| M1（hub 単体） | **実装は完了（2026-11-30）。** 設計メモ（PR #6）と、実装の PR #7〜#23、後片付けの PR #24、#25 を merge 済み。exec と docker の両方で、完了条件の自動テストが通る。実物（Docker、`op`、MCP host）での確認は M4。**残りは、macOS のテストに `--race` を足す PR（作業中）と、それに伴う CLAUDE.md の2か所** |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main には PR #1〜#23 が入っている（最新の merge は PR #21 の `f41052a`）。全部をまとめた main で、`scripts/dev.sh check`（race を含む）、`scripts/test-darwin.sh`（10 パッケージ）、`scripts/build-darwin.sh` が通り、`bin/mcp-repo-relay hub --help` が動くことを手元で確かめた（stub の `op` は呼ばれていない）。CI の `test` job は約 3分半（race の step と、子プロセスの多いテストのため。後片付けの PR で縮める）。**不安定だった `TestUpstreamClosedEarly`: 直し（PR #15）が main に入ってから、全 branch の CI が 21 回続けて成功、失敗 0**（直す前は約 18%。偶然なら約 1.5%）。直ったと見てよい。
+- main には PR #1〜#25 が入っている（最新の merge は PR #24 の `52ae011`、2026-12-01）。PR #23 までをまとめた main で、`scripts/dev.sh check`（race を含む）、`scripts/test-darwin.sh`、`scripts/build-darwin.sh` が通ることを確かめた（stub の `op` は呼ばれていない）。**不安定だった `TestUpstreamClosedEarly`: 直し（PR #15）が main に入ってから、全 branch の CI が 21 回続けて成功、失敗 0**（直す前は約 18%。偶然なら約 1.5%）。直ったと見てよい。CI の race の step は、PR #25 で約 150 s から 80〜98 s になった。
 - **M0 の後に進めた作業（2026-11-27〜）:**
   - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
     - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
@@ -80,8 +80,9 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       | K | `m1-readme` | - | **PR #20、merge 済み**（`7b3ab49`）。README §10 に D21〜D42。**PR の本文に CLAUDE.md の変更の案が3点ある**（D21 への参照、`docker` を実行する前の確認と socket の 0700 のフォルダ、D34。ユーザーの承認が要る。race の2行と一緒に文案を見せる） |
       | I | `m1-hub-cli` | - | **PR #23、merge 済み**（`f33cf0e`）。SIGHUP での停止を含む（ユーザーが merge で承認） |
       | H | `m1-hub-run-docker` | - | **PR #21、merge 済み**（`f41052a`）。README の Status と §12 の M1 が「完了」になった |
-      | 後片付け: race の時間 | `m1-race-children` | `a5382c8303c5ee258` | **PR #25。レビュー済み（必須なし）。追加の直し（`cfcdf28`）を、同じレビュー役（`a56ff0ab666976db6`）が再レビュー中。** 決めたこと: 製品のコードを子として動かす役（hub の役。M2 では relay）には `GORACE` を渡さない。子を起動する harness は `raceexit.RequireNoReport` で子の出力を検査する（M2 の依頼文に入れる）。新しい package `internal/testutil/raceexit`。CI の race の step は約 150 s → 98 s。**#24 より先に merge する** |
-      | 後片付け: 文書 | `m1-docs-wrapup` | `af81d95f5b948fca8` | **PR #24。再レビュー済み（「#25 の後に merge してよい」。細部も `6aac875` で直った）。** README §10 に D43〜D50（8個）、§8、§12、§14。`internal/hub/run.go` はコメントだけ。#25 の内容（D42、`raceexit`）を反映済みなので、**#25 を先に merge する**（レビュー役 `ad385094c68751b1d`）。PR の本文に CLAUDE.md の案: レイアウトの行に `raceexit` を足す |
+      | 後片付け: race の時間 | `m1-race-children` | - | **PR #25、merge 済み**（`5327e5a`、2026-12-01）。`internal/testutil/raceexit`。製品のコードを子として動かす役には `GORACE` を渡さない。子を起動する harness は `raceexit.RequireNoReport` を使う |
+      | 後片付け: 文書 | `m1-docs-wrapup` | - | **PR #24、merge 済み**（`52ae011`、2026-12-01）。README §10 に D43〜D50。§8、§12、§14 |
+      | 後片付け: macOS の race | `m1-darwin-race` | `ad367e77ac795cdaa` | 作業中（2026-12-01 に起動）。`scripts/test-darwin.sh --race`（opt-in）、README §14.2、設計メモ §8。**CLAUDE.md の案を PR の本文に書かせている**（「ビルドとテスト」の macOS のテストの行と race の文、レイアウトの行の `raceexit`。ユーザーの承認を得て、オーケストレーターが入れる） |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
     - **設計メモの未決3点を、オーケストレーターが決めた（2026-11-30。ユーザーへの報告に入れる。異論があれば戻せる）:** (1) `image`、`command`、`args` の NUL は config の検証で断る。(2) `path` と `ready_path` の `%` は config の検証で断る（転送と ready の確認で `%` の読み方が違うため。v1 では書けないことにする）。(3) `config.Template` に `Formatter` や `LogValuer` は足さない（ユーザーの決定 4 と同じ線。漏れが見つかったら見直す）。実装は `m1-config-followup`。
