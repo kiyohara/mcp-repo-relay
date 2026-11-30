@@ -39,7 +39,7 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 9 | アプリが lock されている、届かない（`locked`） | (a) 1Password アプリを lock して `op read "$REF"`（unlock を求められたら閉じる）。(b) アプリを終了して実行。(c) 設定の「1Password CLI と連携」を切って実行（確認後に戻す） | `connecting to desktop app: read: connection reset, make sure the CLI is correctly installed and Settings > Developer > Integrate with 1Password CLI is enabled in the 1Password app`、終了コード 1。**根拠が弱い想定。** (a)〜(c) で文言が違うはずなので、それぞれ記録する | |
 | 10 | 参照の形式が不正 | `op read "Private/item/token"`、`op read "op://Private/item"` | `could not read secret '<参照>': invalid secret reference '<参照>': secret references should match op://<vault>/<item>[/<section>]/<field>`、終了コード 1。承認ダイアログは出ない | |
 | 11 | 承認待ちの間に kill | `op read "$REF"` を背景で実行し、ダイアログが出ている間に `kill -TERM`、別の回で `kill -KILL` | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | |
-| 12 | 複数の参照を続けて読む | 別々の参照で `op read` を2回続けて実行する（同じシェルから。次に、別々のプロセスから） | モックは何も想定していない。承認が何回求められるかを記録する。hub が `op read` を参照ごとに呼ぶか、`op inject` でまとめるか（README §5.3）の判断材料 | |
+| 12 | 複数の参照を続けて読む | 別々の参照で `op read` を2回続けて実行する（同じシェルから。次に、別々のプロセスから） | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | |
 
 5、6、9 は、先に bizdate の README のトラブルシュート表（README §11-4 と §15 が参照先に挙げている）と突き合わせる。
 
@@ -49,7 +49,7 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 |---|---|---|---|
 | 13 | TTY のない常駐プロセスから `op read` を呼んだときに、承認ダイアログが出るか | hub（M1 以降）を detach して起動する。hub がまだなければ、`nohup sh -c 'op read "$REF" >/dev/null 2>/tmp/op-check.err; echo "exit=$?" >>/tmp/op-check.err' </dev/null >/dev/null 2>&1 &` で代用する | |
 | 14 | 承認した後、同じ hub からの2回目の `op read` で承認が求められないか。別の hub からではどうか | 13 に続けて実行する | |
-| 15 | `op` が成功したとき（終了コード 0）、自分の process group に補助のプロセスを残すか | hub（または 13 の代用の形）から `op read "$REF"` を承認し、`op` が終わった直後に、その process group の残り（`ps -o pid,pgid,command -g <pgid>` など）を見る。hub は、成功の経路では group を kill しない（README §12 の M4）。残る場合は、hub が出力の読み取りを待つ時間（`KillGrace` + 1 秒）で戻るか、その時間を縮められるかも記録する | |
+| 15 | `op` が成功したとき（終了コード 0）、自分の process group に補助のプロセスを残すか | hub（または 13 の代用の形）から `op read "$REF"` を承認し、`op` が終わった直後に、その process group の残りを、pgid の列で絞って見る（`ps -axo pid,pgid,stat,command \| awk -v g=<pgid> '$2 == g'`）。hub は、成功の経路では group を kill しない（README §12 の M4）。残る場合は、hub が出力の読み取りを待つ時間（`KillGrace` + 1 秒）で戻るか、その時間を縮められるかも記録する | |
 | 16 | TTY のない hub から呼んだ `op` が、`/dev/tty` を開こうとして SIGTTIN で止まらないか | 13 と同じ形で起動する。hub は `op` を背景の process group で、stdin を `/dev/null` にして起動する。承認を待つ間に `op` の状態（`ps -o stat`。`T` なら止まっている）を見る。止まると、hub には secret の解決の時間切れに見える | |
 
 ## 2. 偽の `docker` コマンドが想定した挙動を、本物の Docker と照合する
