@@ -127,7 +127,7 @@ slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決
 - 起動後は stdio（MCP host 側、改行区切りの JSON-RPC）と hub（Streamable HTTP over unix socket）の間を中継する。
 - secret は一切扱わない。
 
-**hub（`mcp-repo-relay hub --key <key> ...`。内部用 subcommand）**
+**hub（`mcp-repo-relay hub ...`。内部用 subcommand。引数は §8）**
 
 - config の secret reference を解決して、プロセスのメモリに保持する（v1 は 1Password CLI。§5.3）。
 - upstream を起動して監視する（v1 は Docker コンテナか、ローカルバイナリの HTTP モード）。
@@ -207,7 +207,7 @@ args = ["github"]
   - 補うフォルダは、テストで差し替えられる形で実装する（M3 への要件）。op のモックを置かないテスト（`op` が見つからない場合の確認など）が、Mac で本物の `op` に届かないようにするため（§14.1）。
   - 注意: GUI 経由の狭い PATH では、`/usr/bin` にもあるコマンド（`git` など）は system のものが先に見つかる。ターミナルから起動したとき（Homebrew のフォルダが PATH の前のほうにある）とは、解決先が変わりうる。hub は共有なので、どの host が先に hub を起動したかで変わる。開発に使っている Mac では、`op` と `docker` は `/usr/bin` になく、この影響を受けない（PR #4 の再レビューでの確認。ほかの環境は確かめていない）。
   - hub は、PATH の空の要素と、絶対パスでない要素を、子プロセス（`op`、`docker`、`exec` 方式の upstream）の実行ファイルの解決に使わず、子に渡す PATH からも除く。除いたときは、hub のログに、何を除いたかを1行出す（D29）。
-  - `exec` 方式で `[inject.env]` に `PATH` を書いた場合も、子に渡す前に同じ要素を除く。このときログには、除いた要素の数だけを出す（D38）。`command` の解決は hub の PATH で行うので、この場合は、解決に使う PATH と子が見る PATH が違う。相対の PATH に頼る upstream には、PATH の要素を絶対パスで書く。
+  - `exec` 方式で `[inject.env]` に `PATH` を書いた場合も、子に渡す前に同じ要素を除く。このときログには、除いた要素の数だけを出す（D38）。`command` の解決は hub の PATH で行うので、この場合は、解決に使う PATH と子が見る PATH が違う。相対の PATH に頼る upstream には、`[inject.env]` の `PATH` に、要るフォルダを絶対パスで書く。
 
 ### 5.2 server 定義（各リポジトリ）
 
@@ -233,13 +233,19 @@ port       = 8082
 ready_path = "/.well-known/oauth-protected-resource"
 
 [secrets]
+# hub 起動時に一度だけ解決し、hub のメモリにのみ保持する
 GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
 
 [inject.headers]
+# upstream へのリクエストに hub が付与するヘッダ。${secrets.X} で secret を参照
 "Authorization" = "Bearer ${secrets.GITHUB_TOKEN}"
 "X-MCP-Tools"   = "list_pull_requests,search_pull_requests,pull_request_read,create_pull_request,update_pull_request,issue_read,list_issues,search_issues,issue_write,add_issue_comment,add_reply_to_pull_request_comment,pull_request_review_write,add_comment_to_pending_review,actions_get,actions_list,get_job_logs"
 # "X-MCP-Readonly" = "true"
 # X-MCP-Toolsets は書かない（X-MCP-Tools との和集合になる。§11-1）
+
+# [inject.env]
+# upstream のプロセス（コンテナ）に渡す環境変数。secret を env で渡す必要がある upstream 用
+# GITHUB_HOST = "github.example.com"
 
 # exec の例（[upstream] だけ）
 # kind    = "exec"
@@ -285,6 +291,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 
 - allowlist の方針（`merge_pull_request`、push 系、`create_release`、`actions_run_trigger`、repository / secrets 設定を除外）は、slapex の `github-op-integrated` README の「tool allowlist の方針」をそのまま引き継ぐ。プリセットの example に注記として残す。
 - `kind = "exec"` の場合、hub は `127.0.0.1` の空いている port を選び、`${port}` で upstream に渡す。github-mcp-server なら `args = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]` になる（`--listen-host` を省くと全インターフェイスに bind する）。`command` は、`/` を含まない名前（hub の PATH で探す）か絶対パスで書く。
+- `kind = "exec"` の upstream に渡る環境変数は、hub の環境の `PATH`、`HOME`、`TMPDIR`、`USER`、`LANG` と、`[inject.env]` だけ（同じ名前は `[inject.env]` が勝つ。D27）。hub の環境は継がないので、upstream が必要とするほかの変数（proxy の設定など）は、`[inject.env]` に書く。`[inject.env]` に `PATH` を書いた場合も、空の要素と相対の要素は、子に渡す前に除かれる（§5.1、D38）。
 - `kind = "docker"` の `[inject.env]` には、`PATH`、`HOME`、`DOCKER_` で始まる名前を書けない（D24）。`[inject.env]` は `docker run` のプロセスの環境に重ねて `-e NAME` で渡すので、これらの名前は docker コマンド自身の接続先や設定も変えてしまう。そのため、コンテナの `PATH` と `HOME` は config から設定できない。
 - 未知のキーと、どこからも参照されない secret はエラーにする（fail-loud。打ち間違いを黙って無視しない）。
 - エラーメッセージ（英語）は、問題をすべて並べる。形は `<file>: <key>: <message>`（構文エラーは `<file>:<line>: invalid TOML syntax`）。**値は出さない**（TOML parser の文言も出さない。D32）。キーの名前は出る（キーの名前は secret として扱わない。§7）。`[secrets]` の値が参照の形でないときも、値を出さずに、`op://` か `env:` の参照を書くよう案内する。
@@ -314,7 +321,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
   - `hub.lock`: 起動の排他用（flock）
   - `hub.log`
   - `meta.json`: repo root、server 名、起動時刻、upstream の port など（`ps` 表示用）
-- unix socket のパス長制限（macOS は 103 バイト、Linux は 107 バイト）に注意する。state dir が深い場合は socket だけ `$TMPDIR` 配下の短いパスに置く。
+- unix socket のパス長制限（macOS は 103 バイト、Linux は 107 バイト）に注意する。state dir が深い場合は、socket だけを、`$TMPDIR` の下に作った 0700 のフォルダの中の短いパスに置く。hub は socket の親フォルダが自分の所有で、ほかのユーザーから見えないことを求める（§7 の「socket の親フォルダ」、D33）。macOS の `$TMPDIR` は利用者ごとの 0700 のフォルダだが、Linux で `TMPDIR` が未設定なら一時フォルダは `/tmp`（1777）になり、その直下では hub が断る。
 
 ### 6.2 起動と再利用
 
@@ -325,7 +332,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 3. hub が ready になるまで待つ。待っている間は relay の stderr に「1Password の承認待ち」と出す。
    - **待つ時間は、docker の `image inspect`（最大 10 秒）+ secret の解決の上限（90 秒。D31）+ 2×`KillGrace` + 1 秒（期限切れの後、`op` を止めて戻るまでの最悪。`KillGrace` は `op` に SIGTERM を送ってから SIGKILL までの猶予で 2 秒なので、約 5 秒）+ `ready_timeout` より長くする。** 既定値の docker では 10 + 90 + 5 + 30 = 135 秒になり、以前の例の 120 秒では足りない。
    - 起動に失敗した hub が終わるまで待つなら、upstream の後始末の上限（exec は `StopGrace` + 10 秒、docker は `StopGrace` + 30 秒。`StopGrace` は upstream を graceful に止める猶予で、既定 5 秒。D37）も足す。
-   - docker の upstream では、hub は image が手元にあるかを、secret の解決より前に確かめる（D25）。image がなければ、1Password の承認を求めずに失敗し、`docker pull <image>` を案内する。
+   - docker の upstream では、hub は image が手元にあるかを、secret の解決より前に確かめる（D25）。image がなければ、1Password の承認を求めずに失敗し、`docker pull <image>` を案内する（Docker が動いていないときも、同じ失敗になる。案内は「image が手元にないか、Docker が動いていない」）。
 4. lock を解放する。
 
 ### 6.3 終了
@@ -350,7 +357,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 | upstream の port | `127.0.0.1` のランダム port にだけ bind する。token をヘッダで注入する方式なら upstream 自身は secret を持たないので、port に直接来たリクエストは認証されない。upstream が終わった後は、hub は転送しない（新しい接続を作らない）。空いた port を別のプロセスが取ると、注入したヘッダがそこへ届くため |
 | exec 方式の port | hub が `127.0.0.1` の空き port を選んで upstream に渡す。選んでから upstream が bind するまでの間に、ほかのプロセスが同じ port を取ると、hub はその相手に、注入するヘッダ（token を含む）を付けて転送しうる。相手は、同じマシンの別のユーザーのプロセスでもよい。hub は、upstream のプロセスが生きていることを ready の条件にし、終わった後は転送しないが、upstream が生きたまま bind に失敗した場合は防げない。docker 方式は、port を Docker が取るので当たらない。token を注入する upstream には、docker 方式を勧める（D28） |
 | hub が受けるリクエスト | hub は、socket で受けるパスを `/mcp` と `/_relay/health` に限り、転送先のパスを config の `path` に固定する。クライアントのヘッダは、`Content-Type`、`Accept`、`Last-Event-ID`、`Mcp-` で始まるものだけを通す（D21）。github-mcp-server は URL のパスでも toolset を選べ、`X-MCP-Tools: issue_read` を付けていても、`/x/all` へのリクエストは 94 tool（`merge_pull_request` を含む）を返した（PR #6 のレビューでの実測）。任意のパスを通すと、`[inject.headers]` での絞り込みが外れる |
-| docker への環境変数 | docker では、`[inject.env]` の変数を `-e NAME`（名前だけ）で渡し、値は `docker run` のプロセスの環境に入れる。値はコマンドライン引数に出ない |
+| docker への環境変数 | docker では、`[inject.env]` の変数を `-e NAME`（名前だけ）で渡し、値は `docker run` のプロセスの環境に入れる。値はコマンドライン引数に出ない。ただし、`[inject.env]` に入れた secret はコンテナの環境変数になり、`docker inspect` で見える（同じ Mac で Docker を操作できるユーザーから）。上の「secret の保持場所」の「upstream の env（必要な upstream を除く）」の例外に当たる |
 | socket の親フォルダ | hub は、socket の親フォルダが、自分の所有で、ほかのユーザーから見えない（mode の group と other が 0）ことを求め、そうでなければエラーで止まる（D33）。bind の直後の socket は umask どおりの mode で、0600 にするまでの間、ほかのユーザーから接続できうるため。親より上のフォルダは見ないので、socket のパスは自分のフォルダの下に置く |
 | 長寿命の token | hub の寿命 = token をメモリに持つ期間。`idle_timeout` で上限を設ける。`mcp-repo-relay stop` で即座に破棄できる |
 | log | リクエストやレスポンスの本文、ヘッダの値、query は記録しない。debug のログでも、hub はヘッダの値を出さない（`Authorization` を含む。D34） |
@@ -452,7 +459,7 @@ mcp-repo-relay version
 | D18 | 通常の `scripts/dev-doctor.sh` は本物の `op` を実行しない。PATH にあるかどうかだけを見る。`op` のバージョンの確認（`op --version`）は `--e2e` を付けたときだけ行い、`--e2e` の実行にはユーザーの確認が要る。「本物の `op` を呼ぶ操作は必ずユーザーに確認する」という規則に、例外は作らない（2026-11-27） | `op --version` は sign-in も承認ダイアログも伴わないが、例外を認めると規則の線引きが曖昧になる。doctor はセッションの開始時に毎回実行するものなので、確認なしで実行できる内容に留める。PR #3 のレビューで、規則と手順の食い違いとして指摘された |
 | D19 | E2E 用 PAT は 1Password だけに置き、E2E は本物の `op` で読む。raw の値を、環境変数、ファイル、コマンドライン引数に置かない。op のモックの fixture にも渡さない（2026-11-27）。ハーネスが本物の `op` をどう呼ぶかの細部は M4 で決める（§11-9） | op のモックの fixture はファイルか環境変数なので、PAT を渡すと raw の値を置くことになる。本物の `op` で読めば、E2E は本番と同じ経路（1Password → hub → upstream）を通る。値の置き場所を1つに絞ると、漏れる経路も減る |
 | D20 | relay と hub が PATH に補うフォルダ（`/opt/homebrew/bin`、`/usr/local/bin`）は、PATH の**末尾**に足す。既存の要素より前には置かない（§5.1）。足す順番は `/opt/homebrew/bin`、`/usr/local/bin` で、すでに PATH にあるフォルダは足さない。補うのは relay と hub 自身のプロセスの PATH で、利用者の環境は変えない。補うフォルダは、テストで差し替えられる形で実装する（実装の形は M3 で決める）。あわせて、テストは `op` を名前で実行する前に、解決先が op のモックであること（モックを置かないテストでは、解決先が何もないこと）を確かめる（§14.1）（2026-11-27） | 利用者の PATH を尊重する。利用者が PATH の前のほうに置いた `op` や `docker` を、補ったフォルダのものが押しのけない。もう1つは、テストの事故を防ぐため。開発機の Mac には本物の `op` が `/opt/homebrew/bin` にあり、先頭に補うと、PATH の先頭に置いた op のモックより先に本物が見つかって、承認ダイアログが開く。コンテナと CI には本物の `op` がないので、この誤りは Mac でしか表に出ない。asahimaru の修正は先頭に足していたが、目的（GUI 経由の狭い PATH で `op` と `docker` を見つける）は末尾でも満たせる。PR #4 のレビューで指摘された。末尾に足すだけでは守れない場合が1つある: op のモックを PATH に置かないテスト（`op` が見つからない場合の確認など）は、補ったフォルダの本物の `op` に届く。そのため、補うフォルダをテストで差し替えられる形にする。引き換えに、GUI 経由の狭い PATH では、`/usr/bin` にもあるコマンド（`git` など）は system のものが先に見つかり、ターミナルから起動したときと解決先が変わりうる（§5.1） |
-| D21 | hub は、socket で受けるパスを `/mcp` と `/_relay/health` に限り、転送先のパスを config の `path` に固定する。クライアントのヘッダは、`Content-Type`、`Accept`、`Last-Event-ID`、`Mcp-` で始まるものだけを通す。「中継は中身を解釈しない」（§15）は、JSON-RPC の本文についての原則として残す（2026-11-27） | github-mcp-server は、URL のパスでも toolset を選べる。`X-MCP-Tools: issue_read` を付けていても、`/x/all` は 94 tool（`merge_pull_request` を含む）を返した（PR #6 のレビューでの実測）。任意のパスやヘッダを通すと、§5.2 の「絞り込みは `[inject.headers]` だけで行う」が成り立たない。ヘッダを許可したものだけにすると、upstream ごとの危ないヘッダを hub が知らずに済む。§5.2 の方針から導かれるので、既存の判断の変更ではない |
+| D21 | hub は、socket で受けるパスを `/mcp` と `/_relay/health` に限り、転送先のパスを config の `path` に固定する。クライアントのヘッダは、`Content-Type`、`Accept`、`Last-Event-ID`、`Mcp-` で始まるものだけを通す。「中継は中身を解釈しない」（§15）は、JSON-RPC の本文についての原則として残す（2026-11-27） | github-mcp-server は、URL のパスでも toolset を選べる。`X-MCP-Tools: issue_read` を付けていても、`/x/all` は 94 tool（`merge_pull_request` を含む）を返した（PR #6 のレビューでの実測）。任意のパスやヘッダを通すと、§5.2 の「絞り込みは `[inject.headers]` だけで行う」が成り立たない。ヘッダを許可したものだけにすると、upstream ごとの危ないヘッダを hub が知らずに済む。§5.2 の方針から導かれるので、既存の判断の変更ではない。採らなかった案: すべて通し、危ないものだけ落とす |
 | D22 | M1 に、前景で動く最小の `hub` サブコマンド（`mcp-repo-relay hub --config <file> --socket <path> [--name <n>]`。§8）と、SIGINT と SIGTERM での停止を入れる。引数は内部用で、M2 で変わりうる（2026-11-27） | 手で動かして確かめられ、M4 の準備にもなる。M3 の「シグナル処理」のうち、停止のきっかけをつなぐ部分だけを前に出す。採らなかった案: hub の組み立て（`hub.Run`）だけを作る |
 | D23 | secret は、`op read` を参照ごとに呼んで解決する。M4 の確認で、続けて読むと承認が複数回求められると分かったら、`op inject` で一括して解決する形に切り替える（§5.3）（2026-11-27） | 失敗した呼び出しが失敗した参照なので、`op` の文言を読まずに特定できる。stdout が値そのもので、出力から値を切り出す工夫が要らない。op のモックが対応済み。切り替えで変わるのは `op` provider の中とモックだけ（provider は参照をまとめて受ける）。GitHub のプリセットは secret が1つなので、どちらでも差が出ない。採らなかった案: 最初から `op inject` |
 | D24 | config のスキーマは §5.2 のとおり。`command`、`${port}`、`ready_path`、`ready_timeout` を足し、`path` に既定値 `"/mcp"` を置く。未知のキー、kind に合わないキー、使われない secret はエラー。`docker_args` は入れない。docker で `[inject.env]` に `PATH`、`HOME`、`DOCKER_` で始まる名前を書くことと、`command` の相対パスは、エラー（2026-11-27） | `${port}` で渡せば、port のフラグの名前を hub が知らなくて済む。ready 判定の URL は upstream ごとに違う（GitHub は well-known）。未知のキーなどをエラーにするのは fail-loud で、打ち間違いを黙って無視しないため。`docker_args` は、ローカルの Docker Desktop では不要の見込みで（M4 で確かめる）、`-v` や `--network host` を config から足せる口は、後から足せるが消しにくい。docker の `[inject.env]` は docker コマンドの環境にも重なるので、その接続先や設定を config から変えさせない。引き換え: コンテナの `PATH` と `HOME` を config から設定できない（守りとしては補助で、config を書ける人は `image` で任意のコードを動かせる）。`./bin/server` の形は書けない（基準のフォルダを決めずに済む。後から足せる） |
@@ -467,7 +474,7 @@ mcp-repo-relay version
 | D33 | hub は、socket の親フォルダが、自分の所有で、ほかのユーザーから見えない（mode の group と other が 0）ことを求める。そうでなければ、エラーで止まる。**`hub --socket` を `/tmp` の直下などに向けると失敗する**（2026-11-27） | bind の直後の socket は umask どおりの mode で、0600 にするまでの間、ほかのユーザーから接続できうる。親フォルダが自分だけのものなら届かない。§7 の「state dir も 0700」と同じ前提で、M2 が作る state dir では当たらない |
 | D34 | **hub は、upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言）を、自分が書くもの（ログ、エラー、hub が返す応答）に出さない。secret を伏せる仕組みには頼らない。** 転送の失敗は、固定の分類と型の名前だけをログに出し、`net/http` の `ErrorLog` は文言を捨てて固定の1行を出す。Go の `http.Transport` が標準の `log` に出す `Unsolicited response ...` は、hub のプロセスの入口（CLI の `hub` サブコマンドの入口）が、hub を動かす前に、標準の `log` を中身を出さず固定の1行だけを出す writer に向けて塞ぐ。keep-alive はやめない。hub のプロセスでは `slog.SetDefault` を使わない。upstream の応答そのものは、クライアントにそのまま返す（§7、D21 の範囲）。ここで言う「upstream のバイト列」は、HTTP の応答と、それを引用するエラーの文言。upstream の子プロセスの stdout と stderr は別で、解決した secret を伏せてからログに出す（§7 の「config に直接書いた token」の範囲）（2026-11-30） | upstream は、受け取った `Authorization` を写して返しうる。Go の transport や parser は、壊れた応答をエラーの文言に引用し、`http.Transport` は idle の接続に来たバイト列を標準の `log` に引用する（PR #9 のレビューが、どちらもダミーの token が出ることを再現した）。secret を伏せる仕組みは解決した secret しか知らず、config に直接書かれた token は伏せられないので、伏せるのではなく出さない。keep-alive をやめても経路は狭まるだけで消えず、upstream に届くヘッダ（D21）が変わる。slog の既定と標準の `log` はつながっているので、`slog.SetDefault` は標準の `log` の向け先まで変える |
 | D35 | config の検証で、`upstream.image`、`upstream.command`、`upstream.args` の NUL を断る（`[inject.env]` の値と同じ）（2026-11-30） | NUL を含む引数は exec で必ず失敗する。起動のとき（secret の解決と 1Password の承認の後）ではなく、config を読んだときに、キーつきで知らせる（fail-loud。承認より前に直せる誤りを出す） |
-| D36 | config の検証で、`upstream.path` と `upstream.ready_path` の `%` を断る（v1）。percent-encoding が要る upstream が出てきたら、そのとき意味を決めて緩める（2026-11-30） | hub の転送（書かれたとおりのパスとして扱い、`%` を `%25` で送る）と ready の確認（`%` を escape として読む）で、`%` の読み方が違い、`%` を含む `path` では転送先と ready の確認先が別のパスになる。揃える仕組みを入れるより、書けないことにするほうが単純で、黙って別のパスを叩くことがない |
+| D36 | config の検証で、`upstream.path` と `upstream.ready_path` の `%` を断る（v1）。percent-encoding が要る upstream が出てきたら、そのとき意味を決めて緩める（2026-11-30） | `%` を書いた人が percent-encoding を意図したかどうか（`%2F` を `/` の escape として送るか、`%` という文字として `%252F` で送るか）を決めていない。hub の転送は、書かれたとおりのパスとして扱い、`%` を `%25` で送る。決める前に通すと、意図と違うパスを黙って叩きうる。決まった当初は、ready の確認が `%` を escape として読み、`%` を含む `path` では転送先と ready の確認先が別のパスになる食い違いもあった（D41 で ready の確認の URL の組み立て方を転送と揃えたので、この食い違いは消える）。D41 の後も、`%` の意味を決めるまでは断る |
 | D37 | upstream の後始末（停止と、起動の失敗の後の片づけ）の時間の上限は、exec が `StopGrace` + 10 秒、docker が `StopGrace` + 30 秒。docker は全体の期限を1つ置き、各コマンドの上限を残り時間で切り、最後の確認の `docker rm -f` に 10 秒を取り置く。期限に当たったら、残っているかもしれないとして終了コード 4（D30）。hub が止まるまでの全体の上限（既定で exec 約 28 秒、docker 約 48 秒。§8）を、relay と `stop` が hub を待つ時間の根拠にする（2026-11-30） | 上限を置かないと、Docker の daemon が固まったときに最悪で約 `StopGrace` + 60 秒かかり、それより短く待つ側（M3 の `stop`、launchd）が hub を kill すると、コンテナが残って終了コード 4 も出ない。上限が1つの数字なら、待つ側が時間を決められる。各コマンドの上限を縮めて 10 秒に収める案は、遅い Docker Desktop で、残っていないのに「残っているかもしれない」になる誤りが増えるので採らない |
 | D38 | exec の upstream に渡す最終の環境（基本の変数に `[inject.env]` を重ねた後）の `PATH` にも、出どころを問わず、空の要素と相対の要素を除く掃除をかける（D29 の続き）。`[inject.env]` の `PATH` で除いたときのログは、除いた数だけを出す。実行ファイルの解決は hub の PATH のまま（§5.1）（2026-11-30） | D29 の「hub が起動する子に渡す PATH」を文字どおりに守る。重ねる前だけに掛けると、`[inject.env]` に書いた相対の要素が子に届く。除いた要素は config の値なので、token を書きうる値の扱い（§7 の「config に直接書いた token」）に揃えて、ログには出さない |
 | D39 | `op` が失敗したときにログに出す stderr の最後の行（表示専用。§5.3）に、形の正しい `op://` の参照が含まれうることを受け入れる（2026-11-30） | 参照は secret ではなく、エラーの文言にも同じ参照が出る。この行を作るのは `op` の失敗だけで、`op` は形を確かめた参照でしか起動しないので、`env:` の名前や値、貼り間違えた token が入る経路はない |
@@ -623,8 +630,8 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 
 | 層 | 内容 | 実行場所 | 必要なもの |
 |---|---|---|---|
-| 単体 | config、key の計算、ヘッダ展開、lock、op provider（モック） | `dev` コンテナ（Linux）と CI | Docker |
-| 結合 | 偽 upstream + hub + relay を並列に起動。secret は op のモック、`kind = "docker"` は偽の `docker` コマンド（`internal/testutil/fakedocker`）。op のモックにない動き（process group、任意の出力と終了コード）は、package 専用の代役（`internal/secret/testdata/bin/fake-op`）で試す | `dev` コンテナ（Linux）と CI | Docker |
+| 単体 | config、key の計算、ヘッダ展開、lock、op provider（モック）。op のモックにない動き（process group、任意の出力と終了コード）は、package 専用の代役（`internal/secret/testdata/bin/fake-op`）で試す | `dev` コンテナ（Linux）と CI | Docker |
+| 結合 | 偽 upstream + hub + relay を並列に起動。secret は op のモック、`kind = "docker"` は偽の `docker` コマンド（`internal/testutil/fakedocker`） | `dev` コンテナ（Linux）と CI | Docker |
 | macOS | 上の単体と結合のテストを、macOS 向けのテスト用バイナリにして Mac で実行する（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`。D16） | ホストの Mac（`scripts/test-darwin.sh`） | Docker（ビルド用） |
 | E2E | 本物の github-mcp-server（digest 指定の image）+ 本物の `op` + GitHub API + テスト用 PAT（§14.4） | ホストの Mac。明示的に有効にしたときだけ | Docker Desktop、1Password、テスト用 PAT |
 | 実機 | MCP host ごとの挙動（cwd、PATH、プロトコルバージョン） | ホストの Mac（手動。`docs/manual-test.md`） | 各 MCP host |
