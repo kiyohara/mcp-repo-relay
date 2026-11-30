@@ -7,7 +7,9 @@ import (
 )
 
 // Template is a string whose placeholders have been checked. It holds the
-// text of the file, never the value of a secret.
+// text as it was written in the file. It contains no resolved secret, but a
+// config may have a secret written directly in a value (such a config passes
+// validation), so do not put a Template in logs or errors.
 //
 // The placeholders are ${secrets.NAME} and ${port}. "$$" stands for one "$".
 // A "$" that is followed by neither "{" nor "$" is an ordinary character.
@@ -58,7 +60,9 @@ func (t Template) Expand(lookup func(Ref) (value string, ok bool)) (string, erro
 }
 
 // String returns the template as it was written, before expansion. It
-// contains no resolved secret, so it can be logged.
+// contains no resolved secret, but a config may have a secret written
+// directly in a value (such a config passes validation), so do not put the
+// result in logs or errors.
 func (t Template) String() string { return t.raw }
 
 // Ref is one placeholder: ${secrets.X} is Ref{NamespaceSecrets, "X"} and
