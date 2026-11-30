@@ -1037,7 +1037,6 @@ func TestDockerInvalidSpecAndOptions(t *testing.T) {
 		change func(s *DockerSpec, o *Options)
 	}{
 		{"empty ready path", func(_ *DockerSpec, o *Options) { o.ReadyPath = "" }},
-		{"ready path that is not a URL path", func(_ *DockerSpec, o *Options) { o.ReadyPath = "/%zz" }},
 		{"zero ready timeout", func(_ *DockerSpec, o *Options) { o.ReadyTimeout = 0 }},
 		{"negative stop grace", func(_ *DockerSpec, o *Options) { o.StopGrace = -time.Second }},
 		{"empty docker path", func(s *DockerSpec, _ *Options) { s.DockerPath = "" }},

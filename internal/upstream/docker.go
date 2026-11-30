@@ -294,10 +294,6 @@ func startDocker(ctx context.Context, s DockerSpec, o Options, hooks dockerHooks
 	if err := s.validate(); err != nil {
 		return nil, &StartError{Stage: StageSpawn, Err: err}
 	}
-	// The port is not known yet; any port shows whether the path is usable.
-	if _, err := readyTarget(loopbackURL(1), o.ReadyPath); err != nil {
-		return nil, &StartError{Stage: StageSpawn, Err: err}
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, startCanceled(err)
 	}
@@ -345,22 +341,18 @@ func startDocker(ctx context.Context, s DockerSpec, o Options, hooks dockerHooks
 	port, startErr := u.waitPort(ctx, deadline)
 	if startErr == nil {
 		u.url = *loopbackURL(port)
-		target, err := readyTarget(&u.url, o.ReadyPath)
-		if err != nil {
-			startErr = &StartError{Stage: StageSpawn, Err: err}
-		} else {
-			outcome, readyErr := waitReady(ctx, target, o.ReadyAnyStatus, time.Until(deadline), u.done)
-			switch outcome {
-			case readyOK:
-				log.Info("upstream is ready", "container", s.Name, "port", port, "elapsed", time.Since(started))
-				return u, nil
-			case readyExited:
-				startErr = u.exitedError()
-			case readyCanceled:
-				startErr = startCanceled(readyErr)
-			default:
-				startErr = &StartError{Stage: StageReady, Err: errors.New("no ready response before the ready timeout (last attempt: " + readyErr.Error() + ")")}
-			}
+		target := readyTarget(&u.url, o.ReadyPath)
+		outcome, readyErr := waitReady(ctx, target, o.ReadyAnyStatus, time.Until(deadline), u.done)
+		switch outcome {
+		case readyOK:
+			log.Info("upstream is ready", "container", s.Name, "port", port, "elapsed", time.Since(started))
+			return u, nil
+		case readyExited:
+			startErr = u.exitedError()
+		case readyCanceled:
+			startErr = startCanceled(readyErr)
+		default:
+			startErr = &StartError{Stage: StageReady, Err: errors.New("no ready response before the ready timeout (last attempt: " + readyErr.Error() + ")")}
 		}
 	}
 

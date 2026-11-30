@@ -89,10 +89,7 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 		return nil, &StartError{Stage: StageSpawn, Err: err}
 	}
 	base := loopbackURL(s.Port)
-	target, err := readyTarget(base, o.ReadyPath)
-	if err != nil {
-		return nil, &StartError{Stage: StageSpawn, Err: err}
-	}
+	target := readyTarget(base, o.ReadyPath)
 	if err := ctx.Err(); err != nil {
 		return nil, startCanceled(err)
 	}

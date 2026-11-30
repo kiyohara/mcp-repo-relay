@@ -342,14 +342,15 @@ func loopbackURL(port int) *url.URL {
 	return &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
 }
 
-// readyTarget returns the URL of the readiness request. The error carries no
-// part of the path.
-func readyTarget(base *url.URL, readyPath string) (string, error) {
-	target := base.String() + readyPath
-	if _, err := url.Parse(target); err != nil {
-		return "", errors.New("ready path is not a valid URL path")
-	}
-	return target, nil
+// readyTarget returns the URL of the readiness request. readyPath is the
+// path as written, not an escaped one: it is put into URL.Path, as the proxy
+// of the hub does with the path of the configuration, so that the request
+// line has the same bytes as a forwarded request (URL.EscapedPath). Joining
+// the strings and parsing them would keep characters such as "(" or "!"
+// unescaped where the proxy escapes them, and would read "%XX" as an escape.
+func readyTarget(base *url.URL, readyPath string) string {
+	target := url.URL{Scheme: base.Scheme, Host: base.Host, Path: readyPath}
+	return target.String()
 }
 
 // readyOutcome is how waitReady ended.
