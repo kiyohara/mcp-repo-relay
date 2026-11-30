@@ -115,7 +115,11 @@ const (
 	// FailImageMissing makes `docker run` exit 125 and `docker image inspect`
 	// exit 1.
 	FailImageMissing FailKind = "image_missing"
-	// FailExitEarly makes `docker run` exit 1 before the container exists.
+	// FailExitEarly makes `docker run` exit 1 before it is ready. Alone, that
+	// happens before the container exists, so `docker port` never succeeds.
+	// Together with a ready delay ([Fake.SetReadyDelay]), the container
+	// exists first and `docker port` succeeds; when the delay is over,
+	// `docker run` exits 1 without ever having accepted a connection.
 	FailExitEarly FailKind = "exit_early"
 	// FailStopFails makes `docker stop` exit 1 without doing anything, which
 	// leads the caller to `docker rm -f`.
@@ -132,7 +136,7 @@ const (
 
 // failCrashAfter is the name of the failure that takes a duration:
 // "crash_after=<duration>" makes `docker run` exit 1 that long after it
-// started to accept connections. The helper sets it with SetCrashAfter.
+// answered its first request. The helper sets it with SetCrashAfter.
 const failCrashAfter = "crash_after"
 
 // failKinds lists the failures without a parameter.
@@ -267,8 +271,10 @@ func (f *Fake) SetFail(kinds ...FailKind) {
 }
 
 // SetCrashAfter makes `docker run` exit with status 1 once d has passed since
-// it started to accept connections (after the ready delay, if any). Zero
-// removes the setting.
+// it answered its first request, whatever the request was. For a hub that is
+// the readiness check, so the crash always comes after the hub has seen the
+// container ready, and a short d is safe. A container that never gets a
+// request does not crash. Zero removes the setting.
 func (f *Fake) SetCrashAfter(d time.Duration) {
 	f.t.Helper()
 	if d < 0 {
@@ -279,7 +285,9 @@ func (f *Fake) SetCrashAfter(d time.Duration) {
 
 // SetReadyDelay makes `docker run` wait for d before it accepts connections.
 // During that time the container already exists and `docker port` succeeds,
-// but a request to the port gets no answer. Zero removes the delay.
+// but a request to the port gets no answer. With [FailExitEarly], the
+// container ends at that point instead of becoming ready. Zero removes the
+// delay.
 func (f *Fake) SetReadyDelay(d time.Duration) {
 	f.t.Helper()
 	if d < 0 {

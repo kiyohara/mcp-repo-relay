@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -379,7 +380,8 @@ loop:
 // fakeupstream.Main, which they copy: the first one is "http", and the only
 // flags are --listen-host (a loopback IP address) and --port. Two rules
 // differ, because the upstream runs in a container: --listen-host is
-// optional, and --port, when given, must be the container port of -p.
+// optional, and the port the upstream listens on (--port, or 8082 without
+// it) must be the container port of -p.
 func checkUpstreamArgs(args []string, containerPort int, stderr io.Writer) bool {
 	logf := func(format string, a ...any) {
 		fmt.Fprintf(stderr, "fake-upstream: "+format+"\n", a...)
@@ -401,19 +403,19 @@ func checkUpstreamArgs(args []string, containerPort int, stderr io.Writer) bool 
 	}
 	ok := true
 	flags.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "listen-host":
+		if f.Name == "listen-host" {
 			if ip := net.ParseIP(*host); ip == nil || !ip.IsLoopback() {
 				logf("--listen-host must be a loopback IP address such as 127.0.0.1, got %q", *host)
 				ok = false
 			}
-		case "port":
-			if *port != containerPort {
-				logf("--port %d is not the published container port %d", *port, containerPort)
-				ok = false
-			}
 		}
 	})
+	// Without --port the upstream listens on its default port, so that is
+	// what has to be published.
+	if *port != containerPort {
+		logf("the upstream listens on port %d, but -p publishes the container port %d", *port, containerPort)
+		ok = false
+	}
 	return ok
 }
 
@@ -441,7 +443,9 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 	if !checkUpstreamArgs(spec.upstreamArgs, spec.containerPort, stderr) {
 		return ExitUpstreamUsage
 	}
-	if s.fails[FailExitEarly] {
+	// exit_early without a ready delay: gone before the container exists.
+	// With a delay, the container exists first (see the loop below).
+	if s.fails[FailExitEarly] && s.readyDelay == 0 {
 		logf("container %s exits before it is ready (%s=%s)", spec.name, EnvFail, FailExitEarly)
 		return ExitDockerError
 	}
@@ -482,28 +486,41 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 	// --rm: whichever way the container ends by itself, it is gone afterwards.
 	defer state.remove()
 
+	upstream := fakeupstream.NewHandler(fakeupstream.Options{
+		ExpectedAuthorization: expectedAuthorization,
+		Logf: func(format string, a ...any) {
+			fmt.Fprintf(stderr, "fake-upstream: "+format+"\n", a...)
+		},
+	})
+	// answered is closed when the handler has answered its first request.
+	// That is where the clock of crash_after starts, so that the crash cannot
+	// come before the caller has seen the container ready: the readiness
+	// check is itself a request.
+	var (
+		answered     = make(chan struct{})
+		answeredOnce sync.Once
+	)
 	server := &http.Server{
-		Handler: fakeupstream.NewHandler(fakeupstream.Options{
-			ExpectedAuthorization: expectedAuthorization,
-			Logf: func(format string, a ...any) {
-				fmt.Fprintf(stderr, "fake-upstream: "+format+"\n", a...)
-			},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream.ServeHTTP(w, r)
+			answeredOnce.Do(func() { close(answered) })
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	var (
-		serving  bool
-		serveErr = make(chan error, 1)
-		ready    <-chan time.Time
-		crash    <-chan time.Time
-		lifetime <-chan time.Time
+		serving     bool
+		serveErr    = make(chan error, 1)
+		ready       <-chan time.Time
+		firstAnswer <-chan struct{}
+		crash       <-chan time.Time
+		lifetime    <-chan time.Time
 	)
+	if s.crash {
+		firstAnswer = answered
+	}
 	serve := func() {
 		serving = true
 		go func() { serveErr <- server.Serve(listener) }()
-		if s.crash {
-			crash = time.After(s.crashAfter)
-		}
 		logf("container %s accepts connections on 127.0.0.1:%d", spec.name, hostPort)
 	}
 	if s.maxLifetime > 0 {
@@ -527,7 +544,17 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 		select {
 		case <-ready:
 			ready = nil
+			if s.fails[FailExitEarly] {
+				// The container existed and `docker port` worked, but it
+				// never accepted a connection.
+				closeNow()
+				logf("container %s exits before it is ready (%s=%s after %s=%v)", spec.name, EnvFail, FailExitEarly, EnvReadyDelay, s.readyDelay)
+				return ExitDockerError
+			}
 			serve()
+		case <-firstAnswer:
+			firstAnswer = nil
+			crash = time.After(s.crashAfter)
 		case <-signals:
 			// Like github-mcp-server: stop gracefully, status 0.
 			if serving {
@@ -609,9 +636,11 @@ func cmdStop(args []string, s settings, stdout, stderr io.Writer, misuse misuseF
 	const usage = "docker stop: the only accepted form is: docker stop [-t <seconds>] <name>"
 	timeout := defaultStopTimeout
 	if len(args) == 3 && args[0] == "-t" {
+		// The hub rounds its grace period up to whole seconds, at least 1
+		// (docs/design/m1-hub.md §5). A 0 would be a rounding mistake.
 		seconds, err := strconv.Atoi(args[1])
-		if err != nil || seconds < 0 {
-			return misuse(usage)
+		if err != nil || seconds < 1 {
+			return misuse("docker stop: -t needs a whole number of seconds, 1 or more")
 		}
 		timeout = time.Duration(seconds) * time.Second
 		args = args[2:]

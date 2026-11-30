@@ -13,9 +13,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -115,11 +117,30 @@ func wantDockerError(t *testing.T, got result, code int) {
 	}
 }
 
+// syncBuffer collects output that a test reads while the process still runs.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // container is a `docker run` process started by a test.
 type container struct {
-	cmd            *exec.Cmd
-	stdout, stderr bytes.Buffer // read them only after wait
-	done           chan struct{}
+	cmd    *exec.Cmd
+	stdout bytes.Buffer // read it only after wait
+	stderr syncBuffer
+	done   chan struct{}
 }
 
 // start runs `docker run` in the background and kills it when the test ends.
@@ -553,31 +574,34 @@ func TestImageArguments(t *testing.T) {
 		wantDockerError(t, got, fakedocker.ExitUpstreamUsage)
 	})
 
-	// Another container port: --port has to follow it, and may be left out.
-	for _, args := range [][]string{{"http"}, {"http", "--port", "9000"}} {
-		t.Run("container port 9000: "+strings.Join(args, " "), func(t *testing.T) {
-			t.Parallel()
-			f := fakedocker.New(t)
-			env := f.Env(baseEnv)
-			run := append([]string{"run", "--pull=never", "--rm", "-p", "127.0.0.1::9000", "--name", "c1", image}, args...)
-			start(t, f, env, run...)
-			info := waitContainer(t, f, "c1")
-			if info.ContainerPort != 9000 {
-				t.Errorf("container port = %d, want 9000", info.ContainerPort)
-			}
-			got := docker(t, f, env, "port", "c1", "9000/tcp")
-			if want := (result{stdout: fmt.Sprintf("127.0.0.1:%d\n", info.HostPort)}); got != want {
-				t.Errorf("port: got %+v, want %+v", got, want)
-			}
-			wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
-		})
-	}
-	t.Run("container port 9000: http --port 8082", func(t *testing.T) {
+	// Another container port: the port the upstream listens on has to be the
+	// same. Without --port that is 8082, like the real server, so a container
+	// port of 9000 needs --port 9000.
+	port9000 := []string{"run", "--pull=never", "--rm", "-p", "127.0.0.1::9000", "--name", "c1", image}
+	t.Run("container port 9000: http --port 9000", func(t *testing.T) {
 		t.Parallel()
 		f := fakedocker.New(t)
-		got := docker(t, f, f.Env(baseEnv), "run", "--rm", "--pull=never", "--name", "c1", "-p", "127.0.0.1::9000", image, "http", "--port", "8082")
-		wantDockerError(t, got, fakedocker.ExitUpstreamUsage)
+		env := f.Env(baseEnv)
+		start(t, f, env, append(slices.Clone(port9000), "http", "--port", "9000")...)
+		info := waitContainer(t, f, "c1")
+		if info.ContainerPort != 9000 {
+			t.Errorf("container port = %d, want 9000", info.ContainerPort)
+		}
+		got := docker(t, f, env, "port", "c1", "9000/tcp")
+		if want := (result{stdout: fmt.Sprintf("127.0.0.1:%d\n", info.HostPort)}); got != want {
+			t.Errorf("port: got %+v, want %+v", got, want)
+		}
+		wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
 	})
+	for _, args := range [][]string{{"http"}, {"http", "--port", "8082"}} {
+		t.Run("container port 9000: rejected "+strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			f := fakedocker.New(t)
+			got := docker(t, f, f.Env(baseEnv), append(slices.Clone(port9000), args...)...)
+			wantDockerError(t, got, fakedocker.ExitUpstreamUsage)
+			wantNoContainers(t, f)
+		})
+	}
 }
 
 // SIGINT stops the container like SIGTERM does.
@@ -694,12 +718,68 @@ func TestStopKillsAfterTheTimeout(t *testing.T) {
 	if want := (result{stdout: "c1\n"}); got != want {
 		t.Errorf("stop: got %+v, want %+v", got, want)
 	}
-	if elapsed := time.Since(began); elapsed < time.Second {
-		t.Errorf("stop took %v, want at least the 1s of -t", elapsed)
+	// -t is the limit: not sooner, and not the 10s that apply without -t.
+	if elapsed := time.Since(began); elapsed < time.Second || elapsed > 5*time.Second {
+		t.Errorf("stop took %v, want the 1s of -t", elapsed)
 	}
 	c.wantKilled(t)
 	wantNoContainers(t, f)
 	wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
+}
+
+// `docker stop` returns only when the process is gone. The test keeps the
+// graceful shutdown of the container busy with a request whose body is not
+// complete yet, so the process cannot exit before the test lets it.
+func TestStopWaitsForTheProcess(t *testing.T) {
+	t.Parallel()
+	const hold = 700 * time.Millisecond
+	f := fakedocker.New(t)
+	env := f.Env(baseEnv)
+	c := start(t, f, env, runArgs("c1", nil)...)
+	info := waitContainer(t, f, "c1")
+	waitReady(t, info)
+
+	conn, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(info.HostPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	half := len(toolsCallMsg) / 2
+	if _, err := fmt.Fprintf(conn, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nAuthorization: %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %d\r\n\r\n%s",
+		info.HostPort, dummyAuth, len(toolsCallMsg), toolsCallMsg[:half]); err != nil {
+		t.Fatal(err)
+	}
+	// The container logs a request when its handler starts.
+	deadline := time.Now().Add(waitLimit)
+	for !strings.Contains(c.stderr.String(), "POST /mcp") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the request did not reach the container; stderr: %s", c.stderr.String())
+		}
+		time.Sleep(pollEvery)
+	}
+
+	began := time.Now()
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(hold)
+		_, err := io.WriteString(conn, toolsCallMsg[half:])
+		released <- err
+	}()
+	got := docker(t, f, env, "stop", "-t", "20", "c1")
+	elapsed := time.Since(began)
+	if want := (result{stdout: "c1\n"}); got != want {
+		t.Errorf("stop: got %+v, want %+v", got, want)
+	}
+	if err := <-released; err != nil {
+		t.Errorf("sending the rest of the request: %v", err)
+	}
+	if elapsed < hold {
+		t.Errorf("stop returned after %v, while the container was still busy for %v", elapsed, hold)
+	}
+	if code := c.wait(t); code != 0 {
+		t.Errorf("exit code of `docker run` = %d, want 0 (a graceful stop); stderr: %s", code, c.stderr.String())
+	}
+	wantNoContainers(t, f)
 }
 
 // stop_fails: `docker stop` does nothing and exits 1; `docker rm -f` is what
@@ -875,48 +955,98 @@ func TestExitEarly(t *testing.T) {
 	wantDockerError(t, docker(t, f, env, "rm", "-f", "c1"), fakedocker.ExitDockerError)
 }
 
+// exit_early with a ready delay: the container exists and `docker port`
+// succeeds, and then `docker run` ends with status 1 without ever accepting a
+// connection. This is how a test gets "the port is known, but the container
+// is gone before it is ready".
+func TestExitEarlyAfterReadyDelay(t *testing.T) {
+	t.Parallel()
+	const delay = 3 * time.Second
+	f := fakedocker.New(t)
+	f.SetFail(fakedocker.FailExitEarly)
+	f.SetReadyDelay(delay)
+	env := f.Env(baseEnv)
+
+	began := time.Now()
+	c := start(t, f, env, runArgs("c1", nil)...)
+	var info fakedocker.Container
+	for found := false; !found; {
+		for _, running := range f.Containers() {
+			if running.Name == "c1" {
+				info, found = running, true
+			}
+		}
+		select {
+		case <-c.done:
+			if !found {
+				t.Fatalf("`docker run` ended before the container existed; stderr: %s", c.stderr.String())
+			}
+		case <-time.After(pollEvery):
+		}
+	}
+	got := docker(t, f, env, "port", "c1", portArg)
+	status, err := get(baseURL(info), 300*time.Millisecond)
+	if early := time.Since(began); early >= delay {
+		t.Skipf("the machine is too slow for this test: %v had passed before the first request", early)
+	}
+	if want := (result{stdout: fmt.Sprintf("127.0.0.1:%d\n", info.HostPort)}); got != want {
+		t.Errorf("port during the delay: got %+v, want %+v", got, want)
+	}
+	var netErr net.Error
+	if err == nil || !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Errorf("request during the delay: status %d, error %v; want a timeout", status, err)
+	}
+
+	if code := c.wait(t); code != fakedocker.ExitDockerError {
+		t.Errorf("exit code = %d, want %d; stderr: %s", code, fakedocker.ExitDockerError, c.stderr.String())
+	}
+	if elapsed := time.Since(began); elapsed < delay {
+		t.Errorf("the container ended after %v, want at least %v", elapsed, delay)
+	}
+	if strings.Contains(c.stderr.String(), "accepts connections") {
+		t.Errorf("the container accepted connections:\n%s", c.stderr.String())
+	}
+	wantNoContainers(t, f)
+	wantDockerError(t, docker(t, f, env, "port", "c1", portArg), fakedocker.ExitDockerError)
+}
+
 // crash_after: the container serves, and exits with status 1 once the
-// duration has passed since it started to accept connections. With rm_fails
-// on top, the cleanup after the crash fails.
+// duration has passed since it answered its first request. A test of the hub
+// therefore cannot lose a race against it: the readiness check is the first
+// request. With rm_fails on top, the cleanup after the crash fails.
 func TestCrashAfter(t *testing.T) {
 	t.Parallel()
-	const delay, crashAfter = 400 * time.Millisecond, 300 * time.Millisecond
+	const crashAfter = 300 * time.Millisecond
 	f := fakedocker.New(t)
 	f.SetFail(fakedocker.FailRmFails)
 	f.SetCrashAfter(crashAfter)
-	f.SetReadyDelay(delay)
 	env := f.Env(baseEnv)
 	if !slices.Contains(env, fakedocker.EnvFail+"=rm_fails,crash_after=300ms") {
 		t.Fatalf("Env() = %q, want %s=rm_fails,crash_after=300ms", env, fakedocker.EnvFail)
 	}
 
-	began := time.Now()
 	c := start(t, f, env, runArgs("c1", nil)...)
+	info := waitContainer(t, f, "c1")
+	// Without a request the clock does not run: the container is still there
+	// after more than the duration.
+	select {
+	case <-c.done:
+		t.Fatalf("the container ended before its first request; stderr: %s", c.stderr.String())
+	case <-time.After(3 * crashAfter):
+	}
+
+	began := time.Now()
+	if status, err := get(baseURL(info), waitLimit); err != nil || status != http.StatusOK {
+		t.Fatalf("first request: status %d, %v", status, err)
+	}
 	if code := c.wait(t); code != fakedocker.ExitDockerError {
 		t.Errorf("exit code = %d, want %d; stderr: %s", code, fakedocker.ExitDockerError, c.stderr.String())
 	}
-	// The clock starts when the container accepts connections, that is,
-	// after the ready delay.
-	if elapsed := time.Since(began); elapsed < delay+crashAfter {
-		t.Errorf("the container crashed after %v, want at least %v", elapsed, delay+crashAfter)
-	}
-	if !strings.Contains(c.stderr.String(), "accepts connections") {
-		t.Errorf("stderr does not show that the container was serving:\n%s", c.stderr.String())
+	if elapsed := time.Since(began); elapsed < crashAfter {
+		t.Errorf("the container crashed %v after its first request, want at least %v", elapsed, crashAfter)
 	}
 	wantNoContainers(t, f)
 	wantDockerError(t, docker(t, f, env, "rm", "-f", "c1"), fakedocker.ExitDockerError)
-}
-
-// A container that is going to crash serves requests until then.
-func TestCrashAfterServesFirst(t *testing.T) {
-	t.Parallel()
-	f := fakedocker.New(t)
-	f.SetCrashAfter(3 * time.Second)
-	c := start(t, f, f.Env(baseEnv), runArgs("c1", nil)...)
-	waitReady(t, waitContainer(t, f, "c1"))
-	if code := c.wait(t); code != fakedocker.ExitDockerError {
-		t.Errorf("exit code = %d, want %d; stderr: %s", code, fakedocker.ExitDockerError, c.stderr.String())
-	}
 }
 
 // ---- FAKE_DOCKER_READY_DELAY ----
@@ -1212,6 +1342,8 @@ func TestMisuse(t *testing.T) {
 		{name: "stop with -t after the name", args: []string{"stop", "c1", "-t", "5"}},
 		{name: "stop with a timeout that is not a number", args: []string{"stop", "-t", "5s", "c1"}},
 		{name: "stop with a negative timeout", args: []string{"stop", "-t", "-1", "c1"}},
+		// The hub rounds its grace period up to whole seconds, at least 1.
+		{name: "stop with a timeout of zero", args: []string{"stop", "-t", "0", "c1"}},
 		{name: "rm without -f", args: []string{"rm", "c1"}},
 		{name: "rm with --force", args: []string{"rm", "--force", "c1"}},
 		{name: "rm without a name", args: []string{"rm", "-f"}},
@@ -1249,8 +1381,9 @@ func TestMisuse(t *testing.T) {
 func TestShimNeedsTheTestBinary(t *testing.T) {
 	t.Parallel()
 	f := fakedocker.New(t)
-	missing := filepath.Join(t.TempDir(), "missing.test")
-	for _, bin := range []string{"", "relative.test", missing} {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.test")
+	for _, bin := range []string{"", "relative.test", missing, dir} {
 		env := append(f.Env(baseEnv), fakedocker.EnvBin+"="+bin)
 		wantMisuse(t, docker(t, f, env, "image", "inspect", image))
 	}
@@ -1381,6 +1514,45 @@ func TestResolve(t *testing.T) {
 	}
 	// What Env returns always leads to the fake, whatever the base holds.
 	f.RequireFirstInPath(t, pathOf(f.Env([]string{"PATH=" + join(other, "/usr/bin", "/bin")})))
+
+	// RequireFirstInPath stops the test in exactly the cases above that do
+	// not lead to the fake.
+	for _, tt := range tests {
+		msg, failed := fatalMessage(func(tb testing.TB) { f.RequireFirstInPath(tb, tt.pathList) })
+		if failed != (tt.want != f.Path()) {
+			t.Errorf("%s: RequireFirstInPath failed = %v (%q), want %v", tt.name, failed, msg, tt.want != f.Path())
+		}
+		if failed && !strings.HasPrefix(msg, "fakedocker: ") {
+			t.Errorf("%s: message = %q, want the prefix %q", tt.name, msg, "fakedocker: ")
+		}
+	}
+}
+
+// recordingTB stands in for the *testing.T of a test that is expected to
+// fail. Only the methods that RequireFirstInPath uses are implemented.
+type recordingTB struct {
+	testing.TB
+	msg    string
+	failed bool
+}
+
+func (r *recordingTB) Helper() {}
+
+func (r *recordingTB) Fatalf(format string, args ...any) {
+	r.msg, r.failed = fmt.Sprintf(format, args...), true
+	runtime.Goexit() // like the real Fatalf, it does not return
+}
+
+// fatalMessage runs fn and reports whether it called Fatalf, and with what.
+func fatalMessage(fn func(tb testing.TB)) (msg string, failed bool) {
+	rec := &recordingTB{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn(rec)
+	}()
+	<-done
+	return rec.msg, rec.failed
 }
 
 // The way the hub reaches the fake: by name, through PATH. This is the only
