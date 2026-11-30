@@ -16,12 +16,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | M1（hub 単体） | **実装中。** 設計メモ（PR #6）を merge 済み。実装は11本の PR を3波に分け、**第1波の6本（PR #7〜#12）は 2026-11-30 に merge 済み**。次は、設計メモの直し、race detector、第2波 |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main には PR #1〜#12 が入っている（最新の merge は PR #12 の `b00b234`）。6本をまとめた main で、`scripts/dev.sh check` と `scripts/test-darwin.sh`（10 パッケージ）が通ることを手元で確かめた（stub の `op` は呼ばれていない）。
+- main には PR #1〜#13 が入っている（最新の merge は PR #13 の `81bb2a6`。コードは PR #12 の `b00b234` まで）。6本をまとめた main で、`scripts/dev.sh check` と `scripts/test-darwin.sh`（10 パッケージ）が通ることを手元で確かめた（stub の `op` は呼ばれていない）。
 - **M0 の後に進めた作業（2026-11-27〜）:**
   - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
     - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
     - 実測の前に分かっていること（公式ドキュメントと、MCP の Go SDK での実測）: Claude Code の新しい runtime は stdio の server に 2026-07-28 を尋ねる。ただし問い合わせを7日間省くことがある。Go SDK の client は、`server/discover` にどの error code を返しても `initialize` に戻る。Codex の `startup_timeout_sec` の既定は 10 秒で、relay の承認待ち（README §6.2 の例は 120 秒）より短い。Cursor のドキュメントは `type: "stdio"` を必須としている（README §5.1 の例にはない）。
-    - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトは PR #13 に入れた。`docs/manual-test.md` からのリンクは、M1 の README 反映の PR（K）に含める。
+    - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトは PR #13 で入った。`docs/manual-test.md` からのリンクは、M1 の README 反映の PR（K）に含める。
   - **PR #6（M1 の設計メモ `docs/design/m1-hub.md`）は merge 済み**（2026-11-28、merge commit `0dcf9a2`、main の CI は成功）。レビュー2回と差分の確認1回を経た。経過は PR #6 のコメント。**M1 の実装の仕様は、このメモ**（契約は §2、分け方と PR ごとの決まりは §9、ユーザーの決定と README に入れる変更は §10、設計判断の案 D21〜D33 も §10）。
     - ユーザーが決めたこと（すべて推奨どおり）: 2026-11-27 の J1〜J8（メモ §10.1）。2026-11-28 の U1（hub が起動する子に渡す PATH からも、空と相対のフォルダを除き、除いたらログに1行出す）と U2（upstream の後始末に失敗したら、hub は 0 以外で終わり、ログに残す）。
     - 作者が決めて、ユーザーに伝えてある細部（異論なし）: hub は `op`、`docker`、upstream のコマンドを PATH の絶対パスのフォルダだけで探す。運転中に upstream が終わると終了コード 3。secret の取得は 90 秒で打ち切る（M4 で見直す）。config の構文エラーは「ファイル名:行番号」だけを出す。socket を置くフォルダは自分だけのものに限る（`hub --socket /tmp/x.sock` は失敗する）。
@@ -65,7 +65,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       4. config に token を直接書くのは誤った使い方として README §7 に明記し、`Redactor` が伏せる対象は広げない。
       5. CLAUDE.md の socket の行に「上限に収まらないときに限り `os.MkdirTemp` と `t.Cleanup`」を足す。
       6. CLAUDE.md のレイアウトに `internal/procenv`、`internal/testutil/fakedocker`、`tools/mcp-host-probe` を足す。
-    - **PR #13（CLAUDE.md だけ。上の 5 と 6 の文面）は draft。merge はユーザーの確認待ち。** worktree は `.claude/worktrees/claude-md-m1`、ブランチは `docs-claude-md-m1`。
+    - **PR #13（CLAUDE.md だけ。上の 5 と 6 の文面）は、ユーザーの確認を得て 2026-11-30 に merge した**（`81bb2a6`）。worktree とブランチは削除済み。起動済みの5本の worktree は、この merge の前の main から切ってある（依頼文に同じ文言を書いてあるので、支障はない）。
     - **次の一団（2026-11-30 に起動。すべて Opus／高）:** 設計メモの直し（`m1-memo-fixes`）、race detector（`m1-race`。CI の workflow を変える）、F `m1-upstream-docker`、G `m1-hub-run`。F と G の依頼文には、上の「設計メモに後でまとめて入れる直し」と決まりを直接書き、優先の順を「main のコード、依頼文、設計メモ」とする（メモの直しの merge を待たない）。**K `m1-readme` は、メモの直しが merge されてから起動する**（K はメモ §10 を README に写すため）。第3波（2本）: H `m1-hub-run-docker`、I `m1-hub-cli`。
     - **main の CI が、`b00b234`（6本の merge の直後）で1回落ちた。** `internal/hub` の `TestUpstreamClosedEarly` が、ログの `reason`（`closed_before_response`）を待って時間切れ。手元（コンテナと macOS）と PR #9 の head の CI では通る。仮説（未確認）: 偽 upstream が body を読まずに閉じるので、タイミングで RST になり、hub の分類が変わる。直す PR `m1-hub-closed-early` を起動した。直るまで、ほかの PR の CI でこのテストだけが落ちたら、再実行してよい。
 
@@ -78,7 +78,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       | G | `m1-hub-run` | `ac41598a92029ceaa` | 作業中 |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
-    - merge の確認は、PR #13、不安定なテストの直し、メモの直し、race detector をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）の「socket は `t.TempDir()`」と「`-race` は使えない」は、それぞれの PR が入ったら直す。
+    - merge の確認は、不安定なテストの直し、メモの直し、race detector をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）は、2026-11-30 に直した（socket の文言、race のかけ方、Opus の署名、優先の順）。race の PR が入ったら、race の項をもう一度直す。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
