@@ -416,6 +416,11 @@ func TestValidationVariants(t *testing.T) {
 		{"image with a newline", dockerImage(`"a\nb"`), one("upstream.image", msgImageWhitespace)},
 		{"image with an ideographic space", dockerImage("\"a\u3000b\""), one("upstream.image", msgImageWhitespace)},
 		{"image with a dash inside", dockerImage(`"registry.example.test:5000/a-b/c@sha256:00"`), nil},
+		{"image with NUL", dockerImage(`"example.test/server:1\u0000"`), one("upstream.image", msgNUL)},
+		{"image with NUL and a dash first", dockerImage(`"-a\u0000b"`), []Problem{
+			{Key: "upstream.image", Message: msgNUL},
+			{Key: "upstream.image", Message: msgImageDash},
+		}},
 
 		// upstream.port: 1 to 65535, an integer.
 		{"port -1", dockerPort("-1"), one("upstream.port", msgPortRange)},
@@ -430,10 +435,27 @@ func TestValidationVariants(t *testing.T) {
 		{"command relative without dot", execCommand(`"bin/server"`), one("upstream.command", msgCommandRelative)},
 		{"command relative to the parent", execCommand(`"../server"`), one("upstream.command", msgCommandRelative)},
 		{"command empty", execCommand(`""`), one("upstream.command", msgEmpty)},
+		{"command name with NUL", execCommand(`"ser\u0000ver"`), one("upstream.command", msgNUL)},
+		{"command absolute with NUL", execCommand(`"/opt/x/bin/server\u0000"`), one("upstream.command", msgNUL)},
+		{"command relative with NUL", execCommand(`"bin/ser\u0000ver"`), []Problem{
+			{Key: "upstream.command", Message: msgCommandRelative},
+			{Key: "upstream.command", Message: msgNUL},
+		}},
 
 		// upstream.path and upstream.ready_path.
 		{"path is the root", dockerWith(`path = "/"`), nil},
-		{"path with ordinary characters", dockerWith(`path = "/a/b-c_d.e~%20"`), nil},
+		{"path with ordinary characters", dockerWith(`path = "/a/b-c_d.e~"`), nil},
+		{"path with a percent-encoded space", dockerWith(`path = "/a%20b"`), one("upstream.path", msgPathPercent)},
+		{"path with an encoded percent sign", dockerWith(`path = "/a%25"`), one("upstream.path", msgPathPercent)},
+		{"path with a bare percent sign", dockerWith(`path = "/mcp%zz"`), one("upstream.path", msgPathPercent)},
+		{"path with a percent sign and a query", dockerWith(`path = "/a%20?b"`), []Problem{
+			{Key: "upstream.path", Message: msgPathPercent},
+			{Key: "upstream.path", Message: msgPathChars},
+		}},
+		{"ready_path with a percent sign", dockerWith(`ready_path = "/.well-known/%6Fauth"`), one("upstream.ready_path", msgPathPercent)},
+		{"path and ready_path without a percent sign", dockerWith("path = \"/mcp\"\nready_path = \"/.well-known/oauth-protected-resource\""), nil},
+		{"path without ready_path", dockerWith(`path = "/v1/mcp"`), nil},
+		{"ready_path without path", dockerWith(`ready_path = "/healthz"`), nil},
 		{"path empty", dockerWith(`path = ""`), one("upstream.path", msgPathSlash)},
 		{"path with a fragment", dockerWith(`path = "/a#b"`), one("upstream.path", msgPathChars)},
 		{"path with a space", dockerWith(`path = "/a b"`), one("upstream.path", msgPathChars)},
@@ -465,6 +487,15 @@ func TestValidationVariants(t *testing.T) {
 
 		// upstream.args: every element is a string.
 		{"args empty", dockerWith(`args = []`), nil},
+		{"args with ordinary values", dockerWith(`args = ["http", "--port=${port}", "a b", "$$x", ""]`), nil},
+		{"args with NUL", dockerWith(`args = ["http", "--flag", "a\u0000b"]`), one("upstream.args[2]", msgNUL)},
+		{"args with NUL next to ${port}", dockerWith(`args = ["--port=${port}\u0000"]`), one("upstream.args[0]", msgNUL)},
+		// The dummy token checks that only the place is shown, not the value.
+		{"args with NUL and a token", dockerWith(`args = ["http", "` + dummyToken + `\u0000"]`), one("upstream.args[1]", msgNUL)},
+		{"args with NUL in two elements", dockerWith(`args = ["\u0000", "http", "\u0000"]`), []Problem{
+			{Key: "upstream.args[0]", Message: msgNUL},
+			{Key: "upstream.args[2]", Message: msgNUL},
+		}},
 		{"args with inline tables only", dockerWith(`args = [{ a = 1 }, { b = 2 }]`), []Problem{
 			{Key: "upstream.args[0]", Message: msgStringNotTable},
 			{Key: "upstream.args[1]", Message: msgStringNotTable},
