@@ -1,0 +1,227 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The test binary runs itself again in other roles, because tests must not
+// call `go` at run time (README §14.1):
+//
+//   - cli-test-hub: the hub process. It calls Run with the rest of its
+//     arguments, exactly as main does, and exits with its result. Nothing of
+//     the hub subcommand is repeated here (docs/design/m1-hub.md §6.3).
+//   - cli-test-upstream: an exec upstream for the hub, on a raw TCP listener
+//     (see upstreamMain).
+const (
+	hubRoleArg      = "cli-test-hub"
+	upstreamRoleArg = "cli-test-upstream"
+)
+
+// upstreamReadyPath is the ready_path that the upstream role answers.
+const upstreamReadyPath = "/ready"
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case hubRoleArg:
+			os.Exit(Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+		case upstreamRoleArg:
+			os.Exit(upstreamMain(os.Args[2:]))
+		}
+	}
+
+	// Nothing in the test process may write to the standard logger (the same
+	// watch as in internal/hub and internal/upstream). The tests here never
+	// reach the hub subcommand's log.SetOutput in this process: whatever
+	// gets that far runs in the hub role.
+	standardLog := &syncBuffer{}
+	log.SetOutput(standardLog)
+	code := m.Run()
+	if written := standardLog.String(); written != "" {
+		fmt.Fprintf(os.Stderr, "FAIL: %d bytes were written to the standard logger during the tests\n", len(written))
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+// upstreamMain is the cli-test-upstream role: an upstream that listens on
+// 127.0.0.1:<-port> with a raw TCP listener and answers every request on a
+// connection in turn:
+//
+//   - GET upstreamReadyPath: 200, and the connection is closed.
+//   - anything else: 200 with the body "{}" (Content-Length), and the
+//     connection is kept. With -unsolicited, when the request carried an
+//     Authorization header, it answers 200ms late, and then writes the start
+//     of another response that repeats that header on the now idle
+//     connection, which nobody asked for; or, if the hub has closed the
+//     connection by then, reports msgHubClosedConn instead. net/http's
+//     Transport in the hub quotes such bytes on the standard logger (D34).
+//
+// It writes nothing that it received to stderr. With -pidfile it writes its
+// process id there once it listens. It exits 1 at once with -exit, 1 when it
+// cannot listen, 0 on SIGTERM or SIGINT (after -slowstop), and 3 when
+// -lifetime has passed.
+func upstreamMain(args []string) int {
+	flags := flag.NewFlagSet(upstreamRoleArg, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	port := flags.Int("port", 0, "loopback port to listen on")
+	exit := flags.Bool("exit", false, "exit with code 1 at once, without listening")
+	lifetime := flags.Duration("lifetime", time.Minute, "exit with code 3 after this time")
+	slowStop := flags.Duration("slowstop", 0, "wait this long after SIGTERM before exiting")
+	unsolicited := flags.Bool("unsolicited", false, "write unsolicited bytes after a response")
+	pidFile := flags.String("pidfile", "", "write the process id to this file once listening")
+	if err := flags.Parse(args); err != nil {
+		fmt.Fprintln(os.Stderr, upstreamRoleArg+": invalid flags")
+		return 2
+	}
+	if *exit {
+		fmt.Fprintln(os.Stderr, upstreamRoleArg+": exiting as asked")
+		return 1
+	}
+
+	// Caught before listening: once the hub sees the port, it may stop us.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
+	if err != nil {
+		// "address already in use" is what the tests look for (startReady).
+		fmt.Fprintf(os.Stderr, "%s: %v\n", upstreamRoleArg, err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "%s: listening on %s\n", upstreamRoleArg, listener.Addr())
+	if *pidFile != "" {
+		if err := os.WriteFile(*pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: writing the pid file failed: %v\n", upstreamRoleArg, err)
+			return 1
+		}
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveUpstreamConn(conn, *unsolicited)
+		}
+	}()
+
+	timer := time.NewTimer(*lifetime)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		_ = listener.Close()
+		time.Sleep(*slowStop)
+		return 0
+	case <-timer.C:
+		_ = listener.Close()
+		return 3
+	}
+}
+
+// serveUpstreamConn answers the requests on one connection (see upstreamMain).
+func serveUpstreamConn(conn net.Conn, unsolicited bool) {
+	defer func() { _ = conn.Close() }()
+	reader := bufio.NewReader(conn)
+	for {
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			return
+		}
+		if req.URL.Path != upstreamReadyPath {
+			// For the failure messages of the tests (it goes to the hub's
+			// log); nothing of the request but its method and path.
+			fmt.Fprintf(os.Stderr, "%s: %s %s\n", upstreamRoleArg, req.Method, req.URL.Path)
+		}
+		_, _ = io.Copy(io.Discard, req.Body)
+		_ = req.Body.Close()
+		if req.URL.Path == upstreamReadyPath {
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			return
+		}
+		auth := req.Header.Get("Authorization")
+		extra := unsolicited && auth != ""
+		if extra {
+			// (a) After the hub's Transport has read a response, it keeps
+			// the connection (and so reads what comes next) only if its
+			// writeLoop has reported the request as written within 50ms
+			// (net/http's maxWriteWaitBeforeConnReuse); otherwise it closes
+			// the connection without a word. Answering late gives that
+			// report time to arrive first.
+			time.Sleep(200 * time.Millisecond)
+		}
+		if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"); err != nil {
+			return
+		}
+		if extra {
+			// Let the response reach the client first, so that the
+			// connection is idle in the hub's Transport.
+			time.Sleep(100 * time.Millisecond)
+			// (b) If the hub closed the connection after all, the bytes
+			// would go nowhere; say so, for the test to send again.
+			if hubClosed(conn, reader) {
+				fmt.Fprintf(os.Stderr, "%s: %s\n", upstreamRoleArg, msgHubClosedConn)
+				return
+			}
+			if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nX-Echo-Authorization: "+auth+"\r\n\r\n"); err != nil {
+				fmt.Fprintf(os.Stderr, "%s: writing the unsolicited bytes failed (%T)\n", upstreamRoleArg, err)
+				return
+			}
+			fmt.Fprintf(os.Stderr, "%s: wrote the unsolicited bytes\n", upstreamRoleArg)
+		}
+	}
+}
+
+// msgHubClosedConn is what the upstream role reports when the hub had
+// closed the connection before the unsolicited bytes (see TestHubLog).
+const msgHubClosedConn = "the hub closed the connection before the unsolicited bytes"
+
+// hubClosed reports whether the peer has closed conn: a short read that
+// ends in an error other than a timeout. Bytes waiting to be read (none are
+// expected) count as open.
+func hubClosed(conn net.Conn, reader *bufio.Reader) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+	_, err := reader.Peek(1)
+	_ = conn.SetReadDeadline(time.Time{})
+	var netErr net.Error
+	if err == nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return false
+	}
+	return true
+}
+
+// syncBuffer is a buffer that several goroutines may write to.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
