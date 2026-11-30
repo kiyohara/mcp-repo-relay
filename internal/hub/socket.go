@@ -26,9 +26,10 @@ var (
 	ErrSocketDirNotPrivate = errors.New("socket directory must be owned by the current user and not accessible to others")
 )
 
-// errSocketPathInvalid is returned for an empty path and for a path that
-// starts with "@", which Linux would turn into an abstract socket: one that
-// has no file and therefore no permissions.
+// errSocketPathInvalid is returned for an empty path, for a path that starts
+// with "@" and for a path that contains a NUL byte. Linux turns a name that
+// starts with "@" or NUL into an abstract socket: one that has no file and
+// therefore no permissions.
 var errSocketPathInvalid = errors.New("socket path must name a file")
 
 // socketMode is the mode of the socket file: the current user only.
@@ -82,8 +83,13 @@ func ListenUnix(path string) (net.Listener, error) {
 //
 // When the directory does not exist the error is the one from the operating
 // system (errors.Is(err, fs.ErrNotExist) is true) and none of the three.
+//
+// Only the directory itself is looked at, and a symlink in its place is
+// followed: the directories above it are not checked. Whoever chooses the
+// path has to choose one below a directory of the current user (the state
+// directory is).
 func CheckSocketPath(path string) error {
-	if path == "" || strings.HasPrefix(path, "@") {
+	if path == "" || strings.HasPrefix(path, "@") || strings.ContainsRune(path, 0) {
 		return errSocketPathInvalid
 	}
 	if n, limit := len(path), socketPathLimit(); n > limit {

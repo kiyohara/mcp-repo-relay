@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -244,8 +245,22 @@ func (b *logBuffer) String() string {
 // records returns the log lines, decoded.
 func (b *logBuffer) records(t testing.TB) []map[string]any {
 	t.Helper()
+	return b.recordsFrom(t, 0)
+}
+
+// recordsFrom returns the complete log lines after the first offset bytes
+// (a value of len(b.String()) taken earlier), decoded.
+func (b *logBuffer) recordsFrom(t testing.TB, offset int) []map[string]any {
+	t.Helper()
+	text := b.String()[offset:]
+	// A line that is being written is not there yet as a whole.
+	if end := strings.LastIndexByte(text, '\n'); end >= 0 {
+		text = text[:end]
+	} else {
+		text = ""
+	}
 	var out []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if line == "" {
 			continue
 		}
@@ -860,10 +875,12 @@ func TestForwardHeaders(t *testing.T) {
 	})
 
 	// A client that names a header in Connection makes the proxy remove it
-	// as hop-by-hop. That must not remove what the hub injects (with
-	// Director instead of Rewrite it would: X-MCP-Tools would be gone, the
-	// token would still arrive, and the real upstream would serve its
-	// default tools).
+	// as hop-by-hop. That must not remove what the hub injects. The hub is
+	// guarded twice: it injects in Rewrite, which runs after that removal,
+	// and its allowlist drops the client's Connection header. These cases
+	// show the outcome; that Rewrite is used and Director is not is pinned
+	// by TestServerSettings (the review found that moving the same code to
+	// Director does not fail here).
 	for name, connection := range map[string]string{
 		"connection_tools":         "Connection: X-MCP-Tools",
 		"connection_tools_and_key": "Connection: X-MCP-Tools, Authorization",
@@ -1013,14 +1030,7 @@ func TestUpstreamRefused(t *testing.T) {
 	}
 	// The failure is in the log (and, by startHub's cleanup, the token
 	// that was about to be sent is not).
-	eventually(t, "the warning in the log", func() bool {
-		for _, record := range h.Logs.records(t) {
-			if record["level"] == "WARN" && record["code"] == codeUpstreamUnreachable {
-				return true
-			}
-		}
-		return false
-	})
+	requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonConnectionRefused)
 	// Health does not look at the upstream: only UpstreamDone says it
 	// is gone.
 	if status, health := h.health(t); status != http.StatusOK || health.Status != "ok" {
@@ -1046,6 +1056,7 @@ func TestUpstreamClosedEarly(t *testing.T) {
 	if n := len(up.requests()); n != 1 {
 		t.Errorf("%d requests reached the upstream, want 1 (a POST is not retried)", n)
 	}
+	requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonClosedBeforeAnswer)
 }
 
 func TestUpstreamCutMidStream(t *testing.T) {
@@ -1087,6 +1098,213 @@ func TestUpstreamCutMidStream(t *testing.T) {
 	// The hub keeps working.
 	if status, _ := h.health(t); status != http.StatusOK {
 		t.Errorf("health after the cut: %d", status)
+	}
+}
+
+// requireFailureLogged waits for the log line of a request that could not be
+// forwarded, with the given level, X-Relay-Error code and reason, and checks
+// that it has no error text.
+func requireFailureLogged(t testing.TB, h *testHub, level, code, reason string) {
+	t.Helper()
+	eventually(t, fmt.Sprintf("the %s line with reason %q in the log", level, reason), func() bool {
+		for _, record := range h.Logs.records(t) {
+			if record["msg"] != "forwarding to the upstream failed" {
+				continue
+			}
+			if _, ok := record["error"]; ok {
+				t.Error("the log line has an \"error\" attribute: error texts of net/http quote what the upstream sent")
+			}
+			if kind, _ := record["error_type"].(string); kind == "" || strings.ContainsAny(kind, " \"") {
+				t.Errorf("error_type %q, want the name of a Go type", kind)
+			}
+			if record["level"] == level && record["code"] == code && record["reason"] == reason {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// brokenResponses are answers of an upstream that are not valid HTTP and
+// that quote a value v somewhere. Go's HTTP client and parser quote the
+// offending bytes in their error messages for every one of these (found in
+// the review of this code, with v being the Authorization the hub had just
+// injected). Nothing the upstream can choose may end up in what the hub
+// itself writes.
+var brokenResponses = map[string]struct {
+	response func(v string) string
+	// streamed: the head of the response is valid, so the client gets it,
+	// and the failure comes while the body is copied.
+	streamed bool
+}{
+	"status_code": {response: func(v string) string {
+		return "HTTP/9" + v + " 200 OK\r\n\r\n"
+	}},
+	"header_without_colon": {response: func(v string) string {
+		return "HTTP/1.1 200 OK\r\nBad " + v + "\r\n\r\n"
+	}},
+	"control_character": {response: func(v string) string {
+		return "HTTP/1.1 200 OK\r\nX-A: " + v + "\x01\r\n\r\n"
+	}},
+	"informational": {response: func(v string) string {
+		return "HTTP/1.1 103 Early Hints\r\nBad " + v + "\r\n\r\n"
+	}},
+	"content_length": {response: func(v string) string {
+		return "HTTP/1.1 200 OK\r\nContent-Length: " + v + "\r\n\r\n"
+	}},
+	"two_content_lengths": {response: func(v string) string {
+		return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6" + v + "\r\n\r\nhello"
+	}},
+	"transfer_encoding": {response: func(v string) string {
+		return "HTTP/1.1 200 OK\r\nTransfer-Encoding: " + v + "\r\n\r\n"
+	}},
+	"upgrade": {response: func(v string) string {
+		return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + v + "\r\n\r\n"
+	}},
+	"trailer": {streamed: true, response: func(v string) string {
+		return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nBad " + v + "\r\n\r\n"
+	}},
+}
+
+// startBrokenUpstream is a TCP server that reads one request per connection
+// and answers with the entry of brokenResponses that the request names in
+// Mcp-Case, quoting the Authorization header it received.
+func startBrokenUpstream(t testing.TB) *url.URL {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns sync.WaitGroup
+	t.Cleanup(func() {
+		_ = l.Close()
+		conns.Wait()
+	})
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer conns.Done()
+				defer func() { _ = conn.Close() }()
+				_ = conn.SetDeadline(time.Now().Add(testTimeout))
+				req, err := http.ReadRequest(bufio.NewReader(conn))
+				if err != nil {
+					t.Errorf("broken upstream: read the request: %v", err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, req.Body)
+				name := req.Header.Get("Mcp-Case")
+				broken, ok := brokenResponses[name]
+				if !ok {
+					t.Errorf("broken upstream: unknown case %q", name)
+					return
+				}
+				authorization := req.Header.Get("Authorization")
+				if authorization != injectedAuthorization {
+					t.Error("broken upstream: the injected Authorization did not arrive, so the case tests nothing")
+				}
+				_, _ = io.WriteString(conn, broken.response(authorization))
+				// Let the hub read everything before the connection goes,
+				// and see that the hub closes its side: a connection that
+				// answered like this must not stay open (the proxy would
+				// keep the one of a refused 101).
+				if tcp, ok := conn.(*net.TCPConn); ok {
+					_ = tcp.CloseWrite()
+				}
+				if _, err := io.Copy(io.Discard, conn); errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Errorf("broken upstream: the hub left the connection open after the %s response", name)
+				}
+			}()
+		}
+	}()
+	return &url.URL{Scheme: "http", Host: l.Addr().String()}
+}
+
+func TestBrokenResponses(t *testing.T) {
+	h := startHub(t, startBrokenUpstream(t), nil)
+
+	for name, broken := range brokenResponses {
+		t.Run(name, func(t *testing.T) {
+			logStart := len(h.Logs.String())
+			// readReply checks the status line, the headers and the body
+			// for the dummy token.
+			r := h.post(t, callEchoBody, "Mcp-Case: "+name)
+
+			if broken.streamed {
+				if r.Status != http.StatusOK || r.BodyErr == nil {
+					t.Errorf("status %d, body error %v; want the upstream's 200 and a body that is cut off", r.Status, r.BodyErr)
+				}
+			} else if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
+				t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
+			}
+
+			// The hub reports the failure, and only with words of its own.
+			var warning map[string]any
+			eventually(t, "the warning in the log", func() bool {
+				for _, record := range h.Logs.recordsFrom(t, logStart) {
+					if record["level"] == "WARN" {
+						warning = record
+						return true
+					}
+				}
+				return false
+			})
+			requireNoSecret(t, "the hub's log for this response", h.Logs.String()[logStart:])
+			if _, ok := warning["error"]; ok {
+				t.Error("the warning has an \"error\" attribute: error texts of net/http quote what the upstream sent")
+			}
+			if broken.streamed {
+				// The message is not printed: where this fails, it is the
+				// text of net/http with the token in it.
+				if warning["msg"] != withheldMessage || warning["source"] != "proxy" {
+					t.Errorf("the warning is not the fixed line %q from the proxy", withheldMessage)
+				}
+				if size, ok := warning["bytes"].(float64); !ok || size <= 0 {
+					t.Errorf("the warning says %v bytes were withheld, want a positive number", warning["bytes"])
+				}
+			} else if warning["reason"] != reasonBadResponse || warning["code"] != codeUpstreamUnreachable {
+				t.Errorf("warning with reason %v and code %v, want %q and %q", warning["reason"], warning["code"], reasonBadResponse, codeUpstreamUnreachable)
+			}
+		})
+	}
+}
+
+func TestNilLogger(t *testing.T) {
+	// Without a Logger the Server is silent. It does not fall back to
+	// slog.Default() or to the standard "log" package, whose output is the
+	// process's stderr. (Not parallel: it redirects the standard logger,
+	// which is also where slog.Default() writes.)
+	var standard logBuffer
+	previous := log.Writer()
+	log.SetOutput(&standard)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	h := startHub(t, startBrokenUpstream(t), func(o *ServerOptions) { o.Logger = nil })
+	// Each of these makes a Server with a Logger write a warning or a
+	// request line.
+	if r := h.post(t, callEchoBody, "Mcp-Case: content_length"); r.Status != http.StatusBadGateway {
+		t.Errorf("content_length: status %d, want 502", r.Status)
+	}
+	if r := h.post(t, callEchoBody, "Mcp-Case: trailer"); r.Status != http.StatusOK || r.BodyErr == nil {
+		t.Errorf("trailer: status %d, body error %v", r.Status, r.BodyErr)
+	}
+	if r := h.raw(t, rawRequest("GET", "/x/all", "")); r.Status != http.StatusNotFound {
+		t.Errorf("status %d, want 404", r.Status)
+	}
+	h.Server.http.ErrorLog.Print("from the server")
+	h.Server.proxy.ErrorLog.Print("from the proxy")
+	eventually(t, "the handlers to return", func() bool {
+		_, inFlight := h.Server.Activity()
+		return inFlight == 0
+	})
+
+	if got := standard.String(); got != "" {
+		requireNoSecret(t, "the standard log", got)
+		t.Errorf("%d bytes were written to the standard log, want nothing", len(got))
 	}
 }
 
@@ -1156,6 +1374,7 @@ func TestUpstreamDoneDial(t *testing.T) {
 	if n := len(up.requests()); n != 0 {
 		t.Errorf("%d requests reached the upstream, want 0", n)
 	}
+	requireFailureLogged(t, h, "WARN", codeUpstreamExited, reasonUpstreamExited)
 }
 
 func TestUpstreamDoneIdle(t *testing.T) {
@@ -1326,6 +1545,7 @@ func TestDrainCancels(t *testing.T) {
 	case <-time.After(testTimeout):
 		t.Fatal("no answer to the waiting request")
 	}
+	requireFailureLogged(t, h, "DEBUG", codeShuttingDown, reasonShuttingDown)
 }
 
 func TestDrainStalledClient(t *testing.T) {
@@ -1688,18 +1908,23 @@ func TestServerSettings(t *testing.T) {
 	}
 
 	// What net/http itself reports goes to the Logger, not to the standard
-	// log (stderr).
-	s.http.ErrorLog.Print("from the server")
-	s.proxy.ErrorLog.Print("from the proxy")
-	var messages []any
+	// log (stderr), and not with its text: one fixed line each, with where
+	// it came from and how much was dropped.
+	s.http.ErrorLog.Print("from the server: " + injectedToken)
+	s.proxy.ErrorLog.Printf("from the proxy: %q", injectedToken)
+	requireNoSecret(t, "the log", logs.String())
+	var sources []any
 	for _, record := range logs.records(t) {
-		if record["level"] != "WARN" {
-			t.Errorf("level %v, want WARN", record["level"])
+		if record["level"] != "WARN" || record["msg"] != withheldMessage {
+			t.Errorf("level %v, message %q; want WARN and %q", record["level"], record["msg"], withheldMessage)
 		}
-		messages = append(messages, record["msg"])
+		if size, ok := record["bytes"].(float64); !ok || size <= float64(len(injectedToken)) {
+			t.Errorf("bytes = %v, want the length of the dropped message", record["bytes"])
+		}
+		sources = append(sources, record["source"])
 	}
-	if !slices.Equal(messages, []any{"from the server", "from the proxy"}) {
-		t.Errorf("the Logger got %v", messages)
+	if !slices.Equal(sources, []any{"server", "proxy"}) {
+		t.Errorf("the Logger got lines from %v, want one from the server and one from the proxy", sources)
 	}
 }
 

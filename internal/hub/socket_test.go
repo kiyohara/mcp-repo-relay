@@ -321,6 +321,33 @@ func TestSocketDir(t *testing.T) {
 		requireNoSocketSentinel(t, err)
 	})
 
+	t.Run("root_owned", func(t *testing.T) {
+		// The owner check without being root (the Mac, CI): a directory
+		// that exists already, belongs to root and has mode 0700, so that
+		// only its owner can be what is wrong with it.
+		if os.Geteuid() == 0 {
+			t.Skip("running as root: other_owner covers the owner check")
+		}
+		for _, dir := range []string{"/root", "/var/root", "/var/audit", "/private/var/root"} {
+			info, err := os.Stat(dir)
+			if err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+				continue
+			}
+			if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Uid != 0 {
+				continue
+			}
+			path := filepath.Join(dir, "h.sock")
+			if err := CheckSocketPath(path); !errors.Is(err, ErrSocketDirNotPrivate) {
+				t.Errorf("CheckSocketPath in %s: error %v, want ErrSocketDirNotPrivate", dir, err)
+			}
+			if err := listenError(path); !errors.Is(err, ErrSocketDirNotPrivate) {
+				t.Errorf("ListenUnix in %s: error %v, want ErrSocketDirNotPrivate", dir, err)
+			}
+			return
+		}
+		t.Skip("no directory here that belongs to root and has mode 0700")
+	})
+
 	t.Run("other_owner", func(t *testing.T) {
 		if os.Geteuid() != 0 {
 			t.Skip("needs root to give a directory to another user (the dev container runs the tests as root; the Mac and CI do not)")
@@ -366,12 +393,13 @@ func TestCheckSocketPath(t *testing.T) {
 		t.Errorf("CheckSocketPath created %d entries in %s", len(entries), dir)
 	}
 
-	// Paths that do not name a file. "@name" would be an abstract socket on
-	// Linux, which has no file and no permissions.
-	for _, bad := range []string{"", "@hub"} {
+	// Paths that do not name a file. "@name" and a name that starts with
+	// NUL would be an abstract socket on Linux, which has no file and no
+	// permissions. They are refused as such, whatever the directory is.
+	for _, bad := range []string{"", "@hub", "\x00hub", filepath.Join(dir, "h\x00.sock")} {
 		err := CheckSocketPath(bad)
-		if err == nil {
-			t.Errorf("CheckSocketPath(%q): no error", bad)
+		if !errors.Is(err, errSocketPathInvalid) {
+			t.Errorf("CheckSocketPath(%q): error %v, want %q", bad, err, errSocketPathInvalid)
 		}
 		requireNoSocketSentinel(t, err)
 		if err := listenError(bad); err == nil {

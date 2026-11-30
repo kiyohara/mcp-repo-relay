@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
@@ -64,12 +68,34 @@ const (
 	drainGrace = time.Second
 )
 
+// Values of the "reason" attribute in the log line of a request that could
+// not be forwarded. The reason is chosen from the kind of the error, never
+// from its text: the texts of net/http quote bytes that the upstream sent
+// (a malformed status line, header line, Content-Length, trailer), and
+// nothing the upstream can choose may get into what the hub writes itself.
+const (
+	reasonUpstreamExited     = "upstream_exited"        // UpstreamDone was closed; nothing was dialed
+	reasonShuttingDown       = "shutting_down"          // Drain canceled the request
+	reasonClientGone         = "client_gone"            // the client closed its connection
+	reasonConnectionRefused  = "connection_refused"     // nothing listens on the upstream's port
+	reasonTimeout            = "timeout"                // connecting to the upstream took too long
+	reasonConnectFailed      = "connect_failed"         // any other failure to connect
+	reasonClosedBeforeAnswer = "closed_before_response" // the upstream closed the connection before a response
+	reasonBadResponse        = "bad_response"           // everything else: in practice, a response that is not valid HTTP
+)
+
+// withheldMessage is the only thing the hub logs about a message that
+// net/http wrote to an ErrorLog.
+const withheldMessage = "net/http reported an error; details withheld"
+
 var (
 	// errUpstreamExited is what the transport's dial returns once
 	// UpstreamDone is closed.
 	errUpstreamExited = errors.New("upstream has exited")
 	// errDraining is the cancellation cause of requests that Drain cut off.
 	errDraining = errors.New("hub is shutting down")
+	// errUnexpectedUpgrade refuses a 101 response of the upstream.
+	errUnexpectedUpgrade = errors.New("upstream answered 101 to a request without an upgrade")
 )
 
 // ServerOptions configures a [Server].
@@ -94,8 +120,9 @@ type ServerOptions struct {
 	// Health is the body of GET /_relay/health. The caller fills in
 	// everything but Status.
 	Health Health
-	// Logger receives the Server's log. Header values, queries and bodies
-	// are never logged. Nil discards the log.
+	// Logger receives the Server's log. Header values, queries, bodies and
+	// the texts of errors from net/http are never logged. Nil discards the
+	// log; the Server does not fall back to slog.Default().
 	Logger *slog.Logger
 }
 
@@ -120,6 +147,20 @@ type HealthUpstream struct {
 // Server is the HTTP side of the hub: it serves /mcp and /_relay/health on a
 // listener (a unix socket, see [ListenUnix]) and forwards /mcp to the
 // upstream with the injected headers.
+//
+// What the Server writes itself (its log, its error responses) contains
+// nothing that the upstream can choose: no error text of net/http, only fixed
+// words. The upstream's responses are passed on to the client as they are.
+//
+// One path is outside the Server's reach. When the upstream writes bytes on a
+// connection that is idle (kept alive, no request pending), Go's
+// http.Transport reports it with the standard "log" package, quoting the
+// first bytes ("Unsolicited response received on idle HTTP channel starting
+// with ..."). Those bytes can repeat a header the hub sent earlier on that
+// connection. That logger is global: neither ServerOptions.Logger nor an
+// ErrorLog redirects it. The process that runs a Server has to decide where
+// the standard logger writes, and must not let it print message contents
+// (log.SetOutput with a writer that drops them).
 type Server struct {
 	opts      ServerOptions
 	log       *slog.Logger
@@ -191,9 +232,9 @@ func NewServer(o ServerOptions) *Server {
 		IdleConnTimeout:     idleConnTimeout,
 	}
 
-	// The standard library's own messages (a panic in a handler, a failed
-	// copy) go to the same logger, never to the default "log" output.
-	errorLog := slog.NewLogLogger(logger.Handler(), slog.LevelWarn)
+	// What net/http itself reports (a failed copy, a panic in a handler)
+	// never goes to the default "log" output, and its text does not go to
+	// the Logger either: see withheldLog.
 	s.proxy = &httputil.ReverseProxy{
 		// Rewrite, not Director: Rewrite runs after the hop-by-hop headers
 		// are removed. Headers injected in Director could be removed again
@@ -201,16 +242,34 @@ func NewServer(o ServerOptions) *Server {
 		Rewrite:        s.rewrite,
 		Transport:      s.transport,
 		FlushInterval:  -1, // flush after every write: SSE must not be held back
-		ErrorLog:       errorLog,
-		ModifyResponse: stripRelayError,
+		ErrorLog:       log.New(withheldLog{log: logger, source: "proxy"}, "", 0),
+		ModifyResponse: checkResponse,
 		ErrorHandler:   s.proxyError,
 	}
 	s.http = &http.Server{
 		Handler:           http.HandlerFunc(s.handle),
 		ReadHeaderTimeout: readHeaderTimeout,
-		ErrorLog:          errorLog,
+		ErrorLog:          log.New(withheldLog{log: logger, source: "server"}, "", 0),
 	}
 	return s
+}
+
+// withheldLog is the writer behind the ErrorLog of the HTTP server and of the
+// reverse proxy. It drops the message and logs one fixed line in its place.
+//
+// The messages quote what the peer sent: the proxy's "read error during body
+// copy" carries the parser's error, which contains the malformed line of the
+// upstream's response, and that line can repeat the Authorization header the
+// hub has just sent. A Redactor further down would not help, since it only
+// knows the secrets that were resolved, not a token written into the config.
+type withheldLog struct {
+	log    *slog.Logger
+	source string // "proxy" or "server"
+}
+
+func (w withheldLog) Write(p []byte) (int, error) {
+	w.log.Warn(withheldMessage, "source", w.source, "bytes", len(p))
+	return len(p), nil
 }
 
 // Serve accepts connections on l until [Server.Shutdown] is called, and then
@@ -250,7 +309,9 @@ func (s *Server) watchUpstream() {
 // waits for those handlers to return as well, which takes at most about a
 // second more: after that grace period, reads and writes on the client's
 // connection fail, so that a client that no longer reads cannot hold up the
-// handler.
+// handler. It is this deadline that bounds the wait. The deadline stays on
+// such a connection, so a client that keeps using it is cut off; the hub is
+// stopping anyway.
 //
 // When Drain returns, the Server sends nothing to the upstream: the caller
 // can stop the upstream. Drain may be called more than once.
@@ -276,7 +337,7 @@ func (s *Server) Drain(ctx context.Context) {
 	for f := range s.flights {
 		f.cancel(errDraining)
 		if err := errors.Join(f.client.SetReadDeadline(deadline), f.client.SetWriteDeadline(deadline)); err != nil {
-			s.log.Warn("cannot set a deadline on a client connection while draining", "error", err.Error())
+			s.log.Warn("cannot set a deadline on a client connection while draining")
 		}
 	}
 	s.mu.Unlock()
@@ -321,11 +382,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return err
 }
 
-// Activity reports when the latest /mcp request that was forwarded to the
-// upstream arrived (the zero time if there was none) and how many of them are
-// in flight. A request is in flight until its handler returns, which for an
-// SSE response is when the stream ends. Health requests and requests the hub
-// refused itself (404, 405, 415, 503) do not count.
+// Activity reports on the /mcp requests that passed the checks on entry
+// (path, method, not stopping, upstream not gone, no Content-Encoding): when
+// the latest of them arrived (the zero time if there was none) and how many
+// are in flight. A request is in flight until its handler returns, which for
+// an SSE response is when the stream ends.
+//
+// Whatever happens after the checks does not change that a request counts:
+// one that ends in the hub's own 502, or in the 503 of a dial refused because
+// the upstream had just exited, has counted. Health requests and requests
+// refused on entry (404, 405, 415, and 503 while stopping or after the
+// upstream exited) do not count. The time is that of the arrival; the end of
+// a long response does not move it.
 func (s *Server) Activity() (last time.Time, inFlight int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -477,9 +545,19 @@ func forwardedHeader(name string) bool {
 	return len(name) >= 4 && strings.EqualFold(name[:4], "Mcp-")
 }
 
-// stripRelayError removes the hub's own marker from an upstream response, so
-// that the upstream cannot pass its response off as one made by the hub.
-func stripRelayError(res *http.Response) error {
+// checkResponse is the proxy's ModifyResponse. It removes the hub's own
+// marker from an upstream response, so that the upstream cannot pass its
+// response off as one made by the hub.
+//
+// It also refuses a 101 (Switching Protocols). The hub never forwards an
+// Upgrade header, so the upstream has nothing to switch to. Returning an
+// error here makes the proxy close the upstream's connection and call the
+// error handler; left to itself, the proxy would reject the 101 as well but
+// keep that connection open.
+func checkResponse(res *http.Response) error {
+	if res.StatusCode == http.StatusSwitchingProtocols {
+		return errUnexpectedUpgrade
+	}
 	res.Header.Del(relayErrorHeader)
 	return nil
 }
@@ -489,20 +567,48 @@ func stripRelayError(res *http.Response) error {
 func (s *Server) proxyError(w http.ResponseWriter, r *http.Request, err error) {
 	level := slog.LevelWarn
 	status, code, message := http.StatusBadGateway, codeUpstreamUnreachable, "the upstream could not be reached"
-	switch {
-	case errors.Is(err, errUpstreamExited):
+	reason := forwardFailure(r.Context(), err)
+	switch reason {
+	case reasonUpstreamExited:
 		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
-	case errors.Is(context.Cause(r.Context()), errDraining):
+	case reasonShuttingDown:
 		level = slog.LevelDebug
 		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
-	case r.Context().Err() != nil:
-		// The client went away; nobody reads this response.
+	case reasonClientGone:
+		// Nobody reads this response.
 		level = slog.LevelDebug
 	}
-	// The error is from net or net/http: addresses and header names, never
-	// header values.
-	s.log.Log(r.Context(), level, "forwarding to the upstream failed", "code", code, "error", err.Error())
+	// Never err.Error(): see the reason* constants. The type of the error
+	// is a name from the Go source and safe to log.
+	s.log.Log(r.Context(), level, "forwarding to the upstream failed",
+		"code", code, "reason", reason, "error_type", fmt.Sprintf("%T", err))
 	refuse(w, status, code, message)
+}
+
+// forwardFailure sorts the error of a failed forward into one of the reason*
+// constants, by errors.Is and by type only.
+func forwardFailure(ctx context.Context, err error) string {
+	var netErr net.Error
+	var opErr *net.OpError
+	switch {
+	case errors.Is(err, errUpstreamExited):
+		return reasonUpstreamExited
+	case errors.Is(context.Cause(ctx), errDraining):
+		return reasonShuttingDown
+	case ctx.Err() != nil:
+		return reasonClientGone
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return reasonConnectionRefused
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return reasonTimeout
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return reasonConnectFailed
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return reasonClosedBeforeAnswer
+	default:
+		return reasonBadResponse
+	}
 }
 
 // logRequest writes one debug line per request: method, path on the hub,
