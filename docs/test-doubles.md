@@ -7,6 +7,7 @@ M1（hub）と M2（relay）の自動テストで使う代役の使い方と、�
 | op のモック | `internal/testutil/opmock/testdata/bin/op` と、Go の helper `internal/testutil/opmock` | bash のスクリプト（macOS 標準の bash 3.2 で動く） |
 | 偽 upstream | `internal/testutil/fakeupstream` | Go の package。テストのプロセスの中でも、別プロセスでも動く |
 | 偽の `docker` コマンド | `internal/testutil/fakedocker/testdata/bin/docker` と、Go の package `internal/testutil/fakedocker` | bash の shim が、テスト用バイナリ自身を `fake-docker` の役で起動し直す（§6） |
+| race のもとでの子の扱い（代役ではなく helper） | `internal/testutil/raceexit` | Go の package。テストが起動する代役の子に `GORACE=atexit_sleep_ms=0` を渡す（`Entry`、`Env`。race つきのバイナリが終了コード 0 で終わるたびの約 1 秒の眠りを切る）。`RequireNoReport` は、harness が集めた子の出力に race の報告（`WARNING: DATA RACE`）があればテストを落とす。製品のコードを動かす役（hub の役、M2 の relay）には渡さない（README §10 の D42、§14.1） |
 | `fake-op`（`internal/secret` 専用） | `internal/secret/testdata/bin/fake-op` | POSIX の sh の固定のスクリプト。op のモックにない動き（process group、任意の出力と終了コード、環境を返す）を試すためのもの。名前は `op` ではなく、絶対パスでだけ実行する（PATH に置かない）。op のモックの代わりではなく、ほかの package からは使わない |
 
 op のモック、偽 upstream、偽の `docker` コマンドは、どれも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
@@ -280,7 +281,7 @@ README §10 には、ここへの参照だけを置いている。
 
 ### 6.1 使い方
 
-偽物は、固定の bash の shim（`testdata/bin/docker`）と、Go の実装からなる。別のバイナリは作らない。shim が、**テスト用バイナリ自身を `fake-docker` の役で起動し直す**（偽 upstream の §2.2 と同じ流儀）。そのため、偽の `docker` を使うテストの package は、`TestMain` で hook を呼ぶ。
+偽物は、固定の bash の shim（`testdata/bin/docker`）と、Go の実装からなる。別のバイナリは作らない。shim が、**テスト用バイナリ自身を `fake-docker` の役で起動し直す**（偽 upstream の §2.2 と同じ流儀）。そのため、偽の `docker` を使うテストの package は、`TestMain` で hook を呼ぶ。shim は、起動し直す前に `GORACE=atexit_sleep_ms=0` を設定する（すでに設定されていれば、空でも残す。race つきのテスト用バイナリが、docker のコマンドのたびに約 1 秒眠らないように。README §10 の D42）。
 
 ```go
 func TestMain(m *testing.M) {

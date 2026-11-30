@@ -487,7 +487,7 @@ mcp-repo-relay version
 | D39 | `op` が失敗したときにログに出す stderr の最後の行（表示専用。§5.3）に、形の正しい `op://` の参照が含まれうることを受け入れる（2026-11-30） | 参照は secret ではなく、エラーの文言にも同じ参照が出る。この行を作るのは `op` の失敗だけで、`op` は形を確かめた参照でしか起動しないので、`env:` の名前や値、貼り間違えた token が入る経路はない |
 | D40 | `hub` サブコマンドのログの既定のレベルは Info（§8）（2026-11-30） | warn（PATH の掃除）と error（後始末の失敗、secret の失敗）が既定で出ないと、D29 と D30 の「ログに残す」が成り立たない。upstream の子プロセスの出力は Info で出るので、既定が warn だと、起動の失敗の原因（upstream 自身のエラー）が利用者に見えない |
 | D41 | upstream の ready の確認の URL は、文字列をつないで parse せず、scheme、host、path を分けて組み立てる（2026-11-30） | 文字列をつないで parse すると、`!`、`'`、`(`、`)`、`*`、`[`、`]` を含むパスで、転送と ready の確認が upstream に送るバイト列が違った（PR #19 のレビュー）。転送の側と同じ組み立て方に揃える。`%` は D36 のまま断る |
-| D42 | race detector のもとでテストが遅くなる分は、テストが起動する子に `GORACE=atexit_sleep_ms=0` を渡して消す（子の環境を厳密に比べるテストには足さない）。渡していないテストのうち、時間に余裕のないもの（「`ready_timeout` より十分早く戻る」、`docker stop -t 1` など）は、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする（2026-11-30） | race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る。テストはテスト用バイナリ自身を子として起動し直すので、子ごとに積み上がり、時間に頼るテストが不安定になる |
+| D42 | race detector のもとで、テストが起動する子のうち、テスト用の代役（偽 upstream、偽の `docker`、package 専用の upstream の役、`tools/mcp-host-probe` の子）には `GORACE=atexit_sleep_ms=0` を渡し、終了のたびの約 1 秒の眠りを切る（helper は `internal/testutil/raceexit` の `Entry` と `Env`。偽の `docker` の shim は自分で設定する。op のモックはシェルスクリプトなので要らない）。製品のコードを子として動かす役（`internal/cli` の hub の役。M2 では relay）と、子の環境を厳密に比べるテストには渡さない。子を起動して出力を集める harness は、集めた出力を `raceexit.RequireNoReport` に渡し、race の報告（`WARNING: DATA RACE`）があればテストを落とす。渡していない子を使う、時間に余裕のないテスト（「`ready_timeout` より十分早く戻る」、`docker stop -t 1` など）は、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする（2026-11-30） | race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る（`GORACE` の `atexit_sleep_ms` の既定）。テストはテスト用バイナリ自身を子として起動し直すので、子ごとに積み上がり、時間に頼るテストが不安定になる（切ると、2 CPU で race つきの全体が約 119 秒から約 53 秒になった）。製品のコードの役に渡さないのは、その眠りが、処理の後に遅れて起きる race を見つける最後の機会だから（渡すと、`hub.Run` が戻ってから 300ms 後の race を、`internal/cli` のテストが見逃した。PR #25 のレビューの実測）。子の中の race は、子の stderr に報告が出て、終了コード 0 の代わりに 66 で終わるだけで、親が終了コードや出力を見ていなければ見逃されるので、harness が出力を確かめる |
 | D43 | `hub` サブコマンドは、SIGINT、SIGTERM に加えて、SIGHUP でも後始末をして止まる（D22 に足す。D22 の「SIGINT と SIGTERM」を広げる）（2026-11-30） | 前景の hub の端末（ssh、ターミナルのタブ）を閉じると SIGHUP が届く。Go の既定では SIGHUP で即死し、後始末がされず、upstream（自分の process group にいて SIGHUP を受けない）と socket が残る。relay が hub を切り離して起動する（M2。§6.2）と、端末からは来なくなるが、足しておいて害はない |
 | D44 | `hub` サブコマンドは、最初の停止の signal で停止を始め、2回目以降の signal は、upstream の後始末が済むまで無視する（warn をログに出す）。signal は、プロセスが終わるまで捕まえたままにする。後始末が固まったときの強制終了の口は M3 で検討する（2026-11-30） | 後始末（hub が上限で区切る。§8）を必ず最後まで済ませるため。Ctrl-C を続けて押して後始末の途中で止まると、upstream が残る。捕まえたままにするのは、hub の処理が終わった後に来た signal で、終了コードが signal による死に変わらないようにするため。引き換え: 後始末の途中の hub を止める手段は、上限まで待つか、SIGKILL（upstream が残りうる）になる |
 | D45 | `hub` サブコマンドの signal は、`internal/cli` の、そのサブコマンドの入口で捕まえる（`main.go` では捕まえない）（2026-11-30） | テストは、サブコマンドの入口を直接呼んで、テスト用バイナリを hub のプロセスとして動かす。`main.go` に置くと、本番の配線をテストで確かめられない（D34 の標準の `log` と同じ理由）。relay は止まり方が hub と違いうる（M2 で決める。§12）。採らなかった案: `main.go` で signal を context につなぐ |
@@ -593,6 +593,7 @@ mcp-repo-relay version
   - hub の終了を待つときは、1 以外の 0 でない終了で、upstream や socket の残りを探す（D48。終了コード 2 は、後始末のされない runtime の終了でも出る）。1 を除くかも、ここで決める: ごくまれに、`net/http` の内部の矛盾による `log.Fatalf` で、後始末なしに 1 で終わりうる（§8。設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) の §11.2）。
   - 切り離した hub の終了コードを受け取れるのは、hub を起動した relay が生きている間だけ。`stop` は hub の親ではないので終了コードを知らず、「1 以外の 0 でない終了で残りを探す」（D48）は使えない。`stop` と掃除（M3）は、終了コードに頼らない方法で残りを探す（または、終了の状態を知る口を設計する）。
   - hub を止める側は、hub が止まるまでの全体の上限（既定で exec 約 28 秒、docker 約 48 秒。§8、D37）を待ってから SIGKILL を送る。hub は2回目以降の signal を無視する（D44）。SIGKILL では後始末がされず、upstream が残りうる。
+  - relay（製品のコード）を子として起動するテストの harness は、子の出力を `raceexit.RequireNoReport` に渡す。relay の役には `GORACE` を渡さない（D42。§14.1）。
   - relay の signal の扱いを決める。M1 のレビューの申し送り: hub と同じく、サブコマンドの入口（`internal/cli`）で捕まえる形が合う（D45 は `hub` だけの決まり）。止まり方が hub（2回目以降を無視して後始末を待つ）と違うなら、hub の処理は流用しない。
 - **relay が hub の応答を読むときの決まり:**
   - hub が自分で返した応答の印は、ヘッダの `X-Relay-Error` からだけ読む。trailer は見ない（upstream の trailer の `X-Relay-Error` は、hub が消せずに届く）。
@@ -679,6 +680,7 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 - **op のモックを置かないテスト**（`op` が見つからない場合の確認など）は、relay と hub が補うフォルダ（§5.1）をテスト用のものに差し替え、実行の前に、テスト対象が使う PATH で `op` の解決先が**何もない**こと（`opmock.Resolve` の `ok` が false）を確かめる。差し替えないと、Mac では補った `/opt/homebrew/bin` の本物の `op` に届く。
 - テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする（§11-1、[docs/test-doubles.md](docs/test-doubles.md) の §3）。
 - `internal/testutil` を import するのは `_test.go` だけ（`.golangci.yml` の depguard で検査する）。
+- **race のもとでの子:** テストが起動するテスト用の代役（偽 upstream、偽の `docker`、package 専用の upstream の役など）の環境には `raceexit.Entry`（`internal/testutil/raceexit`。`GORACE=atexit_sleep_ms=0`）を足す。製品のコードを子として動かす役（hub の役、M2 の relay）と、子の環境を厳密に比べるテストには足さない。子を起動して出力を集める harness は、その出力を `raceexit.RequireNoReport` に渡し、子の中の race でテストを落とす（D42）。
 
 ### 14.2 ローカル開発環境の準備
 
@@ -718,7 +720,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 - **`GOFLAGS=-buildvcs=false`:** git worktree では `.git` がファイルで、指す先がコンテナから見えない。Go 1.26.11 はこれを repository とみなさず、`GOFLAGS` を外してもビルドは成功し、VCS の情報は埋め込まれなかった（`-buildvcs=true` でも同じ）。worktree でのビルドに必須ではないが、main の checkout（`.git` がフォルダ）では VCS の情報が埋め込まれうるので（未実測）、どの checkout でも同じ結果になるように付けたままにする。release の version は ldflags で入れる（M5）。
 - **cache:** module、build、golangci-lint の cache を、名前付き volume（`go-mod-cache`、`go-build-cache`、`golangci-lint-cache`）に持つ。
 - **Docker の socket は渡さない**（コンテナからホストの Docker を操作させない）。`CGO_ENABLED=0`。
-- **race detector:** `go test -race ./...` は、Linux（`dev` コンテナと CI）だけで走らせる。Linux の `-race` は cgo を要する（`CGO_ENABLED=0` のままでは `go: -race requires cgo` で止まる）ので、`check` と CI の race の step だけが `CGO_ENABLED=1` にする。image の gcc を使う。build、vet、cgo なしの test、`scripts/build-darwin.sh`、`scripts/test-darwin.sh` は `CGO_ENABLED=0` のまま（2026-11-30。race の追加の前後で、`bin/mcp-repo-relay` と macOS のテスト用バイナリの hash が同じだった）。macOS の `scripts/test-darwin.sh` では race を走らせない。
+- **race detector:** `go test -race ./...` は、Linux（`dev` コンテナと CI）だけで走らせる。Linux の `-race` は cgo を要する（`CGO_ENABLED=0` のままでは `go: -race requires cgo` で止まる）ので、`check` と CI の race の step だけが `CGO_ENABLED=1` にする。image の gcc を使う。build、vet、cgo なしの test、`scripts/build-darwin.sh`、`scripts/test-darwin.sh` は `CGO_ENABLED=0` のまま（2026-11-30。race の追加の前後で、`bin/mcp-repo-relay` と macOS のテスト用バイナリの hash が同じだった）。macOS の `scripts/test-darwin.sh` は、いまは race を付けない。race つきの macOS 向けのテスト用バイナリは、`dev` コンテナでクロスビルドでき（darwin の race は cgo を要さない）、Mac の上で全 package が通り、race の検出も効くことを確かめた（2026-11-30。PR #25 のレビュー）。`scripts/test-darwin.sh` に opt-in の `--race` を足すかは未決。テストが起動する子の扱いは §14.1（D42）。
 - **macOS 向けの成果物:** コンテナでクロスビルドした `bin/mcp-repo-relay` が Mac で `version` を実行でき、`go test -c` で作ったテスト用バイナリ（`internal/cli`）が Mac で通ることを確かめた。
 
 **git worktree**
