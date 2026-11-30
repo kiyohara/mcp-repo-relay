@@ -1,5 +1,13 @@
-// Package raceexit keeps child processes of the tests from sleeping at exit
-// under the race detector (README §10 D42).
+// Package raceexit handles the race detector in child processes of the
+// tests: it keeps them from sleeping at exit (README §10 D42), and
+// [RequireNoReport] makes a race found in a child fail the test.
+//
+// A race in a child does not fail the test by itself. The child prints a
+// report on its stderr and, if it would have exited with 0, exits with 66;
+// but the stop of an upstream does not look at its exit code, and its
+// stderr only reaches a log or a buffer of the harness. So every harness
+// that collects the output of a child calls [RequireNoReport] on it at the
+// end of the test.
 //
 // A binary built with -race sleeps for a second when it exits with status 0
 // (atexit_sleep_ms of GORACE, 1000 by default), to give other goroutines a
@@ -32,7 +40,50 @@
 //     so that what they check stays the same.
 package raceexit
 
-import "strings"
+import (
+	"strings"
+	"testing"
+)
+
+// Report starts every report of the race detector. The runtime prints it
+// on stderr, on a line of its own, for each race it finds.
+const Report = "WARNING: DATA RACE"
+
+// reportEnd is the line of '=' that ends a report.
+const reportEnd = "=================="
+
+// maxReport bounds what RequireNoReport prints.
+const maxReport = 8000
+
+// RequireNoReport fails the test when output, the output of one or more
+// children collected by a harness (as it is, or as lines of a log), has a
+// race report. what names the output in the message. Only the reports are
+// printed, not the rest of the output.
+func RequireNoReport(t testing.TB, what, output string) {
+	t.Helper()
+	if !strings.Contains(output, Report) {
+		return
+	}
+	var reports strings.Builder
+	in := false
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, Report) {
+			in = true
+		}
+		if in {
+			reports.WriteString(line)
+			if !strings.Contains(line, Report) && strings.Contains(line, reportEnd) {
+				in = false
+			}
+		}
+	}
+	text := reports.String()
+	if len(text) > maxReport {
+		text = text[:maxReport] + "\n... (truncated)"
+	}
+	t.Errorf("the race detector reported %d race(s) in a child process (%s):\n%s",
+		strings.Count(output, Report), what, text)
+}
 
 const (
 	// Name is the variable that the race runtime reads.

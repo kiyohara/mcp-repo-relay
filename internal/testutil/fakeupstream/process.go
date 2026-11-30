@@ -254,6 +254,7 @@ func StartProcess(t testing.TB, opts Options) *Process {
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-p.waited
+		raceexit.RequireNoReport(t, "stderr of the fake upstream process", p.Stderr())
 	})
 
 	select {

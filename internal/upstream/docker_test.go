@@ -61,6 +61,8 @@ func newDockerHarness(t *testing.T) *dockerHarness {
 				t.Errorf("container %s (pid %d) was left running", c.Name, c.PID)
 			}
 		}
+		// A race in docker run does not fail the test on its own (raceexit).
+		raceexit.RequireNoReport(t, "output of docker run", h.out.String())
 		if t.Failed() || testing.Verbose() {
 			t.Logf("log of the upstream package:\n%s", h.logs.String())
 		}

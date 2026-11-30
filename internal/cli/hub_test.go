@@ -512,6 +512,11 @@ func (s *hubSetup) start() *hubProcess {
 	cmd.Env = s.env()
 	cmd.Dir = s.dir
 	p := &hubProcess{t: s.t, cmd: cmd, sock: s.sock, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})}
+	// Registered before the cleanups below, so it runs once the hub has
+	// ended and its stderr is complete. That stderr has the reports of the
+	// hub itself and, through its log, of the upstream role: a race in
+	// either does not always fail the test on its own (raceexit).
+	s.t.Cleanup(func() { raceexit.RequireNoReport(s.t, "stderr of the hub process", p.stderr.String()) })
 	cmd.Stdout = p.stdout
 	var stderrWriter *os.File
 	if s.stderrPipe {

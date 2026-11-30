@@ -109,6 +109,8 @@ func newHarness(t *testing.T) *harness {
 				_ = syscall.Kill(p.pid, syscall.SIGKILL)
 			}
 		}
+		// A race in a child does not fail the test on its own (raceexit).
+		raceexit.RequireNoReport(t, "output of the child", h.text())
 		if t.Failed() || testing.Verbose() {
 			t.Logf("log of the upstream package:\n%s", h.logs.String())
 		}

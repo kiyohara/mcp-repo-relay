@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // The HTTP behaviour asserted here was measured against the pinned
@@ -673,6 +674,8 @@ func TestProcessRejectsUnsafeCommandLines(t *testing.T) {
 			if code := cmd.ProcessState.ExitCode(); code != 2 {
 				t.Errorf("exit code = %d, want 2; stderr: %s", code, stderr.String())
 			}
+			// Not 0, so a race would not change the exit code (raceexit).
+			raceexit.RequireNoReport(t, "stderr of the fake upstream", stderr.String())
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
@@ -697,4 +700,6 @@ func TestProcessMaxLifetime(t *testing.T) {
 	if code := cmd.ProcessState.ExitCode(); code != 3 {
 		t.Errorf("exit code = %d, want 3; stderr: %s", code, stderr.String())
 	}
+	// Not 0, so a race would not change the exit code (raceexit).
+	raceexit.RequireNoReport(t, "stderr of the fake upstream", stderr.String())
 }

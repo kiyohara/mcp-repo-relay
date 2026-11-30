@@ -68,6 +68,9 @@ func startChild(t *testing.T, dir string, env []string, flags ...string) *child 
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		// A race in the probe does not always fail the test on its own
+		// (raceexit).
+		raceexit.RequireNoReport(t, "stderr of the probe process", stderr.String())
 	})
 	return &child{t: t, cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout), stdoutPipe: stdout, stderr: stderr, logPath: logPath}
 }

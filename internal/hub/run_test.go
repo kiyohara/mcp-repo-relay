@@ -138,6 +138,10 @@ func newRunEnv(t *testing.T, config string) *runEnv {
 		hooks: defaultRunHooks,
 		wait:  runWait,
 	}
+	// Registered before any Run, so it runs after Run has stopped the upstream: the
+	// output of the upstream is in the log, and a race in it does not fail
+	// the test on its own (raceexit).
+	t.Cleanup(func() { raceexit.RequireNoReport(t, "output of the upstream in the log", h.text.String()) })
 	dir := t.TempDir()
 	h.base = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
 	config = strings.ReplaceAll(config, "@EXE@", strconv.Quote(h.exe))

@@ -25,6 +25,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // The tests follow the table in docs/design/m1-hub.md §5.3, one group per row.
@@ -86,6 +87,9 @@ func docker(t *testing.T, f *fakedocker.Fake, env []string, args ...string) resu
 	if err != nil && !errors.As(err, &exitErr) {
 		t.Fatalf("docker %q: %v", args, err)
 	}
+	// A command that is expected to fail exits with its own status even
+	// when the race detector found something (raceexit).
+	raceexit.RequireNoReport(t, "stderr of a docker command", stderr.String())
 	return result{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
 
@@ -150,6 +154,8 @@ func start(t *testing.T, f *fakedocker.Fake, env []string, args ...string) *cont
 	t.Cleanup(func() {
 		_ = c.cmd.Process.Kill()
 		<-c.done
+		// A race in docker run does not fail the test on its own (raceexit).
+		raceexit.RequireNoReport(t, "stderr of docker run", c.stderr.String())
 	})
 	return c
 }
