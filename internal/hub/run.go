@@ -27,12 +27,19 @@ const (
 	// drainTimeout is how long requests in flight may take when the hub
 	// stops. Server.Drain may take about a second more.
 	drainTimeout = 5 * time.Second
-	// stopTimeout is how long Run waits for Upstream.Stop. These are the
-	// numbers of exec: the default stop grace of the upstream package (5s)
-	// and 10s to confirm that nothing is left, the bound an exec Stop keeps
-	// by itself. The cleanup of docker may take StopGrace + 30s in all; H
-	// widens this per kind.
-	stopTimeout = 5*time.Second + 10*time.Second
+	// stopTimeoutExec and stopTimeoutDocker are how long Run waits for
+	// Upstream.Stop before it tells it to go to the forced stop (the ctx of
+	// Stop ends). They are not the time Stop takes: Stop returns only once it
+	// has confirmed that nothing is left, or has given up, within the bound
+	// that the upstream package keeps by itself (D37). With the default stop
+	// grace (5s) that bound is 5s + 10s for exec and 5s + 30s for docker;
+	// Run waits as long, so that the graceful stop gets its whole time.
+	//
+	// Stopping the hub (drain, stop, shutdown, the return of Serve) takes at
+	// most about 6s + 15s + 2s + 5s = 28s with exec and 6s + 35s + 2s + 5s =
+	// 48s with docker.
+	stopTimeoutExec   = 5*time.Second + 10*time.Second
+	stopTimeoutDocker = 5*time.Second + 30*time.Second
 	// shutdownTimeout is how long the connections of clients may take to
 	// finish after the listener is closed.
 	shutdownTimeout = 2 * time.Second
@@ -42,7 +49,10 @@ const (
 )
 
 // The executables that Run looks up by name.
-const opName = "op"
+const (
+	opName     = "op"
+	dockerName = "docker"
+)
 
 // The variables of the hub's environment that an exec upstream gets, besides
 // [inject.env] (J7).
@@ -92,9 +102,11 @@ type RunOptions struct {
 // In this order (docs/design/m1-hub.md §7) it reads the server definition,
 // checks everything that can be checked without running anything (secret
 // references, executables, the socket path) and reports all of those problems
-// at once, resolves the secrets, starts the upstream, listens on the socket
-// and serves. Executables are looked up only in the PATH of RunOptions.Env,
-// and every child gets that PATH without its empty and relative entries.
+// at once, makes sure that the image of a docker upstream is present (the
+// only command run before the secrets), resolves the secrets, starts the
+// upstream, listens on the socket and serves. Executables are looked up only
+// in the PATH of RunOptions.Env, and every child gets that PATH without its
+// empty and relative entries.
 //
 // When ctx is done Run stops: it drains the requests in flight, stops the
 // upstream, closes the socket and returns nil. Every other end is an *Error.
@@ -112,14 +124,22 @@ func Run(ctx context.Context, o RunOptions) error {
 }
 
 // runHooks are the points where the tests replace parts of Run: the start of
-// the upstream, and the making of the secret resolver (to see the
-// environment that op gets).
+// the upstream, the check of a docker image, and the making of the secret
+// resolver (to see the environment that op gets). Tests replace single fields
+// of defaultRunHooks.
 type runHooks struct {
-	startExec   func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
-	newResolver func(env []string, opPath string) *secret.Resolver
+	startExec        func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
+	startDocker      func(ctx context.Context, s upstream.DockerSpec, o upstream.Options) (upstream.Upstream, error)
+	checkDockerImage func(ctx context.Context, s upstream.DockerSpec) error
+	newResolver      func(env []string, opPath string) *secret.Resolver
 }
 
-var defaultRunHooks = runHooks{startExec: upstream.StartExec, newResolver: newResolver}
+var defaultRunHooks = runHooks{
+	startExec:        upstream.StartExec,
+	startDocker:      upstream.StartDocker,
+	checkDockerImage: upstream.CheckDockerImage,
+	newResolver:      newResolver,
+}
 
 // Phase says where [Run] failed.
 type Phase int
@@ -212,10 +232,21 @@ func (e *Error) Unwrap() error { return e.Err }
 
 // plan is what the checks before any child process produce.
 type plan struct {
-	cfg     *config.Config
-	name    string
-	opPath  string // empty when no secret uses op
-	cmdPath string // the exec upstream
+	cfg        *config.Config
+	name       string
+	opPath     string // empty when no secret uses op
+	cmdPath    string // the exec upstream
+	dockerPath string // the docker command, for a docker upstream
+	container  string // the name of the container, for a docker upstream
+}
+
+// stopTimeout returns how long Run waits for Upstream.Stop of this kind of
+// upstream before the forced stop.
+func (p *plan) stopTimeout() time.Duration {
+	if p.cfg.Upstream.Kind == config.KindDocker {
+		return stopTimeoutDocker
+	}
+	return stopTimeoutExec
 }
 
 func run(ctx context.Context, o RunOptions, hooks runHooks) error {
@@ -236,10 +267,18 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	if err != nil {
 		return err
 	}
-	if p.cfg.Upstream.Kind != config.KindExec {
-		// kind = "docker" comes with its own pull request (H). Refuse before
-		// the secrets are resolved, so that op is not run for nothing.
-		return &Error{Phase: PhaseUpstream, Err: fmt.Errorf("upstream kind docker: %w", errors.ErrUnsupported)}
+	// 3, 4. docker: the container's name, and the image. Before the secrets,
+	// so that op is not run (and approved) for an upstream that cannot start.
+	if p.cfg.Upstream.Kind == config.KindDocker {
+		p.container = containerName(p.name)
+		stopped, err := checkImage(ctx, p, env, hooks)
+		if stopped {
+			log.Info("stopped while checking the docker image")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	// 5. Secrets.
@@ -263,19 +302,46 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		return err
 	}
 
-	// 6. Values for the upstream and for the headers.
-	port, err := upstream.PickLoopbackPort()
-	if err != nil {
-		return &Error{Phase: PhaseUpstream, Err: err}
+	// 6. Values for the upstream and for the headers. ${port} is the port the
+	// upstream listens on: one the hub picks for exec, upstream.port (inside
+	// the container) for docker.
+	port := p.cfg.Upstream.Port
+	if p.cfg.Upstream.Kind == config.KindExec {
+		if port, err = upstream.PickLoopbackPort(); err != nil {
+			return &Error{Phase: PhaseUpstream, Err: err}
+		}
 	}
 	lookup := newLookup(values, port)
 	inject, err := injectFunc(p.cfg.Headers, lookup)
 	if err != nil {
 		return &Error{Phase: PhaseSecrets, Err: err}
 	}
-	spec, err := execSpec(p, env, o.WorkDir, port, lookup, log)
-	if err != nil {
-		return &Error{Phase: PhaseSecrets, Err: err}
+	// start starts the upstream of the kind; the specs stay inside it.
+	var start func(ctx context.Context, o upstream.Options) (upstream.Upstream, error)
+	switch p.cfg.Upstream.Kind {
+	case config.KindDocker:
+		spec, err := dockerSpec(p, env, lookup)
+		if err != nil {
+			return &Error{Phase: PhaseSecrets, Err: err}
+		}
+		start = func(ctx context.Context, o upstream.Options) (upstream.Upstream, error) {
+			up, err := hooks.startDocker(ctx, spec, o)
+			if err != nil {
+				return nil, withPortHint(err)
+			}
+			return up, nil
+		}
+	default:
+		spec, err := execSpec(p, env, o.WorkDir, port, lookup, log)
+		if err != nil {
+			return &Error{Phase: PhaseSecrets, Err: err}
+		}
+		start = func(ctx context.Context, o upstream.Options) (upstream.Upstream, error) {
+			return hooks.startExec(ctx, spec, o)
+		}
+	}
+	stop := func(up upstream.Upstream, output interface{ Close() error }) error {
+		return stopUpstream(up, output, p.stopTimeout())
 	}
 
 	// 7. The upstream. Its output goes through the Redactor to the log; the
@@ -289,7 +355,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	if readyPath == "" {
 		readyPath, anyStatus = p.cfg.Upstream.Path, true
 	}
-	up, err := hooks.startExec(ctx, spec, upstream.Options{
+	up, err := start(ctx, upstream.Options{
 		ReadyPath:      readyPath,
 		ReadyAnyStatus: anyStatus,
 		ReadyTimeout:   p.cfg.Upstream.ReadyTimeout,
@@ -305,7 +371,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 
 	// 8. The socket.
 	if ctx.Err() != nil {
-		return finish(log, true, 0, nil, stopUpstream(up, output))
+		return finish(log, true, 0, nil, stop(up, output))
 	}
 	srv := NewServer(ServerOptions{
 		Upstream:     up.URL(),
@@ -323,7 +389,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	l, err := ListenUnix(o.SocketPath)
 	if err != nil {
 		canceled := ctx.Err() != nil
-		return finish(log, canceled, PhaseListen, err, stopUpstream(up, output))
+		return finish(log, canceled, PhaseListen, err, stop(up, output))
 	}
 
 	// 9. Serve until ctx is done, the upstream exits, or serving fails.
@@ -382,7 +448,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		srv.Drain(drainCtx)
 		cancel()
 	}
-	stopErr := stopUpstream(up, output)
+	stopErr := stop(up, output)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Warn("closing the socket failed", "error_type", fmt.Sprintf("%T", err))
@@ -432,9 +498,10 @@ func finish(log *slog.Logger, canceled bool, phase Phase, cause, cleanup error) 
 
 // stopUpstream stops up, confirms that nothing is left, and then closes the
 // writer of its output (Stop has returned, so the upstream writes nothing
-// more). It returns the error of Stop.
-func stopUpstream(up upstream.Upstream, output interface{ Close() error }) error {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+// more). It returns the error of Stop. After timeout Stop goes to the forced
+// stop, and still returns only after its confirmation.
+func stopUpstream(up upstream.Upstream, output interface{ Close() error }, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	err := up.Stop(ctx)
 	_ = output.Close()
@@ -493,6 +560,13 @@ func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
 				preconditions = append(preconditions, fmt.Errorf("upstream.command was not found in PATH or is not an executable file: %w", err))
 			}
 			p.cmdPath = path
+		}
+		if cfg.Upstream.Kind == config.KindDocker {
+			path, err := procenv.LookPath(dockerName, env)
+			if err != nil {
+				preconditions = append(preconditions, fmt.Errorf("the docker command is needed for an upstream of kind docker and was not found in PATH: %w", err))
+			}
+			p.dockerPath = path
 		}
 	}
 
@@ -657,13 +731,9 @@ func injectFunc(headers []config.Pair, l lookup) (func(h http.Header), error) {
 // the numbers are logged. The command was looked up with the PATH of env,
 // not with this one.
 func execSpec(p *plan, env []string, dir string, port int, l lookup, log *slog.Logger) (upstream.ExecSpec, error) {
-	args := make([]string, 0, len(p.cfg.Upstream.Args))
-	for i, arg := range p.cfg.Upstream.Args {
-		value, err := arg.Expand(l.portOnly)
-		if err != nil {
-			return upstream.ExecSpec{}, fmt.Errorf("upstream.args[%d]: %w", i, err)
-		}
-		args = append(args, value)
+	args, err := expandArgs(p.cfg.Upstream.Args, l)
+	if err != nil {
+		return upstream.ExecSpec{}, err
 	}
 
 	injected := make(map[string]bool, len(p.cfg.Env))
@@ -677,14 +747,11 @@ func execSpec(p *plan, env []string, dir string, port int, l lookup, log *slog.L
 		}
 	}
 	for _, pair := range p.cfg.Env {
-		value, err := pair.Value.Expand(l.all)
+		entry, err := expandEnv(pair, l)
 		if err != nil {
-			return upstream.ExecSpec{}, fmt.Errorf("inject.env.%s: %w", pair.Name, err)
+			return upstream.ExecSpec{}, err
 		}
-		if strings.ContainsRune(value, 0) {
-			return upstream.ExecSpec{}, fmt.Errorf("inject.env.%s: the value after expansion contains a NUL byte", pair.Name)
-		}
-		childEnv = append(childEnv, pair.Name+"="+value)
+		childEnv = append(childEnv, entry)
 	}
 
 	// Only a PATH from [inject.env] needs it: the PATH of env is clean, but
@@ -699,6 +766,35 @@ func execSpec(p *plan, env []string, dir string, port int, l lookup, log *slog.L
 	}
 
 	return upstream.ExecSpec{Path: p.cmdPath, Args: args, Env: childEnv, Dir: dir, Port: port}, nil
+}
+
+// expandArgs expands ${port} in upstream.args. Errors name the argument by
+// its index, never its value.
+func expandArgs(templates []config.Template, l lookup) ([]string, error) {
+	args := make([]string, 0, len(templates))
+	for i, arg := range templates {
+		value, err := arg.Expand(l.portOnly)
+		if err != nil {
+			return nil, fmt.Errorf("upstream.args[%d]: %w", i, err)
+		}
+		args = append(args, value)
+	}
+	return args, nil
+}
+
+// expandEnv expands one variable of [inject.env] into "NAME=value". A value
+// with a NUL byte cannot reach a process (an exec upstream, or `docker run`,
+// which passes it into the container with -e NAME), so it is refused here,
+// before anything is started. Errors name the variable, never its value.
+func expandEnv(pair config.Pair, l lookup) (string, error) {
+	value, err := pair.Value.Expand(l.all)
+	if err != nil {
+		return "", fmt.Errorf("inject.env.%s: %w", pair.Name, err)
+	}
+	if strings.ContainsRune(value, 0) {
+		return "", fmt.Errorf("inject.env.%s: the value after expansion contains a NUL byte", pair.Name)
+	}
+	return pair.Name + "=" + value, nil
 }
 
 // isDone reports whether ch is closed, without blocking.

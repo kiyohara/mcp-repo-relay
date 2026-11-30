@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 )
 
@@ -23,6 +24,8 @@ import (
 // call `go` at run time (README §14.1):
 //
 //   - fake-upstream: the fake upstream (docs/test-doubles.md §2.2).
+//   - fake-docker: the fake docker command (docs/test-doubles.md §6), which
+//     runs the fake upstream as its container.
 //   - hub-test-child: an exec upstream of this package's own, for what the
 //     fake upstream does not do (see testChildMain).
 const testChildArg = "hub-test-child"
@@ -32,6 +35,7 @@ const testEnvPath = "/_test/env"
 
 func TestMain(m *testing.M) {
 	fakeupstream.RunIfChild()
+	fakedocker.RunIfChild()
 	if len(os.Args) > 1 && os.Args[1] == testChildArg {
 		os.Exit(testChildMain(os.Args[2:], os.Stderr))
 	}
