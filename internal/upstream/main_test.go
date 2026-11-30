@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 )
 
@@ -23,6 +24,8 @@ import (
 // call `go` at run time (README §14.1):
 //
 //   - fake-upstream: the fake upstream (docs/test-doubles.md §2.2).
+//   - fake-docker: the fake docker command (docs/test-doubles.md §6), which
+//     the tests of StartDocker run through its shim.
 //   - upstream-test-child: a child of this package's own, for what the fake
 //     upstream does not do (report its environment, redirect, ignore SIGTERM,
 //     never listen, exit on request, leave a grandchild behind).
@@ -42,6 +45,7 @@ const exitTestChildLifetime = 3
 
 func TestMain(m *testing.M) {
 	fakeupstream.RunIfChild()
+	fakedocker.RunIfChild()
 	runIfTestChild()
 
 	// Nothing in this package may write to the standard logger: net/http does
