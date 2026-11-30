@@ -1165,8 +1165,9 @@ func TestForwardFailure(t *testing.T) {
 	cancel()
 	draining, cancelDraining := context.WithCancelCause(context.Background())
 	cancelDraining(errDraining)
-	// What RoundTrip returned when the upstream closed the connection while
-	// the body was being written (seen on Linux and macOS).
+	// What RoundTrip returns when the upstream closed the connection while
+	// the body was being written (seen on Linux and macOS): the error of the
+	// body write, which net/http reports in place of the read side's.
 	bodyWriteOnClosed := opError("readfrom", opError("write", net.ErrClosed))
 
 	cases := []struct {
@@ -1242,26 +1243,51 @@ func TestUpstreamCutMidStream(t *testing.T) {
 
 // requireFailureLogged waits for the log line of a request that could not be
 // forwarded, with the given level, X-Relay-Error code and reason, and checks
-// that it has no error text.
+// that it has no error text. If the line does not come, the failure lists
+// the level, reason and error_type of the failure lines that did come (fixed
+// words and Go type names only: nothing the upstream sent).
 func requireFailureLogged(t testing.TB, h *testHub, level, code, reason string) {
 	t.Helper()
-	eventually(t, fmt.Sprintf("the %s line with reason %q in the log", level, reason), func() bool {
-		for _, record := range h.Logs.records(t) {
-			if record["msg"] != "forwarding to the upstream failed" {
-				continue
+	var seen []string
+	deadline := time.Now().Add(testTimeout)
+	for !failureLogged(t, h, level, code, reason, &seen) {
+		if time.Now().After(deadline) {
+			got := "none"
+			if len(seen) > 0 {
+				got = strings.Join(seen, ", ")
 			}
-			if _, ok := record["error"]; ok {
-				t.Error("the log line has an \"error\" attribute: error texts of net/http quote what the upstream sent")
-			}
-			if kind, _ := record["error_type"].(string); kind == "" || strings.ContainsAny(kind, " \"") {
-				t.Errorf("error_type %q, want the name of a Go type", kind)
-			}
-			if record["level"] == level && record["code"] == code && record["reason"] == reason {
-				return true
-			}
+			t.Fatalf("timed out waiting for: the %s line with reason %q in the log; failure lines seen (level reason error_type): %s",
+				level, reason, got)
 		}
-		return false
-	})
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// failureLogged is one look of requireFailureLogged. It sets *seen to the
+// level, reason and error_type of every failure line in the log.
+func failureLogged(t testing.TB, h *testHub, level, code, reason string, seen *[]string) bool {
+	t.Helper()
+	*seen = (*seen)[:0]
+	for _, record := range h.Logs.records(t) {
+		if record["msg"] != "forwarding to the upstream failed" {
+			continue
+		}
+		if _, ok := record["error"]; ok {
+			t.Error("the log line has an \"error\" attribute: error texts of net/http quote what the upstream sent")
+		}
+		kind, _ := record["error_type"].(string)
+		if kind == "" || strings.ContainsAny(kind, " \"") {
+			t.Errorf("error_type %q, want the name of a Go type", kind)
+			kind = "(not a type name)"
+		}
+		gotLevel, _ := record["level"].(string)
+		gotReason, _ := record["reason"].(string)
+		*seen = append(*seen, fmt.Sprintf("%s %s %s", gotLevel, gotReason, kind))
+		if gotLevel == level && record["code"] == code && gotReason == reason {
+			return true
+		}
+	}
+	return false
 }
 
 // brokenResponses are answers of an upstream that are not valid HTTP and
