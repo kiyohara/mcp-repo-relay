@@ -13,33 +13,33 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | マイルストーン | 状態 |
 |---|---|
 | M0（調査と雛形） | **完了。** PR #1（雛形）、#2（調査）、#3（開発環境のローカル化）、#4（op のモックと偽 upstream）を merge 済み |
-| M1（hub 単体） | **実装中。** 設計メモ（PR #6）を merge 済み。実装は11本の PR を3波に分け、第1波の6本が作業中 |
+| M1（hub 単体） | **実装中。** 設計メモ（PR #6）を merge 済み。実装は11本の PR を3波に分け、**第1波の6本（PR #7〜#12）は 2026-11-30 に merge 済み**。次は、設計メモの直し、race detector、第2波 |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main には PR #1〜#6 が入っている（最新の merge は PR #6 の `0dcf9a2`）。CI は成功。
+- main には PR #1〜#12 が入っている（最新の merge は PR #12 の `b00b234`）。6本をまとめた main で、`scripts/dev.sh check` と `scripts/test-darwin.sh`（10 パッケージ）が通ることを手元で確かめた（stub の `op` は呼ばれていない）。
 - **M0 の後に進めた作業（2026-11-27〜）:**
   - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
     - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
     - 実測の前に分かっていること（公式ドキュメントと、MCP の Go SDK での実測）: Claude Code の新しい runtime は stdio の server に 2026-07-28 を尋ねる。ただし問い合わせを7日間省くことがある。Go SDK の client は、`server/discover` にどの error code を返しても `initialize` に戻る。Codex の `startup_timeout_sec` の既定は 10 秒で、relay の承認待ち（README §6.2 の例は 120 秒）より短い。Cursor のドキュメントは `type: "stdio"` を必須としている（README §5.1 の例にはない）。
-    - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトに `tools/mcp-host-probe`（CLAUDE.md の変更はユーザーの承認が要る）。M1 の README 反映の PR に含める。
+    - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトは PR #13 に入れた。`docs/manual-test.md` からのリンクは、M1 の README 反映の PR（K）に含める。
   - **PR #6（M1 の設計メモ `docs/design/m1-hub.md`）は merge 済み**（2026-11-28、merge commit `0dcf9a2`、main の CI は成功）。レビュー2回と差分の確認1回を経た。経過は PR #6 のコメント。**M1 の実装の仕様は、このメモ**（契約は §2、分け方と PR ごとの決まりは §9、ユーザーの決定と README に入れる変更は §10、設計判断の案 D21〜D33 も §10）。
     - ユーザーが決めたこと（すべて推奨どおり）: 2026-11-27 の J1〜J8（メモ §10.1）。2026-11-28 の U1（hub が起動する子に渡す PATH からも、空と相対のフォルダを除き、除いたらログに1行出す）と U2（upstream の後始末に失敗したら、hub は 0 以外で終わり、ログに残す）。
     - 作者が決めて、ユーザーに伝えてある細部（異論なし）: hub は `op`、`docker`、upstream のコマンドを PATH の絶対パスのフォルダだけで探す。運転中に upstream が終わると終了コード 3。secret の取得は 90 秒で打ち切る（M4 で見直す）。config の構文エラーは「ファイル名:行番号」だけを出す。socket を置くフォルダは自分だけのものに限る（`hub --socket /tmp/x.sock` は失敗する）。
     - **merge の後にユーザーへ伝えて、決まったこと（2026-11-28）:** (1) U2 の終了コードは 4（作者の判断）。(2) 後始末の失敗（4）は、停止のときだけでなく、起動の失敗（2）や運転中の終了（3）より優先する。ユーザーの決定の文言（停止の途中）より広いが、**ユーザーが「そのままでよい」と決めた**（狭める案はメモ §7 の「採らなかった案」）。(3) PATH の要素がすべて除かれると、子に `PATH=` が渡り、子は今いるフォルダを探す。対策は入れていない（メモ §11.2。D20 の補完が入る M3 で、PATH が空にならなくなる見込み）。ユーザーに伝えてあり、異論は出ていない。
   - **M1 の実装: 第1波の6本を 2026-11-28 に起動した。** 同じ日に Fable の利用上限で、B、C、D、E と PR #8 のレビュー役が止まり、**2026-11-30 に、同じワーカーをそのまま再開した**（方針は §5.3）。worktree は `.claude/worktrees/agent-<id>`。共通の依頼文は scratchpad の `orchestrator/m1-wave1-common.md`、レビュー役のものは `orchestrator/m1-review-common.md`（scratchpad が消えていたら、メモ §9.2 と CLAUDE.md から作り直す）。止まったワーカーは `SendMessage` に id を渡して再開する。
 
-    | PR | ブランチ | PR | 作者の id | レビュー役の id（Opus 5.5） | 状態（2026-11-30） |
+    | PR | ブランチ | PR | 作者の id | レビュー役の id（Opus 5.5） | 状態（2026-11-30。括弧は merge commit） |
     |---|---|---|---|---|---|
-    | P | `m1-procenv` | #7 | `a2fccb263114a348f` | （Fable。終了、worktree 削除済み） | **merge の確認待ち**（HEAD `1bbfdb7`、CI 成功） |
-    | A | `m1-config` | #8 | `a74c675aa6c962917` | （Fable。終了、worktree 削除済み） | **merge の確認待ち**（HEAD `8b47a8c`、CI 成功。推奨のテスト3件が入った） |
-    | B | `m1-secret` | #10 | `abfa9df9bde29e0ab` | `a3ef2604f4de0ff19` | **merge の確認待ち**（HEAD `2b32383`、CI 成功。再レビューは「merge してよい」。C のレビューの結論とも合っている） |
-    | C | `m1-upstream-exec` | #12 | `a68ea1bdd8a1511c1` | `ae843b0f17223e9e0` | **merge の確認待ち**（HEAD `b834d85`、CI 成功。再レビューは「merge してよい」） |
-    | D | `m1-hub-server` | #9 | `aed9af85f5c2865f9` | `aaff87b630c53e10f` | **merge の確認待ち**（HEAD `d678f45`、CI 成功。再レビューは「merge してよい」。漏れの経路は塞がった） |
-    | E | `m1-fakedocker` | #11 | `a59b73adde12ecd58` | `a0f1798bf49820cd5` | **merge の確認待ち**（HEAD `3a86ed4`、CI 成功。再レビューは「merge してよい」） |
+    | P | `m1-procenv` | #7 | `a2fccb263114a348f` | （Fable。終了、worktree 削除済み） | **merge 済み**（`564b2c8`） |
+    | A | `m1-config` | #8 | `a74c675aa6c962917` | （Fable。終了、worktree 削除済み） | **merge 済み**（`536e1eb`） |
+    | B | `m1-secret` | #10 | `abfa9df9bde29e0ab` | `a3ef2604f4de0ff19` | **merge 済み**（`d99edec`） |
+    | C | `m1-upstream-exec` | #12 | `a68ea1bdd8a1511c1` | `ae843b0f17223e9e0` | **merge 済み**（`b00b234`） |
+    | D | `m1-hub-server` | #9 | `aed9af85f5c2865f9` | `aaff87b630c53e10f` | **merge 済み**（`5619497`） |
+    | E | `m1-fakedocker` | #11 | `a59b73adde12ecd58` | `a0f1798bf49820cd5` | **merge 済み**（`74cc196`） |
 
-    - **2026-11-30: 第1波の6本は、すべてレビューと直しが済み、ユーザーに merge の確認と判断（下の一覧）を求めている。** 6本とも、触ったファイルは担当の範囲だけ、コミットは署名つき、CI は最新のコミットで成功（オーケストレーターが確認）。F、G、H、I の依頼文に入れる注意は、各 PR の再レビューのコメントと、scratchpad の `orchestrator/m1-memo-fixes.md`。
+    - **2026-11-30: 第1波の6本は、レビューと直しを経て、ユーザーの確認を得て merge した。** worktree とブランチ（作者6、レビュー役4）は削除済み。作者とレビュー役の id は、もう再開に使えないと考える（追加の作業は新しい Opus のワーカーに任せる）。F、G、H、I の依頼文に入れる注意は、各 PR の再レビューのコメントと、scratchpad の `orchestrator/m1-memo-fixes.md`。
 
-    - **第1波でオーケストレーターが決めたこと（ユーザーへの報告に入れる。異論があれば戻せる）:**
+    - **第1波でオーケストレーターが決めたこと（2026-11-30 にユーザーへ報告した。異論は出ていない）:**
       - B: 取り消しと期限切れでは、`op` 本体が終わった後も、group に残りがあれば group に SIGKILL を送る（レビューの案 A。C と同じ考え方）。成功の経路では kill しない（本物の `op` が補助のプロセスを残す作りかを確かめていない。M4 で見る）。
       - B: `env:` の参照は、エラーのどの Kind にも写さない（名前の場所に token を貼り間違えると、エラーに出るため）。メモ §4.2 の「エラーには参照を入れてよい」を、`env:` について狭めた。
       - B: `WaitDelay` は `KillGrace` + 1s のまま（縮める案は、M4 で本物の `op` の所要を見てから）。
@@ -48,24 +48,26 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       - D（追加の確認の結果）: 壊れた応答の中身（upstream が写した `Authorization` など）が、Go のエラーの文言ごしに hub の Logger に warn で出る（レビューが再現。標準の `log` は通らないので、CLI の対処では塞がらない）。D で直す: 転送のエラーは固定の分類だけを出す。`ErrorLog` は文言を捨てて固定の1行だけを出す。
       - C: reap の後、`Done` が閉じる前（最大 500ms）の `Stop` が、group を確かめずに signal を送る（レビューが、消えた group に送ることを再現）。直し方: reap 済みなら、送る前に group を確かめる。**残る窓（確かめてから送るまでの間）は M1 では受け入れ、メモ §11.2 に書く**（reap せずに終了を知る作りは入れない）。ユーザーに、残るリスクとして伝える。あわせて、後始末の確認は、分からないときに「残っている」に倒す。CI で 10 回に 1 回落ちる port の衝突は、テストの側で直す。`Env` を型で守る変更（§2.2 の宣言の変更）は、M1 では入れない。
       - E: 偽の `docker` を4点直す。`exit_early` と `READY_DELAY` の両方で「`docker port` は成功したが ready の前に終わる」場面を作る。`crash_after` の起点は「最初のリクエストに応答した後」。`--port` を省いたら 8082 とみなして `-p` と比べる。`docker stop -t 0` は 64 で、`-t` が効くことをテストで見る。
-      - **ユーザーに聞く点が1つ増えた（config に token を直接書いた場合に、どこまで守るか）:** hub 自身の出力には、config の値も upstream のバイト列も出さない（上の決まり）。一方、upstream の子プロセスの出力は `Redactor` を通るが、`Redactor` が知っているのは解決した secret だけ。展開後の注入ヘッダの値と環境変数の値も伏せる対象に入れる案がある（D のレビュー役。`X-MCP-Tools` の tool 名なども伏せられて、ログが読みにくくなる）。キー名に token を書いた場合の扱いと一緒に聞く。推奨: 直接書くのは誤った使い方として README §7 に明記し、伏せる対象は広げない。
-    - **設計メモに後でまとめて入れる直し**（第2波の前に、新しい Opus のワーカーに1本の PR で任せる。細部は各 PR のレビューのコメント。作業用の一覧は scratchpad の `orchestrator/m1-memo-fixes.md` にもある）:
+      - **config に token を直接書いた場合に、どこまで守るか（ユーザーが推奨どおりに決めた。下の「ユーザーが決めたこと」の 4）:** hub 自身の出力には、config の値も upstream のバイト列も出さない（上の決まり）。一方、upstream の子プロセスの出力は `Redactor` を通るが、`Redactor` が知っているのは解決した secret だけ。展開後の注入ヘッダの値と環境変数の値も伏せる対象に入れる案がある（D のレビュー役。`X-MCP-Tools` の tool 名なども伏せられて、ログが読みにくくなる）。キー名に token を書いた場合の扱いと一緒に聞く。推奨: 直接書くのは誤った使い方として README §7 に明記し、伏せる対象は広げない。
+    - **設計メモに後でまとめて入れる直し**（新しい Opus のワーカーに1本の PR で任せる。第2波の F、G と並行させる。細部は各 PR のレビューのコメント。作業用の一覧は scratchpad の `orchestrator/m1-memo-fixes.md` にもある）:
       - P（PR #7 のコメント）: §2.2 か §2.3 に `PATH=`（空の値）の扱い。§2.3 の「`<要素>/<name>` のまま」を `filepath.Join` の挙動に合わせる。§11.2 に symlink ごしの `..`。§2.1 の G の warn に「残った要素の数」の属性を足す。
       - A（PR #8）: §2.2 の `Template.String()` の「ログに出してよい」をやめる。§2.4 の「ログに出してよいもの」から `Args` を外す。§3 の「16進40桁」「行番号が合う」「10 種類」。§3.1 に空の `image` と `command`、Unicode の区分、NUL、`path` の意味。
       - B（PR #10）: §4 の【実測: `cmd.Cancel` と `WaitDelay`】は実装と違う（signal は自前で group に送る）。期限切れから戻るまでの最悪は約 2×`KillGrace` + 1s（M2 の relay の待ち時間に効く）。§4.2 の `env:` の参照。§8 の代役に `fake-op`。成功の経路で group に子が残る場合を §11.2 に（M4）。
-      - C（PR #12。レビュー待ち）: §8 と §11.2 の「exec では後始末の失敗を作れない」は、確認の側では成り立たない（zombie と signal 0）。§2.4 の `Output` を包む writer、`ErrWaitDelay` は終了コード 0 のときだけ、`Env` の fmt の限界。
+      - C（PR #12）: §8 と §11.2 の「exec では後始末の失敗を作れない」は、確認の側では成り立たない（zombie と signal 0）。§2.4 の `Output` を包む writer、`ErrWaitDelay` は終了コード 0 のときだけ、`Env` の fmt の限界。
       - D（PR #9）: §6.3（`Activity` の定義、`Drain` は ctx を約 1s 超える、dial を断ったときは 503 `upstream_exited`、停止中を優先、trailer の `X-Relay-Error`）。§6.4（検査は4つ、順番、macOS の上限 103 バイトは実測済み）。§6.1（health の 503 に `X-Relay-Error` なし）。M2 への申し送り（`net/http` 自身が返す 400、431、501 と `OPTIONS *` の 200 には印がない）。上の「upstream のバイト列を出さない」の決まりを §6.3、§7、§9 の G と I の行に。
-      - E（PR #11。レビュー待ち）: `--listen-host`、`--port` の省略、`crash_after` の起点、メモにない helper。
-      - **G、H、I の依頼文に入れる決まり:** `*config.Config`、`Pair`、`Template`、`[]Template`、secret の `Error.Ref` を、ログ、エラー、`%v`、`%#v` に渡さない。漏れのテストに「検証を通る config のヘッダの値と `args` にダミーの token を直接書いた場合」を足す。G は `Resolver.Check` を必ず通す。`KindFailed` のときは `Detail` と `ExitCode` を error のレベルで1行出す。`PhaseSecrets` に振る前に `Run` の `ctx` を先に見る。URL は `url.URL{Path: ...}` で作る。`CheckSocketPath` の4つ目のエラーの Phase を決める。I は複数行の `*config.Error` の接頭辞の付け方を決める。`testSocketPath` を使うテストの名前は約 31 文字まで（下の相談の結果で変わる）。D の PR の本文にある helper の名前を使い回す。
+      - E（PR #11）: `--listen-host`、`--port` の省略、`crash_after` の起点、メモにない helper。
+      - **G、H、I の依頼文に入れる決まり:** `*config.Config`、`Pair`、`Template`、`[]Template`、secret の `Error.Ref` を、ログ、エラー、`%v`、`%#v` に渡さない。漏れのテストに「検証を通る config のヘッダの値と `args` にダミーの token を直接書いた場合」を足す。G は `Resolver.Check` を必ず通す。`KindFailed` のときは `Detail` と `ExitCode` を error のレベルで1行出す。`PhaseSecrets` に振る前に `Run` の `ctx` を先に見る。URL は `url.URL{Path: ...}` で作る。`CheckSocketPath` の4つ目のエラーの Phase を決める。I は複数行の `*config.Error` の接頭辞の付け方を決める。socket のパスが上限に収まらないテストは、`os.MkdirTemp` の短いフォルダと `t.Cleanup` を使ってよい（PR #13 の文言。merge まで CLAUDE.md には載っていないので、依頼文に書く）。D の PR の本文にある helper の名前を使い回す。
       - K: `docs/test-doubles.md` に `fake-op`（B）を載せる。題と「どちらも…」の文、§5 の「偽の `docker`」の項目を直す（E）。
-    - **第1波の報告のときに、ユーザーにまとめて聞くこと:**
-      - 各 PR の merge。
-      - CLAUDE.md のレイアウトに足す行（下）。
-      - race detector を有効にするか（`dev` コンテナも CI も `CGO_ENABLED=0` で、`-race` は走っていない。B、C、D の作者が、コンテナで `CGO_ENABLED=1` を付けて実行でき、通った。image の作り直しは要らないらしい。CI の workflow と `compose.yaml` か `scripts/dev.sh` の変更になる）。
-      - config のキー名（`=` の左）に token を書いた場合の扱い。(a) 受け入れて README §7 に明記し、テストで固定する（レビューの推奨。いまの挙動）。(b) 加えて、利用者が名前を決める3つの table では、検査に落ちた名前をエラーに出さない。(c) token の形で断る（勧めない）。
-      - socket のテストの置き場所。`t.TempDir()` はテスト名をパスに含むので、macOS（上限 103 バイト）では、テスト名が約 31 文字までしか収まらない。緩めるには `os.MkdirTemp` と `t.Cleanup` にするしかなく、CLAUDE.md の「socket と lock は `t.TempDir()` の下」の文言を変えることになる。
-    - 第2波（3本）: F `m1-upstream-docker`（C と E の後）、G `m1-hub-run`（P、A、B、C、D の後。第1波の merge の直後に始める）、K `m1-readme`（E の後。`docs/manual-test.md` から host の手順書へのリンクと、CLAUDE.md の変更の案も含める）。第3波（2本）: H `m1-hub-run-docker`、I `m1-hub-cli`。
-    - CLAUDE.md に足す行の案（ユーザーの承認が要る。第1波の merge の確認と一緒に聞く）: レイアウトに `tools/mcp-host-probe`、`internal/procenv`、`internal/testutil/fakedocker`。
+    - **ユーザーが決めたこと（2026-11-30。6点とも推奨どおり）:**
+      1. プロセスの group に signal を送るときに残る窓（確かめてから送るまでの間に番号が使い回される）は、M1 では受け入れ、メモ §11.2 に書く。
+      2. race detector を有効にする。CI の workflow と開発用スクリプトを変える PR を別に作り、差分を見せて merge の確認を取る。
+      3. config のキー名（`=` の左）に token を書いた場合は、いまの挙動を受け入れ、README §7 に明記する（テストで固定済み）。
+      4. config に token を直接書くのは誤った使い方として README §7 に明記し、`Redactor` が伏せる対象は広げない。
+      5. CLAUDE.md の socket の行に「上限に収まらないときに限り `os.MkdirTemp` と `t.Cleanup`」を足す。
+      6. CLAUDE.md のレイアウトに `internal/procenv`、`internal/testutil/fakedocker`、`tools/mcp-host-probe` を足す。
+    - **PR #13（CLAUDE.md だけ。上の 5 と 6 の文面）は draft。merge はユーザーの確認待ち。** worktree は `.claude/worktrees/claude-md-m1`、ブランチは `docs-claude-md-m1`。
+    - **次の一団（2026-11-30 に起動。すべて Opus／高）:** 設計メモの直し（`m1-memo-fixes`）、race detector（`m1-race`。CI の workflow を変える）、F `m1-upstream-docker`、G `m1-hub-run`。F と G の依頼文には、上の「設計メモに後でまとめて入れる直し」と決まりを直接書き、優先の順を「main のコード、依頼文、設計メモ」とする（メモの直しの merge を待たない）。**K `m1-readme` は、メモの直しが merge されてから起動する**（K はメモ §10 を README に写すため）。第3波（2本）: H `m1-hub-run-docker`、I `m1-hub-cli`。
+    - merge の確認は、PR #13、メモの直し、race detector の3本をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）の「socket は `t.TempDir()`」と「`-race` は使えない」は、それぞれの PR が入ったら直す。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
