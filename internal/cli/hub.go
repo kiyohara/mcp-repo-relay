@@ -120,11 +120,12 @@ func hubUsageError(stderr io.Writer, problem string) int {
 }
 
 // withheldLogWriter is the output of the standard logger in the hub process.
-// Every write becomes the same warn record; the written text is dropped.
+// Every write becomes the same warn record, with only where it came from and
+// its length (as the hub's own ErrorLog writers do); the text is dropped.
 type withheldLogWriter struct{ logger *slog.Logger }
 
 func (w withheldLogWriter) Write(p []byte) (int, error) {
-	w.logger.Warn(msgStandardLogWithheld)
+	w.logger.Warn(msgStandardLogWithheld, "source", "standard_log", "bytes", len(p))
 	return len(p), nil
 }
 
@@ -169,10 +170,19 @@ func stopOnSignals(parent context.Context, logger *slog.Logger) (ctx context.Con
 
 // printError writes the error of hub.Run to stderr, every line with the
 // prefix of the CLI: a *config.Error has one line per problem, and an
-// errors.Join one line (or more) per error. The texts come from this
-// repository's packages, which put no value of the server definition and no
-// secret into them.
+// errors.Join one line (or more) per error. The text of a *hub.Error comes
+// from this repository's packages, which put no value of the server
+// definition and no secret into it.
+//
+// Any other error is outside the contract of hub.Run (it returns nil or a
+// *hub.Error). Nobody knows where it comes from, and the text of an error
+// of another package may quote bytes of the upstream (D34), so only its type
+// is printed.
 func printError(stderr io.Writer, err error) {
+	if _, ok := err.(*hub.Error); !ok { //nolint:errorlint // only the error that Run returns itself
+		fmt.Fprintf(stderr, errorPrefix+"internal error: the hub ended with an error of type %T\n", err)
+		return
+	}
 	for line := range strings.SplitSeq(err.Error(), "\n") {
 		fmt.Fprintln(stderr, errorPrefix+line)
 	}

@@ -135,6 +135,14 @@ func TestPrintError(t *testing.T) {
 	if stderr.String() != want {
 		t.Errorf("printed %q, want %q", stderr.String(), want)
 	}
+
+	// An error that is not a *hub.Error: only its type.
+	stderr.Reset()
+	printError(&stderr, fmt.Errorf("wrapped: %w", errors.New("Bearer "+testToken)))
+	want = errorPrefix + "internal error: the hub ended with an error of type *fmt.wrapError\n"
+	if stderr.String() != want {
+		t.Errorf("printed %q, want %q", stderr.String(), want)
+	}
 }
 
 // ---- hub processes ----
@@ -149,11 +157,13 @@ func TestHubExit(t *testing.T) {
 		setup func(s *hubSetup)
 		ready bool // wait for the hub to serve before it ends
 		code  int
+		want  string // in stderr, if not empty
 	}{
 		{
 			name: "config",
 			setup: func(s *hubSetup) {
-				// Two problems: one line each.
+				// Three problems (upstream.args, upstream.bogus,
+				// upstream.command): one line each.
 				s.writeConfig("[upstream]\nkind = \"exec\"\nbogus = 1\n")
 			},
 			code: ExitError,
@@ -168,6 +178,13 @@ func TestHubExit(t *testing.T) {
 			// A value that cannot be an HTTP header value.
 			setup: func(s *hubSetup) { s.token = testToken + "\tX" },
 			code:  ExitStartFailed,
+		},
+		{
+			name: "name",
+			// --name reaches hub.Run: a name of the wrong form is refused.
+			setup: func(s *hubSetup) { s.hubArgs = []string{"--name", "a b"} },
+			code:  ExitError,
+			want:  "the server name must match",
 		},
 		{name: "upstream", args: `, "-exit"`, code: ExitStartFailed},
 		{name: "runtime", args: `, "-lifetime", "4s"`, ready: true, code: ExitUpstreamExited},
@@ -191,6 +208,9 @@ func TestHubExit(t *testing.T) {
 			}
 			p.requireClean()
 			requireErrorLines(t, p.stderr.String(), tt.name == "config")
+			if tt.want != "" && !strings.Contains(p.stderr.String(), tt.want) {
+				t.Errorf("stderr does not contain %q; stderr:\n%s", tt.want, p.stderr.String())
+			}
 		})
 	}
 }
@@ -244,6 +264,9 @@ func TestHubLog(t *testing.T) {
 		})
 		stderr := p.stderr.String()
 		if strings.Contains(stderr, msgStandardLogWithheld) {
+			if !strings.Contains(stderr, "source=standard_log") {
+				t.Errorf("the fixed line has no source=standard_log")
+			}
 			break
 		}
 		if closed(stderr) && attempt < 3 {
