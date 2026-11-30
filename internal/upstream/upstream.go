@@ -1,0 +1,516 @@
+package upstream
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	// defaultStopGrace is used when Options.StopGrace is zero.
+	defaultStopGrace = 5 * time.Second
+
+	// cleanupMargin is how long a cleanup may take on top of StopGrace: after
+	// the forced stop, this is the time allowed for confirming that nothing
+	// is left before the cleanup gives up with ErrLeftBehind.
+	cleanupMargin = 10 * time.Second
+
+	// waitDelay is the exec.Cmd.WaitDelay of every supervised process (the
+	// exec upstream and the `docker run` CLI). Without it, Wait does not
+	// return while a grandchild keeps the output pipe open, and Done never
+	// closes. Once it has elapsed after the exit of the process, os/exec
+	// closes the pipes and the remaining output is dropped.
+	waitDelay = 500 * time.Millisecond
+
+	// readyInterval is the pause between two readiness requests, and
+	// readyAttemptTimeout is the limit of a single one.
+	readyInterval       = 100 * time.Millisecond
+	readyAttemptTimeout = 2 * time.Second
+)
+
+// invalidEnvName stands in for an Env entry that has no name, so that the
+// entry itself (which may be a secret) never reaches any output.
+const invalidEnvName = "(invalid)"
+
+// Env is a list of "NAME=value" strings. The values may be secrets, so
+// printing an Env with fmt, slog or encoding/json shows the names only.
+//
+// That is a safety net and not a guarantee. The rule is not to hand an Env,
+// or a spec that holds one, to anything that prints. One known gap: for a
+// pointer inside a struct, slice or map (a *ExecSpec field, a []*ExecSpec)
+// and a verb that fmt reports as wrong for a pointer (such as %s, %q or %t),
+// fmt prints what the pointer points to without calling any Format method,
+// values included. %v, %+v and %#v print the address there, and so do %d and
+// %x.
+type Env []string
+
+// names returns the part before the first "=" of every entry.
+func (e Env) names() []string {
+	names := make([]string, 0, len(e))
+	for _, entry := range e {
+		name, _, ok := strings.Cut(entry, "=")
+		if !ok || name == "" {
+			name = invalidEnvName
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// Format implements [fmt.Formatter]. Every verb prints the names the way it
+// would print a []string.
+func (e Env) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), e.names())
+}
+
+// LogValue implements [slog.LogValuer] with the names.
+func (e Env) LogValue() slog.Value {
+	return slog.AnyValue(e.names())
+}
+
+// MarshalJSON implements [json.Marshaler] with an array of the names.
+func (e Env) MarshalJSON() ([]byte, error) {
+	return json.Marshal(e.names())
+}
+
+// Upstream is a running upstream MCP server. All methods may be called from
+// any goroutine, any number of times.
+type Upstream interface {
+	// URL returns the base URL, http://127.0.0.1:<port>, without a path.
+	URL() *url.URL
+
+	// Done is closed when the started process (the exec child, or the
+	// `docker run` CLI) has exited and its output has been read to the end
+	// or cut off. Nothing is written to Options.Output after that. It says
+	// that the process is gone, not that nothing is left behind: Stop
+	// confirms that.
+	Done() <-chan struct{}
+
+	// Err is nil until Done is closed. After that it is nil if Stop was
+	// called before Done closed, whatever the exit status, and otherwise an
+	// *ExitError, even for exit code 0: an exit nobody asked for is a
+	// failure. A Stop after Done does not change it.
+	Err() error
+
+	// Stop stops the upstream gracefully, moves on to a forced stop after
+	// Options.StopGrace, and returns nil once it has confirmed that nothing
+	// is left running. ctx is how long the caller can wait: when it ends,
+	// Stop goes to the forced stop at once, but still returns only after the
+	// confirmation. If it cannot confirm, the error wraps ErrLeftBehind and
+	// names what may be left. Stop also cleans up after an upstream that
+	// exited on its own. Every call returns the result of the first one.
+	//
+	// "Nothing is left" covers what the upstream was started as, not every
+	// descendant. For exec that is the process group of the child: a process
+	// that left the group (setsid, setpgid; a server that turns itself into
+	// a daemon) is neither stopped nor noticed.
+	//
+	// For exec, signals go to the id of that group. The id cannot be reused
+	// while the child has not been reaped or the group still has members.
+	// Before every signal, Stop checks whether the child has been reaped and,
+	// if it has, whether the group still has members, and it sends nothing to
+	// a group that is gone. The check and the signal are separate steps. If,
+	// between them, the child is reaped or the last member exits, and the
+	// system then gives the id to a new group, the signal reaches that group.
+	// That gap, a few system calls long, is not closed.
+	Stop(ctx context.Context) error
+}
+
+// Options are the settings shared by every kind of upstream.
+type Options struct {
+	// ReadyPath is the path of the readiness request. Required; starts with "/".
+	ReadyPath string
+	// ReadyAnyStatus makes any HTTP response count as ready. Otherwise only
+	// status 200 does.
+	ReadyAnyStatus bool
+	// ReadyTimeout limits the wait for readiness. Required (positive).
+	ReadyTimeout time.Duration
+	// StopGrace is the time between the graceful and the forced stop. Zero
+	// means 5 seconds.
+	StopGrace time.Duration
+	// Output receives stdout and stderr of the upstream, in chunks cut at
+	// arbitrary points. Write is never called concurrently, and never after
+	// Done is closed. The package writes nothing of its own to it. Nil
+	// discards the output.
+	Output io.Writer
+	// Logger receives the diagnostics of this package. Nil discards them.
+	Logger *slog.Logger
+}
+
+// validate reports the first problem of o. The messages carry no values.
+func (o Options) validate() error {
+	switch {
+	case o.ReadyPath == "":
+		return errors.New("ready path is empty")
+	case !strings.HasPrefix(o.ReadyPath, "/"):
+		return errors.New("ready path does not start with a slash")
+	case o.ReadyTimeout <= 0:
+		return errors.New("ready timeout is not positive")
+	case o.StopGrace < 0:
+		return errors.New("stop grace is negative")
+	}
+	return nil
+}
+
+// stopGrace returns StopGrace with the default applied.
+func (o Options) stopGrace() time.Duration {
+	if o.StopGrace == 0 {
+		return defaultStopGrace
+	}
+	return o.StopGrace
+}
+
+// logger returns Logger, or a logger that discards everything.
+func (o Options) logger() *slog.Logger {
+	if o.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return o.Logger
+}
+
+// PickLoopbackPort listens on 127.0.0.1:0, closes the listener and returns
+// its port. Nothing reserves the port afterwards: another process can take it
+// before the upstream binds (docs/design/m1-hub.md §5.1).
+func PickLoopbackPort() (int, error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, fmt.Errorf("pick a loopback port: %w", err)
+	}
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	closeErr := listener.Close()
+	if !ok {
+		return 0, errors.New("pick a loopback port: the listener has no TCP address")
+	}
+	if closeErr != nil {
+		return 0, fmt.Errorf("pick a loopback port: %w", closeErr)
+	}
+	return addr.Port, nil
+}
+
+// Stage says where starting an upstream failed.
+type Stage int
+
+// The stages of a start, in the order they happen.
+const (
+	// StagePreflight: CheckDockerImage failed.
+	StagePreflight Stage = iota + 1
+	// StageSpawn: the process could not be started, or the spec or the
+	// options are invalid.
+	StageSpawn
+	// StagePort: `docker port` did not yield the published port.
+	StagePort
+	// StageReady: the upstream was not ready within Options.ReadyTimeout.
+	StageReady
+	// StageExited: the process exited before it was ready. StartError.Err is
+	// an *ExitError.
+	StageExited
+)
+
+// String returns a short name of the stage.
+func (s Stage) String() string {
+	switch s {
+	case StagePreflight:
+		return "preflight"
+	case StageSpawn:
+		return "spawn"
+	case StagePort:
+		return "port"
+	case StageReady:
+		return "ready"
+	case StageExited:
+		return "exited"
+	}
+	return "stage(" + strconv.Itoa(int(s)) + ")"
+}
+
+// StartError is a failed start of an upstream. When the cleanup after the
+// failure could not confirm that nothing is left, the returned error also
+// wraps ErrLeftBehind (errors.Join of the two).
+type StartError struct {
+	Stage Stage
+	Err   error
+}
+
+// Error describes the stage and the cause.
+func (e *StartError) Error() string {
+	var what string
+	switch e.Stage {
+	case StagePreflight:
+		what = "upstream preflight check failed"
+	case StageSpawn:
+		what = "upstream could not be started"
+	case StagePort:
+		what = "upstream port could not be determined"
+	case StageReady:
+		what = "upstream did not become ready"
+	case StageExited:
+		what = "upstream exited before it was ready"
+	default:
+		what = "upstream failed to start (" + e.Stage.String() + ")"
+	}
+	if e.Err == nil {
+		return what
+	}
+	return what + ": " + e.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *StartError) Unwrap() error { return e.Err }
+
+// ErrLeftBehind is wrapped by the error of a cleanup (Stop, and the cleanup
+// after a failed start) that could not confirm that no process or container
+// is left. Test for it with errors.Is. The message of the wrapping error
+// names what may be left: the pid for exec, the container name for docker.
+var ErrLeftBehind = errors.New("upstream may be left running")
+
+// ExitError is an exit of the upstream that nobody asked for. Code is the
+// exit code. When a signal ended the process, Code is -1 and Signal is the
+// name of the signal ([syscall.Signal.String]).
+type ExitError struct {
+	Code   int
+	Signal string
+}
+
+// Error describes how the process ended.
+func (e *ExitError) Error() string {
+	if e.Signal != "" {
+		return "process terminated by signal: " + e.Signal
+	}
+	return "process exited with code " + strconv.Itoa(e.Code)
+}
+
+// exitErrorFromState describes the end of a process that has been waited
+// for. A nil state (Wait itself failed) becomes code -1 without a signal.
+func exitErrorFromState(state *os.ProcessState) *ExitError {
+	if state == nil {
+		return &ExitError{Code: -1}
+	}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return &ExitError{Code: -1, Signal: status.Signal().String()}
+	}
+	return &ExitError{Code: state.ExitCode()}
+}
+
+// spawnError takes the path out of the error of exec.Cmd.Start. The path of
+// the executable and the working directory come from the configuration, and
+// error messages carry no such values; the operation ("fork/exec", "chdir")
+// and the cause stay. The caller knows the paths and may log them.
+func spawnError(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Errorf("%s: %w", pathErr.Op, pathErr.Err)
+	}
+	return err
+}
+
+// outputWriter passes the output of the supervised process on to
+// Options.Output. One *outputWriter is set as both Stdout and Stderr of the
+// exec.Cmd, which has two effects:
+//
+//   - os/exec always reads the output through one pipe and one goroutine,
+//     also when Options.Output is an *os.File (which the child would
+//     otherwise write to directly). Writes are therefore never concurrent,
+//     and Wait, bounded by WaitDelay, ends them before Done closes.
+//   - A failing Options.Output does not stop the reading. os/exec would
+//     close the pipe on the first write error, and the upstream would then
+//     die of SIGPIPE or block on its next write.
+type outputWriter struct{ w io.Writer }
+
+func (o *outputWriter) Write(p []byte) (int, error) {
+	_, _ = o.w.Write(p)
+	return len(p), nil
+}
+
+// loopbackURL returns http://127.0.0.1:<port>.
+func loopbackURL(port int) *url.URL {
+	return &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+}
+
+// readyTarget returns the URL of the readiness request. The error carries no
+// part of the path.
+func readyTarget(base *url.URL, readyPath string) (string, error) {
+	target := base.String() + readyPath
+	if _, err := url.Parse(target); err != nil {
+		return "", errors.New("ready path is not a valid URL path")
+	}
+	return target, nil
+}
+
+// readyOutcome is how waitReady ended.
+type readyOutcome int
+
+const (
+	readyOK       readyOutcome = iota + 1
+	readyExited                // the process exited first
+	readyCanceled              // ctx ended first; the error is ctx.Err()
+	readyTimedOut              // the timeout passed; the error is that of the last attempt
+)
+
+// waitReady sends GET requests to target until one counts as ready: any HTTP
+// response if anyStatus is set, otherwise status 200. It tries every
+// readyInterval, gives one request readyAttemptTimeout, and gives up after
+// timeout. Redirects are not followed and the proxy settings of the
+// environment are not used: each request is written to its own connection to
+// the address in target, without http.Client (see readyAttempt).
+//
+// exited must be closed when the supervised process is gone. A process that
+// has exited is never ready, even when something answers on its port
+// (docs/design/m1-hub.md §5.1), so exited is also checked after a successful
+// request. When ctx has ended and the process has exited, ctx wins.
+func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
+	attempt := func(ctx context.Context, limit time.Duration) error {
+		return readyAttempt(ctx, target, anyStatus, limit)
+	}
+	return waitReadyWith(ctx, attempt, timeout, exited)
+}
+
+// waitReadyWith is waitReady with the single request passed in: attempt
+// returns nil when its request counts as ready.
+func waitReadyWith(ctx context.Context, attempt func(ctx context.Context, limit time.Duration) error, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
+	// A request in flight ends when ctx ends and when the process exits.
+	attemptCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-exited:
+			cancel()
+		case <-attemptCtx.Done():
+		}
+	}()
+
+	deadline := time.Now().Add(timeout)
+	pause := time.NewTimer(0)
+	defer pause.Stop()
+	<-pause.C
+
+	lastErr := errors.New("no request was sent")
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return readyTimedOut, lastErr
+		}
+		err := attempt(attemptCtx, min(remaining, readyAttemptTimeout))
+		if ctx.Err() != nil {
+			return readyCanceled, ctx.Err()
+		}
+		// Also after a request that succeeded: if the process is gone, the
+		// answer came from somebody else on its port (§5.1).
+		if isClosed(exited) {
+			return readyExited, nil
+		}
+		if err == nil {
+			return readyOK, nil
+		}
+		lastErr = err
+
+		remaining = time.Until(deadline)
+		if remaining <= 0 {
+			return readyTimedOut, lastErr
+		}
+		pause.Reset(min(remaining, readyInterval))
+		select {
+		case <-ctx.Done():
+			return readyCanceled, ctx.Err()
+		case <-exited:
+			return readyExited, nil
+		case <-pause.C:
+		}
+	}
+}
+
+// readyResponseLimit bounds how much of a response to a readiness request is
+// read. Only the status line matters; a peer that never ends its header must
+// not fill the memory.
+const readyResponseLimit = 64 << 10
+
+// readyAttempt sends one readiness request on a connection of its own and
+// reads the head of the response. Its errors are made of fixed words (see
+// readyFailure).
+//
+// It does not use http.Client. http.Transport writes to the standard logger
+// when the other side sends bytes before the request ("Unsolicited response
+// received on idle HTTP channel starting with ..."), quoting them: output of
+// the child would reach stderr of the hub past the writer that redacts it
+// (measured 2026-11-30). Without a client there is also nothing that could
+// follow a redirect or pick up a proxy from the environment.
+func readyAttempt(ctx context.Context, target string, anyStatus bool, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return readyFailure(err)
+	}
+	req.Close = true
+
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", req.URL.Host)
+	if err != nil {
+		return readyFailure(err)
+	}
+	defer func() { _ = conn.Close() }()
+	// The end of ctx (the limit of the attempt, the caller's ctx, the exit of
+	// the process) unblocks the write and the read.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
+
+	if err := req.Write(conn); err != nil {
+		return readyFailure(cmp.Or(ctx.Err(), err))
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, readyResponseLimit)), req)
+	if err != nil {
+		return readyFailure(cmp.Or(ctx.Err(), err))
+	}
+	// The status is all that matters. Close the connection first: closing the
+	// body alone reads it to the end, and the answer may be a stream that
+	// never ends (a GET on an MCP endpoint can be answered with one).
+	_ = conn.Close()
+	_ = resp.Body.Close()
+	if anyStatus || resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	return fmt.Errorf("the readiness request was answered with status %d", resp.StatusCode)
+}
+
+// readyFailure turns the error of a readiness request into fixed words.
+// The errors of net and net/http cannot go into a message as they are: they
+// can repeat the URL (the path comes from the configuration), and for a
+// response that is not HTTP they quote what the other side sent (output of
+// the child).
+func readyFailure(err error) error {
+	var errno syscall.Errno
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("the readiness request timed out")
+	case errors.Is(err, context.Canceled):
+		return errors.New("the readiness request was canceled")
+	case errors.As(err, &errno):
+		// For example "connection refused": nothing listens on the port yet.
+		return errors.New("the readiness request failed: " + errno.Error())
+	default:
+		return errors.New("the readiness request got no valid HTTP response")
+	}
+}
+
+// isClosed reports whether ch is closed, without blocking.
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
