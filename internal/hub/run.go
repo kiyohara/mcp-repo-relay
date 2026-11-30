@@ -116,9 +116,13 @@ type RunOptions struct {
 // fails, the result is PhaseCleanup, whatever the end would have been
 // otherwise, and the log has an error record that names what may be left.
 //
-// Neither the log nor the error contains a value from the server definition,
-// a secret, or bytes that the upstream chose (other than the upstream's own
-// output, which goes to the log through a Redactor).
+// What Run writes itself (the log and its errors) never has the values of
+// the definition that may hold a token (the values of [inject.headers] and
+// [inject.env], and the arguments, before and after expansion), the names in
+// env: references, a resolved secret, or bytes that the upstream chose.
+// Other values of the definition, such as the image, the command, the paths
+// and the ports, may appear. The upstream's own output goes to the log
+// through a Redactor, which hides the resolved secrets only.
 func Run(ctx context.Context, o RunOptions) error {
 	return run(ctx, o, defaultRunHooks)
 }
@@ -218,8 +222,12 @@ type Error struct {
 	Err   error
 }
 
-// Error describes the phase and the cause. It contains no value from the
-// server definition and no secret.
+// Error describes the phase and the cause. It never has the values of the
+// definition that may hold a token (the values of [inject.headers] and
+// [inject.env], and the arguments, before and after expansion), the names in
+// env: references, a resolved secret, or bytes that the upstream chose.
+// Other values of the definition, such as the image, the command, the paths
+// and the ports, may appear.
 func (e *Error) Error() string {
 	if e.Err == nil {
 		return e.Phase.describe()

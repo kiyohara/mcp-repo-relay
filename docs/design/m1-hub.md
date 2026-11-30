@@ -4,6 +4,7 @@ M1（README §12）を複数のワーカーで並行して実装するための�
 
 - 作成: 2026-11-27。PR #6 のレビュー（2回と、差分の確認）と、ユーザーの決定（J1〜J8、2026-11-28 の U1、U2）を受けて改訂した。前提は README §3〜§8、§10（D1〜D20）、§14、調査メモ、`docs/test-doubles.md`。
 - **2026-11-30 の改訂（第1波の後）:** 第1波の6本（P、A、B、C、D、E。PR #7〜#12）のレビューで分かった直しと、main に入ったコードとの食い違いを入れた。§2.2 の宣言のコメントは、main のコード（`6b5b93b`）の doc comment の契約に合わせた。あわせて、ユーザーが 2026-11-30 に決めた点（U3〜U7）、オーケストレーターが第1波で決めた点、新しい設計判断 D34〜D42 を入れた（§10.1、§10.2）。**メモとコードが食い違うときは、レビューを経た main のコードが正しい。** この改訂の途中で未決だった3点（`image` などの NUL、`path` の `%`、`Template` の表示）は、オーケストレーターが決めた（D35、D36、§3.1）。config の2点を入れるのは A の後追いの `m1-config-followup` で、それが入るまで main の config は通す。
+- **2026-11-30 の改訂（M1 の実装の完了後）:** M1 の実装の PR（#7〜#23）がすべて main に入った後に、「実装中」「まだ」「H が広げる」のような途中の状態の記述を、main のコード（`f41052a`）に合わせて、いまの状態に直した。§2.2 の宣言は、main の `go doc -all` と名前ごとに比べた（F、G、H は §2.2 にない公開の名前を足していない。直したのはコメントだけ）。最後の PR（#21 の H、#23 の I）で決まったことを、§7、§8、§9.3 と、新しい設計判断 D43〜D50（§10.2）に入れた（README §10 に入れない細部は、§10.1 の第3波の表に番号なしで残した）。ユーザーが 2026-11-30 に決めた2点（SIGHUP で止まる、終了コード 2 の扱い）は §10.1 にある。D42 の文面は、`GORACE` を子に渡す PR #25（`m1-race-children`）のできあがった形に直した（§8）。§9 は経緯の記録なので、PR の番号と結果を添えるだけにした。
 - 印: **【実測】** はこのメモの作業で試したこと。**【レビューの実測】** は PR #6 のレビューと再レビューが試したこと（条件はどちらも §11.1）。**【第1波の実測】** は、PR #7〜#12 の作者かレビュー役が試したこと（どの PR かを添える。条件は各 PR の本文とコメント）。**【推測】** は試していないこと。**（J1）** などは、ユーザーが 2026-11-27 に決めた点（§10。すべて、このメモの推奨どおり）。**（U1）**、**（U2）** は、2026-11-28 に決めた点、**（U3）**〜**（U7）** は、2026-11-30 に決めた点（どれも §10.1）。印のない細部は、合意済みの方針の範囲内でここで決めたもの。
 
 ## 1. 範囲
@@ -16,7 +17,7 @@ M1（README §12）を複数のワーカーで並行して実装するための�
 | config | 全キーを読み、検証する（`[lifecycle]` も） | `idle_timeout` を使うのは M3。relay が key を計算した内容を hub に渡す口は M2 |
 | socket | 渡されたパスに 0600 で listen する。既にあればエラー | パスの決定、state dir、lock、stale の掃除（M2） |
 | idle | `Server.Activity()`（入口の確認を通った最後の `/mcp` のリクエストが来た時刻、応答中の数。§6.3）を公開するだけ | タイマーと終了。`last` を終わった時刻でも動かすかを決める（M3。§6.3） |
-| 停止 | `ctx` の取り消しで、転送をやめ、upstream を止めてから戻る。CLI は SIGINT と SIGTERM を `ctx` につなぐ（J1） | hub が kill -9 されたときの孤児の掃除、復旧（M3） |
+| 停止 | `ctx` の取り消しで、転送をやめ、upstream を止めてから戻る。CLI は SIGINT と SIGTERM を `ctx` につなぐ（J1）。SIGHUP も足した（D43。§7） | hub が kill -9 されたときの孤児の掃除、復旧（M3） |
 | PATH の補完 | しない。hub の子プロセスの解決は、すべて渡された環境で行う（§2.1） | 補完の実装と、その形（M3、D20）。relay の側の解決（M2） |
 | ログ | `*slog.Logger` を受け取る。CLI は stderr に出す。hub 自身が書くものに、upstream が決められるバイト列を出さない。CLI は、標準の `log` の出力先を、中身を出さない writer に向ける（D34。§6.3） | `hub.log`、`meta.json`（M2、M3） |
 | コンテナの label | `mcp-repo-relay.server=<name>` | key の label（M2。孤児を探すのは M3） |
@@ -48,8 +49,8 @@ cli ─▶ hub.Run（組み立て）─▶ config    （外部の依存は TOML 
     - `[inject.env]` から来た `PATH` で要素を除いたときの warn は、**属性を数だけにする**（`removed` の並びを出さない。除いた要素は config の値で、§4.2 の「出さない」に当たる）。メッセージは hub の環境の分と分ける: `removed PATH entries that are empty or not absolute from inject.env.PATH`、属性は `removed_count` と `remaining_count` だけ（PR #17）。
     - `command` の解決は、これまでどおり `env`（hub の PATH）で行う（`[inject.env]` は secret の解決の後でないと展開できない）。そのため、`[inject.env]` に `PATH` を書いた場合は、「解決に使った PATH と子が見る PATH が同じ」は成り立たない（README §5.1 に1行。§10.2）。
     - **2回目の `CleanPath` と、その warn は、`[inject.env]` に `PATH` があるときだけ行う**（PR #17 の再レビューで決まった）。理由: hub の PATH が `PATH=` のとき、手順 1 の掃除の後にも「空の要素が1つ」が残る（§2.3）ので、毎回2回目をかけると、また「除いた」と報告して warn が二重に出る。
-    - docker では、`[inject.env]` に `PATH` を書けない（J3）ので当たらない。**H は、docker では2回目の `CleanPath` をかけない**（`CLIEnv` は手順 1 で掃除した hub の環境そのまま。`ContainerEnv` の `PATH` は config が断っている）。
-    - **PR #17 で実装済み**（コミット `04420da`。テストは `TestRunChildEnv/path`。「`[inject.env]` に `PATH` があるときだけ」は、作者が直している）。
+    - docker では、`[inject.env]` に `PATH` を書けない（J3）ので当たらない。**H は、docker では2回目の `CleanPath` をかけない**（`CLIEnv` は手順 1 で掃除した hub の環境そのまま。`ContainerEnv` の `PATH` は config が断っている）。H（PR #21）は、このとおりに実装した（`dockerSpec`。テストは `TestDockerChildEnv`）。
+    - **PR #17 で実装済み**（テストは `TestRunChildEnv/path`。「`[inject.env]` に `PATH` があるときだけ」も main の `execSpec` に入っている）。
   - 要素を足したり、順番を変えたりはしない（PATH の補完は M3。D20）。
 - **環境が nil でも、親の環境を継がせない。** Go は `cmd.Env == nil` のとき親の環境を渡すので、`secret` と `upstream` は、必ず nil でない slice（空なら `[]string{}`）を `cmd.Env` に入れる。
 - 子プロセス（`op`、exec の upstream、`docker` の全コマンド）は、どれも自分の process group（`Setpgid`）で起動する。前景の hub で Ctrl-C を押したときに、端末の SIGINT が子に直接届かないようにするため（docker の CLI に直接届くと、ふつうの停止が「upstream の異常終了」に見えうる【推測】）。
@@ -59,7 +60,9 @@ cli ─▶ hub.Run（組み立て）─▶ config    （外部の依存は TOML 
 
 下の5つの code block は、package ごとのファイルにそのまま写してコンパイルできる【実測。§11.1】。関数に本体がないのは宣言だからで、実装の PR が本体を書く。非公開の field は例で、変えてよい。公開の名前、型、引数、戻り値は変えない。エラーの型は、どれもポインタで返す（`errors.As(err, &target)` の `target` は `*config.Error` などのポインタ）。
 
-**2026-11-30:** 第1波の5つの package（`procenv`、`config`、`secret`、`upstream` の exec の分、`hub` の Server と socket）は main にある。名前、型、引数、戻り値は、下の宣言と一致する（`go doc -all` と比べた。§11.1）。コメントは、main の doc comment の契約に合わせて直した。**宣言とコードが食い違うときは、コードが正しい。** 細部の正本は main の doc comment で、下のコメントはその要約。F、G が書く分（`DockerSpec`、`StartDocker`、`CheckDockerImage`、`RunOptions`、`Run`、`Phase`、`Error`）は、まだない。
+**2026-11-30:** 第1波の5つの package（`procenv`、`config`、`secret`、`upstream` の exec の分、`hub` の Server と socket）は main にある。名前、型、引数、戻り値は、下の宣言と一致する（`go doc -all` と比べた。§11.1）。コメントは、main の doc comment の契約に合わせて直した。**宣言とコードが食い違うときは、コードが正しい。** 細部の正本は main の doc comment で、下のコメントはその要約。
+
+**2026-11-30（M1 の実装の完了後）:** F（PR #18）、G（PR #17）、H（PR #21）の分（`DockerSpec`、`StartDocker`、`CheckDockerImage`、`RunOptions`、`Run`、`Phase`、`Error`）も main にある。main（`f41052a`）の5つの package の `go doc -all` と名前ごとに比べ、公開の名前、型、引数、戻り値が下の宣言と一致することを確かめた（F、G、H は、下にない公開の名前を足していない）。docker と `hub.Run` のコメントを、main の doc comment に合わせて直した。この改訂では、code block のコンパイルをやり直していない（§11.1）。
 
 ```go
 package procenv
@@ -152,7 +155,7 @@ func (t Template) Refs() []Ref
 func (t Template) Expand(lookup func(Ref) (value string, ok bool)) (string, error)
 
 // String は、書かれたとおりの文字列（展開前）を返す。**ログとエラーに出さない**（raw の token が直接書かれていることがある。§4.2）。
-// main の doc comment は、まだ「ログに出してよい」と書いている（2026-11-30。m1-config-followup が直す。§9.3 の A）。
+// main の doc comment も同じことを書いている（m1-config-followup、PR #19 で直した。§9.3 の A）。
 // Template に Formatter や LogValuer は足さない（M1。§3.1）。
 func (t Template) String() string
 
@@ -371,10 +374,15 @@ func PickLoopbackPort() (int, error)
 // StartExec と StartDocker は、ready になってから戻る。ctx の意味と、失敗時の後始末は §2.4。
 // 起動の途中で ctx が終わったときのエラーは *StartError ではなく、ctx.Err() を包んだ素のエラー
 // （"upstream start canceled: ..."。後始末に失敗すれば ErrLeftBehind も errors.Join で包む）。
+// StartDocker の ReadyTimeout は、port の待ち（docker port）と ready の待ちの両方を区切る（§5）。
+// docker run が ready の前に終わったら、終了コード 125 は StageSpawn、それ以外は StageExited（どちらも Err は *ExitError）。
 func StartExec(ctx context.Context, s ExecSpec, o Options) (Upstream, error)
 func StartDocker(ctx context.Context, s DockerSpec, o Options) (Upstream, error)
 
-// CheckDockerImage は、docker image inspect で image が手元にあることを確かめる（J4）。なければ *StartError（StagePreflight）。
+// CheckDockerImage は、docker image inspect で image が手元にあることを確かめる（J4）。
+// 失敗はすべて *StartError（StagePreflight）: spec の誤り、docker を起動できない、0 以外の終了
+// （image がない場合も daemon に届かない場合も 1）、ctx の終わり（このときは ctx.Err() も包む）。
+// 文言には終了コードを入れ、docker の出力は入れない。
 // 使うのは s の DockerPath、CLIEnv、Image だけ（ほかの field は、空でよい）。
 func CheckDockerImage(ctx context.Context, s DockerSpec) error
 
@@ -475,14 +483,14 @@ var (
 func ListenUnix(path string) (net.Listener, error)
 func CheckSocketPath(path string) error
 
-// ---- run.go（PR G） ----
+// ---- run.go（PR G、#17。docker の分は H、#21 の run_docker.go） ----
 
 type RunOptions struct {
 	ConfigPath    string        // 必須
 	SocketPath    string        // 必須
 	Name          string        // 空なら ConfigPath のファイル名から ".toml" を除いたもの。[A-Za-z0-9][A-Za-z0-9_.-]{0,62}
 	WorkDir       string        // exec の upstream の cwd。空なら hub の cwd
-	Env           []string      // 子プロセスの解決と起動に使う環境。nil は空として扱う
+	Env           []string      // 子プロセスの解決と起動に使う環境。nil は空として扱う（自分のプロセスの環境は読まない）。CLI は os.Environ() を渡す
 	Logger        *slog.Logger  // nil なら捨てる
 	SecretTimeout time.Duration // secret の解決の全体。0 なら 90s
 	OnReady       func()        // listen を始めた直後に1回呼ぶ。nil 可
@@ -502,7 +510,7 @@ const (
 	PhaseUpstream                      // upstream の起動の失敗
 	PhaseListen                        // listen の失敗
 	PhaseRuntime                       // 運転中に upstream が終わった
-	PhaseCleanup                       // upstream の後始末に失敗した（残っているかもしれない）。ほかの Phase より優先する
+	PhaseCleanup                       // upstream の後始末に失敗した（残っているかもしれない）。ほかの Phase より優先する（取り消しによる停止よりも）。Err は元の原因（あれば）と後始末のエラーの errors.Join
 )
 
 func (p Phase) String() string
@@ -538,7 +546,8 @@ func (e *Error) Unwrap() error
 - **後始末（`Stop` と、起動の失敗の後の片づけ）の時間の上限**（D37。オーケストレーターの判断、2026-11-30。PR #18 のレビュー）:
   - **exec: `StopGrace` + 10s**（main のまま。SIGKILL の後の終了待ちと group の確認が、同じ 10s の timer を使う）。
   - **docker: `StopGrace` + 30s。** docker の `terminate` に全体の期限を1つ置く。各コマンドの上限は min(そのコマンドの上限, 残り時間)。最後の確認の `rm -f` のために 10s を取り置き（それより前の手順は「期限 − 10s」までに終える）、確認は期限まで繰り返す。期限に当たったら、コンテナ名を入れて `ErrLeftBehind` を返す。上限を置かないと、daemon が固まったときに最悪で約 `StopGrace` + 60s かかり、M3 の `stop` や launchd がそれより短く待って hub を kill すると、コンテナが残って終了コード 4 も出ない。Docker が正常に応答する場合の動きは変わらない。
-  - `Stop(ctx)` の `ctx` が切れても、強制に進むだけで、上の上限までは戻らない（残りの確認を待つ）。`hub.Run` の `stopTimeout` は「強制に進むきっかけ」で、後始末そのものの上限ではない。G の `stopTimeout` と、テストの `runWait` は exec の数字。H が docker の分に広げる（kind ごとにする）。
+    - F の実装（PR #18。`internal/upstream/docker.go` の `dockerCleanupMargin` のコメント）: 内訳は、`docker stop -t <grace>` に `StopGrace` + 10s、`docker run` の終了待ちと `rm -f` の繰り返しに 5s、SIGKILL の後の CLI に 2s、最後の `rm -f` に 10s（取り置き。`dockerConfirmReserve`）で、`StopGrace` + 27s に 3s の余り。例外が1つ: 前の手順が時間を使い切っても、SIGKILL の後の CLI の終了待ちには最低 500ms（`dockerKillWaitFloor`）を取り置きから借りる（reap が遅いだけの CLI を「SIGKILL でも残った」と報告しないため）。そのとき最後の `rm -f` は最低 9.5s。
+  - `Stop(ctx)` の `ctx` が切れても、強制に進むだけで、上の上限までは戻らない（残りの確認を待つ）。`hub.Run` の `stopTimeout` は「強制に進むきっかけ」で、後始末そのものの上限ではない。**H（PR #21）が kind ごとにした**: `stopTimeoutExec` は 15s（5s + 10s）、`stopTimeoutDocker` は 35s（5s + 30s）。既定の `StopGrace` での後始末の上限と同じ長さを待つので、graceful な停止が時間を使い切れる（§10.1 の第3波の表。README §10 の D にはしていない）。テストの `runWait` は exec が 30s、`runWaitDocker` が 60s（hub が止まるまでの上限、約 28s と約 48s に余裕を足したもの）。
 - **`Stop` は、`Done` が閉じた後（子が自分で終わった後）に呼ばれても、残りがないことを確かめる。** `Done` が示すのは「起動したプロセスが終わった」ことで、「何も残っていない」ことではない。
   - docker: `docker run` の CLI だけが死ぬと、コンテナは port を公開したまま動き続ける【レビューの実測: CLI を SIGKILL すると、コンテナは Up のまま】。`Stop` は、どの経路でも最後に `docker rm -f <name>` を呼び、終了コード 0 を「いない」の確認に使う（いない名前でも、`docker stop` の直後でも 0。daemon に届かないときは 1【レビューの実測】。文言を読まずに済む）。0 以外のときに短く待ってもう一度呼ぶかどうかは、F に任せる。
   - exec: 子の process group に残りがあれば、SIGKILL する。やり方は C に任せた（決まりは「残りがないこと」）。C の実装（PR #12）:
@@ -554,7 +563,7 @@ func (e *Error) Unwrap() error
   - 値は 500ms（`upstream` の package の定数 `waitDelay`。F も同じ値を使う）。
 - **`Options.Output` への書き込み:** `upstream` は、子の stdout と stderr に**同じ writer** を渡し、自分ではそこに書かない。その writer は、`Output` を包んだ非公開の writer（C の実装。PR #12）。包む理由: `*os.File` をそのまま渡すと、`os/exec` はそのファイルを子に直接渡すので、孫が `Done` の後も書けてしまう（`WaitDelay` で切る pipe がない）。包めば、`*os.File` でも pipe ごしに読む。包んだ writer は `Output` の書き込みエラーを捨てる（`os/exec` は最初の書き込みエラーで pipe を閉じ、upstream が SIGPIPE で死ぬか止まるため。`Output` が壊れるのは hub の stderr が壊れたときで、同じ stderr に出す warn も届かないので、ログも出さない）。`os/exec` は、`Stdout` と `Stderr` が同じ writer なら `Write` を同時に呼ばない。切れ目は任意でよい。**`Done` が閉じた後は、`Output` に書かない**（`Done` は、出力の読み取りが終わるか、`WaitDelay` で打ち切ってから閉じる）。docker の補助のコマンド（`docker port`、`stop`、`rm`、`image inspect`）の出力は、`Output` に流さない（`Stop` の中の `rm -f` は、`Done` の後に動く）。`hub.Run` は、これを根拠に、`Stop` が戻った後で `Redactor.Writer` を `Close` する。受け側の `Redactor.Writer` も、同時の `Write` に耐える（§2.2）。両側で守るのは、片方の実装が変わっても、値をまたいだ書き込みが伏せられずに出ることがないようにするため。
 - ready の `GET` は、redirect をたどらず、proxy の環境変数を使わない。`ReadyAnyStatus` が false のときは、200 だけを ready とする。子が終わっていたら、その時点で `StageExited` で失敗する。成功した応答の後にも、子が終わっていないかをもう一度見る（§5.1）。
-  - C は ready の確認に `http.Client` を使わず、新しい接続に自分で `GET` を書く（PR #12）。`http.Transport` は、相手がリクエストより先に送ったバイト列を、標準の `log` に引用つきで出すため（D34。§6.3）。**ready の確認の URL は、`readyTarget` が `url.URL{Scheme, Host, Path}` で組み立てる**（D41。オーケストレーターの判断、2026-11-30。PR #18 で実装中。main の C は、`base + ReadyPath` の文字列をつないで parse している）。理由: 文字列をつないで parse する作りだと、`!`、`'`、`(`、`)`、`*`、`[`、`]` を含むパスで、転送（D。`URL.Path` に入れる）と ready の確認が送るバイト列が違った（PR #19 のレビューで判明）。`%` を config で断る D36 は、そのまま残す。ready のエラーの文言も固定の語だけ（`timed out`、`connection refused`、`got no valid HTTP response`、`answered with status N`）で、net/http の文言（URL や相手が送ったバイト列を引用する）は使わない。
+  - C は ready の確認に `http.Client` を使わず、新しい接続に自分で `GET` を書く（PR #12）。`http.Transport` は、相手がリクエストより先に送ったバイト列を、標準の `log` に引用つきで出すため（D34。§6.3）。**ready の確認の URL は、`readyTarget` が `url.URL{Scheme, Host, Path}` で組み立てる**（D41。オーケストレーターの判断、2026-11-30。PR #18 で実装済み。`internal/upstream/upstream.go`。C の最初の実装（PR #12）は、`base + ReadyPath` の文字列をつないで parse していた）。理由: 文字列をつないで parse する作りだと、`!`、`'`、`(`、`)`、`*`、`[`、`]` を含むパスで、転送（D。`URL.Path` に入れる）と ready の確認が送るバイト列が違った（PR #19 のレビューで判明）。`%` を config で断る D36 は、そのまま残す。ready のエラーの文言も固定の語だけ（`timed out`、`connection refused`、`got no valid HTTP response`、`answered with status N`）で、net/http の文言（URL や相手が送ったバイト列を引用する）は使わない。
   - 接続の EOF と reset は、ready の前は「待って繰り返す」として扱う（Docker Desktop の port の転送は、コンテナの中で誰も listen していないとき、接続を受けてすぐ閉じると思われる【推測】。偽の `docker` ではこの形は出ない。§5.3、§9.3 の F）。
 - **spec を、ログ、エラー、`%v` に入れない。** `Env` は表示で名前だけになる【実測】が、これは保険で、規則は「渡さない」。`Env` の表示の限界（ポインタに合わない verb で値が出る）は §2.2 の `Env` のコメント【第1波の実測。PR #12】。ログに出してよいのは、実行ファイルのパス、`Args` の数、image、コンテナ名、port、`Env` の名前（§4.2 の冒頭の「出してよい」の範囲。出さない実装も決まりに反しない。F は image も出さない）。**`Args` の中身は出さない**（`${secrets.X}` は `args` に書けないが、token を直接書いた `args` は config を通る。PR #8。C は `Args` を出していない）。`Options.Output` に来る子の出力を、`upstream` は自分のログやエラーに写さない（伏せるのは `hub.Run` が渡す writer の役目。§4.2）。
 
@@ -584,11 +593,11 @@ A は、次の種類の壊れた入力（値は作り物。本物の token の�
 | キー | 型 | 既定値 | 検証 |
 |---|---|---|---|
 | `upstream.kind` | string | 必須 | `"docker"` か `"exec"` |
-| `upstream.image` | string | docker で必須 | exec では書けない。空でない。空白（Unicode の区分。`unicode.IsSpace`）なし、`-` で始まらない。NUL なし（D35。`m1-config-followup` で入る）。ほかの制御文字は見ない |
+| `upstream.image` | string | docker で必須 | exec では書けない。空でない。空白（Unicode の区分。`unicode.IsSpace`）なし、`-` で始まらない。NUL なし（D35。`m1-config-followup`、PR #19）。ほかの制御文字は見ない |
 | `upstream.command` | string | exec で必須 | docker では書けない。空でない。`/` のない名前（PATH で探す）か絶対パス。相対パスは書けない（J3）。NUL なし（D35） |
 | `upstream.args` | string の配列 | `[]`（書かなければ `Args` は nil） | `${port}` だけ使える。`[[upstream.args]]`（table の配列）は、要素ごとに型の誤り。要素に NUL なし（D35） |
 | `upstream.port` | integer | docker で必須 | コンテナの中の listen port（1〜65535）。exec では書けない |
-| `upstream.path` | string | `"/mcp"` | `/` で始まる。`?`、`#`、空白、制御文字なし（空白と制御文字は Unicode の区分。`unicode.IsSpace`、`unicode.IsControl`）。**`%` なし**（D36。`m1-config-followup` で入る。下の注）。`//` は通る |
+| `upstream.path` | string | `"/mcp"` | `/` で始まる。`?`、`#`、空白、制御文字なし（空白と制御文字は Unicode の区分。`unicode.IsSpace`、`unicode.IsControl`）。**`%` なし**（D36。`m1-config-followup`、PR #19。下の注）。`//` は通る |
 | `upstream.ready_path` | string | なし | 同上。あれば `GET` が 200 で ready。なければ `path` への `GET` に HTTP の応答が返れば ready |
 | `upstream.ready_timeout` | string（duration） | `"30s"` | 1s〜5m |
 | `secrets.<NAME>` | string | - | NAME は `[A-Za-z_][A-Za-z0-9_]*`。値は `op://` か `env:` で始まる。どこからも参照されない secret はエラー |
@@ -600,13 +609,10 @@ A は、次の種類の壊れた入力（値は作り物。本物の token の�
 - `upstream.kind` が不明かないときは、kind に依る検査（必須のキー、他方の kind のキー、docker の `[inject.env]` の名前、exec の `${port}`）を飛ばし、値の形だけを見る（A の実装）。
 - **キーの名前は、secret として扱わない**（U5。ユーザーの決定、2026-11-30）。エラーの文言には、未知のキー、`[secrets]` の名前、検査に落ちた名前が出る（キーがないと、どこが誤りか分からない）。`=` の左に token を書いた場合も同じで、裸の token の形の名前は、ヘッダ名としても環境変数の名前としても検証を通る（`[inject.env]` の名前は、docker では `-e NAME` でコマンドライン引数に出る）。この挙動を受け入れ、README §7 に明記する（§10.2）。A のテスト（`TestTokenWrittenAsKeyName`）が、いまの挙動を固定している。
 - **値に raw の token を直接書くのは、誤った使い方**（U6。ユーザーの決定、2026-11-30）。`[inject.headers]`、`[inject.env]` の値と `args` に直接書いた token は検証を通る（`config` は、ほかの文字列と区別できない）。hub 自身の出力（ログ、エラー）には、これらの値（token を書きうる値。範囲は §4.2 の冒頭）を出さない（`image`、`command`、`path` などは出してよい）が、upstream の子の出力を伏せる `Redactor` は、解決した secret しか知らないので、直接書いた token は伏せない。伏せる対象は広げない。README §7 に明記する（§10.2）。
-- **`image`、`command`、`args` の NUL は、config の検証で断る**（D35。オーケストレーターの判断、2026-11-30）。理由: NUL を含む引数は exec で必ず失敗する。起動のとき（secret の解決と承認ダイアログの後）ではなく、config を読んだときに、場所（キー）つきで知らせる（fail-loud。§4.1 の「承認ダイアログより前に、直せる誤りをすべて出す」）。`[inject.env]` の値の「NUL なし」と同じ形。main の config（A）は、まだ通す（PR #8 のレビューが確かめた）。**実装は、A の後追いの小さな PR `m1-config-followup`**（§9.3 の A）。
-- **`path` と `ready_path` の `%` は、config の検証で断る**（D36。オーケストレーターの判断、2026-11-30）。main のコードでは、`%` の読み方が2か所で食い違う:
-  - hub の Server（D）は、`UpstreamPath` を書かれたとおりの文字列として `URL.Path` に入れ、`RawPath` を空にする（escape 前のパスとして扱う。`%` は送るときに `%25` になる）。
-  - ready の確認（C）は、`http://127.0.0.1:<port>` の後ろに `ReadyPath` をつないで URL として parse する（`%` を escape として読む）。parse できない値（`/x%zz`）は `StageSpawn`、`/a%20b` は `/a%20b` のまま送る。（D41 で、`url.URL{Path: ...}` で組み立てる形に変わる。PR #18。`%` 以外の文字の食い違いはそれで消える。`%` は D36 のまま断る）
-  - `ready_path` がないときは `path` が ready の確認にも使われるので、`%` を含む `path` は、転送先と ready の確認先が別のパスになる。
-  - 理由: 揃える仕組み（G が escape して渡す、など）を入れるより、v1 では `%` を書けないことにするほうが単純で、黙って別のパスを叩くことがない。percent-encoding が要る upstream が出てきたら、そのとき意味を決めて緩める。GitHub のプリセットは `%` を使わない。**実装は `m1-config-followup`**。G は、`path` と `ready_path` をそのまま渡すだけでよい（escape しない）。
-- **`config.Template` に `fmt.Formatter` や `slog.LogValuer` は足さない**（M1。オーケストレーターの判断、2026-11-30）。理由: U6（直接書いた token は誤った使い方として明記し、守る対象を広げない）と同じ線。守りは、「`Template` などをログやエラーに渡さない」決まり（§4.2）と、G、H、I の漏れのテストで行う。レビューで漏れが見つかったら見直す。`Template.String()` の doc comment（"so it can be logged"）は、`m1-config-followup` が §2.2 のとおりに直す。
+- **`image`、`command`、`args` の NUL は、config の検証で断る**（D35。オーケストレーターの判断、2026-11-30）。理由: NUL を含む引数は exec で必ず失敗する。起動のとき（secret の解決と承認ダイアログの後）ではなく、config を読んだときに、場所（キー）つきで知らせる（fail-loud。§4.1 の「承認ダイアログより前に、直せる誤りをすべて出す」）。`[inject.env]` の値の「NUL なし」と同じ形。A の最初の実装（PR #8）は通していた（PR #8 のレビューが確かめた）。**A の後追いの小さな PR `m1-config-followup`（PR #19）で実装済み**（§9.3 の A）。
+- **`path` と `ready_path` の `%` は、config の検証で断る**（D36。オーケストレーターの判断、2026-11-30。PR #19 で実装済み）。理由: `%` を書いた人が percent-encoding を意図したかどうか（`%2F` を `/` の escape として送るか、`%` という文字として `%252F` で送るか）を決めていない。hub の転送（D）は、`UpstreamPath` を書かれたとおりの文字列として `URL.Path` に入れ、`RawPath` を空にする（escape 前のパスとして扱う。`%` は送るときに `%25` になる）。決める前に通すと、意図と違うパスを黙って叩きうる。percent-encoding が要る upstream が出てきたら、そのとき意味を決めて緩める。GitHub のプリセットは `%` を使わない。G は、`path` と `ready_path` をそのまま渡すだけでよい（escape しない）。
+  - 経緯: 決めた時点（第1波の main）では、`%` の読み方が2か所で食い違っていた。ready の確認（C）は、`http://127.0.0.1:<port>` の後ろに `ReadyPath` をつないで URL として parse し（`%` を escape として読む）、parse できない値（`/x%zz`）は `StageSpawn`、`/a%20b` は `/a%20b` のまま送っていた。`ready_path` がないときは `path` が ready の確認にも使われるので、`%` を含む `path` は、転送先と ready の確認先が別のパスになった。D41（PR #18）で、ready の確認の URL を `url.URL{Scheme, Host, Path}` で組み立てる形に変え、転送と同じ escape になったので、この食い違いは消えた。D36 は、上の理由（意味を決めていない）で残す（PR #20 のレビュー）。
+- **`config.Template` に `fmt.Formatter` や `slog.LogValuer` は足さない**（M1。オーケストレーターの判断、2026-11-30）。理由: U6（直接書いた token は誤った使い方として明記し、守る対象を広げない）と同じ線。守りは、「`Template` などをログやエラーに渡さない」決まり（§4.2）と、G、H、I の漏れのテストで行う。レビューで漏れが見つかったら見直す。`Template.String()` の doc comment は、`m1-config-followup`（PR #19）が §2.2 のとおり「ログとエラーに出さない」に直した。
 - 予約名（`[inject.headers]` に書けない。大文字小文字を無視）: `Host`、`Content-Length`、`Content-Type`、`Content-Encoding`、`Accept`、`Accept-Encoding`、`Expect`、`Last-Event-ID`、`Connection`、`Transfer-Encoding`、`Upgrade`、`TE`、`Trailer`、`Keep-Alive`、`Proxy-` で始まるもの、`Mcp-` で始まるもの、`X-Relay-Error`。クライアントか hub が決めるヘッダなので、注入と混ぜない（§6）。`Accept-Encoding` を注入すると、圧縮された応答が relay に届く。
 - placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字。それ以外の `${...}` と、閉じていない `${` はエラー。後ろが `{` でも `$` でもない単独の `$` は、そのままの文字。展開は1回だけで、展開後の値をもう一度走査しない。未定義の secret を指す placeholder はエラー。
 
@@ -745,7 +751,8 @@ GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
 
 - attached にする理由: 1つのプロセスで、終了の検知、終了コード、ログが揃う（`docker wait` と `docker logs -f` が要らない）。
 - `--pull=never`（J4）: image がなければ 125 で失敗する【実測】。その前に `CheckDockerImage`（`docker image inspect <image>`。あれば 0、なければ 1。digest 指定でも同じ。daemon に届かない場合も 1【レビューの実測】）で確かめるので、案内は「image が手元にないか、Docker が動いていない。`docker pull <image>` を実行する」になる。
-- コンテナ名と label は `hub.Run` が作って `DockerSpec` に入れる。名前は `mcp-repo-relay-<Name>-<乱数8桁の16進>`、label は `mcp-repo-relay.server=<Name>`。`upstream` は名前を作らない（検証はする。下の F の検証の行）。
+- コンテナ名と label は `hub.Run` が作って `DockerSpec` に入れる。名前は `mcp-repo-relay-<Name>-<乱数8桁の16進>`、label は `mcp-repo-relay.server=<Name>`。`upstream` は名前を作らない（検証はする。下の F の検証の行）。H（PR #21）の実装: 乱数は `crypto/rand` の 4 バイト（D50）。名前は、image の確認（§7 の 4）の前に1回だけ作る。乱数の部分が既存のコンテナと衝突すると（2^-32）、`docker run` は 125 で失敗し、起動の失敗の後片づけの `rm -f <name>` が相手のコンテナを消す。確率から見て受け入れた（PR #21 のレビュー。key の label を足す M2 で思い出す）。
+- **`${port}` と、コンテナの側の port（`-p 127.0.0.1::<port>`）は、どちらも `upstream.port`**（D49。H の実装）。hub は `args` を読まない（フラグの名前を知らない。§3.3）ので、`args` に `--port` を書くなら `${port}` で書き、`upstream.port` と揃える。食い違うと、本物の upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で `StageReady` になる見込み（偽物は、起動の時点で終了コード 2 で断り、`StageExited` になる。§5.3）。`StageReady` で失敗したときだけ、hub は固定の案内を足す（D49。§7）。
 - `docker port`、`docker stop`、`docker rm`、`docker image inspect` は、1回 10s（`stop` は grace + 10s）の期限で動かす。後始末の中では、さらに後始末の全体の期限（`StopGrace` + 30s。D37。§2.4）の残りで切る。
 - **port の待ち（`docker port` の繰り返し）と ready の待ちは、`ReadyTimeout` の1つの予算を分け合う**（F の実装。PR #18。メモの前の版は書いていなかった）。
 - `upstream`（F）は、`Name` が空かを見るだけでなく、起動の前に、コンテナの名前の形、image、label のキー、`ContainerEnv` の名前も検証する（PR #18。config の検証と食い違わず、config を通った値がここで落ちることはない）。
@@ -859,7 +866,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | `connection_refused` | upstream の port で誰も listen していない |
 | `timeout` | 接続に時間がかかりすぎた |
 | `connect_failed` | そのほかの接続の失敗 |
-| `closed_before_response` | 応答の前に upstream が接続を閉じた（`io.EOF`、`io.ErrUnexpectedEOF`、ECONNRESET、EPIPE）。**PR #15（`m1-hub-closed-early`）で、`net.ErrClosed` もここに入る**（main では `bad_response`）。仕組み（PR #15 の本文。レビューで確定）: upstream が本文を読まずに閉じると、hub の transport の読む側が EOF か reset を見て接続を閉じる。そのときリクエストの本文をまだ書いていると、書き込みが `net.ErrClosed` で失敗し、transport はそれ（`*net.OpError{readfrom}` → `*net.OpError{write}` → `net.ErrClosed`）を読む側のエラーより先に返す。どちらも 502 `upstream_unreachable` で、変わるのはログの `reason` だけ |
+| `closed_before_response` | 応答の前に upstream が接続を閉じた（`io.EOF`、`io.ErrUnexpectedEOF`、ECONNRESET、EPIPE、`net.ErrClosed`）。**`net.ErrClosed` は PR #15（`m1-hub-closed-early`）で足した**（それまでは `bad_response`）。仕組み（PR #15 の本文。レビューで確定）: upstream が本文を読まずに閉じると、hub の transport の読む側が EOF か reset を見て接続を閉じる。そのときリクエストの本文をまだ書いていると、書き込みが `net.ErrClosed` で失敗し、transport はそれ（`*net.OpError{readfrom}` → `*net.OpError{write}` → `net.ErrClosed`）を読む側のエラーより先に返す。どちらも 502 `upstream_unreachable` で、変わるのはログの `reason` だけ |
 | `bad_response` | ほかのすべて（実際には、HTTP として正しくない応答） |
 
 分類は表の上から順に見る（main の `forwardFailure`）。`ctx` の確認（`shutting_down`、`client_gone`）は、接続のエラーの分類（`connection_refused` 以下）より先なので、取り消しは PR #15 の後も `client_gone` か `shutting_down` のまま。
@@ -869,10 +876,11 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - この 503 は入口の確認によるもの。`DialContext` の確認が止めるのは新しい接続だけで、keep-alive で残っている接続は通る【レビューの実測】（残っている接続の相手は、upstream が生きていた間に dial した相手なので、token が別のプロセスへ渡る経路にはならない）。そのため、**テストは2つの確認を別々に試す**（入口の確認を通った後で `UpstreamDone` を閉じる経路を作り、`DialContext` が断ることを見る）。
 - `UpstreamDone` が閉じたら、`Transport.CloseIdleConnections()` を呼んで、残っている接続も片づける（転送が終わるたびにも、upstream が終わっていれば呼ぶ）。
 
-**標準の `log` に出る経路（D34。I が塞ぐ）:** `http.Transport` は、idle の接続（keep-alive で残っていて、応答を待っていない接続）に upstream がバイト列を書くと、標準の `log` package に `Unsolicited response received on idle HTTP channel starting with "..."` と、その先頭を引用して出す。そのバイト列は、その接続で hub が送ったヘッダ（注入した `Authorization`）を写しうる（PR #9 のレビューが再現。ダミーの token が出た）。標準の `log` は global で、`ServerOptions.Logger` でも `ErrorLog` でも向きを変えられない。Go の `net/http` の server（github-mcp-server）は通常これをしないが、exec の upstream は何でもよい。
+**標準の `log` に出る経路（D34。I が塞いだ。PR #23）:** `http.Transport` は、idle の接続（keep-alive で残っていて、応答を待っていない接続）に upstream がバイト列を書くと、標準の `log` package に `Unsolicited response received on idle HTTP channel starting with "..."` と、その先頭を引用して出す。そのバイト列は、その接続で hub が送ったヘッダ（注入した `Authorization`）を写しうる（PR #9 のレビューが再現。ダミーの token が出た）。標準の `log` は global で、`ServerOptions.Logger` でも `ErrorLog` でも向きを変えられない。Go の `net/http` の server（github-mcp-server）は通常これをしないが、exec の upstream は何でもよい。
 
 - **keep-alive はやめない**（オーケストレーターの判断、2026-11-30。レビューの案 A の `DisableKeepAlives` は採らない: 経路が狭まるだけで消えず、upstream に届くヘッダに `Connection: close` が増えて §6.2 が変わる）。
-- **hub のプロセスの入口（I の CLI）で、`Run` の前に、標準の `log` の出力先を「中身を出さず、固定の1行だけを出す writer」に向ける**（`log.SetOutput`）。**置く場所は `internal/cli` の `hub` サブコマンドの入口で、`cli.Run` から届く所（`hub.Run` を呼ぶ前）。`cmd/mcp-repo-relay/main.go` には置かない**（オーケストレーターの判断、2026-11-30。PR #16 のレビュー。I のテストは `internal/cli` のテスト用バイナリを hub の役で起動し直すので、`main.go` を通らない。`main.go` に置くと、テストが落ちるか、役のコードに同じ行を書き足して本番の配線を確かめない空振りになる）。固定の1行の行き先（stderr か、CLI の Logger か）と文言は I に任せる。`Run` の中ではグローバルの logger を差し替えない（`Run` はテストの中で並べて動かす）。
+- **hub のプロセスの入口（I の CLI）で、`Run` の前に、標準の `log` の出力先を「中身を出さず、固定の1行だけを出す writer」に向ける**（`log.SetOutput`）。**置く場所は `internal/cli` の `hub` サブコマンドの入口で、`cli.Run` から届く所（`hub.Run` を呼ぶ前）。`cmd/mcp-repo-relay/main.go` には置かない**（オーケストレーターの判断、2026-11-30。PR #16 のレビュー。I のテストは `internal/cli` のテスト用バイナリを hub の役で起動し直すので、`main.go` を通らない。`main.go` に置くと、テストが落ちるか、役のコードに同じ行を書き足して本番の配線を確かめない空振りになる）。固定の1行の行き先（stderr か、CLI の Logger か）と文言は I に任せた。`Run` の中ではグローバルの logger を差し替えない（`Run` はテストの中で並べて動かす）。
+  - **I の実装（PR #23。`internal/cli/hub.go` の `withheldLogWriter`）:** 標準の `log` への書き込みのたびに、CLI の Logger に固定の warn を1件出す（メッセージ `a library wrote to the standard logger; its text is withheld because it may quote bytes sent by the upstream`、属性 `source=standard_log` と、捨てた文言の長さ `bytes`。hub の `ErrorLog` の固定の1行と同じ形）。文言は捨てる。**元に戻さない**（`Run` が戻った後にも `Transport` が書きうる。hub のサブコマンドはプロセスの最後の仕事）。件数は、転送1回につき高々1件（`Transport` は、idle の接続に来たバイト列を引用した後、その接続を必ず閉じる。新しい接続は転送のときにしか張られず、ready の確認は `Transport` を使わない。PR #23 のレビューがソースを読んで確かめた）。テストは `TestHubLog`（§8）。
 - **hub のプロセスでは `slog.SetDefault` を使わない**（slog の既定と標準の `log` はつながっていて、標準の `log` の出力先まで変わる。D の `TestNilLogger` も、テストのプロセスで誰も `slog.SetDefault` を呼ばないことを前提にしている）。
 - G の `main_test.go` の `TestMain` は、標準の logger に何か書かれたらテストを失敗させる（C の `TestMain` と同じ形。ほかの部品が標準の `log` に書く場合の網）。そのため、「upstream の役が余分なバイト列を書き、hub の stderr に出ない」テストは、**G ではなく I が持つ**（プロセスの入口の対処を確かめるもので、G の見張りにも掛かるため）。
 - `Redactor` には頼らない（config に token を直接書いた場合、`Redactor` はその値を知らない。U6）。
@@ -891,11 +899,12 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 
 | きっかけ | 順番 | 戻り値 |
 |---|---|---|
-| `ctx` の取り消し | `Drain`（5s。最大で約 6s かかる）→ `Upstream.Stop`（exec は `StopGrace` + 10s、docker は `StopGrace` + 30s。D37）→ `Shutdown`（2s）→ `Redactor.Writer` を `Close` → socket を消す | nil（後始末に失敗したら、下の `PhaseCleanup`） |
-| upstream が自分で終わった（`Done`） | （`Server` は、もう転送していない）→ **`Upstream.Stop`（同じ上限。残りがないことを確かめる。§2.4）** → `Shutdown`（2s）→ `Close` → socket を消す | `*Error`（`PhaseRuntime`、`Err` は `*upstream.ExitError`。後始末に失敗したら、下の `PhaseCleanup`） |
+| `ctx` の取り消し | `Drain`（5s。最大で約 6s かかる）→ `Upstream.Stop`（exec は `StopGrace` + 10s、docker は `StopGrace` + 30s。D37）→ `Redactor.Writer` を `Close` → `Shutdown`（2s）→ `Serve` が戻るのを待つ（5s）→ socket を消す | nil（後始末に失敗したら、下の `PhaseCleanup`） |
+| upstream が自分で終わった（`Done`） | （`Server` は、もう転送していない）→ **`Upstream.Stop`（同じ上限。残りがないことを確かめる。§2.4）** → `Close` → `Shutdown`（2s）→ `Serve` を待つ → socket を消す | `*Error`（`PhaseRuntime`、`Err` は `*upstream.ExitError`。後始末に失敗したら、下の `PhaseCleanup`） |
 
 - **`Run` が止まるまでの全体の上限**（D37。M2 の relay と M3 の `stop` が hub を待つ時間の根拠）: `Drain` 約 6s + `Stop`（exec は `StopGrace` + 10s、docker は `StopGrace` + 30s）+ `Shutdown` 2s + `Serve` の戻りを待つ 5s。既定の `StopGrace`（5s）で、exec は約 28s、docker は約 48s。M3 の `stop` は、これより長く待ってから kill する。
-- `Serve` が予期せず戻ったときは `PhaseListen`。**ただし upstream も終わっていれば（同時に見えたときも、`select` がどちらを選んだかによらず）`PhaseRuntime`**（PR #17。理由: upstream が先に終わったのが原因のことが多く、利用者に要るのはその終了コード）。そのときは、`Serve` のエラーがあったことを warn で1行、固定の文言と型の名前だけで残す（`err.Error()` は出さない。PR #17 で実装中）。細部は PR #17 の本文に従う。
+- `Serve` が予期せず戻ったときは `PhaseListen`。**ただし upstream も終わっていれば（同時に見えたときも、`select` がどちらを選んだかによらず）`PhaseRuntime`**（PR #17。理由: upstream が先に終わったのが原因のことが多く、利用者に要るのはその終了コード）。そのときは、`Serve` のエラーがあったことを warn で1行、固定の文言と型の名前だけで残す（`err.Error()` は出さない。PR #17 で実装済み。メッセージは `serving on the socket stopped as well`、属性は `error_type`）。`PhaseListen` のときも、ログ（error）は固定の文言と型の名前だけ。
+- `Close`（`Redactor.Writer`）は、main では `Stop` の直後に、`Stop` と同じ関数（`stopUpstream`）の中で呼ぶ（`Stop` が戻れば upstream はもう書かない。§2.4）。前の版の表は `Shutdown` の後に置いていた。
 
 - **どちらの経路でも `Upstream.Stop` を呼ぶ。** docker では、`docker run` の CLI だけが死ぬと、コンテナが port を公開したまま残る。hub は `PhaseRuntime` で終わり、次の hub は別の名前のコンテナを作るので、ここで消さないと M3 まで誰も消さない。
 - **後始末に失敗したら、hub は 0 以外で終わり、ログに残す（ユーザーの決定、2026-11-28。D30）。** `Upstream.Stop` がエラーを返したとき（残りがないことを確かめられなかった）と、起動の失敗のエラーが `upstream.ErrLeftBehind` を包んでいるときが当たる。
@@ -926,34 +935,50 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 |---|---|---|
 | 1 | `env, removed = procenv.CleanPath(RunOptions.Env)`（以後は、この `env` だけを使う。`removed` が空でなければ、ログに1行。§2.1）。`config.Load`。`Name` の既定値と形の検査 | Config |
 | 2 | `Resolver.Check`（参照の形、`env:` の有無。**必ず通す**: `config` は `op://` だけの参照も通すので、形を見るのは `secret`）。`procenv.LookPath` で `op`（`op://` があるとき）、`docker` か `command` を解決。`hub.CheckSocketPath`（§6.4 の順番: パスの形、長さ、親フォルダ、既にあるか） | Config / Precondition。**ここまでの問題は、すべて集めて1回で返す**（`Err` は `errors.Join`。Phase は、Config の問題が1つでもあれば Config、なければ Precondition） |
-| 3 | docker のとき、コンテナ名と label を作る | - |
-| 4 | docker のとき、`upstream.CheckDockerImage`（J4） | Precondition |
+| 3 | docker のとき、コンテナ名と label を作る（§5。D50） | - |
+| 4 | docker のとき、`upstream.CheckDockerImage`（J4）。最中に `Run` の `ctx` が終わったら、nil で戻る（下の「H が決めたこと」） | Precondition |
 | 5 | `Resolver.Resolve`（`SecretTimeout`）。失敗したら、Phase に振る前に `Run` の `ctx` を見る（§4.1）。`ctx` が終わっていなければ、`KindFailed` は `Detail` と `ExitCode` をログに1行出してから Phase に振る（止められた結果の失敗では出さない。§4.1） | Secrets（`Unavailable` は Precondition。`Run` の `ctx` が終わっていれば取り消し） |
-| 6 | `Redactor` を作る。`${port}` の値を決める（exec は `PickLoopbackPort`、docker は `upstream.port`）。ヘッダ、環境変数、引数を展開する。展開後のヘッダの値を検査する（`CheckHeaderValue`）。**展開後の `[inject.env]` の値に NUL があれば、起動の前に断る**（G の実装。PR #17。H も、docker の `-e` で渡す前に同じ検査が要る） | Secrets（`PickLoopbackPort` の失敗は Upstream） |
+| 6 | `Redactor` を作る。`${port}` の値を決める（exec は `PickLoopbackPort`、docker は `upstream.port`）。ヘッダ、環境変数、引数を展開する。展開後のヘッダの値を検査する（`CheckHeaderValue`）。**展開後の `[inject.env]` の値に NUL があれば、起動の前に断る**（G の実装。PR #17。H（PR #21）は、同じ関数 `expandEnv` を docker でも使う） | Secrets（`PickLoopbackPort` の失敗は Upstream） |
 | 7 | `StartExec` か `StartDocker`（`ctx` は `Run` のもの。§2.4 のとおり、起動だけを区切る） | Upstream |
 | 8 | `NewServer`（`UpstreamDone` に `Done()`）、`ListenUnix` | Listen（upstream を止めてから戻る） |
 | 9 | `Serve` を始め、`OnReady` を呼ぶ。`ctx` と `Done()` を待つ | §6.3 |
 
-- 起動の途中（4〜8）で `ctx` が取り消されたら、作ったものを止めて nil で戻る（後始末に失敗したら `PhaseCleanup`）。`StartExec` が取り消しで返すエラーは `*StartError` ではない（§2.4）。`errors.Is(err, upstream.ErrLeftBehind)` を先に見て、次に `errors.Is(err, context.Canceled)` などを見る。
+- 起動の途中（4〜8）で `ctx` が取り消されたら、作ったものを止めて nil で戻る（後始末に失敗したら `PhaseCleanup`）。`StartExec` が取り消しで返すエラーは `*StartError` ではない（§2.4）。`errors.Is(err, upstream.ErrLeftBehind)` を先に見て、次に取り消しかを見る。main（`finish`）は、取り消しを `errors.Is(err, context.Canceled)` ではなく `Run` の `ctx`（`ctx.Err() != nil`）で判定する（4 の image の確認と同じ線。下の「H が決めたこと」）。
 - ログとエラーに出してよいもの、出さないものは §4.2（`*config.Config` などを渡さない。upstream のバイト列を出さない。D34）。`ExecSpec`、`DockerSpec` も渡さない（§2.4）。**`hub.Run` は URL を自分で作らない**（G の実装。PR #17）: base の URL は `upstream.URL()` から、パスは `ServerOptions.UpstreamPath` と `Options.ReadyPath` に、escape せずにそのまま渡す（`%` は config が断る。D36）。URL を組み立てるのは C の `readyTarget`（`url.URL{...}`。D41）と D の `rewrite`（`URL.Path`）。
-- **標準の `log` の出力先は `Run` の中で変えない。** CLI（I）が、`Run` より前に、中身を出さない writer に向ける（D34。§6.3）。`slog.SetDefault` は使わない。
+- **標準の `log` の出力先は `Run` の中で変えない。** CLI（I）が、`Run` より前に、中身を出さない writer に向ける（D34。§6.3）。`slog.SetDefault` は使わない。I の writer は、書き込みのたびに、固定の warn を1件出す（`source=standard_log` と `bytes` つき）。元に戻さない（§6.3）。
 - 4 の時点の `DockerSpec` は、`DockerPath`、`CLIEnv`、`Image`、`Name`、`Labels` だけが入っている（`Args` と `ContainerEnv` は 6 で入る）。`CheckDockerImage` が使うのは、最初の3つだけ。
 - 4 が失敗したときの案内文（「image が手元にないか、Docker が動いていない。`docker pull <image>` を実行する」の英語）を持つのは `hub.Run`（H）。`upstream` は `*StartError`（`StagePreflight`）を返すだけ。
-- 子の出力を slog に流す writer と、そのレベルは G に任せる（`Redactor.Writer` の先に置く）。CLI のログの形（text か JSON か）は I に任せる。**CLI の既定のレベルは Info**（オーケストレーターの判断、2026-11-30。D40）。warn と error が stderr に出ないと、U1 と U2 の「ログに残す」が成り立たない（除いた PATH の1行は warn、後始末の失敗は error）。さらに、G は upstream の子の出力を Info（メッセージ `upstream output`、属性 `line`）で出す（PR #17）ので、既定が warn だと、起動の失敗（`StageExited`）の原因（`address already in use`、token の誤りなど）が利用者に見えない。
+- **H（PR #21）が決めたこと**（細部は §9.3 の H の「結果」）:
+  - **4 の最中の取り消しは、`Run` の `ctx` だけを見て判定する**（`ctx.Err() != nil` なら nil）。`CheckDockerImage` が返すエラーが `context.Canceled` や `DeadlineExceeded` を包んでいるかでは判定しない。`image inspect` 自身の上限（10s）の時間切れなどを「止められた」と読むと、固まった docker が終了コード 0 の停止に化けるため。`Run` の `ctx` の期限切れも停止として扱う（secret の解決と同じ）。前の版の「`errors.Is(err, context.Canceled)` を先に見る」（§9.3 の H への申し送り）は、PR #21 のレビューで、この形に狭めた。
+  - **4 の案内は、docker が実行されて「ない」と答えたときだけ**。docker を起動できない（起動のエラーが `syscall.Errno` を包む。ENOENT、EACCES、ENOEXEC）ときは、`the docker command could not be run: ...` で、`docker pull` の案内を出さない（docker のコマンドそのものの問題に `docker pull` を案内すると、利用者を誤った方向へ向けるため）。どちらも `PhasePrecondition`。errno のない起動の失敗（実際の環境では起きない、環境変数の NUL など）には案内が付く。
+  - **`${port}` は `upstream.port`**（D49。§5）。docker では `PickLoopbackPort` を呼ばない。
+  - **7 の docker の起動が `StageReady` で失敗したときだけ、固定の案内を足す**（D49）: ``the upstream may listen on another port inside the container than upstream.port, or may need more time to start: check that upstream.port is that port (for example, pass it with `--port ${port}` in args), and that ready_timeout is long enough``（その後ろに `: <元のエラー>`。`%w` で包むので、`errors.As` で `StageReady` を取り出せる）。定義の値は入れない。`StagePort` には足さない: `docker port` が答えるのは `-p` で公開した対応表で、中で誰が listen しているかに依らないので、port の食い違いは `StagePort` にならない。`StagePort` は、`docker port` が 127.0.0.1 の1行以外を返したか、`ReadyTimeout` までにコンテナができなかった場合で、port を確かめよという案内は原因から遠ざける（PR #21 の再レビュー）。exec と、ほかの失敗には足さない。
+  - **`Upstream.Stop` を待つ時間は kind ごと**（exec 15s、docker 35s。§2.4）。hub が止まるまでの全体の上限は、既定で exec 約 28s、docker 約 48s（§6.3）。
+  - `prepare`（2）が `LookPath("docker")` も行い、ほかの前提の問題と一緒に集める（`TestDockerCollect`）。起動の後の終わり方は、exec と同じく、すべて `finish` を通る。
+- 子の出力を slog に流す writer と、そのレベルは G に任せた（G は Info の `upstream output`）。CLI のログの形は I に任せた（I は text。`slog.TextHandler` で stderr へ）。**CLI の既定のレベルは Info**（オーケストレーターの判断、2026-11-30。D40）。warn と error が stderr に出ないと、U1 と U2 の「ログに残す」が成り立たない（除いた PATH の1行は warn、後始末の失敗は error）。さらに、G は upstream の子の出力を Info（メッセージ `upstream output`、属性 `line`）で出す（PR #17）ので、既定が warn だと、起動の失敗（`StageExited`）の原因（`address already in use`、token の誤りなど）が利用者に見えない。
 - 7 と 8 で、起動の失敗のエラーが `upstream.ErrLeftBehind` を包んでいるか、`Listen` の失敗の後の `Stop` がエラーを返したら、`PhaseCleanup` で返す（§6.3）。
 - 終了コード（CLI）。3 と 4 は README §8 への追加:
 
 | 終了コード | Phase | 意味 |
 |---|---|---|
 | 0 | （`Run` が nil） | 取り消しで止まり、後始末も済んだ |
-| 1 | `Config`、`Precondition` | 設定や前提の誤り。何も起動していない（docker では `image inspect` だけ実行している） |
+| 1 | `Config`、`Precondition` | 設定や前提の誤り。何も起動していない（docker では `image inspect` だけ実行している）。コマンドラインの誤りも 1（I の実装。`--help` は 0） |
 | 2 | `Secrets`、`Upstream`、`Listen` | 起動の失敗 |
 | 3 | `Runtime` | 運転中に upstream が終わった。後始末は済んだ |
-| 4 | `Cleanup` | **upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない** |
+| 4 | `Cleanup` | **upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない**。`*hub.Error` を1つも含まないエラーと、知らない Phase も 4（D47） |
+
+- **I の実装（PR #23）:** `exitCode` は、エラーの木（`Unwrap() error` と `Unwrap() []error`）を全部たどる。どこかに `PhaseCleanup` があれば 4。なければ、最初の `*hub.Error`（`errors.As` がたどる順）で決める。`*hub.Error` が1つもないエラー（`hub.Run` の契約の外）と、知らない Phase は 4（D47）: 1 や 2 は「何も起動していない」「後始末は済んだ」を意味し、分からない状態でそれを名乗ると、待つ側が残りを探さなくなる。4 なら、何も残っていなくても、待つ側の反応（残りを探す）は無害。専用の番号は足さない（起きないはずのことのために契約が増える）。表示（`printError`）は、終了コードとは別に、いちばん外のエラーの型で決める: `*hub.Error` でなければ、文言を出さず、固定の文言と型の名前だけ（`mcp-repo-relay: internal error: the hub ended with an error of type %T`。外の package の文言は upstream のバイト列を引用しうるため。D34）。`*hub.Error` なら、知らない Phase でも、その `Error()` を行ごとに出す（このリポジトリの package の文言）。そのため、`*hub.Error` を包んだだけのエラー（`hub.Run` は返さない）は、固定の1行を出し、終了コードは包まれた Phase で決まる。
+- **終了コード 2 は、Go の runtime による終了（panic、fatal error、SIGQUIT）でも出る**（D48。ユーザーの決定、2026-11-30。§10.1）。このときは後始末がされず、upstream や socket が残りうる（PR #23 のレビューが、POST の後の `kill -QUIT` で、upstream と socket が残ることを確かめた。stack の dump に token の断片はなかった）。番号は変えない（D30 のまま）。hub の終了を待つ側（M2 の relay、M3 の `stop`）は、「1 以外の 0 でない終了では、upstream や socket が残っていることがある」として、残りを探す。
 
 - **4 にした理由:** (1) 既存の割り当て（1、2、3）は「なぜ止まったか」を表す。後始末の失敗は「止まった後に、何かが残っているかもしれない」という別の種類の事実で、利用者が次にすること（残りを確かめて消す）も違うので、同じ番号に混ぜない。(2) 0〜3 の意味は変えずに、番号を1つ足すだけで済む（3 の次の空き番号）。(3) 元の原因が何であっても 4 を優先するのは、手で片づける必要があるのが、この場合だけだから。元の原因は、ログと `Err`（`errors.Join`）に残る。M2 の relay と M3 の `stop` は、4 を「残りを探して消す」きっかけに使える。
 - **採らなかった案:** 4 にするのを、後始末の失敗がなければ 0 になる場合（取り消しによる停止）だけに限り、起動の失敗（2）と運転中の終了（3）は、後始末に失敗しても番号を変えずに、ログにだけ残す。ユーザーの決定の文言（停止の途中の後始末）には、こちらのほうが近い。採らなかったのは、2 や 3 で終わったときに「残っているかもしれない」ことが終了コードから分からなくなるため。2 と 3 の意味そのもの（後始末が済んでいる場合の番号）は、どちらの案でも変わらない。こちらに変える場合に直すのは、§6.3 の「優先する」の1行と、この表の注記、§8 の H のテストの期待値（`rm_fails,crash_after` が `PhaseRuntime` になる）だけで、宣言は変わらない。
-- CLI（J1）: `mcp-repo-relay hub --config <file> --socket <path> [--name <n>]`。`cmd/mcp-repo-relay/main.go` が `signal.NotifyContext`（SIGINT、SIGTERM）で `ctx` を作り、`cli.Run` に渡す（`cli.Run` の引数に `ctx` が増える）。`internal/cli` の `hub` サブコマンドの入口（`cli.Run` から届く所。`main.go` ではない。§6.3）で、`hub.Run` を呼ぶ前に、標準の `log` を中身を出さない writer に向ける（D34）。`*config.Error` の `Error()` は複数行なので、CLI が先頭に付ける `mcp-repo-relay: ` を、行ごとに付けるか、最初の行だけにするかは I に任せる（PR #8）。
+- CLI（J1）: `mcp-repo-relay hub --config <file> --socket <path> [--name <n>]`。`cli.Run(ctx, args, stdout, stderr)` は `ctx` を受け取る。`internal/cli` の `hub` サブコマンドの入口（`cli.Run` から届く所。`main.go` ではない。§6.3）で、`hub.Run` を呼ぶ前に、標準の `log` を中身を出さない writer に向ける（D34）。
+  - **signal は、`internal/cli` の `hub` サブコマンドの入口で捕まえる**（D45。I の実装、PR #23）。`main.go` は `context.Background()` を渡す。前の版の「`main.go` が `signal.NotifyContext` で `ctx` を作る」は採らなかった。理由は D34 の置き場所と同じ: テストは `cli.Run` を直接呼んでテスト用バイナリを hub の役で動かすので、`main.go` に置くと、役のコードに同じ行を書き足すことになり、本番の配線を確かめない。D45 は `hub` の subcommand だけの決まりで、relay の止まり方は M2 で決める（README §12。PR #23 のレビューは、relay は hub と止まり方が違いうるので subcommand ごとに持つのがよい、と申し送った）。`cli.Run` の `ctx` は、テストのプロセスの中から取り消す口として残る。
+  - **止まる signal は SIGINT、SIGTERM、SIGHUP**（D43。D22 の「SIGINT と SIGTERM」に足す。ユーザーの決定、2026-11-30）。SIGHUP は、前景の hub の端末（ssh、terminal のタブ）を閉じたときに届く。Go の既定では SIGHUP で即死し（終了コード 129 に当たる）、upstream（自分の process group にいて SIGHUP を受けない）と socket が残る（PR #23 のレビューがコンテナで再現した）。relay が hub を切り離して起動する（M2。README §6.2。§1）と、端末からは来なくなるが、足しておいて害はない。
+  - **1回目の signal は、ログより先に `ctx` を取り消す**（stderr への書き込みが詰まっても、停止を待たせない）。**2回目以降の signal は、後始末が済むまで無視する**（D44。warn を1件ずつ出す: `already stopping; waiting for the cleanup of the upstream (SIGKILL would leave the upstream running)`）。後始末（`hub.Run` が上限で区切る。exec 約 28s、docker 約 48s）を必ず最後まで済ませるため。`signal.Stop` は呼ばない: `Run` が戻った後、プロセスが終わるまでに来た signal で、終了コードが signal による死に変わらないように。後始末が固まったときの強制終了の口（watchdog）は M3 で検討する（§11.2）。
+  - **SIGPIPE は、誰も読まない別の channel で受ける**（`signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)`。D46）。Go は、fd 1 と 2 への書き込みが EPIPE になると SIGPIPE でプロセスを終わらせるが、SIGPIPE を Notify していれば、書き込みが EPIPE を返すだけになる。stderr の読み手がいなくなっても（`hub … 2>&1 | tee` で Ctrl-C を押し、`tee` が先に終わる）、hub が即死して upstream と socket を残さないため（PR #23 のレビューが再現: 終了 141 で、upstream と socket が残った）。停止の channel には入れない（Notify すると、どの fd の SIGPIPE も届く。クライアントが切れた socket への書き込みでも届き、クライアントの切断で hub が止まってしまう）。`signal.Ignore` は使わない（SIG_IGN は exec をまたいで子に継がれる。実測で、`Ignore` の後に起動した `sh` の `SigIgn` は `0x1000`、`Notify` の後は `0`）。
+  - **stdout には何も書かない**（README §15 の「stdout は MCP 専用」を hub に当てはめた。`OnReady` は使わない。`hub.Run` が `hub is ready` を socket のパスつきでログに出す）。**hub が動いている間に自分で stderr に書く行は2種類**: slog の text の行（`time=… level=… msg=…`）と、`mcp-repo-relay: ` で始まるエラーの行（例外は、usage（`--help` とコマンドラインの誤り）と、Go の runtime による終了のときの panic や stack の dump）。`hub.Run` のエラーは、`*config.Error`（1行に1件）や `errors.Join`（1件に1行以上）で複数行になりうるので、**行ごとに** `mcp-repo-relay: ` を付ける（PR #8 で I に任せた点）。コマンドラインの誤りは `mcp-repo-relay: hub: <problem>` と usage で、終了コード 1。`--config` と `--socket` は必須（空も不足）。位置引数は、値を写さずに断る。
+  - `RunOptions` は、`Env` に `os.Environ()`、`WorkDir` は空（hub の cwd）、`SecretTimeout` は 0（90s）、Logger は `slog.TextHandler`（stderr、Info）。
 
 ## 8. テストの計画
 
@@ -966,7 +991,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | `upstream`（docker） | 引数の形、`-e` が名前だけであること、`CLIEnv` と `ContainerEnv` の重ね方、port の取得（複数行と `0.0.0.0` は失敗）、停止の手順（どの経路でも最後に `rm -f`。`stop` が失敗しても進む）、`Done` の後の `Stop` も `rm -f` を呼ぶこと（`crash_after` の後で `Stop` を呼び、`Calls()` の最後が `rm -f <name>` であることを見る。偽では、コンテナが `docker run` のプロセスそのものなので、「CLI だけが終わってコンテナが残る」場面は作れない）、**`rm_fails` で、`Stop` のエラーと、起動の失敗（`rm_fails,exit_early`）のエラーが `ErrLeftBehind` を包むこと**、image なし、daemon なし、失敗でコンテナが残らないこと（`Stop` の直後に `Containers()` が空）。「port は得られたが ready の前に終わる」（`exit_early` + ready の遅延）で `StageExited` になり、戻るまでの時間が `ReadyTimeout` より十分短いこと（細部は §9.3 の F） | 偽の `docker` |
 | `hub`（Server） | §6.1 の表、§6.2 の 1〜4、`Connection: X-MCP-Tools` と `Connection: X-MCP-Tools, Authorization` で注入が残ること、`Connection: Upgrade` と `Upgrade` が届かないこと、§6.3 の表、`UpstreamDone` の後に dial しないこと（入口と `DialContext` を別々に）、`Drain` の後に転送中がないこと、SSE を溜めないこと、`Activity()`、§6.4、壊れた応答が Logger と `ErrorLog` に値を出さないこと（§6.3。生の TCP の upstream の役）、Logger が nil でも `slog.Default()` と標準の `log` に落ちないこと | 偽 upstream（プロセスの中）。SSE と dial の数は、テストの中の handler と listener で数える。**SSE のテスト:** handler が1つ目の event を流して flush し、テストが hub ごしにそれを読み終えたという合図を待ってから、2つ目を流す（溜めていれば、1つ目が届かずに止まる。時間に頼らない） |
 | `hub`（Run）= **完了条件** | 下 | op のモック、偽 upstream（exec）、偽の `docker` |
-| `cli` | `hub` サブコマンドの引数と、Phase から終了コードへの対応（§7 の表の 0〜4 の全部。`errors.Join` に包まれた `*hub.Error` でも取り出せること）。**標準の `log` の向け先（D34）: hub のプロセスを相手に、upstream の役が idle の接続に余分なバイト列（ダミーの token 入り）を書き、hub のプロセスの stderr に出ないこと** | 下の「I のテスト」 |
+| `cli` | `hub` サブコマンドの引数と、Phase から終了コードへの対応（§7 の表の 0〜4 の全部。`errors.Join` に包まれた `*hub.Error` でも取り出せること）。**標準の `log` の向け先（D34）: hub のプロセスを相手に、upstream の役が idle の接続に余分なバイト列（ダミーの token 入り）を書き、hub のプロセスの stderr に出ないこと**。signal（D43、D44、D46）: SIGINT、SIGHUP で終了 0 と後始末、2回目の signal の warn、stderr の読み手が閉じた後の SIGINT でも終了 0 で何も残らないこと | 下の「I のテスト」 |
 
 **完了条件のテスト（`internal/hub`）:** `t.TempDir()` に TOML を書き、`hub.Run` をテストのプロセスの中で動かす（`RunOptions.Env` は必要なものだけ）。unix socket ごしに、MCP Go SDK の client（`_test.go` だけ）で `initialize` → `tools/list` → `tools/call echo_headers` を送り、次を確かめる。exec（G）と docker（H）の両方で行う。この流れが proxy ごしに通ることは、レビューが縮小版で確かめている【レビューの実測】。
 
@@ -975,7 +1000,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - `op read` の呼び出しが1回。ログとエラーの全文に、ダミーの token がない。**別のテストで、検証を通る config の、ヘッダの値と `args` にダミーの token を直接書き**（`${secrets.X}` を使わない）、ログとエラーの全文にその token がないことも見る（§4.2。`Redactor` は知らない値なので、`hub.Run` が config の値を出していないことだけが守り）。
 - `ctx` を取り消すと、upstream のプロセスが終わってから `Run` が nil で戻り、socket が消えている。
 - upstream が自分で終わると、`Run` が `PhaseRuntime` で戻り、socket が消え、プロセス（コンテナ）が残っていない。終わらせ方: `Run` は pid を公開しないので、exec は `[inject.env]` で `FAKE_UPSTREAM_MAX_LIFETIME` を短くする（偽 upstream が終了コード 3 で自分から終わる）。docker は `crash_after`。health の 503（`upstream_exited`）は、ここでは見ない（`Run` は `Done` を見ると `Stop`、`Shutdown` と進むので、503 が返る時間の長さが決まらない。D のテストが、`UpstreamDone` を手で閉じて見る）。
-- **後始末の失敗（H。docker と `rm_fails`）:** `ctx` を取り消すと、`Run` が nil ではなく `PhaseCleanup` で戻る。`rm_fails,crash_after=<duration>` では、`PhaseRuntime` ではなく `PhaseCleanup` で戻り、`Err` から `*upstream.ExitError` も取り出せる（`errors.As`）。どちらも、socket は消えていて、ログにコンテナ名を含む error の行がある。exec では、SIGKILL は失敗しないが、**確認は失敗しうる**（Linux で `/proc` が member を見せない、別のユーザーの member で EPERM が続く、など。§2.4）。C は、その経路を kill の差し替え口で作って試している（`TestLeftBehind`）。`hub.Run` からはその口に届かない。**G は、`hub.Run` の差し替え口（非公開の `runHooks`）で、`Stop` や起動が `ErrLeftBehind` を返す upstream を模したテスト（`TestRunLeft`。取り消し、自分で終わった、起動の失敗、listen の失敗）を持つ**（PR #17）。本物の後始末の失敗（docker の `rm_fails`）は H が試す。H は `runHooks` に docker の口を足す。
+- **後始末の失敗（H。docker と `rm_fails`）:** `ctx` を取り消すと、`Run` が nil ではなく `PhaseCleanup` で戻る。`rm_fails,crash_after=<duration>` では、`PhaseRuntime` ではなく `PhaseCleanup` で戻り、`Err` から `*upstream.ExitError` も取り出せる（`errors.As`）。どちらも、socket は消えていて、ログにコンテナ名を含む error の行がある。exec では、SIGKILL は失敗しないが、**確認は失敗しうる**（Linux で `/proc` が member を見せない、別のユーザーの member で EPERM が続く、など。§2.4）。C は、その経路を kill の差し替え口で作って試している（`TestLeftBehind`）。`hub.Run` からはその口に届かない。**G は、`hub.Run` の差し替え口（非公開の `runHooks`）で、`Stop` や起動が `ErrLeftBehind` を返す upstream を模したテスト（`TestRunLeft`。取り消し、自分で終わった、起動の失敗、listen の失敗）を持つ**（PR #17）。本物の後始末の失敗（docker の `rm_fails`）は H が試す。H は `runHooks` に docker の口（`startDocker`、`checkDockerImage`）を足した（PR #21。`TestDockerLeft` が、取り消し、`crash_after` による終了、`exit_early` による起動の失敗の3つで `PhaseCleanup` を見る）。
 - **PATH のログ（G）:** `RunOptions.Env` の PATH に空の要素と相対の要素を入れると、ログに warn の行が1つ出て、除いた要素と、残った要素の数が並んでいる。入れなければ、その行は出ない。exec の子に届いた PATH に、その要素がない（子の環境を返す、自前の子の役で見る）。**`[inject.env]` に空と相対の要素を含む `PATH` を書いた場合も、子に届いた PATH にその要素がなく、warn の行が数だけ（除いた要素を出さない）であること**（D38。G の `TestRunChildEnv/path`）。あわせて、J7 の5つの基本の変数だけが子に届くことと、`[inject.env]` の同じ名前が勝つこと（`TestRunChildEnv`。PR #17 のレビューの推奨 4）。
 - `env:` の未設定と、`op` が PATH にない場合は、`op` の呼び出しが 0 回のまま `PhasePrecondition` で戻る。
 - **`docker` が PATH にない場合（H）:** `image inspect` も含めて何も実行せず、`PhasePrecondition` で戻る。PATH は空のフォルダだけにし、実行の前に `fakedocker.Resolve` の `ok` が false であることを確かめる（CI の `ubuntu-latest` の `/usr/bin` に `docker` があるかもしれない）。F の `upstream` は絶対パスの `DockerPath` を受け取るだけで名前を解決しないので、このテストは H が持つ（PR #16 のレビュー）。
@@ -984,12 +1009,21 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 
 **I のテスト（`internal/cli`）:** 標準の `log` の向け先（D34）は、プロセスの入口の対処なので、`hub.Run` をテストのプロセスの中で動かすテストでは確かめられない。I は、テスト用バイナリ自身を hub のプロセスの役で起動し直す（`internal/cli/main_test.go` の `TestMain` に役の hook を置く。`go` は呼ばない）。**hub の役は、本番と同じ入口（`cli.Run` に `hub --config … --socket …`）を呼ぶ**（標準の `log` の差し替えを役のコードに書き足さない。§6.3）。**upstream の役も、同じテスト用バイナリを upstream の役で起動し直したもの**（hub は config から upstream を自分で起動して port を選ぶので、テストのプロセスの中の handler は upstream の役になれない）。config は `kind = "exec"` で、その役を `command` に書く。upstream の役は、生の TCP の listener で受け、応答の後に、受け取った `Authorization` を含む余分なバイト列を idle の接続に書く。役のコードは `internal/cli` の `_test.go` の中に置く（偽 upstream `internal/testutil/fakeupstream` は変えない）。hub のプロセスの stderr の全文にダミーの token がないことを見る。テストが空振りしていないこと（その経路が実際に通ったこと）の確かめ方と、役の名前などの細部は I に任せる（たとえば、向け先を変えない対照で `Unsolicited response` が出ることを見る）。
 
+- **I の結果（PR #23）:** 役は `cli-test-hub`（`cli.Run` をそのまま呼ぶ）と `cli-test-upstream`（生の TCP）。`TestHubLog` は、固定の1行が stderr に出ること（`Transport` が実際に標準の `log` に書いたこと。空振りでない証拠）と、token の断片がないことを見る。ほかに `TestHubArgs`、`TestExitCode`、`TestPrintError`、`TestHubExit`（Config、Precondition、Secrets、Upstream、Runtime。Listen と Cleanup は `internal/hub` の外からは作れないので `TestExitCode` だけ）、`TestHubStop`（2回目の SIGINT）、`TestHubPipe`（stderr の読み手を閉じてから SIGINT。D46）、`TestHubHangup`（D43）。
+- **テストの注意: `net/http` の `readLoop` の 50ms**（`TestHubLog` が Mac で1回落ちた原因。PR #23 のレビューが、go1.26.11 の `transport.go` を読み、実物で再現した）。`Transport` は、応答の本文を読み終えた後、writeLoop がリクエストを書き終えたという報告を `maxWriteWaitBeforeConnReuse`（**50ms**）しか待たない。過ぎると、接続を idle に戻さず、**何もログに出さずに閉じる**。そのため、upstream の役が書いた余分なバイト列は閉じた接続に届き、固定の1行は出ない（役の `write` は成功する）。見かけは「別の経路に漏れた」と区別できない。I は、(a) 余分なバイト列を書くときは、役が応答の前に 200ms 待つ（writeLoop の報告を先に来させる）、(b) 書く前に、hub が接続を閉じたかを `Peek`（10ms の締め切り）で見て、閉じていれば書かずに報告する、の両方を入れ、テストは (b) の報告があったときだけ送り直す（最大3回）。(b) の報告なしに1行が来なければ、すぐ失敗にする（送り直しで本物の漏れを覆わない）。同じ形のテスト（idle の接続に書く upstream の役）を作るときは、この2つを写す。
+- **stderr が「読まれないまま詰まっている」と、hub の停止は進まない**（PR #23 の再レビューの実測: 読み手はいるが読まない pipe を 64 KiB 以上埋めてから SIGINT すると、60 秒たっても止まらず、upstream も socket も残った。読み手を終わらせると EPIPE で進み、終了 0 で何も残らなかった）。1回目の signal はログより先に取り消すが、`hub.Run` 自身のログ（`stopping the hub` など）は、書けるまで止まる。**M1 では直さない。** M2 で、relay は hub の stderr を pipe ではなくファイル（`hub.log`）に向ける。M3 で、上限を過ぎても `Run` が戻らなければ、ログより先に終了コード 4 で終わる watchdog を検討する（§11.2）。
+
 制約の守り方（別プロセスは、テスト用バイナリの起動し直しと固定のスクリプトだけで、`go` を呼ばない）:
 
 - `op` と `docker` の解決先: 名前での解決が起きるのは `procenv` だけなので、`hub.Run` のテストは、実行の前に `RunOptions.Env` の PATH を `opmock` と `fakedocker` の `RequireFirstInPath` に渡す。「`op` が見つからない」テストは、PATH を空のフォルダだけにして、`opmock.Resolve` の `ok` が false であることを確かめてから実行する（M1 は PATH を補わないので、これで本物に届かない。M3 で補完を入れるときに、差し替えの口を足す）。
 - ダミーの token は `github_pat_dummy` で始める。socket は `t.TempDir()` の下の 0700 のフォルダに置く。この Mac の `$TMPDIR` は 49 文字【実測】で、`t.TempDir()` はその下に `<テスト名><乱数>/001/` を足す。macOS の上限に収まるように、socket を使うテストは名前を短くし、フォルダは `s`、socket は `h.sock` にする。helper が長さを見て、超えていたら理由つきで失敗させる。**それでも上限に収まらないときに限り、`os.MkdirTemp` の短い名前のフォルダ（0700）に置き、`t.Cleanup` で消してよい**（U7。§6.4）。
-- **race detector:** 第1波では、`dev` コンテナと CI が `CGO_ENABLED=0` で、`-race` は走っていない（作者の一部が `CGO_ENABLED=1` を付けて手で実行しただけ）。有効にする（U4。ユーザーの決定、2026-11-30）。形（`m1-race`、PR #14）: 全体は `CGO_ENABLED=0` のまま、Linux だけの step で `CGO_ENABLED=1 go test -race ./...` を、CI の `test` job と `scripts/dev.sh check` に足す。`dev` の image は変えない（gcc は image にある。CI の ubuntu でも動いた）。macOS（`scripts/test-darwin.sh`）では、いまは走らせていない。`scripts/test-darwin.sh` に足すかは**未決**（darwin の race は cgo を要さず、クロスビルドは通る（PR #14 の作者の報告）。Mac での実行は未確認）。PR #14 が入るまで、各 PR は自分の package に `scripts/dev.sh env CGO_ENABLED=1 go test -race -count=1 ./internal/<pkg>/` を1回かける。
-- **race のもとでの時間**（D42。オーケストレーターの判断、2026-11-30）: race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る（`GORACE` の `atexit_sleep_ms` の既定）。このリポジトリのテストは、テスト用バイナリ自身を子として起動し直す（偽 upstream、偽の `docker`、自前の子の役、I の hub の役）ので、子ごとに積み上がる。第2波の PR が入った後に、小さな PR で、テストが起動する子に `GORACE=atexit_sleep_ms=0` を渡す（子の環境を厳密に比べるテストには足さない）。それまで、時間に余裕のないテスト（「`ReadyTimeout` より十分早く戻る」、`docker stop -t 1` など）は、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする（F、H、I。§9.3）。
+- **race detector:** 第1波では、`dev` コンテナと CI が `CGO_ENABLED=0` で、`-race` は走っていない（作者の一部が `CGO_ENABLED=1` を付けて手で実行しただけ）。有効にする（U4。ユーザーの決定、2026-11-30）。形（`m1-race`、PR #14）: 全体は `CGO_ENABLED=0` のまま、Linux だけの step で `CGO_ENABLED=1 go test -race ./...` を、CI の `test` job と `scripts/dev.sh check` に足す。`dev` の image は変えない（gcc は image にある。CI の ubuntu でも動いた）。macOS（`scripts/test-darwin.sh`）では、いまは race を付けていない。race つきの macOS 向けのテスト用バイナリは、`dev` コンテナでクロスビルドでき（darwin の race は cgo を要さない）、Mac の上で全 package が通り、race の検出も効くことを確かめた（PR #25 のレビュー）。`scripts/test-darwin.sh` に opt-in の `--race` を足すかは**未決**（ユーザーに聞いているところ）。PR #14 は merge 済み（第2波の途中）。それより前の PR は、自分の package に `scripts/dev.sh env CGO_ENABLED=1 go test -race -count=1 ./internal/<pkg>/` を1回かけていた。
+- **race のもとでの時間**（D42。オーケストレーターの判断、2026-11-30）: race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る（`GORACE` の `atexit_sleep_ms` の既定）。このリポジトリのテストは、テスト用バイナリ自身を子として起動し直す（偽 upstream、偽の `docker`、自前の子の役、I の hub の役）ので、子ごとに積み上がる。**`m1-race-children`（PR #25）の形:**
+  - テスト用の代役（偽 upstream、偽の `docker`、package 専用の upstream の役、`tools/mcp-host-probe` の子）には `GORACE=atexit_sleep_ms=0` を渡す。helper は `internal/testutil/raceexit`（`Entry`、`Env`。`Env` は、呼ぶ側が設定した `GORACE` を、空でも残す）。偽の `docker` の shim は自分で設定する（すでに設定されていれば残す）。op のモックはシェルスクリプトなので要らない。
+  - **製品のコードを子として動かす役には渡さない**（`internal/cli` の hub の役。M2 では relay）。眠りは、処理の後に遅れて起きる race を見つける最後の機会で、hub の役のコードの一部（signal、`log.SetOutput`）はほかのテストでは動かない。渡すと、`hub.run` が戻ってから 300ms 後の race を、cli のテストが見逃した（PR #25 のレビューの実測。オーケストレーターの判断）。子の環境を厳密に比べるテスト（`TestRunChildEnv`、`TestRunPath`、`TestChildStartRecord` など）にも渡さない。
+  - **子を起動する harness は、集めた子の出力を `raceexit.RequireNoReport` に渡す**（`WARNING: DATA RACE` があればテストを落とす）。子の中の race は、子の stderr に報告が出て、終了コード 0 の代わりに 66 で終わるだけで、upstream の停止は終了コードを見ず、stderr はログか harness の buffer にしか届かないので、親が見ていなければ見逃される。M2 の harness（relay を子として起動するもの）も同じにする。
+  - 効果: 2 CPU で、race つきの全体が約 119 s から約 53 s。CI の race の step は約 150 s から約 98 s。
+  - 渡していない子を使う、時間に余裕のないテスト（「`ReadyTimeout` より十分早く戻る」、`docker stop -t 1` など）は、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする（F、H、I。§9.3）。
 
 代役に足すもの: 偽の `docker`（§5.3）だけ。op のモックは変えない（`op read` に決まったので、足すものがない。J2）。偽 upstream も変えない（SSE を小出しにする tool は、テストの中の handler で足りるので M1 では作らない）。package 専用の代役（op のモックや偽 upstream にない動きのためのもの）は、その package の `testdata/` か `main_test.go` に置いてよい（B の `fake-op`、C と G の自前の子の役、I の hub の役）。
 
@@ -1006,7 +1040,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | D | `m1-hub-server` | `internal/hub/`（`doc.go`、`server.go`、`socket.go`） | - | `internal/hub/server_test.go`、`socket_test.go`（helper の `testSocketPath` もここ） | §6 と、§8 の Server の行 |
 | E | `m1-fakedocker` | `internal/testutil/fakedocker/`（新規）、`docs/test-doubles.md`（冒頭の表に1行と、末尾に新しい節） | - | `internal/testutil/fakedocker/fakedocker_test.go` | §5.3 の表の各行 |
 | F | `m1-upstream-docker` | `internal/upstream/`（`docker.go`: `DockerSpec`、`StartDocker`、`CheckDockerImage`。`main_test.go` に `fakedocker.RunIfChild` を足す） | C、E | `internal/upstream/docker_test.go` | §2.4、§5、§5.2 と、§8 の docker の行 |
-| G | `m1-hub-run` | `internal/hub/`（`run.go`、`main_test.go`（`fakeupstream.RunIfChild` と、標準の logger の見張り）） | P、A、B、C、D | `internal/hub/run_test.go` | §7 の順番。**exec で M1 の完了条件のテストが通る。** `kind = "docker"` は、H が入るまで `PhaseUpstream` と `errors.ErrUnsupported` を返す。PATH のログ（§8）。`PhaseCleanup` への振り分け（§6.3）を実装する（模したテストは G の `TestRunLeft`、本物の失敗は H）。`TestMain` の標準の logger の見張り（§8） |
+| G | `m1-hub-run` | `internal/hub/`（`run.go`、`main_test.go`（`fakeupstream.RunIfChild` と、標準の logger の見張り）） | P、A、B、C、D | `internal/hub/run_test.go` | §7 の順番。**exec で M1 の完了条件のテストが通る。** `kind = "docker"` は、H が入るまで `PhaseUpstream` と `errors.ErrUnsupported` を返す（H、PR #21 が、この分岐を docker の実装に置き換え、`TestRunDocker` を消した）。PATH のログ（§8）。`PhaseCleanup` への振り分け（§6.3）を実装する（模したテストは G の `TestRunLeft`、本物の失敗は H）。`TestMain` の標準の logger の見張り（§8） |
 | K | `m1-readme` | `README.md`、`docs/manual-test.md`、`docs/test-doubles.md`（題、冒頭の「どちらも…」の文と表、§5） | E（同じファイルを触る）。メモの直し（`m1-memo-fixes`）の merge の後。コードには依存しない | - | §10.2 の全部（README の外の分も）。CLAUDE.md の変更の案は、PR の本文に書く |
 | H | `m1-hub-run-docker` | `internal/hub/`（`run_docker.go`、`run.go` の分岐、`main_test.go` に `fakedocker.RunIfChild` を足す）、`README.md`（冒頭の Status と §12 の、M1 の状態だけ） | F、G、K | `internal/hub/run_docker_test.go` | docker でも完了条件のテストが通る。§7 の 3 と 4。後始末の失敗が `PhaseCleanup` になること（§8。`rm_fails`） |
 | I | `m1-hub-cli` | `internal/cli/`（`main_test.go` を含む）、`cmd/mcp-repo-relay/main.go` | G | `internal/cli/cli_test.go` と、標準の `log` のテスト（置くファイルは I に任せる。`internal/cli/` の `_test.go`。hub の役と upstream の役も） | §7 の CLI と終了コード（0〜4）。標準の `log` の向け先（`internal/cli` の `hub` の入口。`main.go` ではない）と、そのテスト（D34。§8 の「I のテスト」）。`scripts/build-darwin.sh` のバイナリで、偽 upstream を相手に手で動かして確かめる |
@@ -1014,6 +1048,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - **第1波（6本を並行）:** P、A、B、C、D、E。触るファイルが重ならない。**2026-11-30 に6本とも merge 済み**（PR #7〜#12）。
 - **第2波（3本を並行）:** F、G、K。契約のずれは G で初めて出るので、G は第1波の merge の直後に始める。K は、このメモの直し（`m1-memo-fixes`）が merge されてから始める（§10.2 を README に写すため）。第2波と並行して、`m1-memo-fixes`（このメモ）、`m1-race`（race detector。U4。PR #14）、`m1-hub-closed-early`（`TestUpstreamClosedEarly` の不安定の直し。PR #15）、`m1-config-followup`（A の後追い。触るのは `internal/config/` だけ。§9.3 の A）が進む。
 - **第3波（2本を並行）:** H、I。実装は並行するが、**merge は I を先に、H を最後にする**（H が README の M1 の状態を直すため。§10.2）。
+- **結果（2026-11-30）:** 第2波と第3波もすべて merge 済み。PR の番号は、G が #17、F が #18、`m1-config-followup` が #19、K が #20、H が #21、CLAUDE.md の M1 の決まり（`docs-claude-md-m1-rules`）が #22、I が #23（I を #23 で先に、H を #21 で最後に merge した）。`m1-memo-fixes` は #16、`m1-race` は #14、`m1-hub-closed-early` は #15。M1 の完了は README §12。この節の表と下の §9.3 は、依頼したときの決まりを残し、各 PR の「結果」を添えた。
 - `go.mod` と `go.sum` を触るのは A だけ（MCP Go SDK は、すでに直接の依存）。`.golangci.yml` と CI の workflow は、表のどの PR も触らない（CI の workflow は `m1-race` が変える）。README を触るのは K と H だけ（例外: `m1-race`（PR #14）が README §14.2 を変える）。`TestMain`（`main_test.go`）と `doc.go` は、表に書いた PR が作り、後の PR が書き足す。
 - **README への反映は、hub の組み立て（G）から外して、K にした。** 文書だけで、G のコードと触るファイルが重ならず、G のレビューが組み立てに集中できる。決定は出そろっているので、コードを待たずに書ける。
 - **`procenv`（P）は、単独の PR のままにする。** B か D に同梱すればレビューが1回減るが、(1) PATH の解決は、本物の `op` に届くかどうかを左右する箇所（D20）で、規則（§2.3）だけを見るレビューにしたい。(2) B と D は第1波の中でレビューが重い2本で、同梱すると、関係のない指摘で `procenv` の merge が遅れ、G が始められない。(3) 宣言は3つで、依頼もレビューも短く済む。
@@ -1024,7 +1059,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - エラーの文言: 英語。小文字で始め、末尾に句点を付けない。値（secret、§4.2 の冒頭の「出さない」値、子の出力）を入れない（`config` 自身のエラーは、どの値も入れない。§3）。package 名の接頭辞は付けない（包む側が文脈を足す。CLI が先頭に `mcp-repo-relay: ` を付ける）。
 - 公開する名前には、doc comment を書く（§2.2 の宣言のままでは、リポジトリの lint で doc comment の指摘が出る【レビューの実測】）。
 - **secret と upstream のバイト列（第1波で決まったこと。例外なし）:** hub 自身が書くもの（ログ、エラー、応答）に、(a) token を書きうる config の値（`[inject.headers]` と `[inject.env]` の値、`args` の各要素。原文も展開した後も）と `env:` の参照の名前、(b) secret、(c) upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言 `err.Error()`）を出さない。`image`、`command`、`path`、`ready_path`、port、timeout、コンテナの名前、キーの名前、形の正しい `op://` の参照は出してよい（範囲の正本は §4.2 の冒頭。出さない実装も決まりに反しない）。`Redactor` には頼らない。**upstream のバイト列を引用しうるエラー**（`net/http`、transport、parser など、このリポジトリの外のエラー）をログに出すときは、`err.Error()` を出さず、固定の分類の文字列と型の名前だけにする（`internal/hub/server.go` の `proxyError` が手本）。このリポジトリの package が返すエラー（`upstream` の `ErrLeftBehind` を包むエラー（pid、コンテナ名）、`secret.Error`、`config.Error`）は、文言に値を入れない決まり（§9.2 の上の行）なので、その文言はログに出してよい（§6.3 の後始末の失敗のログ）。`secret.Error.Detail` は `op` の stderr で、upstream のバイト列ではないが、伏せられない表示専用の値として §4.1 の1行にだけ出す。細部は §4.2、§6.3（D34）。
-- `scripts/dev.sh check` を通す。A と K 以外は `scripts/test-darwin.sh` も通す。`m1-race`（PR #14）が入れば、`check` が Linux で `-race` もかける。入るまでは、自分の package に `-race` を1回かける（§8）。作者とは別のワーカーがレビューする。
+- `scripts/dev.sh check` を通す。A と K 以外は `scripts/test-darwin.sh` も通す。`m1-race`（PR #14）が入れば、`check` が Linux で `-race` もかける（PR #14 は merge 済み。いまの `check` は race も含む）。入るまでは、自分の package に `-race` を1回かける（§8）。作者とは別のワーカーがレビューする。
 - **第2波から: 食い違ったときの優先は、main のコード、依頼文、このメモの順**（第1波のコードはレビューを経て merge 済み）。食い違いは報告に書く。
 - 下の「任せる」は、担当者が決めてよい点。決めた内容は、PR の本文に1行ずつ書く。
 
@@ -1044,7 +1079,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
   - `Headers` の「名前順」は、`http.CanonicalHeaderKey` に通した名前のバイト順（`Name` は書かれたとおりのまま）。`Env` は名前のバイト順。
 - 任せる: 個々の `Message` の文言（§9.2 の方針の中で）、`Template` の内部の形、`testdata` の構成。
 - **結果（PR #8、merge 済み）:** 空の `image` と `command` を断る、空白と制御文字は Unicode の区分、kind が不明なら kind に依る検査を飛ばす、`Problem.Key` の形（§2.2）、キーの名前はエラーに出す（U5）。§3 の「16進40桁」「行番号が合う」「10 種類」は直した。
-- **A の後追い: `m1-config-followup`**（`internal/config/` だけ。オーケストレーターの判断、2026-11-30。§3.1）: (1) `image`、`command`、`args` の NUL を断る（D35）。(2) `path` と `ready_path` の `%` を断る（D36）。(3) `Template.String()` の doc comment（「ログに出してよい」）を、§2.2 のとおり「ログとエラーに出さない」に直す。`Template` に `fmt.Formatter` や `slog.LogValuer` は足さない（M1）。G と並行してよい（G は `path` をそのまま渡すだけで、この PR の挙動に依らない）。
+- **A の後追い: `m1-config-followup`**（`internal/config/` だけ。オーケストレーターの判断、2026-11-30。§3.1）: (1) `image`、`command`、`args` の NUL を断る（D35）。(2) `path` と `ready_path` の `%` を断る（D36）。(3) `Template.String()` の doc comment（「ログに出してよい」）を、§2.2 のとおり「ログとエラーに出さない」に直す。`Template` に `fmt.Formatter` や `slog.LogValuer` は足さない（M1）。G と並行してよい（G は `path` をそのまま渡すだけで、この PR の挙動に依らない）。**結果（PR #19、merge 済み）:** 3点とも入った（`validate.go` の `msgNUL`、`msgPathPercent`、`template.go` の doc comment）。
 
 **B（`m1-secret`）**
 - 決まり:
@@ -1101,6 +1136,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
   - 後始末の全体の期限（`StopGrace` + 30s、最後の `rm -f` に 10s を取り置き、期限で `ErrLeftBehind`。D37。§2.4）。ready の確認の URL は `url.URL{Scheme, Host, Path}`（D41）。
   - race のもとでの時間（D42。§8）: 時間に余裕のないテストは、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする。
 - 任せる: `rm -f` が 0 以外のときの待ち方と回数、`docker port` を繰り返す実装。
+- **結果（PR #18、merge 済み）:** 決まりのとおり。D37 の後始末の期限は、内訳と、SIGKILL の後の CLI の待ちに取り置きから最低 500ms を借りる例外を含めて §2.4 に入れた。port の待ちと ready の待ちは `ReadyTimeout` の1つの予算（§5）。起動の前に、コンテナの名前の形、image、label のキー、`ContainerEnv` の名前も検証する（§5）。ready の確認の URL は `url.URL{Scheme, Host, Path}`（D41。C の `readyTarget` を直した）。image をログに出さない。
 
 **G（`m1-hub-run`）、H（`m1-hub-run-docker`）、I（`m1-hub-cli`）、K（`m1-readme`）**
 - 決まり: §7 と §8（G、H）。§7 の CLI（I）。§10.2（K）。G と H は README の本文を触らない（H は、M1 の状態の行だけ）。
@@ -1112,12 +1148,12 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
     - upstream が決められるバイト列を出さない（D34）。`Server` の Logger は `Redactor` を通らないが、`Server` は upstream のバイト列を出さないので、それでよい。
     - **`Redactor` に渡すのは、解決した secret だけ**（U6。PR #9 のレビューと D の PR の本文の「展開した値も入れる」は採らない。§4.2）。
     - 漏れのテストに、検証を通る config のヘッダの値と `args` にダミーの token を直接書いた場合を足す（§8）。
-  - **G の `hub.Run`（§4.1、§7。PR #8、#10、#12）:** `Resolver.Check` を必ず通す。`KindUnavailable` は `PhasePrecondition`。`op` を探さないときは `OpProvider{}`（`Path` は空）のまま登録してよい。`PhaseSecrets` に振る前に `Run` の `ctx` を先に見る。`KindFailed` は `Detail` と `ExitCode` を error のレベルで1行出す（**`ctx` を見た後に出す。止められた結果の失敗では出さない**。PR #17）。`StartExec` のエラーは `ErrLeftBehind` を先に見る（取り消しは `*StartError` ではない）。`CheckSocketPath` のエラーは、すべて `PhasePrecondition`。`Drain(5s)` は最大で約 6s。`Template` には constructor がないので、テストは TOML を `Parse` して `Config` を作る。`Expand` の `lookup` は、`Headers` では secret だけ、`Env` と `Args` では `RefPort` にも答える。URL は自分で作らず、`path` と `ready_path` はそのまま渡す（`%` は config が断る。D36）。展開後の `[inject.env]` の値の NUL は `PhaseSecrets`。`Serve` の失敗と upstream の終了が同時なら `PhaseRuntime`（§6.3）。テストの Logger は JSON と text の両方（`slog.NewMultiHandler`）で、漏れの検査は両方の全文を見る。差し替え口 `runHooks` は `startExec` と `newResolver` を持つ（PR #17）。`stopTimeout` と `runWait` は exec の数字（D37。H が kind ごとにする）。exec の子の最終の環境の `PATH` の掃除（D38。PR #17 で実装済み）。
+  - **G の `hub.Run`（§4.1、§7。PR #8、#10、#12）:** `Resolver.Check` を必ず通す。`KindUnavailable` は `PhasePrecondition`。`op` を探さないときは `OpProvider{}`（`Path` は空）のまま登録してよい。`PhaseSecrets` に振る前に `Run` の `ctx` を先に見る。`KindFailed` は `Detail` と `ExitCode` を error のレベルで1行出す（**`ctx` を見た後に出す。止められた結果の失敗では出さない**。PR #17）。`StartExec` のエラーは `ErrLeftBehind` を先に見る（取り消しは `*StartError` ではない）。`CheckSocketPath` のエラーは、すべて `PhasePrecondition`。`Drain(5s)` は最大で約 6s。`Template` には constructor がないので、テストは TOML を `Parse` して `Config` を作る。`Expand` の `lookup` は、`Headers` では secret だけ、`Env` と `Args` では `RefPort` にも答える。URL は自分で作らず、`path` と `ready_path` はそのまま渡す（`%` は config が断る。D36）。展開後の `[inject.env]` の値の NUL は `PhaseSecrets`。`Serve` の失敗と upstream の終了が同時なら `PhaseRuntime`（§6.3）。テストの Logger は JSON と text の両方（`slog.NewMultiHandler`）で、漏れの検査は両方の全文を見る。差し替え口 `runHooks` は `startExec` と `newResolver` を持つ（PR #17）。`stopTimeout` と `runWait` は exec の数字だった（D37。H、PR #21 が kind ごとにした。§2.4）。exec の子の最終の環境の `PATH` の掃除（D38。PR #17 で実装済み）。
   - **G のテスト（§8）:** `TestMain` の標準の logger の見張り。`slog.SetDefault` を呼ばない。D の helper を使い回す（§9.3 の D）。socket を使うテストの名前は短くし、収まらなければ `os.MkdirTemp`（U7）。exec の port の衝突の扱い（§8）。「upstream が余分なバイト列を書く」テストは G ではなく I が持つ。
   - **H:** F の決まりのうち、偽の `docker` の使い方（`RunIfChild`、`RequireFirstInPath`、`crash_after` と `SetReadyDelay` を重ねない、`-t`、port、`--listen-host`、偽物に合わせた期待値を置かない）は、H にも当てはまる。`PhaseRuntime` のテストの `crash_after` には、ready の後の `Run` の組み立て（listen など）の分の余裕（500ms〜1s）を持たせる。`[inject.env]` の名前は `-e NAME` でコマンドライン引数に出る（U5）。
   - **H への申し送り（PR #17、#18 のレビュー。オーケストレーターの判断、2026-11-30）:**
-    - `CheckDockerImage` は、`ctx` の取り消しでも `*StartError`（`StagePreflight`。`ctx.Err()` を包む）を返す。`PhasePrecondition` に振る前に、`errors.Is(err, context.Canceled)`（と `Run` の `ctx`）を先に見る（`image inspect` の最中の Ctrl-C で、終了コードが 0 ではなく 1 にならないように）。
-    - 「image がない。`docker pull <image>` を実行する」の案内は、docker を起動できないエラー（`fs.ErrNotExist`、`fs.ErrPermission` を包むもの）には出さない。
+    - `CheckDockerImage` は、`ctx` の取り消しでも `*StartError`（`StagePreflight`。`ctx.Err()` を包む）を返す。`PhasePrecondition` に振る前に、`errors.Is(err, context.Canceled)`（と `Run` の `ctx`）を先に見る（`image inspect` の最中の Ctrl-C で、終了コードが 0 ではなく 1 にならないように）。→ **PR #21 のレビューで、`Run` の `ctx` だけを見る形に狭めた**（§7。オーケストレーターの判断）。
+    - 「image がない。`docker pull <image>` を実行する」の案内は、docker を起動できないエラー（`fs.ErrNotExist`、`fs.ErrPermission` を包むもの）には出さない。→ H は `syscall.Errno` を包むかで見分けた（§7）。
     - port の待ちと ready の待ちは、`ReadyTimeout` の1つの予算（§5）。
     - 「`docker` が PATH にない」テストは H が持つ（§8）。
     - `stopTimeout` と `runWait` を kind ごとにする（docker の後始末は `StopGrace` + 30s。D37）。`runHooks` に docker の口を足し、`prepare` に `LookPath("docker")` を足す。起動の後の終わり方は、すべて G の `finish` を通す。
@@ -1130,6 +1166,10 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
   - **I: 標準の `log`（D34）。** `internal/cli` の `hub` サブコマンドの入口（`cli.Run` から届く所。`main.go` ではない）で、`hub.Run` の前に、`log.SetOutput` を「中身を出さず、固定の1行だけを出す writer」に向ける。`slog.SetDefault` は使わない。テストは §8 の「I のテスト」（I が持つ。G ではない。hub の役は `cli.Run` を呼び、upstream の役も同じテスト用バイナリ）。
   - **K:** §10.2 の全部（README の外の分も）。
 - 任せる: 子の出力を slog に流す writer とレベル（G。G は Info の `upstream output`）。exec の `Run` のテストの port の衝突の扱い（G。§8）。PATH の warn の数の属性の名前（G。§2.1。G は `removed_count`、`remaining_count`）。CLI のログの形（I。text か JSON か）。複数行の `*config.Error` の接頭辞の付け方（I。§7）。標準の `log` の固定の1行の行き先と文言（I。§6.3。置く場所は決まっている）。README の文面の細部（K。§10.2 の内容の中で）。
+- **G の結果（PR #17、merge 済み）:** exec で完了条件のテスト（`TestRunFlow`）が通った。細部は §10.1 の「G の実装の細部」の行と、§2.1、§4.2、§6.3、§6.4、§7、§8 に入れた。名前: 差し替え口 `runHooks`、secret の値を出す関数 `lookup.all`、起動の後の終わり方を決める `finish`、模した後始末の失敗のテスト `TestRunLeft`。
+- **K の結果（PR #20、merge 済み）:** §10.2 の全部を README と `docs/test-doubles.md`、`docs/manual-test.md` に入れた（D21〜D42）。レビューで、D36 の理由を「`%` の意味を決めていない」に寄せた（§3.1）。PR #19 の後に古くなったメモの3点（§3.1 の NUL の注、§11.2 の `Template.String()` と `path` の `%`）は、この改訂で直した。
+- **H の結果（PR #21、merge 済み）:** docker で完了条件のテスト（`TestDockerFlow`）が通った。決めたことは §7（「H が決めたこと」）と D49、D50（README §10 に入れなかった細部は §10.1 の第3波の表）: `${port}` は `upstream.port`、`StageReady` だけに port の案内、image の確認の最中の取り消しは `Run` の `ctx` だけで判定、docker を起動できないときは案内なし、`Upstream.Stop` を待つ時間は kind ごと（exec 15s、docker 35s）、コンテナ名の乱数は `crypto/rand`。`run_test.go` を最小限だけ触った（`TestRunDocker` を消し、`runWait` を kind ごとに）。README の冒頭の Status と §12 の M1 を「完了」にした。漏れのテスト `TestDockerLeak` は、成功の経路の `args` も見る。
+- **I の結果（PR #23、merge 済み）:** §7 の CLI の項（signal は `internal/cli` で捕まえる、SIGHUP、2回目以降の signal、SIGPIPE、stdout に書かない、stderr の行の2種類、接頭辞は行ごと）と、終了コードの補足（D47、D48）、§6.3 の標準の `log` の writer、§8 の「I の結果」とテストの注意。ログの形は text（Info。D40）。`scripts/build-darwin.sh` のバイナリで、偽 upstream を相手に手で動かして確かめた（`initialize`、`tools/list`、`tools/call`、SIGINT で終了 0）。
 
 ## 10. ユーザーが決めた点と、README への反映
 
@@ -1165,6 +1205,13 @@ J1〜J8 は、ユーザーがすべてこのメモの推奨どおりに決めた
 | U6 | config に token を直接書くのは誤った使い方として README §7 に明記し、`Redactor` が伏せる対象は広げない | hub 自身の出力には、token を書きうる config の値を出さない（範囲は §4.2 の冒頭）。upstream の子の出力は `Redactor` を通るが、`Redactor` が知っているのは解決した secret だけ。展開した後の注入ヘッダや環境変数の値も伏せる案は、`X-MCP-Tools` の tool 名なども伏せて、ログが読みにくくなる | §3.1、§4.2、§9.3 の G |
 | U7 | socket のテストは、パスが OS の上限に収まらないときに限り、`os.MkdirTemp` で作った短い名前のフォルダに置き、`t.Cleanup` で消す（CLAUDE.md の socket の行に足す。PR #13） | `t.TempDir()` の下では、テスト名が約 31 文字を超えると macOS の上限（103 バイト）に収まらない。H のテスト名で当たる | §6.4、§8 |
 
+**2026-11-30 の決定（第3波）**（PR #23 のレビューで出た2点。ユーザーが、オーケストレーターの推奨どおりに決めた）
+
+| # | 決定 | 理由と、引き換え | メモの箇所 |
+|---|---|---|---|
+| U8 | `hub` サブコマンドは、SIGINT、SIGTERM に加えて、SIGHUP でも後始末をして止まる（D22 の「SIGINT と SIGTERM」を広げる。**D43**） | 前景の hub の端末を閉じると SIGHUP が届き、Go の既定では即死して、upstream と socket が残る。引き換えはない（relay が hub を切り離して起動する（M2）と、端末からは来なくなる。前の版の「M3 で切り離す」は誤りで、切り離しは M2。README §6.2） | §1、§7、§8 |
+| U9 | 終了コード 2 は、Go の runtime による終了（panic、fatal error、SIGQUIT）でも出る。このときは後始末がされず、upstream や socket が残りうる。番号は変えない（D30 のまま）。README に「1 以外の 0 でない終了では、upstream や socket が残っていることがある」と書き、hub の終了を待つ側（M2 の relay、M3 の `stop`）は、その前提で残りを探す（**D48**） | runtime の終了コードは hub からは変えられない。番号を変えると D30 の変更になる。待つ側が残りを探すのは、何も残っていなくても無害 | §7、README §8、§12 |
+
 **第1波でオーケストレーターが決めた点**（2026-11-30。ユーザーに伝えてあり、異論は出ていない。合意済みの方針の範囲内の細部）
 
 | 点 | 決めたこと | メモの箇所 |
@@ -1179,23 +1226,42 @@ J1〜J8 は、ユーザーがすべてこのメモの推奨どおりに決めた
 | `Activity()`（D） | M1 では実装を変えない。`last` の意味は、M3 の idle 判定を設計するときに決める | §6.3、§11.2 |
 | config の NUL（A） | `image`、`command`、`args` の NUL を config の検証で断る。**D35**（§10.2）。実装は `m1-config-followup` | §3.1、§9.3 の A |
 | `path` の `%`（A、C、D） | `path` と `ready_path` の `%` を config の検証で断る（v1。必要になったら意味を決めて緩める）。**D36**（§10.2）。実装は `m1-config-followup`。G は escape せずに渡す | §3.1、§7 |
-| `Template` の表示（A） | `fmt.Formatter` や `slog.LogValuer` を足さない（M1。U6 と同じ線。守りは「渡さない」決まりと漏れのテスト。漏れが見つかったら見直す）。`String()` の doc comment は `m1-config-followup` が直す | §2.2、§3.1 |
+| `Template` の表示（A） | `fmt.Formatter` や `slog.LogValuer` を足さない（M1。U6 と同じ線。守りは「渡さない」決まりと漏れのテスト。漏れが見つかったら見直す）。`String()` の doc comment は `m1-config-followup` が直す（→ PR #19 で済み） | §2.2、§3.1 |
 | hub の出力に出す値の範囲（PR #16 のレビュー） | 出さないのは token を書きうる、または含みうる値（`[inject.headers]` と `[inject.env]` の値、`args`、解決した secret、`env:` の参照の名前、upstream のバイト列）。`image`、`command`、`path`、`ready_path`、port、timeout、コンテナの名前、キーの名前、形の正しい `op://` の参照は出してよい。出さない実装も決まりに反しない（レビューの案 A） | §4.2 の冒頭、§2.4、§3.1、§9.2、§10.2 |
 | 標準の `log` の差し替えの場所（PR #16 のレビュー） | `internal/cli` の `hub` の入口（`cli.Run` から届く所）。`main.go` には置かない。I のテストの upstream の役も、同じテスト用バイナリ | §6.3、§7、§8、§9.1、§9.3 の I |
 | 後始末の時間の上限（F。PR #18 のレビュー） | exec は `StopGrace` + 10s、docker は全体の期限 `StopGrace` + 30s。**D37** | §2.4、§5、§6.3、§9.3 の F と H、§10.2 |
 | exec の子の `PATH`（G。PR #17 のレビュー） | 最終の環境の `PATH` に出どころを問わず `CleanPath`。`[inject.env]` の分の warn は数だけ（`... from inject.env.PATH`）。PR #17 で実装済み。**D38** | §2.1、§3.1、§5、§8 |
 | `Detail` の `op://` の参照（G） | 受け入れる。**D39** | §4.1 |
 | I の既定のログのレベル（G のレビュー） | Info。**D40** | §7、§9.3 の I |
-| ready の確認の URL（F。PR #19 のレビュー） | `url.URL{Scheme, Host, Path}` で組み立てる（PR #18 で実装中）。D36 は残す。**D41** | §2.4、§3.1、§7 |
+| ready の確認の URL（F。PR #19 のレビュー） | `url.URL{Scheme, Host, Path}` で組み立てる（PR #18 で実装済み）。D36 は残す。**D41** | §2.4、§3.1、§7 |
 | G の実装の細部（PR #17） | `CheckSocketPath` のエラーはすべて Precondition。`Reveal()` は関数1つ。G は URL を作らない。G は `TestRunLeft` を持つ。展開後の `[inject.env]` の NUL は `PhaseSecrets`。`Serve` の失敗と upstream の終了が同時なら Runtime。`KindFailed` の行は `ctx` を見た後。テストの Logger は JSON と text の両方。`runHooks` に `newResolver`。D38 は PR #17 で実装済み | §4.2、§6.3、§6.4、§7、§8、§9.3 の G |
-| H への申し送り（PR #17、#18） | `CheckDockerImage` の取り消しを先に見る。案内は docker を起動できないエラーに出さない。port と ready は1つの予算。「`docker` が PATH にない」テストは H。`daemon_down` の終了コード 4 は、いまのまま妥当 | §5、§8、§9.3 の H、§11.2 |
-| race のもとでの時間 | 第2波の後の小さな PR で子に `GORACE=atexit_sleep_ms=0`。それまでは `StopGrace` 2s 以上、上限 10s 程度。**D42** | §8、§9.3 の F、H、I |
+| H への申し送り（PR #17、#18） | `CheckDockerImage` の取り消しを先に見る（→ PR #21 のレビューで、`Run` の `ctx` だけを見る形に狭めた。第3波の表）。案内は docker を起動できないエラーに出さない。port と ready は1つの予算。「`docker` が PATH にない」テストは H。`daemon_down` の終了コード 4 は、いまのまま妥当 | §5、§8、§9.3 の H、§11.2 |
+| race のもとでの時間 | 第2波の後の小さな PR で子に `GORACE=atexit_sleep_ms=0`。それまでは `StopGrace` 2s 以上、上限 10s 程度（→ PR #25 で入った。製品のコードの役には渡さず、harness が子の race の報告を見る形になった。§8）。**D42** | §8、§9.3 の F、H、I |
 | M2 への申し送り（F、G のレビュー） | idle の接続が閉じる瞬間の POST の 502。relay の再試行か `idleConnTimeout` の短縮かを M2 で決める | §6.3、§10.2 の README §12 |
 | 「upstream が余分なバイト列を書く」テスト | G ではなく I が持つ（G の `TestMain` の見張りに掛かるため） | §8、§9.3 |
+
+**第3波でオーケストレーターが決めた点、と I、H の作者が「任せる」の中で決めた点**（2026-11-30。PR #21、#23 のレビューを受けて。合意済みの方針の範囲内の細部）
+
+| 点 | 決めたこと | メモの箇所 |
+|---|---|---|
+| signal を捕まえる場所（I） | `internal/cli` の `hub` の入口。`main.go` は `context.Background()` を渡す（メモの前の版の「`main.go` の `signal.NotifyContext`」から変えた）。**D45** | §7 |
+| 2回目以降の signal（I） | 後始末が済むまで無視し、warn を出す。`signal.Stop` は呼ばない。強制終了の口は M3。**D44** | §7、§11.2 |
+| SIGPIPE（I。PR #23 のレビューの必須 1） | 誰も読まない別の channel で Notify する。`signal.Ignore` は使わない。**D46** | §7 |
+| 分類できないエラー（I） | `*hub.Error` を含まないエラーと知らない Phase は終了コード 4。`*hub.Error` でないエラーの表示は、固定の文言と型の名前だけ。**D47** | §7 |
+| 標準の `log` の writer（I） | 書き込みのたびに固定の warn を1件（`source`、`bytes`）。元に戻さない。D34 の実装の細部（新しい D にしない） | §6.3、§7 |
+| `${port}` とコンテナの port（H） | どちらも `upstream.port`。hub は `args` を読まない。**D49** | §5、§7 |
+| port の案内（H。PR #21 のレビューと再レビュー） | `StageReady` のときだけ、固定の案内を足す。`StagePort` には足さない。**D49 にまとめた** | §7 |
+| image の確認の最中の取り消し（H。PR #21 のレビュー） | `Run` の `ctx` だけを見て判定する（H への申し送りの「`errors.Is(err, context.Canceled)` を先に見る」を狭めた）。番号なし（README §10 には入れない。外の利用者や relay は依らない） | §7、§9.3 の H |
+| docker を起動できないとき（H） | `docker pull` の案内を出さない（errno で見分ける）。番号なし（D25 の細部。README §10 には入れない） | §7 |
+| `Upstream.Stop` を待つ時間（H） | kind ごと（exec 15s、docker 35s）。既定の `StopGrace` での後始末の上限と同じ長さを待ち、graceful な停止が時間を使い切れるようにする。番号なし（D37 の言い直し。README §10 には入れない） | §2.4、§7 |
+| コンテナ名（H） | `mcp-repo-relay-<name>-<crypto/rand の 8 桁の16進>`、label `mcp-repo-relay.server=<name>`。乱数の衝突（2^-32）は受け入れる。**D50** | §5 |
+| テストの注意（I） | `net/http` の `readLoop` の 50ms と、詰まった stderr（M2 でファイルに向け、M3 で watchdog を検討） | §8、§11.2 |
 
 ### 10.2 README に入れる変更
 
 README への反映は、K の PR（`m1-readme`）が行う。このメモの PR では README を触らない。冒頭の Status と §12 の M1 の状態だけは、H の PR で直す。**H の実装は I と並行するが、merge は H が最後**（第3波では I を先に merge する。オーケストレーターの判断、2026-11-30。PR #16 のレビューの細部 10。M1 の完了の表示が、I より先に出ないように）。
+
+**2026-11-30（M1 の実装の完了後）:** K は PR #20 で下の表の全部を入れ、H は PR #21 で Status と §12 の M1 を「完了」にした（どちらも merge 済み）。第3波で決まったこと（D43〜D50、README §8 の signal と終了コードの補足、§12 の M2、M3 の「着手の前に」、`docs/manual-test.md` の Docker の項目）は、メモの直しの PR（`m1-docs-wrapup`）が、メモと README に同時に入れた。下の表は、K への依頼の記録として残す。
 
 | README の節 | 書くこと |
 |---|---|
@@ -1223,7 +1289,7 @@ README への反映は、K の PR（`m1-readme`）が行う。このメモの PR
 > | config のキーの名前 | キーの名前（`=` の左。`[secrets]`、`[inject.headers]`、`[inject.env]` の名前、未知のキー）は secret として扱わない。エラーやログに出る。docker では、`[inject.env]` の名前が `docker run -e NAME` のコマンドライン引数に出る。キーの名前に token を書かない |
 > | config に直接書いた token | token は `[secrets]` の参照（`op://` か `env:`）で渡す。`[inject.headers]` や `[inject.env]` の値、`args` に token を直接書くのは誤った使い方。config の検証は、ほかの文字列と区別できないので通す。hub 自身は、token を書きうる値（`[inject.headers]` と `[inject.env]` の値、`args`。展開した後も）をログやエラーに出さない（`image`、`command`、`path` などは出る）が、upstream の子プロセスの出力を伏せる仕組みが知っているのは、解決した secret の値だけなので、upstream が直接書かれた token を出力すると、そのままログに残る |
 
-§10 に足す設計判断（文面は K の PR で整える。日付は、断りがなければ 2026-11-27）。確定している番号は D21 だけで、D22 以降は仮の番号。ほかの PR が先に README §10 へ足していたら、K が続きの番号に合わせる。D21〜D28 は、ユーザーが決めた J1〜J8。D29 の後半（U1）と、D30 の「後始末に失敗したら 0 以外で終わる」（U2）は、ユーザーが 2026-11-28 に決めた。**D29 の前半、D30 の 3 と 4 という番号、D31〜D33 は、ユーザーに聞かずにこのメモで決めた、利用者に見える点**（合意済みの方針の範囲内の細部）。**D34〜D42 は、オーケストレーターが 2026-11-30 に第1波と第2波のレビューを受けて、合意済みの方針の範囲内の細部として決めた**（D34 はユーザーに伝えてあり、異論なし）。日付は 2026-11-30:
+§10 に足す設計判断（文面は K の PR で整える。日付は、断りがなければ 2026-11-27）。番号は、K（PR #20）が README §10 に入れた番号で確定した（D21〜D42。下の表と同じ）。D21〜D28 は、ユーザーが決めた J1〜J8。D29 の後半（U1）と、D30 の「後始末に失敗したら 0 以外で終わる」（U2）は、ユーザーが 2026-11-28 に決めた。**D29 の前半、D30 の 3 と 4 という番号、D31〜D33 は、ユーザーに聞かずにこのメモで決めた、利用者に見える点**（合意済みの方針の範囲内の細部）。**D34〜D42 は、オーケストレーターが 2026-11-30 に第1波と第2波のレビューを受けて、合意済みの方針の範囲内の細部として決めた**（D34 はユーザーに伝えてあり、異論なし）。日付は 2026-11-30。**D43〜D50 は、第3波（PR #21、#23）とそのレビューで決まった点**（日付は 2026-11-30）。README §10 に入れるのは、`internal/hub` の外（利用者、relay、`stop`、M3 の掃除）が依る判断だけにした（オーケストレーターの判断。PR #24 のレビュー）。image の確認の最中の取り消しの判定、docker を起動できないときの案内、`Upstream.Stop` を待つ時間は、§10.1 の第3波の表に番号なしで残した。D43（U8）と D48（U9）は、ユーザーが 2026-11-30 に決めた。ほかは、オーケストレーターの判断か、作者が「任せる」の中で決めてレビューが認めた、合意済みの方針の範囲内の細部（§10.1 の第3波の表）:
 
 | # | 判断 | 理由 |
 |---|---|---|
@@ -1242,15 +1308,23 @@ README への反映は、K の PR（`m1-readme`）が行う。このメモの PR
 | D33 | hub は、socket の親フォルダが、自分の所有で、ほかのユーザーから見えない（mode の group と other が 0）ことを求める。そうでなければ、エラーで止まる。**`hub --socket` を `/tmp` の直下などに向けると失敗する** | bind の直後の socket は umask どおりの mode で、0600 にするまでの間、ほかのユーザーから接続できうる。親フォルダが自分だけのものなら届かない。§7 の「state dir も 0700」と同じ前提で、M2 が作る state dir では当たらない |
 | D34 | **hub は、upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言）を、自分が書くもの（ログ、エラー、hub が返す応答）に出さない。`Redactor` には頼らない。** 転送の失敗は、固定の分類（`reason`）と型の名前だけをログに出し、`net/http` の `ErrorLog` は文言を捨てて固定の1行を出す。Go の `http.Transport` が標準の `log` に出す `Unsolicited response ...` は、hub のプロセスの入口（CLI の `hub` サブコマンドの入口）が、`Run` の前に、標準の `log` を中身を出さず固定の1行だけを出す writer に向けて塞ぐ。keep-alive はやめない。hub のプロセスでは `slog.SetDefault` を使わない。upstream の応答そのものは、クライアントにそのまま返す（README §7、D21 の範囲）。**ここで言う「upstream のバイト列」は、HTTP の応答と、それを引用するエラーの文言。upstream の子プロセスの stdout と stderr は別で、解決した secret を `Redactor` で伏せてからログに出す（U6 の範囲）** | upstream は、受け取った `Authorization` を写して返しうる。Go の transport や parser は、壊れた応答をエラーの文言に引用し、`http.Transport` は idle の接続に来たバイト列を標準の `log` に引用する（PR #9 のレビューが、どちらもダミーの token が出ることを再現した）。`Redactor` は解決した secret しか知らず、config に直接書かれた token（U6）は伏せられないので、伏せるのではなく出さない。keep-alive をやめても経路は狭まるだけで消えず、upstream に届くヘッダ（§6.2）が変わる。slog の既定と標準の `log` はつながっているので、`slog.SetDefault` は標準の `log` の向け先まで変える |
 | D35 | config の検証で、`upstream.image`、`upstream.command`、`upstream.args` の NUL を断る（`[inject.env]` の値と同じ） | NUL を含む引数は exec で必ず失敗する。起動のとき（secret の解決と 1Password の承認の後）ではなく、config を読んだときに、キーつきで知らせる（fail-loud。承認より前に直せる誤りを出す） |
-| D36 | config の検証で、`upstream.path` と `upstream.ready_path` の `%` を断る（v1）。percent-encoding が要る upstream が出てきたら、そのとき意味を決めて緩める | hub の転送（書かれたとおりのパスとして扱い、`%` を `%25` で送る）と ready の確認（URL として parse し、`%` を escape として読む）で、`%` の読み方が違い、`%` を含む `path` では転送先と ready の確認先が別のパスになる。揃える仕組みを入れるより、書けないことにするほうが単純で、黙って別のパスを叩くことがない |
+| D36 | config の検証で、`upstream.path` と `upstream.ready_path` の `%` を断る（v1）。percent-encoding が要る upstream が出てきたら、そのとき意味を決めて緩める | `%` を書いた人が percent-encoding を意図したかどうか（`%2F` を `/` の escape として送るか、`%` という文字として `%252F` で送るか）を決めていない。hub の転送は、書かれたとおりのパスとして扱い、`%` を `%25` で送る。決める前に通すと、意図と違うパスを黙って叩きうる。決めた当初は、ready の確認が `%` を escape として読み、`%` を含む `path` では転送先と ready の確認先が別のパスになる食い違いもあった（D41 で消えた）。D41 の後も、`%` の意味を決めるまでは断る（PR #20 のレビューで、理由をこちらに寄せた。README の D36 と同じ） |
 | D37 | upstream の後始末（`Stop` と、起動の失敗の後の片づけ）の時間の上限は、exec が `StopGrace` + 10 秒、docker が `StopGrace` + 30 秒。docker は全体の期限を1つ置き、各コマンドの上限を残り時間で切り、最後の確認の `docker rm -f` に 10 秒を取り置く。期限に当たったら、残っているかもしれないとして終了コード 4（D30）。hub が止まるまでの全体の上限（既定で exec 約 28 秒、docker 約 48 秒）を、relay と `stop` が hub を待つ時間の根拠にする | 上限を置かないと、Docker の daemon が固まったときに最悪で約 `StopGrace` + 60 秒かかり、それより短く待つ側（M3 の `stop`、launchd）が hub を kill すると、コンテナが残って終了コード 4 も出ない。上限が1つの数字なら、待つ側が時間を決められる。各コマンドの上限を縮めて 10 秒に収める案は、遅い Docker Desktop で、残っていないのに「残っているかもしれない」になる誤りが増えるので採らない |
 | D38 | exec の upstream に渡す最終の環境（基本の変数に `[inject.env]` を重ねた後）の `PATH` にも、出どころを問わず、空の要素と相対の要素を除く掃除をかける（D29 の続き）。`[inject.env]` の `PATH` で除いたときのログは、除いた数だけを出す。実行ファイルの解決は hub の PATH のまま | D29（U1）の「hub が起動する子に渡す PATH」を文字どおりに守る。重ねる前だけに掛けると、`[inject.env]` に書いた相対の要素が子に届く。除いた要素は config の値で、token を書きうる値の扱い（§4.2 の冒頭）に揃えて、ログには出さない |
 | D39 | `op` が失敗したときに出す stderr の最後の行（表示専用）に、形の正しい `op://` の参照が含まれうることを受け入れる | 参照は secret ではなく、エラーの文言にも同じ参照が出る。この行を作るのは `op` の失敗だけで、`op` は形を確かめた参照でしか起動しないので、`env:` の名前や値、貼り間違えた token が入る経路はない |
 | D40 | `hub` サブコマンドのログの既定のレベルは Info | warn（PATH の掃除）と error（後始末の失敗、secret の失敗）が既定で出ないと、D29 と D30 の「ログに残す」が成り立たない。upstream の子プロセスの出力は Info で出るので、既定が warn だと、起動の失敗の原因（upstream 自身のエラー）が利用者に見えない |
 | D41 | upstream の ready の確認の URL は、文字列をつないで parse せず、scheme、host、path を分けて組み立てる | 文字列をつないで parse すると、`!`、`'`、`(`、`)`、`*`、`[`、`]` を含むパスで、転送と ready の確認が upstream に送るバイト列が違った（PR #19 のレビュー）。転送の側と同じ組み立て方に揃える。`%` は D36 のまま断る |
-| D42 | race detector のもとでテストが遅くなる分は、テストが起動する子に `GORACE=atexit_sleep_ms=0` を渡して消す（第2波の後の小さな PR。子の環境を厳密に比べるテストには足さない）。それまで、時間に余裕のないテストは `StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする | race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る。テストはテスト用バイナリ自身を子として起動し直すので、子ごとに積み上がり、時間に頼るテストが不安定になる |
+| D42 | race detector のもとで、テストが起動する子のうち、テスト用の代役（偽 upstream、偽の `docker`、package 専用の upstream の役、`tools/mcp-host-probe` の子）には `GORACE=atexit_sleep_ms=0` を渡し、終了のたびの約 1 秒の眠りを切る（helper は `internal/testutil/raceexit` の `Entry` と `Env`。偽の `docker` の shim は自分で設定する。op のモックはシェルスクリプトなので要らない）。製品のコードを子として動かす役（`internal/cli` の hub の役。M2 では relay）と、子の環境を厳密に比べるテストには渡さない。子を起動して出力を集める harness は、集めた出力を `raceexit.RequireNoReport` に渡し、race の報告（`WARNING: DATA RACE`）があればテストを落とす。渡していない子を使う、時間に余裕のないテスト（「`ready_timeout` より十分早く戻る」、`docker stop -t 1` など）は、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする（2026-11-30） | race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る（`GORACE` の `atexit_sleep_ms` の既定）。テストはテスト用バイナリ自身を子として起動し直すので、子ごとに積み上がり、時間に頼るテストが不安定になる（切ると、2 CPU で race つきの全体が約 119 秒から約 53 秒になった）。製品のコードの役に渡さないのは、その眠りが、処理の後に遅れて起きる race を見つける最後の機会だから（渡すと、`hub.Run` が戻ってから 300ms 後の race を、`internal/cli` のテストが見逃した。PR #25 のレビューの実測）。子の中の race は、子の stderr に報告が出て、終了コード 0 の代わりに 66 で終わるだけで、親が終了コードや出力を見ていなければ見逃されるので、harness が出力を確かめる |
+| D43 | `hub` サブコマンドは、SIGINT、SIGTERM に加えて、SIGHUP でも後始末をして止まる（D22 に足す。D22 の「SIGINT と SIGTERM」を広げる）（2026-11-30） | 前景の hub の端末（ssh、ターミナルのタブ）を閉じると SIGHUP が届く。Go の既定では SIGHUP で即死し、後始末がされず、upstream（自分の process group にいて SIGHUP を受けない）と socket が残る。relay が hub を切り離して起動する（M2。README §6.2）と、端末からは来なくなるが、足しておいて害はない |
+| D44 | `hub` サブコマンドは、最初の停止の signal で停止を始め、2回目以降の signal は、upstream の後始末が済むまで無視する（warn をログに出す）。signal は、プロセスが終わるまで捕まえたままにする。後始末が固まったときの強制終了の口は M3 で検討する（2026-11-30） | 後始末（hub が上限で区切る。README §8）を必ず最後まで済ませるため。Ctrl-C を続けて押して後始末の途中で止まると、upstream が残る。捕まえたままにするのは、hub の処理が終わった後に来た signal で、終了コードが signal による死に変わらないようにするため。引き換え: 後始末の途中の hub を止める手段は、上限まで待つか、SIGKILL（upstream が残りうる）になる |
+| D45 | `hub` サブコマンドの signal は、`internal/cli` の、そのサブコマンドの入口で捕まえる（`main.go` では捕まえない）（2026-11-30） | テストは、サブコマンドの入口を直接呼んで、テスト用バイナリを hub のプロセスとして動かす。`main.go` に置くと、本番の配線をテストで確かめられない（D34 の標準の `log` と同じ理由）。relay は止まり方が hub と違いうる（M2 で決める。README §12）。採らなかった案: `main.go` で signal を context につなぐ |
+| D46 | `hub` サブコマンドは、SIGPIPE を、誰も読まない別の channel で受ける（Go の `signal.Notify`）。停止の signal にはしない。`signal.Ignore` は使わない（2026-11-30） | Go は、stdout と stderr への書き込みが EPIPE になると、SIGPIPE でプロセスを終わらせる。stderr の読み手がいなくなると（hub の出力を `tee` に流して Ctrl-C を押し、`tee` が先に終わるなど）、hub が後始末の前に即死し、upstream と socket が残る。受けていれば、書き込みが EPIPE を返すだけになり、後始末は進む。停止の signal にしないのは、クライアントが切れた socket への書き込みでも SIGPIPE が届くため。`signal.Ignore` の SIG_IGN は、exec をまたいで子（upstream）に継がれる |
+| D47 | `hub` サブコマンドが、分類できないエラー（Phase つきのエラー（`hub.Run` が返すはずの型）を1つも含まないもの、知らない Phase のもの）で終わった場合も、終了コードは 4（2026-11-30） | 起きないはずの場合だが、1（何も起動していない）や 2（起動に失敗し、後始末は済んだ）を名乗ると、待つ側が残りを探さなくなる。4 なら、何も残っていなくても、待つ側の反応（残りを探す）は無害。専用の番号を足すと、起きないはずのことのために契約が増える。表示（従の決まり）: `hub.Run` が返したエラーそのものがその型でないときは、文言を出さず、固定の文言と型の名前だけを出す。どこから来たか分からないエラーの文言は、upstream のバイト列を引用しうる（D34。README §8） |
+| D48 | 終了コード 2 は、Go の runtime による終了（panic、fatal error、SIGQUIT）でも出る。このときは後始末がされず、upstream や socket が残りうる。番号は変えない（D30 のまま）。hub の終了を待つ側（relay、`stop`）は、1 以外の 0 でない終了では、upstream や socket が残っていることがあるとして、残りを探す（2026-11-30） | runtime の終了コードは hub から変えられず、起動の失敗の 2 とぶつかる。番号を変えると D30 の変更になる。待つ側が残りを探すのは、何も残っていなくても無害 |
+| D49 | docker の upstream では、`${port}` と、コンテナの側の port（公開する port）は、どちらも `upstream.port`。hub は `args` を読まない（フラグの名前を知らない）。`args` に `--port` を書くなら `${port}` で書く。起動が ready の時間切れで失敗したときだけ、hub は固定の案内（`upstream.port` がコンテナの中で listen する port か、`ready_timeout` が足りているか）をエラーの先頭に足す（2026-11-30） | `upstream.port` を「コンテナの中の listen port」とした config のスキーマ（D24）に合う。hub が `args` からフラグを読むと、upstream ごとのフラグの名前を hub が知ることになる（`${port}` を入れた理由と逆）。config の検証で `args` の `${port}` を必須にできないのは、GitHub のプリセットが `--port` を書かずに既定の 8082 に頼るため。引き換え: 食い違うと、upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で失敗する見込み（本物の Docker では確かめていない。M4。`docs/manual-test.md` の #30）。案内を ready の時間切れだけに付けるのは、`docker port` が答えるのは `-p` で公開した対応表で、中で誰が listen しているかに依らず、その段の失敗（127.0.0.1 の1行以外の答え、時間内にコンテナができない）は port の食い違いでは起きないため。案内には定義の値を入れない |
+| D50 | docker の upstream のコンテナ名は `mcp-repo-relay-<server 名>-<乱数8桁の16進>`、label は `mcp-repo-relay.server=<server 名>`（2026-11-30） | 乱数の部分で、同じ server の hub が2つあってもコンテナ名が重ならない。名前と label は、後始末の失敗のログ（`docker rm -f <name>` で消せる形）と、hub が kill -9 されたときの掃除（M3）の手がかりになる（key の label は M2 で足す）。引き換え: 乱数の部分が既存のコンテナと重なると（2^-32）、起動が失敗し、その後片づけが相手のコンテナを消しうる。確率から見て受け入れる |
 
-CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認を得てから、オーケストレーターが入れる）:
+CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認を得てから、オーケストレーターが入れる。**結果:** ユーザーの承認を得て、PR #22 で CLAUDE.md に入った。2026-11-30）:
 
 - （「レイアウト」に `internal/procenv`、`internal/testutil/fakedocker`、`tools/mcp-host-probe` を足すことは、PR #13 が入れた（`81bb2a6` で merge 済み。ユーザーの決定、2026-11-30 の 6）。案から外す。）
 - 「実装上の原則」の「中継は JSON-RPC の中身を解釈せず素通しする」に、D21 への参照を添える。
@@ -1279,16 +1353,16 @@ CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認�
 - この改訂で足した【実測】: TOML を `map[string]any` に decode すると、値の出る入力がどれも `ParseError` になり行番号が取れること（§3）。`upstream.Env` の形の型が、fmt、slog（text と JSON）、`encoding/json` で名前だけになること（§2.4）。`Rewrite` で allowlist 以外を消してから注入する形での、ヘッダ、パスの変種、upstream が終わった後の dial の数（§6.1〜§6.3）。
 - **【レビューの実測】:** PR #6 のレビュー（`f02a762` に対するもの）と再レビュー（`a387025` に対するもの）が、同じ `dev` コンテナとホストの Docker で試した結果。本物の image は、最初のレビューが `--network none` で起動し、外向きが止まっていることを確かめてから、`github_pat_dummyA1` で `tools/list` だけを送っている。再レビューは、本物の image を起動していない（`docker` の挙動は `golang:1.26.11` で測っている）。再レビューは、§2.2 の宣言のコンパイルも、別に作ったスクリプトでやり直して通している。
 - 本物の `op`、MCP host は動かしていない。このメモの作業では、本物の image も起動していない。
-- **2026-11-30 の改訂:** §2.2 の宣言は、コメントだけを変えた（名前、型、引数、戻り値は変えていない）。main（`6b5b93b`）の5つの package の `go doc -all` と、公開の名前と signature が一致することを、読み比べて確かめた。5つの code block を同じやり方（package ごとのファイルにそのまま写し、空の `.s` を置く）で `dev` コンテナでやり直し、`go build ./...` が通り、`gofmt -l` が空であることを確かめた【実測】（`hub.Run` の下書きは、やり直していない）。第1波の【第1波の実測】は、各 PR の作者とレビュー役が `dev` コンテナ（Linux）と、この Mac（`scripts/test-darwin.sh`）で試したもので、このメモの作業では再実行していない。
+- **2026-11-30 の改訂:** §2.2 の宣言は、コメントだけを変えた（名前、型、引数、戻り値は変えていない）。main（`6b5b93b`）の5つの package の `go doc -all` と、公開の名前と signature が一致することを、読み比べて確かめた。5つの code block を同じやり方（package ごとのファイルにそのまま写し、空の `.s` を置く）で `dev` コンテナでやり直し、`go build ./...` が通り、`gofmt -l` が空であることを確かめた【実測】（`hub.Run` の下書きは、やり直していない）。**2026-11-30 の2回目の改訂（M1 の実装の完了後）:** main（`f41052a`）の5つの package の `go doc -all` を `dev` コンテナで出し、§2.2 と名前ごとに比べた（一致。F、G、H は §2.2 にない公開の名前を足していない）。コメントだけを直し、code block のコンパイルは、やり直していない。第1波の【第1波の実測】は、各 PR の作者とレビュー役が `dev` コンテナ（Linux）と、この Mac（`scripts/test-darwin.sh`）で試したもので、このメモの作業では再実行していない。
 
 ### 11.2 リスクと未確認
 
 - **本物の `op`:** 承認の回数（#12）、TTY のない hub からの承認（#13）、`--no-newline` と終了コードの想定（#1〜#4）は、すべて M4。hub は文言で分岐しないので、想定が外れても直すのは `Detail` の表示とモックに留まる見込み。`SecretTimeout`（90s）と `ready_timeout`（30s）の既定値は仮で、承認の時間切れ（#6）を測ってから見直す。
 - **exec の port の取り合い（§5.1）:** 残る危険がある。受け入れると決めた（J8）。
-- **推測のままの点:** 端末の SIGINT が docker の CLI に直接届くと停止が異常終了に見える、という §2.1 の理由（`Setpgid` と、`ctx` の取り消しを優先する規則で、どちらでも困らない形にした）。`Drain` と `Shutdown` の細部（`http.Server` の挙動に乗る部分）は、D の PR で確かめる。
+- **推測のままの点:** 端末の SIGINT が docker の CLI に直接届くと停止が異常終了に見える、という §2.1 の理由（`Setpgid` と、`ctx` の取り消しを優先する規則で、どちらでも困らない形にした）。`Drain` と `Shutdown` の細部（`http.Server` の挙動に乗る部分）は、D の PR（#9）で確かめた（§6.3）。
 - **macOS:** socket のパス長の上限（103 バイト）、bind 直後の mode（0755）、親フォルダの検査、`Setpgid` と group への kill は、第1波の PR が `scripts/test-darwin.sh` で確かめた（B、C、D）。
 - **Docker Desktop 以外（colima、podman など）:** `docker port` が複数行や `0.0.0.0` を返すかもしれない。`127.0.0.1:<p>` の1行以外は失敗にする（偽の `docker` の `port_wildcard`、`port_multiline` で確かめる）。
-- **偽の `docker` と本物の差:** 実物の Docker を hub 経由で動かすのは M4。このメモとレビューが測った Docker の挙動（125、`docker port`、`-e NAME`、`docker stop`、`image inspect`）は、K の PR で `docs/manual-test.md` に照合項目として足す（`docker rm -f` がいない名前でも 0 を返すこと、CLI を kill するとコンテナが残ることを含む）。
+- **偽の `docker` と本物の差:** 実物の Docker を hub 経由で動かすのは M4。このメモとレビューが測った Docker の挙動（125、`docker port`、`-e NAME`、`docker stop`、`image inspect`）は、K の PR（#20）が `docs/manual-test.md` に照合項目として足した（#17〜#25。`docker rm -f` がいない名前でも 0 を返すこと、CLI を kill するとコンテナが残ることを含む）。F と H（PR #18、#21）の後に分かった、実物の Docker でしか確かめられない点は、`m1-docs-wrapup` が足した: docker のコマンドを直接動かす #26〜#28（`--rm` で消えかけているコンテナへの `stop` と `rm -f`、`docker port` が一時的に 0 で別の形を返すか、`docker port` の IPv6 の binding）と、hub から動かす #29〜#31（daemon が固まったときの後始末の時間、`upstream.port` と `--port` の食い違い、本物の image を hub から起動すること。外向きの通信の止め方は M4 でユーザーが決める）。
 - **hub が kill -9 されたとき:** exec の子も、コンテナも残る。M3 で扱う（コンテナ名と label が手がかり。別のリポジトリの同じ名前の server と区別するための key の label は、M2 で足す）。
 - **止まった upstream:** 応答ヘッダの timeout を置かないので、応答しない upstream へのリクエストは、クライアントが切るまで残る。
 - **secret はメモリの中の Go の string。** 消去はしない。`[inject.env]` に入れた secret は、コンテナの環境として `docker inspect` で見える（README §7 の「必要な upstream を除く」の範囲）。`Redactor` は、同じバイト列だけを伏せる。8 バイト未満の値（改行を含む値では、8 バイト未満の行）と、形を変えて出された値（base64 など）は伏せない。
@@ -1306,6 +1380,9 @@ CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認�
 - **`op` と端末:** `op` は自分の process group（背景の group）で動き、stdin は `/dev/null`。本物の `op` が `/dev/tty` を直接開いて読もうとすると、SIGTTIN で止まり、`KindTimeout` で終わりうる【推測】（M4）。
 - **symlink ごしの `..` を含む PATH の要素:** `LookPath` は `filepath.Join` で字句的に畳むので、symlink の先の `..` を含む要素（`/a/link/..`）では、畳まない解決（shell、`execvp`）と解決先が変わりうる【第1波の実測。PR #7】。どちらも絶対パスで、cwd には届かない。hub が実行するのは `LookPath` の結果なので、hub が起動するものは一意に決まる。
 - **`Activity()` の `last`:** リクエストが来た時刻で、終わった時刻では動かない（§6.3）。長い SSE の直後に idle と見なしうる。M3 の idle 判定を設計するときに決める。
-- **`Template.String()` の doc comment:** main のコードは、まだ「ログに出してよい」と書いている。メモ（§2.2）は「出さない」に変えた。G と H は、メモに従う。`m1-config-followup` が直す（§9.3 の A）。`Template` の表示を伏せる保険は入れない（§3.1）ので、`Template` を渡さない決まりが破れると、そのまま値が出る。守りは G、H、I の漏れのテスト。
-- **`path` の `%`:** `m1-config-followup` が入るまで、main の config は `%` を通す。その間、`%` を含む `path` では、転送先と ready の確認先が別のパスになりうる（§3.1。GitHub のプリセットは当たらない）。
+- **`Template.String()` の doc comment:** `m1-config-followup`（PR #19）が「ログとエラーに出さない」に直した（§2.2）。`Template` の表示を伏せる保険は入れない（§3.1）ので、`Template` を渡さない決まりが破れると、そのまま値が出る。守りは G、H、I の漏れのテスト。
+- **`path` の `%`:** `m1-config-followup`（PR #19）で、config が断るようになった（D36）。ready の確認の URL も、転送と同じ組み立て方になった（D41。PR #18）。
+- **詰まった stderr（M1 では直さない）:** hub の stderr が、読み手はいるが読まれない pipe で詰まると、`hub.Run` のログの書き込みで止まり、停止が進まない（upstream も socket も残ったまま。§8）。1回目の signal はログより先に取り消すが、それでは足りない。2回目以降の signal も無視する（D44）ので、外から止める手段は SIGKILL だけになる。M2 で hub の stderr をファイルに向け、M3 で、上限（exec 約 28s、docker 約 48s）と余裕が過ぎても `Run` が戻らなければ、ログより先に終了コード 4 で終わる watchdog を検討する（N 回目の signal で強制終了する形より、待つ側が SIGKILL を使わずに 4 を受け取れる。PR #23 のレビューの提案）。
+- **Go の runtime による終了（D48）:** panic、fatal error、SIGQUIT では、後始末がされず、終了コードは 2（起動の失敗と同じ番号）。upstream と socket が残りうる。待つ側は、1 以外の 0 でない終了で残りを探す（README §8）。
+- **標準の `log` の `Fatalf`（Go のソースで確かめた。実行はしていない。PR #24 のレビュー）:** go1.26.11 の `net/http` の `transport.go` の `tryPutIdleConn` に `log.Fatalf("dup idle pconn %p in freelist", pconn)` があり、同じ接続を2回 idle の一覧に入れようとしたとき（`net/http` の内部の矛盾）だけ呼ばれる。`log.Fatalf`（`log.go`）は、出力先によらず（`io.Discard` でも）、出力の後に `os.Exit(1)` を呼ぶ。hub では、`withheldLogWriter` が固定の warn を1件出した直後に、後始末なしに終了コード 1 で終わる（upstream と socket が残りうる）。「1 = 何も起動していない」に、ごくまれな穴がある（README §8 に1文）。hub のバイナリの依存（`go list -deps ./cmd/mcp-repo-relay` の全 `GoFiles`）で、`os.Exit(1)` に届くのはこれ1つ（レビュー役が grep で確かめた。`flag` の `os.Exit` は `ExitOnError` のときだけで、hub は `ContinueOnError`。`x/text` の `log.Panic` は panic なので 2）。M1 では扱わない。D48 の「待つ側が残りを探す」の範囲を 1 に広げるかは、M2 の設計で決める（README §12 の M2）。
 - **hub が読む config と、relay が key を計算した内容のずれ:** hub は `ConfigPath` を自分で読むので、間に編集が入るとずれる。M2 で、`RunOptions` に内容（または key）を渡す口を足す。

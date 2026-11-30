@@ -287,6 +287,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 | `upstream.args` | 不可（コマンドライン引数に secret を出さない。§7） | 可 |
 
 - `${port}` は「upstream が listen すべき port」。exec では hub が選んだ port、docker では `upstream.port` の値。exec で `args` にも `[inject.env]` にも `${port}` がなければエラー（upstream に port を伝える手段がない）。
+- docker では、hub が公開するコンテナの port も `upstream.port`。hub は `args` を読まない（フラグの名前を知らない）ので、`args` で upstream の port を指定するなら、`--port ${port}` のように `${port}` で書き、`upstream.port` と揃える。食い違うと、upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で失敗する見込み（本物の Docker では確かめていない。M4。[docs/manual-test.md](docs/manual-test.md) の #30）。そのとき hub は、`upstream.port` と `ready_timeout` を確かめるよう案内する（D49）。
 
 **そのほかの決まり**
 
@@ -339,7 +340,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 ### 6.3 終了
 
 - hub は、最後にリクエストを受けた時刻と、応答中のリクエスト（開いている SSE ストリーム）の数を追跡する。応答中のリクエストがなく、最後のリクエストから `idle_timeout` を超えたら、upstream を止めてから自分も終了する。`Mcp-Session-Id` は数えない（github-mcp-server は stateless で、発行しない。§4.4）。
-- SIGTERM と SIGINT を受けたら upstream を確実に止める（Docker なら `docker stop`、exec なら process group ごと kill）。
+- SIGTERM、SIGINT、SIGHUP を受けたら upstream を確実に止める（Docker なら `docker stop`、exec なら process group ごと kill。D43）。2回目以降の signal は、後始末が済むまで無視する（D44。§8）。
 - **運転中に upstream が終わったら、hub は upstream を起動し直さずに、自分も終わる**（D26。終了コード 3。§8）。引き換えに、upstream が落ちるたびに、次の hub の起動で 1Password の承認がもう一度出る。開いているセッションは、relay が hub を起動し直さない限り切れる。この動きは、M2 で relay の動きを決めるときに見直す。
 - **upstream の後始末（`docker rm -f`、プロセスの終了待ちなど）に失敗したら、hub は終了コード 4 で終わり、残っているかもしれないもの（docker はコンテナ名、exec は pid）をログに出す**（D30）。
 - hub が異常終了しても、次の relay が stale を検知して起動し直す。
@@ -362,7 +363,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 | socket の親フォルダ | hub は、socket の親フォルダが、自分の所有で、ほかのユーザーから見えない（mode の group と other が 0）ことを求め、そうでなければエラーで止まる（D33）。bind の直後の socket は umask どおりの mode で、0600 にするまでの間、ほかのユーザーから接続できうるため。親より上のフォルダは見ないので、socket のパスは自分のフォルダの下に置く |
 | 長寿命の token | hub の寿命 = token をメモリに持つ期間。`idle_timeout` で上限を設ける。`mcp-repo-relay stop` で即座に破棄できる |
 | log | リクエストやレスポンスの本文、ヘッダの値、query は記録しない。debug のログでも、hub はヘッダの値を出さない（`Authorization` を含む。D34） |
-| upstream のバイト列 | hub が自分で書くもの（ログ、エラー、hub が返す応答）には、upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言）を入れない。upstream は、受け取った `Authorization` を写して返しうるため。転送の失敗は、固定の分類と型の名前だけをログに出す。Go の `http.Transport` が標準の `log` に出す文言（`Unsolicited response ...`）は、hub のプロセスが中身を出さない writer に向ける。upstream の応答そのものは、クライアントにそのまま返す（素通し）。upstream の子プロセスの出力（stdout、stderr）は、解決した secret を伏せてからログに書く（D34） |
+| upstream のバイト列 | hub が自分で書くもの（ログ、エラー、hub が返す応答）には、upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言）を入れない。upstream は、受け取った `Authorization` を写して返しうるため。転送の失敗は、固定の分類と型の名前だけをログに出す。Go の `http.Transport` が標準の `log` に出す文言（`Unsolicited response ...`）は、hub のプロセスが中身を出さない writer に向ける（標準の `log` への書き込みのたびに、文言を捨てて、固定の warn を1件、`source=standard_log` と捨てた長さ `bytes` をつけて hub のログに出す。プロセスが終わるまで元に戻さない）。upstream の応答そのものは、クライアントにそのまま返す（素通し）。upstream の子プロセスの出力（stdout、stderr）は、解決した secret を伏せてからログに書く（D34） |
 | config のキーの名前 | キーの名前（`=` の左。`[secrets]`、`[inject.headers]`、`[inject.env]` の名前、未知のキー）は secret として扱わない。エラーやログに出る。docker では、`[inject.env]` の名前が `docker run -e NAME` のコマンドライン引数に出る。キーの名前に token を書かない |
 | config に直接書いた token | token は `[secrets]` の参照（`op://` か `env:`）で渡す。`[inject.headers]` や `[inject.env]` の値、`args` に token を直接書くのは誤った使い方。config の検証は、ほかの文字列と区別できないので通す。hub 自身は、token を書きうる値（`[inject.headers]` と `[inject.env]` の値、`args`。展開した後も）をログやエラーに出さない（`image`、`command`、`path` などは出る）が、upstream の子プロセスの出力を伏せる仕組みが知っているのは、解決した secret の値だけなので、upstream が直接書かれた token を出力すると、そのままログに残る |
 | config の改ざん | `.toml` は repo 内にある。upstream の `image` や `command` を書き換えられると任意コードが実行されるので、`.toml.example` の変更はレビュー対象とする（現状の wrapper と同じ前提） |
@@ -390,7 +391,7 @@ mcp-repo-relay init <preset>
     preset（例: github）の .toml.example を .config/mcp-repo-relay/ に書き出し、.gitignore への追記を案内する。
 
 mcp-repo-relay hub --config <file> --socket <path> [--name <n>]
-    （内部用。M1 の形で、M2 で変わりうる）hub を前景で動かす。SIGINT と SIGTERM で止まる（D22）。
+    （内部用。M1 の形で、M2 で変わりうる）hub を前景で動かす。SIGINT、SIGTERM、SIGHUP で止まる（D22、D43）。
 
 mcp-repo-relay version
 ```
@@ -400,13 +401,18 @@ mcp-repo-relay version
 
 | 終了コード | 意味 |
 |---|---|
-| 0 | 取り消し（SIGINT、SIGTERM）で止まり、後始末も済んだ |
-| 1 | 設定や前提の誤り。何も起動していない（docker では `docker image inspect` だけ実行している） |
-| 2 | 起動の失敗（secret の解決、upstream の起動、socket の listen） |
+| 0 | 取り消し（SIGINT、SIGTERM、SIGHUP）で止まり、後始末も済んだ。`--help` も 0 |
+| 1 | 設定や前提の誤り、コマンドラインの誤り。何も起動していない（docker では `docker image inspect` だけ実行している）。例外がごくまれに1つある: `net/http` の内部の矛盾で `log.Fatalf` が呼ばれると、後始末なしに 1 で終わる（下の注） |
+| 2 | 起動の失敗（secret の解決、upstream の起動、socket の listen）。Go の runtime による終了（panic、fatal error、SIGQUIT）も 2 になり、このときは後始末がされない（下の注、D48） |
 | 3 | 運転中に upstream が終わった。後始末は済んだ |
-| 4 | upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない（元の原因が何であっても 4 を優先し、元の原因はログに残す） |
+| 4 | upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない（元の原因が何であっても 4 を優先し、元の原因はログに残す）。hub が分類できないエラーで終わった場合も 4（D47） |
 
+- **1 以外の 0 でない終了では、upstream や socket が残っていることがある**（D48）。終了コード 2 は、起動の失敗（後始末は済んでいる）のほかに、Go の runtime による終了（後始末がされない）でも出る。番号は変えない（D30）。hub の終了を待つ側（relay、`stop`）は、1 以外の 0 でない終了では、残りを探す。1 にも、ごくまれな穴がある: Go の `net/http` は、内部の矛盾（同じ接続を2回 idle の一覧に入れる）のときだけ `log.Fatalf` を呼び、`log.Fatalf` は出力先によらず終了コード 1 でプロセスを終わらせる。hub では、標準の `log` の固定の warn が1件出た直後に、後始末なしに 1 で終わる（Go のソースで確かめた。実行はしていない。1 も残りを探すかは M2 で決める。§12）。
+- 引数: `--config` と `--socket` は必須（空も不足として扱う）。`--name` を省くと、`--config` のファイル名から `.toml` を除いたものになる（`[A-Za-z0-9][A-Za-z0-9_.-]{0,62}`）。位置引数は断る。誤りは、`mcp-repo-relay: hub: <問題>` と usage を stderr に出して、終了コード 1。
+- `hub` は stdout に何も書かない（§15）。hub が動いている間に自分で stderr に書く行は2種類: ログの行（slog の text の形。`time=… level=… msg=…`）と、`mcp-repo-relay: ` で始まるエラーの行。例外は、usage（`--help` とコマンドラインの誤りのとき）と、Go の runtime による終了のときの panic や stack の dump。エラーが複数行になる（config の誤りは1件に1行）ときは、行ごとに `mcp-repo-relay: ` を付ける。`hub.Run` が返したエラーそのものが、hub の組み立てが返すはずの型（Phase つきのエラー）でないときは、文言を出さず、固定の文言と型の名前だけを出す（D47）。
 - `hub` のログは stderr に出し、既定のレベルは Info（D40）。
+- **signal:** `hub` は、SIGINT、SIGTERM、SIGHUP で後始末をして止まる（D43。SIGHUP は、前景の hub の端末を閉じたときに、upstream と socket を残さないため）。2回目以降の signal は、後始末が済むまで無視する（warn をログに出す。D44）。後始末を必ず最後まで済ませるため。SIGPIPE では止まらず、死にもしない（D46。stderr の読み手がいなくなっても、書き込みが失敗するだけで、後始末は進む）。signal は `hub` サブコマンドが自分で捕まえる（D45）。
+- **stderr を詰まらせない:** stderr が、読み手はいるが読まれない pipe で詰まると、hub はログを書けるまで止まり、停止も進まない（M1 では直さない。§12 の M2、M3）。
 - `hub` が止まるときの、upstream の後始末の上限は、exec が `StopGrace` + 10 秒、docker が `StopGrace` + 30 秒（`StopGrace` の既定は 5 秒）。`hub` が止まるまでの全体の上限は、既定で exec が約 28 秒、docker が約 48 秒（転送中のリクエストを終わらせる約 6 秒 + 後始末 + socket の接続を閉じる 2 秒 + 受け付けのループが戻るのを待つ 5 秒。D37）。hub を待つ側（relay、`stop`）は、これより長く待つ。
 
 ## 9. スコープ
@@ -481,7 +487,15 @@ mcp-repo-relay version
 | D39 | `op` が失敗したときにログに出す stderr の最後の行（表示専用。§5.3）に、形の正しい `op://` の参照が含まれうることを受け入れる（2026-11-30） | 参照は secret ではなく、エラーの文言にも同じ参照が出る。この行を作るのは `op` の失敗だけで、`op` は形を確かめた参照でしか起動しないので、`env:` の名前や値、貼り間違えた token が入る経路はない |
 | D40 | `hub` サブコマンドのログの既定のレベルは Info（§8）（2026-11-30） | warn（PATH の掃除）と error（後始末の失敗、secret の失敗）が既定で出ないと、D29 と D30 の「ログに残す」が成り立たない。upstream の子プロセスの出力は Info で出るので、既定が warn だと、起動の失敗の原因（upstream 自身のエラー）が利用者に見えない |
 | D41 | upstream の ready の確認の URL は、文字列をつないで parse せず、scheme、host、path を分けて組み立てる（2026-11-30） | 文字列をつないで parse すると、`!`、`'`、`(`、`)`、`*`、`[`、`]` を含むパスで、転送と ready の確認が upstream に送るバイト列が違った（PR #19 のレビュー）。転送の側と同じ組み立て方に揃える。`%` は D36 のまま断る |
-| D42 | race detector のもとでテストが遅くなる分は、テストが起動する子に `GORACE=atexit_sleep_ms=0` を渡して消す（子の環境を厳密に比べるテストには足さない）。渡していないテストのうち、時間に余裕のないもの（「`ready_timeout` より十分早く戻る」、`docker stop -t 1` など）は、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする（2026-11-30） | race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る。テストはテスト用バイナリ自身を子として起動し直すので、子ごとに積み上がり、時間に頼るテストが不安定になる |
+| D42 | race detector のもとで、テストが起動する子のうち、テスト用の代役（偽 upstream、偽の `docker`、package 専用の upstream の役、`tools/mcp-host-probe` の子）には `GORACE=atexit_sleep_ms=0` を渡し、終了のたびの約 1 秒の眠りを切る（helper は `internal/testutil/raceexit` の `Entry` と `Env`。偽の `docker` の shim は自分で設定する。op のモックはシェルスクリプトなので要らない）。製品のコードを子として動かす役（`internal/cli` の hub の役。M2 では relay）と、子の環境を厳密に比べるテストには渡さない。子を起動して出力を集める harness は、集めた出力を `raceexit.RequireNoReport` に渡し、race の報告（`WARNING: DATA RACE`）があればテストを落とす。渡していない子を使う、時間に余裕のないテスト（「`ready_timeout` より十分早く戻る」、`docker stop -t 1` など）は、`StopGrace` を 2 秒以上、時間の上限を 10 秒程度にする（2026-11-30） | race つきのバイナリは、終了コード 0 で終わるたびに約 1 秒眠る（`GORACE` の `atexit_sleep_ms` の既定）。テストはテスト用バイナリ自身を子として起動し直すので、子ごとに積み上がり、時間に頼るテストが不安定になる（切ると、2 CPU で race つきの全体が約 119 秒から約 53 秒になった）。製品のコードの役に渡さないのは、その眠りが、処理の後に遅れて起きる race を見つける最後の機会だから（渡すと、`hub.Run` が戻ってから 300ms 後の race を、`internal/cli` のテストが見逃した。PR #25 のレビューの実測）。子の中の race は、子の stderr に報告が出て、終了コード 0 の代わりに 66 で終わるだけで、親が終了コードや出力を見ていなければ見逃されるので、harness が出力を確かめる |
+| D43 | `hub` サブコマンドは、SIGINT、SIGTERM に加えて、SIGHUP でも後始末をして止まる（D22 に足す。D22 の「SIGINT と SIGTERM」を広げる）（2026-11-30） | 前景の hub の端末（ssh、ターミナルのタブ）を閉じると SIGHUP が届く。Go の既定では SIGHUP で即死し、後始末がされず、upstream（自分の process group にいて SIGHUP を受けない）と socket が残る。relay が hub を切り離して起動する（M2。§6.2）と、端末からは来なくなるが、足しておいて害はない |
+| D44 | `hub` サブコマンドは、最初の停止の signal で停止を始め、2回目以降の signal は、upstream の後始末が済むまで無視する（warn をログに出す）。signal は、プロセスが終わるまで捕まえたままにする。後始末が固まったときの強制終了の口は M3 で検討する（2026-11-30） | 後始末（hub が上限で区切る。§8）を必ず最後まで済ませるため。Ctrl-C を続けて押して後始末の途中で止まると、upstream が残る。捕まえたままにするのは、hub の処理が終わった後に来た signal で、終了コードが signal による死に変わらないようにするため。引き換え: 後始末の途中の hub を止める手段は、上限まで待つか、SIGKILL（upstream が残りうる）になる |
+| D45 | `hub` サブコマンドの signal は、`internal/cli` の、そのサブコマンドの入口で捕まえる（`main.go` では捕まえない）（2026-11-30） | テストは、サブコマンドの入口を直接呼んで、テスト用バイナリを hub のプロセスとして動かす。`main.go` に置くと、本番の配線をテストで確かめられない（D34 の標準の `log` と同じ理由）。relay は止まり方が hub と違いうる（M2 で決める。§12）。採らなかった案: `main.go` で signal を context につなぐ |
+| D46 | `hub` サブコマンドは、SIGPIPE を、誰も読まない別の channel で受ける（Go の `signal.Notify`）。停止の signal にはしない。`signal.Ignore` は使わない（2026-11-30） | Go は、stdout と stderr への書き込みが EPIPE になると、SIGPIPE でプロセスを終わらせる。stderr の読み手がいなくなると（hub の出力を `tee` に流して Ctrl-C を押し、`tee` が先に終わるなど）、hub が後始末の前に即死し、upstream と socket が残る。受けていれば、書き込みが EPIPE を返すだけになり、後始末は進む。停止の signal にしないのは、クライアントが切れた socket への書き込みでも SIGPIPE が届くため。`signal.Ignore` の SIG_IGN は、exec をまたいで子（upstream）に継がれる |
+| D47 | `hub` サブコマンドが、分類できないエラー（Phase つきのエラー（`hub.Run` が返すはずの型）を1つも含まないもの、知らない Phase のもの）で終わった場合も、終了コードは 4（2026-11-30） | 起きないはずの場合だが、1（何も起動していない）や 2（起動に失敗し、後始末は済んだ）を名乗ると、待つ側が残りを探さなくなる。4 なら、何も残っていなくても、待つ側の反応（残りを探す）は無害。専用の番号を足すと、起きないはずのことのために契約が増える。表示（従の決まり）: `hub.Run` が返したエラーそのものがその型でないときは、文言を出さず、固定の文言と型の名前だけを出す。どこから来たか分からないエラーの文言は、upstream のバイト列を引用しうる（D34。§8） |
+| D48 | 終了コード 2 は、Go の runtime による終了（panic、fatal error、SIGQUIT）でも出る。このときは後始末がされず、upstream や socket が残りうる。番号は変えない（D30 のまま）。hub の終了を待つ側（relay、`stop`）は、1 以外の 0 でない終了では、upstream や socket が残っていることがあるとして、残りを探す（2026-11-30） | runtime の終了コードは hub から変えられず、起動の失敗の 2 とぶつかる。番号を変えると D30 の変更になる。待つ側が残りを探すのは、何も残っていなくても無害 |
+| D49 | docker の upstream では、`${port}` と、コンテナの側の port（公開する port）は、どちらも `upstream.port`。hub は `args` を読まない（フラグの名前を知らない）。`args` に `--port` を書くなら `${port}` で書く。起動が ready の時間切れで失敗したときだけ、hub は固定の案内（`upstream.port` がコンテナの中で listen する port か、`ready_timeout` が足りているか）をエラーの先頭に足す（2026-11-30） | `upstream.port` を「コンテナの中の listen port」とした config のスキーマ（D24）に合う。hub が `args` からフラグを読むと、upstream ごとのフラグの名前を hub が知ることになる（`${port}` を入れた理由と逆）。config の検証で `args` の `${port}` を必須にできないのは、GitHub のプリセットが `--port` を書かずに既定の 8082 に頼るため。引き換え: 食い違うと、upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で失敗する見込み（本物の Docker では確かめていない。M4。[docs/manual-test.md](docs/manual-test.md) の #30）。案内を ready の時間切れだけに付けるのは、`docker port` が答えるのは `-p` で公開した対応表で、中で誰が listen しているかに依らず、その段の失敗（127.0.0.1 の1行以外の答え、時間内にコンテナができない）は port の食い違いでは起きないため。案内には定義の値を入れない |
+| D50 | docker の upstream のコンテナ名は `mcp-repo-relay-<server 名>-<乱数8桁の16進>`、label は `mcp-repo-relay.server=<server 名>`（2026-11-30） | 乱数の部分で、同じ server の hub が2つあってもコンテナ名が重ならない。名前と label は、後始末の失敗のログ（`docker rm -f <name>` で消せる形）と、hub が kill -9 されたときの掃除（M3）の手がかりになる（key の label は M2 で足す）。引き換え: 乱数の部分が既存のコンテナと重なると（2^-32）、起動が失敗し、その後片づけが相手のコンテナを消しうる。確率から見て受け入れる |
 
 テスト用の代役の設計判断は、[docs/test-doubles.md](docs/test-doubles.md) に置く: op のモックと偽 upstream（T1〜T16）は §4、偽の `docker` コマンド（T17〜T29）は §6.6。M1（hub）の設計の細部と、各判断の経緯は、設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) にある。
 
@@ -556,11 +570,11 @@ mcp-repo-relay version
 - secret provider（`op` と `env`）。`op` provider は op のモックで、正常系に加えて遅延、拒否、timeout、存在しない参照をテストする。
 - upstream の起動と監視（`exec`、次に `docker`）、health check、停止。
 - unix socket で受ける reverse proxy とヘッダ注入。SSE をそのまま流す（バッファしない）。
-- 前景で動く最小の `hub` サブコマンドと、SIGINT と SIGTERM での停止（D22。§8）。
+- 前景で動く最小の `hub` サブコマンドと、SIGINT、SIGTERM、SIGHUP での停止（D22、D43。§8）。
 - docker の image の有無を、secret の解決より前に確かめる（D25）。
 - **完了条件:** テスト用の偽 upstream（Go で書いた最小の Streamable HTTP MCP server）に対し、`initialize` → `tools/list` → `tools/call` が hub 経由で通り、注入したヘッダが upstream に届く。これを自動テストにする。
 - **状態: 完了（2026-11-30）。** 設計は [docs/design/m1-hub.md](docs/design/m1-hub.md)。PR #7〜#23。
-  - **自動テストで確かめたこと:** 完了条件は、`exec`（偽 upstream）と `docker`（偽の `docker` コマンドの向こうの偽 upstream）の両方で、MCP Go SDK の client を hub の socket につないで通る（`internal/hub` の `TestRunFlow`、`TestDockerFlow`）。あわせて、secret の解決（op のモックで、正常、遅延、拒否、timeout、存在しない参照）、image の有無の確認を secret の解決より前に行うこと（D25）、停止と後始末（失敗したら終了コード 4。D30）、hub が書くログとエラーに secret と config の値が出ないこと、子に渡す PATH の掃除（D29）。CI（Linux）と、この Mac の `scripts/test-darwin.sh` で通る。
+  - **自動テストで確かめたこと:** 完了条件は、`exec`（偽 upstream）と `docker`（偽の `docker` コマンドの向こうの偽 upstream）の両方で、MCP Go SDK の client を hub の socket につないで通る（`internal/hub` の `TestRunFlow`、`TestDockerFlow`）。あわせて、secret の解決（op のモックで、正常、遅延、拒否、timeout、存在しない参照）、image の有無の確認を secret の解決より前に行うこと（D25）、停止と後始末（失敗したら終了コード 4。D30）、hub が書くログとエラーに secret と config の値が出ないこと、子に渡す PATH の掃除（D29）、`hub` サブコマンドの signal と終了コード（D43、D44、D46 と Phase ごとの終了コードは、hub のプロセスを起動して確かめる。D47 は単体のテストで確かめる。D48 の runtime による終了は自動テストがなく、PR #23 のレビューが手で確かめた）。CI（Linux）と、この Mac の `scripts/test-darwin.sh` で通る。
   - **実物でしか確かめられず、M4 に回したこと**（偽物との差は `docs/test-doubles.md` §6.5、照合項目は `docs/manual-test.md`）:
     - Docker: `docker run` の CLI だけが kill されてもコンテナが残り、最後の `docker rm -f` で消えること。attached の `docker run` の、`docker stop` と `rm -f` の後の終了コード（137 の見込み）。ready の前の port の転送の挙動（EOF や reset）。`docker port` の出力の形（IPv6 の binding が足されないか）。`--rm` で消えかけているコンテナへの `docker stop` と `rm -f` の終了コード。daemon が固まったときの後始末の時間。`upstream.port` と `--port` が食い違ったときの挙動（ready にならない見込み）。
     - 本物の github-mcp-server の image を、hub 経由で起動して使うこと。
@@ -575,6 +589,12 @@ mcp-repo-relay version
   - relay が hub の ready を待つ時間を、§6.2 の式で決める。
   - relay が key を計算した config の内容を hub に渡す口を足す（hub が config のファイルを自分で読むと、間に編集が入ったときに、relay が key を計算した内容とずれる）。
   - コンテナに key の label を足す（別のリポジトリの同じ名前の server のコンテナと区別するため。M3 の掃除の手がかり）。
+  - hub の stderr は、pipe ではなくファイル（`hub.log`）に向ける。pipe だと、relay が先に終わった後のログは失われ、読まれないまま詰まると hub の停止が進まない（§8）。
+  - hub の終了を待つときは、1 以外の 0 でない終了で、upstream や socket の残りを探す（D48。終了コード 2 は、後始末のされない runtime の終了でも出る）。1 を除くかも、ここで決める: ごくまれに、`net/http` の内部の矛盾による `log.Fatalf` で、後始末なしに 1 で終わりうる（§8。設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) の §11.2）。
+  - 切り離した hub の終了コードを受け取れるのは、hub を起動した relay が生きている間だけ。`stop` は hub の親ではないので終了コードを知らず、「1 以外の 0 でない終了で残りを探す」（D48）は使えない。`stop` と掃除（M3）は、終了コードに頼らない方法で残りを探す（または、終了の状態を知る口を設計する）。
+  - hub を止める側は、hub が止まるまでの全体の上限（既定で exec 約 28 秒、docker 約 48 秒。§8、D37）を待ってから SIGKILL を送る。hub は2回目以降の signal を無視する（D44）。SIGKILL では後始末がされず、upstream が残りうる。
+  - relay（製品のコード）を子として起動するテストの harness は、子の出力を `raceexit.RequireNoReport` に渡す。relay の役には `GORACE` を渡さない（D42。§14.1）。
+  - relay の signal の扱いを決める。M1 のレビューの申し送り: hub と同じく、サブコマンドの入口（`internal/cli`）で捕まえる形が合う（D45 は `hub` だけの決まり）。止まり方が hub（2回目以降を無視して後始末を待つ）と違うなら、hub の処理は流用しない。
 - **relay が hub の応答を読むときの決まり:**
   - hub が自分で返した応答の印は、ヘッダの `X-Relay-Error` からだけ読む。trailer は見ない（upstream の trailer の `X-Relay-Error` は、hub が消せずに届く）。
   - 印のない 400、431、501 は、upstream のものとは限らない。`net/http` 自身の応答（壊れたヘッダ行で 400、巨大なヘッダで 431 など）でもありうる。
@@ -589,7 +609,8 @@ mcp-repo-relay version
 
 - idle timeout、シグナル処理、upstream の確実な停止。
   - idle の判定を設計する前に、最後のリクエストの時刻を「来た時刻」のままにするか、終わった時刻でも動かすかを決める（来た時刻のままだと、長い SSE が閉じた直後に idle と見なしうる）。
-  - hub が kill -9 されたときに残る upstream（exec のプロセスとコンテナ）を掃除する（コンテナ名と label が手がかり）。
+  - hub が kill -9 されたときに残る upstream（exec のプロセスとコンテナ）を掃除する（コンテナ名と label が手がかり。D50）。
+  - 後始末が固まったときの強制終了の口（watchdog）を検討する。最初の signal から、hub が止まるまでの上限に余裕を足した時間が過ぎても止まらなければ、ログより先に終了コード 4 で終わる、など（stderr が詰まると、ログの書き込みで止まるため。§8、D44）。M2 で切り離した hub が SIGHUP を受けたらどうするか（いまは止まる。D43）も、ここで決める。
 - `ps` / `stop` / `logs` / `doctor`。
   - `stop` が hub を待つ時間は、hub が止まるまでの全体の上限（既定で exec 約 28 秒、docker 約 48 秒。§8、D37）より長くする。
 - PATH の補完（`/opt/homebrew/bin`、`/usr/local/bin` を末尾に足す。補うフォルダはテストで差し替えられる形にし、実装の形はここで決める。§5.1、D20）。
@@ -659,6 +680,7 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 - **op のモックを置かないテスト**（`op` が見つからない場合の確認など）は、relay と hub が補うフォルダ（§5.1）をテスト用のものに差し替え、実行の前に、テスト対象が使う PATH で `op` の解決先が**何もない**こと（`opmock.Resolve` の `ok` が false）を確かめる。差し替えないと、Mac では補った `/opt/homebrew/bin` の本物の `op` に届く。
 - テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする（§11-1、[docs/test-doubles.md](docs/test-doubles.md) の §3）。
 - `internal/testutil` を import するのは `_test.go` だけ（`.golangci.yml` の depguard で検査する）。
+- **race のもとでの子:** テストが起動するテスト用の代役（偽 upstream、偽の `docker`、package 専用の upstream の役など）の環境には `raceexit.Entry`（`internal/testutil/raceexit`。`GORACE=atexit_sleep_ms=0`）を足す。製品のコードを子として動かす役（hub の役、M2 の relay）と、子の環境を厳密に比べるテストには足さない。子を起動して出力を集める harness は、その出力を `raceexit.RequireNoReport` に渡し、子の中の race でテストを落とす（D42）。
 
 ### 14.2 ローカル開発環境の準備
 
@@ -698,7 +720,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 - **`GOFLAGS=-buildvcs=false`:** git worktree では `.git` がファイルで、指す先がコンテナから見えない。Go 1.26.11 はこれを repository とみなさず、`GOFLAGS` を外してもビルドは成功し、VCS の情報は埋め込まれなかった（`-buildvcs=true` でも同じ）。worktree でのビルドに必須ではないが、main の checkout（`.git` がフォルダ）では VCS の情報が埋め込まれうるので（未実測）、どの checkout でも同じ結果になるように付けたままにする。release の version は ldflags で入れる（M5）。
 - **cache:** module、build、golangci-lint の cache を、名前付き volume（`go-mod-cache`、`go-build-cache`、`golangci-lint-cache`）に持つ。
 - **Docker の socket は渡さない**（コンテナからホストの Docker を操作させない）。`CGO_ENABLED=0`。
-- **race detector:** `go test -race ./...` は、Linux（`dev` コンテナと CI）だけで走らせる。Linux の `-race` は cgo を要する（`CGO_ENABLED=0` のままでは `go: -race requires cgo` で止まる）ので、`check` と CI の race の step だけが `CGO_ENABLED=1` にする。image の gcc を使う。build、vet、cgo なしの test、`scripts/build-darwin.sh`、`scripts/test-darwin.sh` は `CGO_ENABLED=0` のまま（2026-11-30。race の追加の前後で、`bin/mcp-repo-relay` と macOS のテスト用バイナリの hash が同じだった）。macOS の `scripts/test-darwin.sh` では race を走らせない。
+- **race detector:** `go test -race ./...` は、Linux（`dev` コンテナと CI）だけで走らせる。Linux の `-race` は cgo を要する（`CGO_ENABLED=0` のままでは `go: -race requires cgo` で止まる）ので、`check` と CI の race の step だけが `CGO_ENABLED=1` にする。image の gcc を使う。build、vet、cgo なしの test、`scripts/build-darwin.sh`、`scripts/test-darwin.sh` は `CGO_ENABLED=0` のまま（2026-11-30。race の追加の前後で、`bin/mcp-repo-relay` と macOS のテスト用バイナリの hash が同じだった）。macOS の `scripts/test-darwin.sh` は、いまは race を付けない。race つきの macOS 向けのテスト用バイナリは、`dev` コンテナでクロスビルドでき（darwin の race は cgo を要さない）、Mac の上で全 package が通り、race の検出も効くことを確かめた（2026-11-30。PR #25 のレビュー）。`scripts/test-darwin.sh` に opt-in の `--race` を足すかは未決。テストが起動する子の扱いは §14.1（D42）。
 - **macOS 向けの成果物:** コンテナでクロスビルドした `bin/mcp-repo-relay` が Mac で `version` を実行でき、`go test -c` で作ったテスト用バイナリ（`internal/cli`）が Mac で通ることを確かめた。
 
 **git worktree**
