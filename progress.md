@@ -16,12 +16,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | M1（hub 単体） | **実装中。** 設計メモ（PR #6）を merge 済み。実装は11本の PR を3波に分け、**第1波の6本（PR #7〜#12）は 2026-11-30 に merge 済み**。次は、設計メモの直し、race detector、第2波 |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main には PR #1〜#12 が入っている（最新の merge は PR #12 の `b00b234`）。6本をまとめた main で、`scripts/dev.sh check` と `scripts/test-darwin.sh`（10 パッケージ）が通ることを手元で確かめた（stub の `op` は呼ばれていない）。
+- main には PR #1〜#13 が入っている（最新の merge は PR #13 の `81bb2a6`。コードは PR #12 の `b00b234` まで）。6本をまとめた main で、`scripts/dev.sh check` と `scripts/test-darwin.sh`（10 パッケージ）が通ることを手元で確かめた（stub の `op` は呼ばれていない）。
 - **M0 の後に進めた作業（2026-11-27〜）:**
   - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
     - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
     - 実測の前に分かっていること（公式ドキュメントと、MCP の Go SDK での実測）: Claude Code の新しい runtime は stdio の server に 2026-07-28 を尋ねる。ただし問い合わせを7日間省くことがある。Go SDK の client は、`server/discover` にどの error code を返しても `initialize` に戻る。Codex の `startup_timeout_sec` の既定は 10 秒で、relay の承認待ち（README §6.2 の例は 120 秒）より短い。Cursor のドキュメントは `type: "stdio"` を必須としている（README §5.1 の例にはない）。
-    - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトは PR #13 に入れた。`docs/manual-test.md` からのリンクは、M1 の README 反映の PR（K）に含める。
+    - 残っている追記: `docs/manual-test.md` から手順書へのリンク、CLAUDE.md のレイアウトは PR #13 で入った。`docs/manual-test.md` からのリンクは、M1 の README 反映の PR（K）に含める。
   - **PR #6（M1 の設計メモ `docs/design/m1-hub.md`）は merge 済み**（2026-11-28、merge commit `0dcf9a2`、main の CI は成功）。レビュー2回と差分の確認1回を経た。経過は PR #6 のコメント。**M1 の実装の仕様は、このメモ**（契約は §2、分け方と PR ごとの決まりは §9、ユーザーの決定と README に入れる変更は §10、設計判断の案 D21〜D33 も §10）。
     - ユーザーが決めたこと（すべて推奨どおり）: 2026-11-27 の J1〜J8（メモ §10.1）。2026-11-28 の U1（hub が起動する子に渡す PATH からも、空と相対のフォルダを除き、除いたらログに1行出す）と U2（upstream の後始末に失敗したら、hub は 0 以外で終わり、ログに残す）。
     - 作者が決めて、ユーザーに伝えてある細部（異論なし）: hub は `op`、`docker`、upstream のコマンドを PATH の絶対パスのフォルダだけで探す。運転中に upstream が終わると終了コード 3。secret の取得は 90 秒で打ち切る（M4 で見直す）。config の構文エラーは「ファイル名:行番号」だけを出す。socket を置くフォルダは自分だけのものに限る（`hub --socket /tmp/x.sock` は失敗する）。
@@ -43,7 +43,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       - B: 取り消しと期限切れでは、`op` 本体が終わった後も、group に残りがあれば group に SIGKILL を送る（レビューの案 A。C と同じ考え方）。成功の経路では kill しない（本物の `op` が補助のプロセスを残す作りかを確かめていない。M4 で見る）。
       - B: `env:` の参照は、エラーのどの Kind にも写さない（名前の場所に token を貼り間違えると、エラーに出るため）。メモ §4.2 の「エラーには参照を入れてよい」を、`env:` について狭めた。
       - B: `WaitDelay` は `KillGrace` + 1s のまま（縮める案は、M4 で本物の `op` の所要を見てから）。
-      - D: **upstream が決められるバイト列を、hub 自身が書くものに出さない**（新しい決まり。README §7 の下。メモに D の番号で入れる）。`http.Transport` は、upstream がリクエストより先に送ったバイト列を、標準の `log` に引用つきで出す（レビューが再現。ダミーの token が出た）。対処: keep-alive はやめない（レビューの案 A は採らない。経路が狭まるだけで、upstream に届くヘッダとメモ §6.3 が変わる）。hub のプロセスの入口（I の CLI）で、標準の `log` の出力先を「中身を出さず、固定の1行だけを出す writer」に向ける。`Redactor` には頼らない（config に token を直接書いた場合、`Redactor` はその値を知らない）。hub のプロセスでは `slog.SetDefault` を使わない（slog と標準の `log` はつながっている）。G の `TestMain` で、標準の logger に書かれたらテストを失敗させる。hub のプロセスを相手に、upstream の役がダミーの token 入りの余分なバイト列を書き、stderr に出ないことを確かめるテストを、G か I に1本持たせる。
+      - D: **upstream が決められるバイト列を、hub 自身が書くものに出さない**（新しい決まり。README §7 の下。メモに D の番号で入れる）。`http.Transport` は、upstream がリクエストより先に送ったバイト列を、標準の `log` に引用つきで出す（レビューが再現。ダミーの token が出た）。対処: keep-alive はやめない（レビューの案 A は採らない。経路が狭まるだけで、upstream に届くヘッダとメモ §6.3 が変わる）。hub のプロセスの入口（I の CLI）で、標準の `log` の出力先を「中身を出さず、固定の1行だけを出す writer」に向ける。`Redactor` には頼らない（config に token を直接書いた場合、`Redactor` はその値を知らない）。hub のプロセスでは `slog.SetDefault` を使わない（slog と標準の `log` はつながっている）。G の `TestMain` で、標準の logger に書かれたらテストを失敗させる。hub のプロセスを相手に、upstream の役がダミーの token 入りの余分なバイト列を書き、stderr に出ないことを確かめるテストを、I に1本持たせる（G では `TestMain` の見張りに掛かるため）。
       - D: `Activity()` の時刻を、リクエストが終わった時点でも更新するか（長い SSE の直後に idle と見なされうる）は、メモ §2.2 と §6.3 で決める（使うのは M3）。D の merge は止めない。
       - D（追加の確認の結果）: 壊れた応答の中身（upstream が写した `Authorization` など）が、Go のエラーの文言ごしに hub の Logger に warn で出る（レビューが再現。標準の `log` は通らないので、CLI の対処では塞がらない）。D で直す: 転送のエラーは固定の分類だけを出す。`ErrorLog` は文言を捨てて固定の1行だけを出す。
       - C: reap の後、`Done` が閉じる前（最大 500ms）の `Stop` が、group を確かめずに signal を送る（レビューが、消えた group に送ることを再現）。直し方: reap 済みなら、送る前に group を確かめる。**残る窓（確かめてから送るまでの間）は M1 では受け入れ、メモ §11.2 に書く**（reap せずに終了を知る作りは入れない）。ユーザーに、残るリスクとして伝える。あわせて、後始末の確認は、分からないときに「残っている」に倒す。CI で 10 回に 1 回落ちる port の衝突は、テストの側で直す。`Env` を型で守る変更（§2.2 の宣言の変更）は、M1 では入れない。
@@ -65,20 +65,34 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       4. config に token を直接書くのは誤った使い方として README §7 に明記し、`Redactor` が伏せる対象は広げない。
       5. CLAUDE.md の socket の行に「上限に収まらないときに限り `os.MkdirTemp` と `t.Cleanup`」を足す。
       6. CLAUDE.md のレイアウトに `internal/procenv`、`internal/testutil/fakedocker`、`tools/mcp-host-probe` を足す。
-    - **PR #13（CLAUDE.md だけ。上の 5 と 6 の文面）は draft。merge はユーザーの確認待ち。** worktree は `.claude/worktrees/claude-md-m1`、ブランチは `docs-claude-md-m1`。
+    - **PR #13（CLAUDE.md だけ。上の 5 と 6 の文面）は、ユーザーの確認を得て 2026-11-30 に merge した**（`81bb2a6`）。worktree とブランチは削除済み。起動済みの5本の worktree は、この merge の前の main から切ってある（依頼文に同じ文言を書いてあるので、支障はない）。
     - **次の一団（2026-11-30 に起動。すべて Opus／高）:** 設計メモの直し（`m1-memo-fixes`）、race detector（`m1-race`。CI の workflow を変える）、F `m1-upstream-docker`、G `m1-hub-run`。F と G の依頼文には、上の「設計メモに後でまとめて入れる直し」と決まりを直接書き、優先の順を「main のコード、依頼文、設計メモ」とする（メモの直しの merge を待たない）。**K `m1-readme` は、メモの直しが merge されてから起動する**（K はメモ §10 を README に写すため）。第3波（2本）: H `m1-hub-run-docker`、I `m1-hub-cli`。
     - **main の CI が、`b00b234`（6本の merge の直後）で1回落ちた。** `internal/hub` の `TestUpstreamClosedEarly` が、ログの `reason`（`closed_before_response`）を待って時間切れ。手元（コンテナと macOS）と PR #9 の head の CI では通る。仮説（未確認）: 偽 upstream が body を読まずに閉じるので、タイミングで RST になり、hub の分類が変わる。直す PR `m1-hub-closed-early` を起動した。直るまで、ほかの PR の CI でこのテストだけが落ちたら、再実行してよい。
 
       | 作業 | ブランチ | ワーカーの id（Opus／高） | 状態（2026-11-30） |
       |---|---|---|---|
-      | 不安定なテストの直し | `m1-hub-closed-early` | `ad7bfa4b6cc2a28db` | 作業中 |
-      | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | 作業中 |
-      | race detector | `m1-race` | `a58979be51affe7e5` | 作業中 |
-      | F | `m1-upstream-docker` | `abbc74c13ec574188` | 作業中 |
-      | G | `m1-hub-run` | `ac41598a92029ceaa` | 作業中 |
+      | 不安定なテストの直し | `m1-hub-closed-early` | `ad7bfa4b6cc2a28db` | **PR #15、レビュー済み（「このまま merge してよい」。必須なし）。** 細部の2点（原因の説明のコメント、時間切れのときに `reason` と `error_type` を出す）を作者が足している。済んだら merge の確認（レビュー役 `a3d6de2a537ce768a`）。原因: body を書いている途中に upstream が閉じると、`net.ErrClosed` の形のエラーが届き、`bad_response` に落ちていた。直しは `closed_before_response` に寄せる。**CI の回数だけでは、直った根拠として足りない**（直す前の失敗は、全 branch で約 18%（4/22）。PR の CI は 6/6 で通ったが、偶然でも約 30%）。merge 後、直しを含む run が15本ほど続けて通るかを見る |
+      | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | **PR #16、レビュー済み（必須2点）。作者が直している**（レビュー役 `a997b385ee4f01550`。直しの後、同じレビュー役が差分を見る）。下の「F、G、メモのレビューで決めたこと」も入れさせている |
+      | race detector | `m1-race` | `a58979be51affe7e5` | **PR #14、レビュー済み（「このまま merge してよい」。必須なし）。merge の確認待ち**（レビュー役 `a4f1f44e0c5404d7f`）。**CI の workflow を変える**（`test` job に step を1つ足すだけ）。race の発見はなし。CI の `test` job は 37 s から約 2分。**merge は #15 の後**（先に入れると、不安定なテストが1回の CI で2回走る） |
+      | config の後追い | `m1-config-followup` | `a13513661756619d2` | **PR #19、レビュー済み（「このまま merge してよい」）。** `Template` の型の doc comment の直しを作者が足している。済んだら merge の確認（レビュー役 `a381fd4361ea76c5d`）。エラーの文言は PR の本文（README §5.2 に写す） |
+      | F | `m1-upstream-docker` | `abbc74c13ec574188` | **PR #18、レビュー済み（必須なし）。作者が直している**（レビュー役 `a41bb4f29008b003f`。直しの後、同じレビュー役が差分を見る）。直すこと: (1) docker の後始末に全体の期限「`StopGrace` + 30 秒」を置き、当たったら `ErrLeftBehind`（オーケストレーターの判断。exec は +10 秒のまま）。(2) テストの穴3点。(3) race のもとでの余裕。(4) `readyTarget` を `url.URL{Scheme, Host, Path}` で組み立てる（PR #19 のレビューで判明: `! ' ( ) * [ ]` で、転送と ready の確認が送るバイト列が違う） |
+      | G | `m1-hub-run` | `ac41598a92029ceaa` | **PR #17、レビュー済み（「直してから merge」。必須1点）。作者が直している**（レビュー役 `a49df686a0953afc6`。直しの後、同じレビュー役が差分を見る）。必須: 漏れのテストを TextHandler でも動かす（JSON では `Template` が `{}` になり、漏れを見つけられない）。推奨と細部も入れる。Phase と終了コードの表は PR の本文 |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
-    - merge の確認は、PR #13、不安定なテストの直し、メモの直し、race detector をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）の「socket は `t.TempDir()`」と「`-race` は使えない」は、それぞれの PR が入ったら直す。
+    - **設計メモの未決3点を、オーケストレーターが決めた（2026-11-30。ユーザーへの報告に入れる。異論があれば戻せる）:** (1) `image`、`command`、`args` の NUL は config の検証で断る。(2) `path` と `ready_path` の `%` は config の検証で断る（転送と ready の確認で `%` の読み方が違うため。v1 では書けないことにする）。(3) `config.Template` に `Formatter` や `LogValuer` は足さない（ユーザーの決定 4 と同じ線。漏れが見つかったら見直す）。実装は `m1-config-followup`。
+    - **F、G、メモのレビューで、オーケストレーターが決めたこと（2026-11-30。ユーザーへの報告に入れる。異論があれば戻せる）:**
+      1. **後始末の時間の上限:** exec は `StopGrace` + 10 秒（main のまま）。docker は全体の期限 `StopGrace` + 30 秒を置き、当たったら `ErrLeftBehind`（終了コード 4）。
+      2. **exec の子に渡す `PATH`:** 最終の環境（基本の変数に `[inject.env]` を重ねた後）の `PATH` に、出どころを問わず `CleanPath` をかける（U1 の抜け道を塞ぐ）。`[inject.env]` から来た分の warn は、数だけを出す。`command` の解決は hub の PATH のまま。
+      3. **`Detail` に `op://` の参照が出うることは受け入れる**（参照は secret ではない）。
+      4. **I の既定のログのレベルは Info**（G が upstream の出力を Info で出すため。warn だと、起動の失敗の原因が見えない）。
+      5. **ready の確認の URL は `url.URL{Scheme, Host, Path}` で組み立てる**（PR #18 に入れる）。`%` を config で断る決定は残す。
+      6. **「config の値を出さない」の範囲:** 出さないのは、`[inject.headers]` と `[inject.env]` の値、`args`、解決した secret、`env:` の参照の名前、upstream のバイト列。出してよいのは、`image`、`command`、`path`、`ready_path`、port、timeout、コンテナ名、キーの名前、`op://` の参照。
+      7. **I の標準の `log` の差し替えは、`cli.Run` から届く所に置く**（`main.go` ではない）。「upstream が余分なバイト列を書く」テストの upstream の役は、`internal/cli` のテスト用バイナリを起動し直して作る。
+      8. PR #17 の細部: `Serve` の失敗と upstream の終了が同時のときの Phase は、G が決めて PR の本文に書く。`internal/hub/doc.go` は H で直す。
+    - **後で決めること（PR #15 のレビューから。M2）:** upstream が idle の接続を閉じる瞬間に POST が重なると、client は 502 を受ける（`net/http` は POST を再送しない）。M2 の relay に再試行を持たせるか、hub の `idleConnTimeout`（いまは 90 s）を upstream の idle timeout より短くするかを、M2 の設計で決める。`errServerClosedIdle`（非公開の sentinel）が `bad_response` に落ちうる件は、手元で作れなかったので後回し。
+    - **ユーザーに伝えること・聞くこと（次の報告で）:** race の作者によると、darwin の race は cgo を要さず、クロスビルドは通る（Mac での実行は未確認）。`scripts/test-darwin.sh` に race を足すかは別に決める（推奨は、PR #14 のレビューの意見を見てから）。PR #15 のコミットメッセージの1つに、macOS の発生率の数字の誤りがある（PR の本文は正しい。直すには force-push が要るので、直さない）。
+    - **race のもとで遅い理由（PR #14 のレビューで判明）:** race つきのバイナリは、終了コード 0 で終わるたびに 1 秒眠る（`atexit_sleep_ms`）。テストは自分自身を子として起動し直すので、子ごとに積み上がる。子には最小限の環境しか渡さないので、親の `GORACE` は届かない。**対処（オーケストレーターの判断）: 第2波の PR が入った後に、小さな PR で、テストが起動する子に `GORACE=atexit_sleep_ms=0` を渡す**（偽の `docker` の shim、`upstream` と `hub` の harness、`mcp-host-probe`。子の環境を厳密に比べるテストには足さない）。先に入れると、レビュー中の PR と同じテストのファイルで衝突する。それまでの注意: race の step では、子が 0 で終わるたびに約 1 s 遅れる。F の「`ReadyTimeout` より十分早く戻る」テストと、偽の `docker stop -t 1` は余裕が小さい（`StopGrace` は 2 s 以上が安全）。M2 への注意: 子プロセスの中で起きた race では、親のテストが落ちないことがある（未確認）。
+    - merge の確認は、不安定なテストの直し（#15）、メモの直し（#16）、race detector（#14）、config の後追い（#19）をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）は、2026-11-30 に直した（socket の文言、race のかけ方、Opus の署名、優先の順）。race の PR が入ったら、race の項をもう一度直す。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順

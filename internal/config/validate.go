@@ -33,6 +33,8 @@ const (
 	msgPortRange       = "must be between 1 and 65535"
 	msgPathSlash       = `must start with "/"`
 	msgPathChars       = `must not contain "?", "#", whitespace or control characters`
+	msgPathPercent     = `must not contain "%" (the path is used as written; percent-encoding is not supported)`
+	msgNUL             = "must not contain a NUL character"
 	msgDuration        = `must be a duration in quotes, such as "30s" or "5m"`
 	msgReadyTimeout    = "must be between 1s and 5m"
 	msgIdleTimeout     = "must be greater than zero"
@@ -194,6 +196,11 @@ func (v *validator) upstream(tbl map[string]any) Upstream {
 		if strings.HasPrefix(image, "-") {
 			v.add("upstream.image", msgImageDash)
 		}
+		// A NUL cannot be part of a command-line argument: docker would
+		// fail to start. Say so now, before any secret is resolved.
+		if hasNUL(image) {
+			v.add("upstream.image", msgNUL)
+		}
 		u.Image = image
 	}
 
@@ -224,6 +231,11 @@ func (v *validator) upstream(tbl map[string]any) Upstream {
 		case strings.Contains(command, "/") && !strings.HasPrefix(command, "/"):
 			v.add("upstream.command", msgCommandRelative)
 		}
+		// Not a case of the switch: a relative path with a NUL has both
+		// problems.
+		if hasNUL(command) {
+			v.add("upstream.command", msgNUL)
+		}
 		u.Command = command
 	}
 
@@ -249,7 +261,10 @@ func (v *validator) upstream(tbl map[string]any) Upstream {
 					v.add(key, typeMessage("a string", elem))
 					continue
 				}
-				tmpl, _ := v.template(key, s, place{port: true})
+				tmpl, fixed := v.template(key, s, place{port: true})
+				if hasNUL(fixed) {
+					v.add(key, msgNUL)
+				}
 				u.Args = append(u.Args, tmpl)
 			}
 		}
@@ -282,7 +297,17 @@ func (v *validator) checkPath(key, path string) {
 	if strings.ContainsFunc(path, bad) {
 		v.add(key, msgPathChars)
 	}
+	// The hub puts the path into URL.Path, which escapes "%" as "%25"; the
+	// readiness check parses it as part of a URL, which decodes "%XX". With a
+	// "%", the two could reach different paths, so v1 does not allow it.
+	if strings.Contains(path, "%") {
+		v.add(key, msgPathPercent)
+	}
 }
+
+// hasNUL reports whether s contains a NUL byte, which no command-line
+// argument can hold.
+func hasNUL(s string) bool { return strings.IndexByte(s, 0) >= 0 }
 
 func (v *validator) secrets(tbl map[string]any) map[string]string {
 	out := make(map[string]string, len(tbl))
