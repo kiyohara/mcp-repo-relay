@@ -1,0 +1,545 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/hub"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
+	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
+)
+
+// Tests of the hub subcommand (docs/design/m1-hub.md §7, §8 "I のテスト").
+// What reaches hub.Run runs in a hub process (the cli-test-hub role of this
+// test binary), never in the test process: the subcommand points the
+// standard logger elsewhere and catches signals for the whole process. The
+// behaviour of hub.Run itself is tested in internal/hub. Names of tests that
+// listen on a socket are short: t.TempDir() contains them, and a socket path
+// on macOS has at most 103 bytes.
+
+// Dummy values (docs/test-doubles.md §3).
+const (
+	testToken = "github_pat_dummyCLI"
+	tokenEnv  = "CLI_TEST_TOKEN"
+)
+
+// hubWait bounds the wait for a hub process to end. A hub stops within about
+// 28s (README §8); under the race detector every process that exits with 0
+// takes about a second more (D42).
+const hubWait = 60 * time.Second
+
+// readyWait bounds the wait for a hub process to serve its health endpoint.
+const readyWait = 30 * time.Second
+
+// portAttempts is how often startReady starts a hub again when the port that
+// the hub picked for its upstream was taken (docs/design/m1-hub.md §5.1).
+const portAttempts = 3
+
+// ---- the command line, without a hub ----
+
+func TestHubArgs(t *testing.T) {
+	// None of these reach hub.Run, so they may run in the test process.
+	tests := []struct {
+		name string
+		args []string
+		code int
+		want string // in stderr
+	}{
+		{"none", nil, ExitError, "--config is required"},
+		{"empty config", []string{"--config", "", "--socket", "s"}, ExitError, "--config is required"},
+		{"no socket", []string{"--config", "c.toml"}, ExitError, "--socket is required"},
+		{"extra", []string{"--config", "c.toml", "--socket", "s", "more"}, ExitError, "unexpected arguments"},
+		{"unknown flag", []string{"--config", "c.toml", "--socket", "s", "--key", "k"}, ExitError, "flag provided but not defined"},
+		{"no value", []string{"--config"}, ExitError, "flag needs an argument"},
+		{"help", []string{"--help"}, ExitOK, "Usage:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := Run(context.Background(), append([]string{"hub"}, tt.args...), &stdout, &stderr)
+			if code != tt.code {
+				t.Errorf("exit code = %d, want %d (stderr %q)", code, tt.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tt.want) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.want)
+			}
+			if tt.code != ExitOK && !strings.HasPrefix(stderr.String(), errorPrefix+"hub: ") {
+				t.Errorf("stderr = %q, want prefix %q", stderr.String(), errorPrefix+"hub: ")
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
+// ---- the exit codes ----
+
+func TestExitCode(t *testing.T) {
+	phaseErr := func(p hub.Phase, err error) error { return &hub.Error{Phase: p, Err: err} }
+	cause := errors.New("cause")
+	exited := &upstream.ExitError{Code: 3}
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"nil", nil, ExitOK},
+		{"config", phaseErr(hub.PhaseConfig, cause), ExitError},
+		{"precondition", phaseErr(hub.PhasePrecondition, cause), ExitError},
+		{"secrets", phaseErr(hub.PhaseSecrets, cause), ExitStartFailed},
+		{"upstream", phaseErr(hub.PhaseUpstream, cause), ExitStartFailed},
+		{"listen", phaseErr(hub.PhaseListen, cause), ExitStartFailed},
+		{"runtime", phaseErr(hub.PhaseRuntime, exited), ExitUpstreamExited},
+		{"cleanup", phaseErr(hub.PhaseCleanup, errors.Join(exited, cause)), ExitCleanupFailed},
+		{"config joined", phaseErr(hub.PhaseConfig, errors.Join(cause, errors.New("other"))), ExitError},
+		{"wrapped", fmt.Errorf("wrapped: %w", phaseErr(hub.PhaseRuntime, exited)), ExitUpstreamExited},
+		{"joined", errors.Join(cause, phaseErr(hub.PhaseSecrets, cause)), ExitStartFailed},
+		// Cleanup wins wherever it is in the tree.
+		{"cleanup joined last", errors.Join(phaseErr(hub.PhaseRuntime, exited), phaseErr(hub.PhaseCleanup, cause)), ExitCleanupFailed},
+		{"cleanup joined first", errors.Join(phaseErr(hub.PhaseCleanup, cause), phaseErr(hub.PhaseRuntime, exited)), ExitCleanupFailed},
+		{"cleanup nested", phaseErr(hub.PhaseUpstream, phaseErr(hub.PhaseCleanup, cause)), ExitCleanupFailed},
+		{"cleanup in a join in a wrap", fmt.Errorf("x: %w", errors.Join(phaseErr(hub.PhaseListen, cause), phaseErr(hub.PhaseCleanup, cause))), ExitCleanupFailed},
+		// Without a known phase nobody can say that nothing is left.
+		{"no phase", cause, ExitCleanupFailed},
+		{"unknown phase", phaseErr(hub.Phase(99), cause), ExitCleanupFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := exitCode(tt.err); got != tt.want {
+				t.Errorf("exitCode(%v) = %d, want %d", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrintError(t *testing.T) {
+	var stderr bytes.Buffer
+	printError(&stderr, &hub.Error{Phase: hub.PhaseConfig, Err: errors.New("a.toml: upstream.command: is required\na.toml: x: unknown key")})
+	want := errorPrefix + "invalid server definition: a.toml: upstream.command: is required\n" +
+		errorPrefix + "a.toml: x: unknown key\n"
+	if stderr.String() != want {
+		t.Errorf("printed %q, want %q", stderr.String(), want)
+	}
+}
+
+// ---- hub processes ----
+
+// TestHubExit runs a hub process to each end that a server definition can
+// reach from outside internal/hub (PhaseListen and PhaseCleanup cannot be
+// made from here; TestExitCode covers their codes).
+func TestHubExit(t *testing.T) {
+	tests := []struct {
+		name  string
+		args  string // more arguments of the upstream role, TOML
+		setup func(s *hubSetup)
+		ready bool // wait for the hub to serve before it ends
+		code  int
+	}{
+		{
+			name: "config",
+			setup: func(s *hubSetup) {
+				// Two problems: one line each.
+				s.writeConfig("[upstream]\nkind = \"exec\"\nbogus = 1\n")
+			},
+			code: ExitError,
+		},
+		{
+			name:  "precondition",
+			setup: func(s *hubSetup) { s.sock = filepath.Join(s.t.TempDir(), "none", "h.sock") },
+			code:  ExitError,
+		},
+		{
+			name: "secrets",
+			// A value that cannot be an HTTP header value.
+			setup: func(s *hubSetup) { s.token = testToken + "\tX" },
+			code:  ExitStartFailed,
+		},
+		{name: "upstream", args: `, "-exit"`, code: ExitStartFailed},
+		{name: "runtime", args: `, "-lifetime", "4s"`, ready: true, code: ExitUpstreamExited},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newHubSetup(t, tt.args)
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+			var p *hubProcess
+			if tt.ready {
+				p = s.startReady()
+			} else {
+				p = s.start()
+			}
+			code := p.wait()
+			if code != tt.code {
+				t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, tt.code, p.stderr.String())
+			}
+			p.requireClean()
+			requireErrorLines(t, p.stderr.String(), tt.name == "config")
+		})
+	}
+}
+
+// requireErrorLines checks that every line of a hub's stderr is either a log
+// record or a line of the error with the prefix of the CLI, and that there is
+// an error line (two or more with several).
+func requireErrorLines(t *testing.T, stderr string, several bool) {
+	t.Helper()
+	errorLines := 0
+	for line := range strings.Lines(stderr) {
+		switch {
+		case strings.HasPrefix(line, "time="):
+		case strings.HasPrefix(line, errorPrefix):
+			errorLines++
+		default:
+			t.Errorf("stderr has a line that is neither a log record nor an error line: %q", line)
+		}
+	}
+	if errorLines == 0 || (several && errorLines < 2) {
+		t.Errorf("stderr has %d error lines; stderr:\n%s", errorLines, stderr)
+	}
+}
+
+// TestHubLog is D34: the upstream writes bytes that repeat the injected
+// Authorization on an idle connection, and net/http's Transport in the hub
+// quotes them on the standard logger. The hub's stderr must have the fixed
+// line instead, and no piece of the token. The fixed line also shows that
+// the Transport did write there, so the test is not vacuous.
+func TestHubLog(t *testing.T) {
+	t.Parallel()
+	s := newHubSetup(t, `, "-unsolicited"`)
+	p := s.startReady()
+
+	client := unixClient(s.sock)
+	defer client.CloseIdleConnections()
+	// Each request makes the upstream write its bytes once. A request is
+	// sent again only if the fixed line does not come: on the Mac, once in
+	// many runs, it did not come within 10s after the first (the hub log
+	// then showed no reason; the upstream role now logs what it did).
+	logged := false
+	for attempt := 1; attempt <= 3 && !logged; attempt++ {
+		postMCP(t, client)
+		logged = p.waitStderr(msgStandardLogWithheld, 5*time.Second)
+		if !logged {
+			t.Logf("attempt %d: the hub did not log %q yet", attempt, msgStandardLogWithheld)
+		}
+	}
+	if !logged {
+		t.Errorf("the hub did not log %q", msgStandardLogWithheld)
+	}
+	p.signal(syscall.SIGTERM)
+	if code := p.wait(); code != ExitOK {
+		t.Errorf("exit code = %d, want %d", code, ExitOK)
+	}
+	p.requireClean()
+	requireNoSocket(t, s.sock)
+	if t.Failed() {
+		t.Logf("stderr of the hub:\n%s", p.stderr.String())
+	}
+}
+
+// postMCP sends one MCP request through the hub and expects the answer of
+// the upstream role.
+func postMCP(t *testing.T, client *http.Client) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, "http://hub/mcp", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "{}" {
+		t.Fatalf("POST /mcp: status %d, body %q; want 200 and {}", resp.StatusCode, body)
+	}
+}
+
+// TestHubStop stops a hub with SIGINT, and sends SIGINT again while the
+// upstream takes its time to stop: the hub logs it, keeps cleaning up and
+// ends with 0.
+func TestHubStop(t *testing.T) {
+	t.Parallel()
+	s := newHubSetup(t, `, "-slowstop", "3s"`)
+	p := s.startReady()
+
+	p.signal(syscall.SIGINT)
+	if !p.waitStderr(msgStopping, 10*time.Second) {
+		t.Fatalf("the hub did not log %q; stderr:\n%s", msgStopping, p.stderr.String())
+	}
+	p.signal(syscall.SIGINT)
+	if !p.waitStderr(msgAlreadyStopping, 10*time.Second) {
+		t.Fatalf("the hub did not log %q; stderr:\n%s", msgAlreadyStopping, p.stderr.String())
+	}
+	if code := p.wait(); code != ExitOK {
+		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
+	}
+	p.requireClean()
+	requireNoSocket(t, s.sock)
+}
+
+// ---- harness ----
+
+// hubSetup is the setting of one hub process.
+type hubSetup struct {
+	t      *testing.T
+	exe    string
+	dir    string
+	config string
+	sock   string
+	token  string // the value of tokenEnv
+}
+
+// The server definition. The upstream is the cli-test-upstream role; the
+// token comes from an env: reference, so op is never looked up.
+const hubConfig = `
+[upstream]
+kind = "exec"
+command = @EXE@
+args = ["` + upstreamRoleArg + `", "-port", "${port}"@ARGS@]
+ready_path = "` + upstreamReadyPath + `"
+ready_timeout = "20s"
+
+[secrets]
+TOKEN = "env:` + tokenEnv + `"
+
+[inject.headers]
+"Authorization" = "Bearer ${secrets.TOKEN}"
+`
+
+// newHubSetup writes the server definition with more arguments for the
+// upstream role (TOML, starting with a comma, or empty).
+func newHubSetup(t *testing.T, upstreamArgs string) *hubSetup {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &hubSetup{t: t, exe: exe, dir: t.TempDir(), sock: testSocketPath(t), token: testToken}
+	config := strings.ReplaceAll(hubConfig, "@EXE@", strconv.Quote(exe))
+	s.writeConfig(strings.ReplaceAll(config, "@ARGS@", upstreamArgs))
+	return s
+}
+
+func (s *hubSetup) writeConfig(text string) {
+	s.t.Helper()
+	s.config = filepath.Join(s.dir, "srv.toml")
+	if err := os.WriteFile(s.config, []byte(text), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// env returns the environment of the hub process: nothing of the test
+// process. PATH is an empty directory, and the test makes sure that `op`
+// resolves to nothing there (the definitions use no op:// reference, so
+// the hub does not look for it either).
+func (s *hubSetup) env() []string {
+	s.t.Helper()
+	path := s.t.TempDir()
+	if found, ok := opmock.Resolve(path); ok {
+		s.t.Fatalf("op resolves to %s in a PATH that should have none", found)
+	}
+	return []string{"PATH=" + path, "HOME=" + s.dir, tokenEnv + "=" + s.token}
+}
+
+// hubProcess is a running hub process.
+type hubProcess struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	stdout *syncBuffer
+	stderr *syncBuffer
+	done   chan struct{}
+}
+
+// start starts a hub process: the cli-test-hub role with the command line of
+// the hub subcommand. A process that is still running when the test ends is
+// killed.
+func (s *hubSetup) start() *hubProcess {
+	s.t.Helper()
+	cmd := exec.Command(s.exe, hubRoleArg, "hub", "--config", s.config, "--socket", s.sock)
+	cmd.Env = s.env()
+	cmd.Dir = s.dir
+	p := &hubProcess{t: s.t, cmd: cmd, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})}
+	cmd.Stdout = p.stdout
+	cmd.Stderr = p.stderr
+	if err := cmd.Start(); err != nil {
+		s.t.Fatal(err)
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(p.done)
+	}()
+	s.t.Cleanup(func() {
+		select {
+		case <-p.done:
+		default:
+			_ = cmd.Process.Kill()
+			<-p.done
+		}
+	})
+	return p
+}
+
+// startReady starts a hub process and returns once it serves its health
+// endpoint. When the upstream could not bind the port the hub picked, the
+// hub is started again: that race (§5.1) is not what these tests are about.
+func (s *hubSetup) startReady() *hubProcess {
+	s.t.Helper()
+	for attempt := 1; ; attempt++ {
+		p := s.start()
+		if p.waitReady() {
+			return p
+		}
+		code := p.wait()
+		if attempt < portAttempts && code == ExitStartFailed && strings.Contains(p.stderr.String(), "address already in use") {
+			s.t.Logf("the port of the upstream was taken; starting the hub again")
+			continue
+		}
+		s.t.Fatalf("the hub ended with %d before it was ready; stderr:\n%s", code, p.stderr.String())
+	}
+}
+
+// waitReady reports whether the hub serves its health endpoint before it
+// ends and within readyWait.
+func (p *hubProcess) waitReady() bool {
+	sock := p.cmd.Args[len(p.cmd.Args)-1]
+	client := unixClient(sock)
+	defer client.CloseIdleConnections()
+	deadline := time.Now().Add(readyWait)
+	for time.Now().Before(deadline) {
+		select {
+		case <-p.done:
+			return false
+		default:
+		}
+		if resp, err := client.Get("http://hub/_relay/health"); err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return true
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	p.t.Fatalf("the hub was not ready in %s; stderr:\n%s", readyWait, p.stderr.String())
+	return false
+}
+
+// waitStderr reports whether text appears in the hub's stderr within d.
+func (p *hubProcess) waitStderr(text string, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if strings.Contains(p.stderr.String(), text) {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return strings.Contains(p.stderr.String(), text)
+}
+
+func (p *hubProcess) signal(sig os.Signal) {
+	p.t.Helper()
+	if err := p.cmd.Process.Signal(sig); err != nil {
+		p.t.Fatalf("signal %s: %v", sig, err)
+	}
+}
+
+// wait returns the exit code of the hub process.
+func (p *hubProcess) wait() int {
+	p.t.Helper()
+	select {
+	case <-p.done:
+		return p.cmd.ProcessState.ExitCode()
+	case <-time.After(hubWait):
+		p.t.Fatalf("the hub did not end in %s; stderr:\n%s", hubWait, p.stderr.String())
+		return -1
+	}
+}
+
+// requireClean checks what an ended hub process wrote: nothing on stdout
+// (README §15), and no piece of the token on stderr.
+func (p *hubProcess) requireClean() {
+	p.t.Helper()
+	if out := p.stdout.String(); out != "" {
+		p.t.Errorf("stdout = %q, want empty", out)
+	}
+	requireNoToken(p.t, "stdout", p.stdout.String())
+	requireNoToken(p.t, "stderr", p.stderr.String())
+}
+
+// requireNoToken fails if text contains any 8-byte piece of testToken.
+func requireNoToken(t testing.TB, what, text string) {
+	t.Helper()
+	for i := 0; i+8 <= len(testToken); i++ {
+		if piece := testToken[i : i+8]; strings.Contains(text, piece) {
+			t.Errorf("%s contains %q, a piece of the token", what, piece)
+			return
+		}
+	}
+}
+
+func requireNoSocket(t testing.TB, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("socket %s is still there (Lstat: %v)", path, err)
+	}
+}
+
+// unixClient returns an HTTP client that talks to the hub on sock.
+func unixClient(sock string) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sock)
+			},
+		},
+		Timeout: 10 * time.Second,
+	}
+}
+
+// maxSocketPath is the longest socket path the OS takes (docs/design/m1-hub.md §6.4).
+func maxSocketPath() int {
+	if runtime.GOOS == "darwin" {
+		return 103
+	}
+	return 107
+}
+
+// testSocketPath returns <dir>/s/h.sock in a directory of the test; s is
+// private, as the hub requires. Only when that path is too long for the OS
+// does it use a short directory of its own (U7).
+func testSocketPath(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "s")
+	if len(filepath.Join(dir, "h.sock")) > maxSocketPath() {
+		short, err := os.MkdirTemp("", "cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		dir = filepath.Join(short, "s")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "h.sock")
+}

@@ -2,13 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 )
 
 func TestVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"version"}, &stdout, &stderr); code != ExitOK {
+	if code := Run(context.Background(), []string{"version"}, &stdout, &stderr); code != ExitOK {
 		t.Fatalf("exit code = %d, want %d", code, ExitOK)
 	}
 	if !strings.HasPrefix(stdout.String(), "mcp-repo-relay ") {
@@ -21,9 +22,9 @@ func TestVersion(t *testing.T) {
 
 // Diagnostics must never reach stdout: in relay mode it is reserved for MCP JSON-RPC.
 func TestDiagnosticsGoToStderr(t *testing.T) {
-	for _, args := range [][]string{nil, {"--help"}, {"ps"}, {"hub"}, {"github"}} {
+	for _, args := range [][]string{nil, {"--help"}, {"ps"}, {"hub"}, {"hub", "--help"}, {"github"}} {
 		var stdout, stderr bytes.Buffer
-		Run(args, &stdout, &stderr)
+		Run(context.Background(), args, &stdout, &stderr)
 		if stdout.Len() != 0 {
 			t.Errorf("args %q: stdout = %q, want empty", args, stdout.String())
 		}
@@ -34,9 +35,9 @@ func TestDiagnosticsGoToStderr(t *testing.T) {
 }
 
 func TestUnimplementedFailsLoudly(t *testing.T) {
-	for _, args := range [][]string{nil, {"ps"}, {"hub"}, {"github"}} {
+	for _, args := range [][]string{nil, {"ps"}, {"github"}} {
 		var stdout, stderr bytes.Buffer
-		if code := Run(args, &stdout, &stderr); code != ExitError {
+		if code := Run(context.Background(), args, &stdout, &stderr); code != ExitError {
 			t.Errorf("args %q: exit code = %d, want %d", args, code, ExitError)
 		}
 	}
