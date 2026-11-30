@@ -943,7 +943,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | 8 | `NewServer`（`UpstreamDone` に `Done()`）、`ListenUnix` | Listen（upstream を止めてから戻る） |
 | 9 | `Serve` を始め、`OnReady` を呼ぶ。`ctx` と `Done()` を待つ | §6.3 |
 
-- 起動の途中（4〜8）で `ctx` が取り消されたら、作ったものを止めて nil で戻る（後始末に失敗したら `PhaseCleanup`）。`StartExec` が取り消しで返すエラーは `*StartError` ではない（§2.4）。`errors.Is(err, upstream.ErrLeftBehind)` を先に見て、次に `errors.Is(err, context.Canceled)` などを見る。
+- 起動の途中（4〜8）で `ctx` が取り消されたら、作ったものを止めて nil で戻る（後始末に失敗したら `PhaseCleanup`）。`StartExec` が取り消しで返すエラーは `*StartError` ではない（§2.4）。`errors.Is(err, upstream.ErrLeftBehind)` を先に見て、次に取り消しかを見る。main（`finish`）は、取り消しを `errors.Is(err, context.Canceled)` ではなく `Run` の `ctx`（`ctx.Err() != nil`）で判定する（4 の image の確認の D51 と同じ線）。
 - ログとエラーに出してよいもの、出さないものは §4.2（`*config.Config` などを渡さない。upstream のバイト列を出さない。D34）。`ExecSpec`、`DockerSpec` も渡さない（§2.4）。**`hub.Run` は URL を自分で作らない**（G の実装。PR #17）: base の URL は `upstream.URL()` から、パスは `ServerOptions.UpstreamPath` と `Options.ReadyPath` に、escape せずにそのまま渡す（`%` は config が断る。D36）。URL を組み立てるのは C の `readyTarget`（`url.URL{...}`。D41）と D の `rewrite`（`URL.Path`）。
 - **標準の `log` の出力先は `Run` の中で変えない。** CLI（I）が、`Run` より前に、中身を出さない writer に向ける（D34。§6.3）。`slog.SetDefault` は使わない。I の writer は、書き込みのたびに、固定の warn を1件出す（`source=standard_log` と `bytes` つき）。元に戻さない（§6.3）。
 - 4 の時点の `DockerSpec` は、`DockerPath`、`CLIEnv`、`Image`、`Name`、`Labels` だけが入っている（`Args` と `ContainerEnv` は 6 で入る）。`CheckDockerImage` が使うのは、最初の3つだけ。
@@ -965,9 +965,9 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | 1 | `Config`、`Precondition` | 設定や前提の誤り。何も起動していない（docker では `image inspect` だけ実行している）。コマンドラインの誤りも 1（I の実装。`--help` は 0） |
 | 2 | `Secrets`、`Upstream`、`Listen` | 起動の失敗 |
 | 3 | `Runtime` | 運転中に upstream が終わった。後始末は済んだ |
-| 4 | `Cleanup` | **upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない**。`*hub.Error` を含まないエラーと、知らない Phase も 4（D47） |
+| 4 | `Cleanup` | **upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない**。`*hub.Error` を1つも含まないエラーと、知らない Phase も 4（D47） |
 
-- **I の実装（PR #23）:** `exitCode` は、エラーの木（`Unwrap() error` と `Unwrap() []error`）を全部たどる。どこかに `PhaseCleanup` があれば 4。なければ、最初の `*hub.Error`（`errors.As` がたどる順）で決める。`*hub.Error` が1つもないエラー（`hub.Run` の契約の外）と、知らない Phase は 4（D47）: 1 や 2 は「何も起動していない」「後始末は済んだ」を意味し、分からない状態でそれを名乗ると、待つ側が残りを探さなくなる。4 なら、何も残っていなくても、待つ側の反応（残りを探す）は無害。専用の番号は足さない（起きないはずのことのために契約が増える）。そのときの表示は、固定の文言と型の名前だけ（`mcp-repo-relay: internal error: the hub ended with an error of type %T`）。外の package の文言は upstream のバイト列を引用しうるため（D34）。
+- **I の実装（PR #23）:** `exitCode` は、エラーの木（`Unwrap() error` と `Unwrap() []error`）を全部たどる。どこかに `PhaseCleanup` があれば 4。なければ、最初の `*hub.Error`（`errors.As` がたどる順）で決める。`*hub.Error` が1つもないエラー（`hub.Run` の契約の外）と、知らない Phase は 4（D47）: 1 や 2 は「何も起動していない」「後始末は済んだ」を意味し、分からない状態でそれを名乗ると、待つ側が残りを探さなくなる。4 なら、何も残っていなくても、待つ側の反応（残りを探す）は無害。専用の番号は足さない（起きないはずのことのために契約が増える）。表示（`printError`）は、終了コードとは別に、いちばん外のエラーの型で決める: `*hub.Error` でなければ、文言を出さず、固定の文言と型の名前だけ（`mcp-repo-relay: internal error: the hub ended with an error of type %T`。外の package の文言は upstream のバイト列を引用しうるため。D34）。`*hub.Error` なら、知らない Phase でも、その `Error()` を行ごとに出す（このリポジトリの package の文言）。そのため、`*hub.Error` を包んだだけのエラー（`hub.Run` は返さない）は、固定の1行を出し、終了コードは包まれた Phase で決まる。
 - **終了コード 2 は、Go の runtime による終了（panic、fatal error、SIGQUIT）でも出る**（D48。ユーザーの決定、2026-11-30。§10.1）。このときは後始末がされず、upstream や socket が残りうる（PR #23 のレビューが、POST の後の `kill -QUIT` で、upstream と socket が残ることを確かめた。stack の dump に token の断片はなかった）。番号は変えない（D30 のまま）。hub の終了を待つ側（M2 の relay、M3 の `stop`）は、「1 以外の 0 でない終了では、upstream や socket が残っていることがある」として、残りを探す。
 
 - **4 にした理由:** (1) 既存の割り当て（1、2、3）は「なぜ止まったか」を表す。後始末の失敗は「止まった後に、何かが残っているかもしれない」という別の種類の事実で、利用者が次にすること（残りを確かめて消す）も違うので、同じ番号に混ぜない。(2) 0〜3 の意味は変えずに、番号を1つ足すだけで済む（3 の次の空き番号）。(3) 元の原因が何であっても 4 を優先するのは、手で片づける必要があるのが、この場合だけだから。元の原因は、ログと `Err`（`errors.Join`）に残る。M2 の relay と M3 の `stop` は、4 を「残りを探して消す」きっかけに使える。
@@ -1054,7 +1054,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 - エラーの文言: 英語。小文字で始め、末尾に句点を付けない。値（secret、§4.2 の冒頭の「出さない」値、子の出力）を入れない（`config` 自身のエラーは、どの値も入れない。§3）。package 名の接頭辞は付けない（包む側が文脈を足す。CLI が先頭に `mcp-repo-relay: ` を付ける）。
 - 公開する名前には、doc comment を書く（§2.2 の宣言のままでは、リポジトリの lint で doc comment の指摘が出る【レビューの実測】）。
 - **secret と upstream のバイト列（第1波で決まったこと。例外なし）:** hub 自身が書くもの（ログ、エラー、応答）に、(a) token を書きうる config の値（`[inject.headers]` と `[inject.env]` の値、`args` の各要素。原文も展開した後も）と `env:` の参照の名前、(b) secret、(c) upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言 `err.Error()`）を出さない。`image`、`command`、`path`、`ready_path`、port、timeout、コンテナの名前、キーの名前、形の正しい `op://` の参照は出してよい（範囲の正本は §4.2 の冒頭。出さない実装も決まりに反しない）。`Redactor` には頼らない。**upstream のバイト列を引用しうるエラー**（`net/http`、transport、parser など、このリポジトリの外のエラー）をログに出すときは、`err.Error()` を出さず、固定の分類の文字列と型の名前だけにする（`internal/hub/server.go` の `proxyError` が手本）。このリポジトリの package が返すエラー（`upstream` の `ErrLeftBehind` を包むエラー（pid、コンテナ名）、`secret.Error`、`config.Error`）は、文言に値を入れない決まり（§9.2 の上の行）なので、その文言はログに出してよい（§6.3 の後始末の失敗のログ）。`secret.Error.Detail` は `op` の stderr で、upstream のバイト列ではないが、伏せられない表示専用の値として §4.1 の1行にだけ出す。細部は §4.2、§6.3（D34）。
-- `scripts/dev.sh check` を通す。A と K 以外は `scripts/test-darwin.sh` も通す。`m1-race`（PR #14）が入れば、`check` が Linux で `-race` もかける。入るまでは、自分の package に `-race` を1回かける（§8）。作者とは別のワーカーがレビューする。
+- `scripts/dev.sh check` を通す。A と K 以外は `scripts/test-darwin.sh` も通す。`m1-race`（PR #14）が入れば、`check` が Linux で `-race` もかける（PR #14 は merge 済み。いまの `check` は race も含む）。入るまでは、自分の package に `-race` を1回かける（§8）。作者とは別のワーカーがレビューする。
 - **第2波から: 食い違ったときの優先は、main のコード、依頼文、このメモの順**（第1波のコードはレビューを経て merge 済み）。食い違いは報告に書く。
 - 下の「任せる」は、担当者が決めてよい点。決めた内容は、PR の本文に1行ずつ書く。
 
@@ -1242,7 +1242,7 @@ J1〜J8 は、ユーザーがすべてこのメモの推奨どおりに決めた
 | signal を捕まえる場所（I） | `internal/cli` の `hub` の入口。`main.go` は `context.Background()` を渡す（メモの前の版の「`main.go` の `signal.NotifyContext`」から変えた）。**D45** | §7 |
 | 2回目以降の signal（I） | 後始末が済むまで無視し、warn を出す。`signal.Stop` は呼ばない。強制終了の口は M3。**D44** | §7、§11.2 |
 | SIGPIPE（I。PR #23 のレビューの必須 1） | 誰も読まない別の channel で Notify する。`signal.Ignore` は使わない。**D46** | §7 |
-| 分類できないエラー（I） | 終了コード 4。表示は固定の文言と型の名前だけ。**D47** | §7 |
+| 分類できないエラー（I） | `*hub.Error` を含まないエラーと知らない Phase は終了コード 4。`*hub.Error` でないエラーの表示は、固定の文言と型の名前だけ。**D47** | §7 |
 | 標準の `log` の writer（I） | 書き込みのたびに固定の warn を1件（`source`、`bytes`）。元に戻さない。D34 の実装の細部（新しい D にしない） | §6.3、§7 |
 | `${port}` とコンテナの port（H） | どちらも `upstream.port`。hub は `args` を読まない。**D49** | §5、§7 |
 | port の案内（H。PR #21 のレビューと再レビュー） | `StageReady` のときだけ、固定の案内を足す。`StagePort` には足さない。**D50** | §7 |
@@ -1314,7 +1314,7 @@ README への反映は、K の PR（`m1-readme`）が行う。このメモの PR
 | D44 | `hub` サブコマンドは、最初の停止の signal で停止を始め、2回目以降の signal は、upstream の後始末が済むまで無視する（warn をログに出す）。signal は、プロセスが終わるまで捕まえたままにする。後始末が固まったときの強制終了の口は M3 で検討する（2026-11-30） | 後始末（hub が上限で区切る。README §8）を必ず最後まで済ませるため。Ctrl-C を続けて押して後始末の途中で止まると、upstream が残る。捕まえたままにするのは、hub の処理が終わった後に来た signal で、終了コードが signal による死に変わらないようにするため。引き換え: 後始末の途中の hub を止める手段は、上限まで待つか、SIGKILL（upstream が残りうる）になる |
 | D45 | signal は、`internal/cli` の `hub` サブコマンドの入口で捕まえる。エントリポイント（`main.go`）は捕まえない（2026-11-30） | テストは、サブコマンドの入口を直接呼んで、テスト用バイナリを hub のプロセスとして動かす。`main.go` に置くと、本番の配線をテストで確かめられない（D34 の標準の `log` と同じ理由）。サブコマンドごとに持てば、relay（stdin の EOF や signal で、すぐに終わるべきプロセス）と止まり方が混ざらない。採らなかった案: `main.go` で signal を context につなぐ |
 | D46 | `hub` サブコマンドは、SIGPIPE を、誰も読まない別の channel で受ける（Go の `signal.Notify`）。停止の signal にはしない。`signal.Ignore` は使わない（2026-11-30） | Go は、stdout と stderr への書き込みが EPIPE になると、SIGPIPE でプロセスを終わらせる。stderr の読み手がいなくなると（hub の出力を `tee` に流して Ctrl-C を押し、`tee` が先に終わるなど）、hub が後始末の前に即死し、upstream と socket が残る。受けていれば、書き込みが EPIPE を返すだけになり、後始末は進む。停止の signal にしないのは、クライアントが切れた socket への書き込みでも SIGPIPE が届くため。`signal.Ignore` の SIG_IGN は、exec をまたいで子（upstream）に継がれる |
-| D47 | `hub` サブコマンドが、分類できないエラー（hub の組み立てが返すはずの型でないもの、知らない Phase）で終わった場合も、終了コードは 4。表示は固定の文言と型の名前だけ（2026-11-30） | 起きないはずの場合だが、1（何も起動していない）や 2（起動に失敗し、後始末は済んだ）を名乗ると、待つ側が残りを探さなくなる。4 なら、何も残っていなくても、待つ側の反応（残りを探す）は無害。専用の番号を足すと、起きないはずのことのために契約が増える。どこから来たか分からないエラーの文言は、upstream のバイト列を引用しうる（D34） |
+| D47 | `hub` サブコマンドが、分類できないエラー（hub の組み立てが返すはずの型（Phase つきのエラー）を1つも含まないもの、知らない Phase のもの）で終わった場合も、終了コードは 4。hub の組み立てが返すはずの型でないエラーは、文言を出さず、固定の文言と型の名前だけを表示する（2026-11-30） | 起きないはずの場合だが、1（何も起動していない）や 2（起動に失敗し、後始末は済んだ）を名乗ると、待つ側が残りを探さなくなる。4 なら、何も残っていなくても、待つ側の反応（残りを探す）は無害。専用の番号を足すと、起きないはずのことのために契約が増える。どこから来たか分からないエラーの文言は、upstream のバイト列を引用しうる（D34） |
 | D48 | 終了コード 2 は、Go の runtime による終了（panic、fatal error、SIGQUIT）でも出る。このときは後始末がされず、upstream や socket が残りうる。番号は変えない（D30 のまま）。hub の終了を待つ側（relay、`stop`）は、1 以外の 0 でない終了では、upstream や socket が残っていることがあるとして、残りを探す（2026-11-30） | runtime の終了コードは hub から変えられず、起動の失敗の 2 とぶつかる。番号を変えると D30 の変更になる。待つ側が残りを探すのは、何も残っていなくても無害 |
 | D49 | docker の upstream では、`${port}` と、コンテナの側の port（公開する port）は、どちらも `upstream.port`。hub は `args` を読まない（フラグの名前を知らない）。`args` に `--port` を書くなら `${port}` で書く（2026-11-30） | `upstream.port` を「コンテナの中の listen port」とした config のスキーマ（D24）に合う。hub が `args` からフラグを読むと、upstream ごとのフラグの名前を hub が知ることになる（`${port}` を入れた理由と逆）。config の検証で `args` の `${port}` を必須にできないのは、GitHub のプリセットが `--port` を書かずに既定の 8082 に頼るため。引き換え: 食い違うと、upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で失敗する（D50 の案内で知らせる） |
 | D50 | docker の upstream の起動が、ready の時間切れで失敗したときだけ、hub は固定の案内（`upstream.port` がコンテナの中で listen する port か、`ready_timeout` が足りているか）をエラーの先頭に足す。`docker port` で公開した port を得られない段の失敗には足さない（2026-11-30） | port の食い違い（D49）は、hub からは見分けられず、ready の時間切れになる。`docker port` が答えるのは `-p` で公開した対応表で、中で誰が listen しているかに依らないので、その段の失敗（127.0.0.1 の1行以外の答え、時間内にコンテナができない）は port の食い違いでは起きず、案内は原因から遠ざける。案内には定義の値を入れない |
@@ -1323,7 +1323,7 @@ README への反映は、K の PR（`m1-readme`）が行う。このメモの PR
 | D53 | hub が止まるときに、upstream の後始末を待つ時間（強制の停止へ進むきっかけ）は kind ごとで、exec が 15 秒、docker が 35 秒（既定の `StopGrace` での後始末の上限と同じ。D37）（2026-11-30） | 後始末の上限と同じ長さを待てば、graceful な停止が時間を使い切れる。exec の数字のままだと、docker の graceful な停止（`docker stop`）の途中で強制に進む。hub が止まるまでの全体の上限（README §8）は、これで exec 約 28 秒、docker 約 48 秒になる |
 | D54 | docker の upstream のコンテナ名は `mcp-repo-relay-<server 名>-<乱数8桁の16進>`、label は `mcp-repo-relay.server=<server 名>`（2026-11-30） | 乱数の部分で、同じ server の hub が2つあってもコンテナ名が重ならない。名前と label は、後始末の失敗のログ（`docker rm -f <name>` で消せる形）と、hub が kill -9 されたときの掃除（M3）の手がかりになる（key の label は M2 で足す）。引き換え: 乱数の部分が既存のコンテナと重なると（2^-32）、起動が失敗し、その後片づけが相手のコンテナを消しうる。確率から見て受け入れる |
 
-CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認を得てから、オーケストレーターが入れる）:
+CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認を得てから、オーケストレーターが入れる。**結果:** ユーザーの承認を得て、PR #22 で CLAUDE.md に入った。2026-11-30）:
 
 - （「レイアウト」に `internal/procenv`、`internal/testutil/fakedocker`、`tools/mcp-host-probe` を足すことは、PR #13 が入れた（`81bb2a6` で merge 済み。ユーザーの決定、2026-11-30 の 6）。案から外す。）
 - 「実装上の原則」の「中継は JSON-RPC の中身を解釈せず素通しする」に、D21 への参照を添える。
