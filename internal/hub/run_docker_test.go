@@ -450,6 +450,103 @@ func TestDockerImageStop(t *testing.T) {
 	}
 }
 
+func TestDockerImageLimit(t *testing.T) {
+	// The check fails with a context error of its own while Run's ctx is
+	// alive (a time limit of the check): that is a failed check, not a stop.
+	// A docker that hangs must not end with exit code 0.
+	t.Parallel()
+	d := newDockerEnv(t, dockerConfig)
+	d.op.SetSecret(tokenRef, runToken)
+	d.hooks.checkDockerImage = func(context.Context, upstream.DockerSpec) error {
+		return &upstream.StartError{Stage: upstream.StagePreflight, Err: fmt.Errorf("test: %w", context.DeadlineExceeded)}
+	}
+	err := d.runOnce(context.Background())
+	requirePhase(t, err, PhasePrecondition)
+	if calls := d.opCalls(); len(calls) != 0 {
+		t.Errorf("op was called %d times", len(calls))
+	}
+}
+
+func TestDockerCollect(t *testing.T) {
+	// docker missing from PATH comes together with the other problems that
+	// need no child process.
+	t.Parallel()
+	h := newRunEnv(t, presetConfig+`
+[secrets]
+A = "env:HUB_TEST_UNSET_A"
+
+[inject.headers]
+"X-A" = "${secrets.A}"
+`)
+	h.wait = runWaitDocker
+	h.withoutOp()
+	if found, ok := fakedocker.Resolve(pathOf(h.base)); ok {
+		t.Fatalf("docker resolves to %s in a PATH that should have none", found)
+	}
+	if err := os.WriteFile(h.opts.SocketPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := h.runOnce(context.Background())
+	requirePhase(t, err, PhasePrecondition)
+	if !errors.Is(err, procenv.ErrNotFound) || !strings.Contains(err.Error(), "docker command") {
+		t.Errorf("%v: want the missing docker", err)
+	}
+	if problems := secretErrors(err); len(problems) != 1 || problems[0].Name != "A" {
+		t.Errorf("secret problems %v, want A not set", problems)
+	}
+	if !errors.Is(err, ErrSocketExists) {
+		t.Errorf("%v: want the socket path that exists", err)
+	}
+}
+
+func TestContainerName(t *testing.T) {
+	// The random part differs from one hub to the next.
+	t.Parallel()
+	a, b := containerName("srv"), containerName("srv")
+	for _, name := range []string{a, b} {
+		if !containerNamePattern.MatchString(name) {
+			t.Errorf("container name %q, want mcp-repo-relay-srv-<8 hex digits>", name)
+		}
+	}
+	if a == b {
+		t.Errorf("two container names are both %q", a)
+	}
+}
+
+func TestDockerPortHint(t *testing.T) {
+	// No answer on the published port: Run says to check upstream.port.
+	// Other failed starts do not get that hint.
+	t.Parallel()
+	t.Run("ready", func(t *testing.T) {
+		t.Parallel()
+		d := newDockerEnv(t, strings.ReplaceAll(presetConfig, `"20s"`, `"1s"`))
+		d.docker.SetReadyDelay(4 * time.Second)
+		d.useFake()
+		err := d.runOnce(context.Background())
+		requirePhase(t, err, PhaseUpstream)
+		var startErr *upstream.StartError
+		if !errors.As(err, &startErr) || startErr.Stage != upstream.StageReady {
+			t.Errorf("%v: want no ready answer", err)
+		}
+		if !strings.Contains(err.Error(), portHint) {
+			t.Errorf("%v: want the hint about upstream.port", err)
+		}
+		_, name := d.runArgs()
+		d.requireRemovedLast(name)
+	})
+	t.Run("exited", func(t *testing.T) {
+		t.Parallel()
+		d := newDockerEnv(t, presetConfig)
+		d.docker.SetFail(fakedocker.FailExitEarly)
+		d.useFake()
+		err := d.runOnce(context.Background())
+		requirePhase(t, err, PhaseUpstream)
+		if strings.Contains(err.Error(), portHint) {
+			t.Errorf("%v: the hint about upstream.port is wrong here", err)
+		}
+	})
+}
+
 func TestDockerNoDocker(t *testing.T) {
 	// docker is not in PATH: a precondition, found before anything runs.
 	t.Parallel()
@@ -630,6 +727,43 @@ func TestDockerLeak(t *testing.T) {
 		if runs := d.docker.RunCalls(); len(runs) != 1 || !runs[0].Env["RAW_ENV"] || !runs[0].Env["FAKE_UPSTREAM_EXPECT_AUTHORIZATION"] {
 			t.Error("the variables of -e were not in the environment of docker run")
 		}
+	})
+	t.Run("args", func(t *testing.T) {
+		// A token among the arguments, on the path that succeeds. The fake
+		// would print an argument it does not know (as the upstream's own
+		// output, which is not redacted), so the arguments are put back to
+		// what it accepts on the way to docker run, after Run has built the
+		// spec with the token.
+		t.Parallel()
+		d := newLeak(t, tokenRef, `, "`+rawArg+`"`)
+		d.useFake()
+		var (
+			mu   sync.Mutex
+			args []string
+		)
+		d.hooks.startDocker = func(ctx context.Context, s upstream.DockerSpec, o upstream.Options) (upstream.Upstream, error) {
+			mu.Lock()
+			args = slices.Clone(s.Args)
+			mu.Unlock()
+			s.Args = []string{"http", "--port", "9000"}
+			return upstream.StartDocker(ctx, s, o)
+		}
+		r := d.startReady()
+		echo := callEcho(t, mcpSession(t, d.opts.SocketPath))
+		if !echo.Authorization.MatchesExpected {
+			t.Error("the upstream did not get the injected Authorization")
+		}
+		r.cancel()
+		err := r.wait(t)
+		if err != nil {
+			t.Errorf("Run returned %v, want nil", err)
+		}
+		mu.Lock()
+		if !slices.Contains(args, rawArg) {
+			t.Error("the spec of Run did not have the argument: the test tests nothing")
+		}
+		mu.Unlock()
+		d.requireNoLeak(err, values...)
 	})
 	t.Run("start", func(t *testing.T) {
 		// docker run fails (125) with a token among the arguments. An

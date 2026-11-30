@@ -325,7 +325,11 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 			return &Error{Phase: PhaseSecrets, Err: err}
 		}
 		start = func(ctx context.Context, o upstream.Options) (upstream.Upstream, error) {
-			return hooks.startDocker(ctx, spec, o)
+			up, err := hooks.startDocker(ctx, spec, o)
+			if err != nil {
+				return nil, withPortHint(err)
+			}
+			return up, nil
 		}
 	default:
 		spec, err := execSpec(p, env, o.WorkDir, port, lookup, log)

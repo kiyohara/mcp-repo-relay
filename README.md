@@ -559,7 +559,7 @@ mcp-repo-relay version
 - 前景で動く最小の `hub` サブコマンドと、SIGINT と SIGTERM での停止（D22。§8）。
 - docker の image の有無を、secret の解決より前に確かめる（D25）。
 - **完了条件:** テスト用の偽 upstream（Go で書いた最小の Streamable HTTP MCP server）に対し、`initialize` → `tools/list` → `tools/call` が hub 経由で通り、注入したヘッダが upstream に届く。これを自動テストにする。
-- **状態: 完了（2026-11-30）。** 設計は [docs/design/m1-hub.md](docs/design/m1-hub.md)。PR #7〜#21 と、`hub` サブコマンドの PR（`m1-hub-cli`）。
+- **状態: 完了（2026-11-30）。** 設計は [docs/design/m1-hub.md](docs/design/m1-hub.md)。PR #7〜#23。
   - **自動テストで確かめたこと:** 完了条件は、`exec`（偽 upstream）と `docker`（偽の `docker` コマンドの向こうの偽 upstream）の両方で、MCP Go SDK の client を hub の socket につないで通る（`internal/hub` の `TestRunFlow`、`TestDockerFlow`）。あわせて、secret の解決（op のモックで、正常、遅延、拒否、timeout、存在しない参照）、image の有無の確認を secret の解決より前に行うこと（D25）、停止と後始末（失敗したら終了コード 4。D30）、hub が書くログとエラーに secret と config の値が出ないこと、子に渡す PATH の掃除（D29）。CI（Linux）と、この Mac の `scripts/test-darwin.sh` で通る。
   - **実物でしか確かめられず、M4 に回したこと**（偽物との差は `docs/test-doubles.md` §6.5、照合項目は `docs/manual-test.md`）:
     - Docker: `docker run` の CLI だけが kill されてもコンテナが残り、最後の `docker rm -f` で消えること。attached の `docker run` の、`docker stop` と `rm -f` の後の終了コード（137 の見込み）。ready の前の port の転送の挙動（EOF や reset）。`docker port` の出力の形（IPv6 の binding が足されないか）。`--rm` で消えかけているコンテナへの `docker stop` と `rm -f` の終了コード。daemon が固まったときの後始末の時間。`upstream.port` と `--port` が食い違ったときの挙動（ready にならない見込み）。

@@ -58,8 +58,10 @@ func checkImage(ctx context.Context, p *plan, env []string, hooks runHooks) (sto
 		return false, nil
 	}
 	// CheckDockerImage reports the end of ctx as a StagePreflight error too,
-	// so this comes before the phase.
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// so this comes before the phase. Only Run's own ctx says that it was a
+	// stop: a context error inside err alone could be a time limit of the
+	// check, and a docker that hangs must not end as a stop (exit code 0).
+	if ctx.Err() != nil {
 		return true, nil
 	}
 	var errno syscall.Errno
@@ -71,6 +73,23 @@ func checkImage(ctx context.Context, p *plan, env []string, hooks runHooks) (sto
 	return false, &Error{Phase: PhasePrecondition, Err: fmt.Errorf(
 		"the image %s is not present locally, or Docker is not running; to get the image, run `docker pull %s`: %w",
 		image, image, err)}
+}
+
+// portHint is added to a start of the docker upstream that failed because no
+// port was found or the upstream never answered on it: the likeliest cause is
+// a server that listens on another port inside the container than
+// upstream.port, which is the port that is published. The hub does not read
+// the arguments, so it cannot tell; the text is fixed.
+const portHint = "check that upstream.port is the port that the server listens on inside the container (for example, pass it with --port ${port} in args)"
+
+// withPortHint adds portHint to err when it is a start of the docker upstream
+// that failed at StagePort or StageReady.
+func withPortHint(err error) error {
+	var startErr *upstream.StartError
+	if errors.As(err, &startErr) && (startErr.Stage == upstream.StagePort || startErr.Stage == upstream.StageReady) {
+		return fmt.Errorf("%s: %w", portHint, err)
+	}
+	return err
 }
 
 // dockerSpec builds the spec of the docker upstream. The docker commands get

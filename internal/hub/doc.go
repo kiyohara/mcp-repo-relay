@@ -23,6 +23,10 @@
 // upstream exits. Whatever the end, it stops the upstream and confirms that
 // nothing is left before it returns; its error says in which [Phase] it
 // failed, and PhaseCleanup that something may be left running. Run looks up
-// executables only in the PATH it is given and never logs a value of the
-// definition, a secret, or bytes that the upstream chose.
+// executables only in the PATH it is given. What it writes itself (the log
+// and its errors) never has the values of the definition that may hold a
+// token (the values of [inject.headers] and [inject.env], and the arguments,
+// before and after expansion), the names in env: references, a resolved
+// secret, or bytes that the upstream chose. Other values of the definition,
+// such as the image, the command, the paths and the ports, may appear.
 package hub
