@@ -604,7 +604,17 @@ func forwardFailure(ctx context.Context, err error) string {
 	case errors.As(err, &opErr) && opErr.Op == "dial":
 		return reasonConnectFailed
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
-		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE),
+		// The upstream closed the connection while the request body was
+		// still being written. The transport's read side sees the EOF or
+		// the reset first and closes the connection; the write of the body
+		// then fails with net.ErrClosed, and RoundTrip may return that
+		// error instead of the one the read side saw. Cancellation, the
+		// other way the transport closes a connection in use, is sorted
+		// out above by the context. The cost: a malformed response that
+		// arrives while the body is still being written can end up here
+		// too, instead of in bad_response. Both are a 502.
+		errors.Is(err, net.ErrClosed):
 		return reasonClosedBeforeAnswer
 	default:
 		return reasonBadResponse

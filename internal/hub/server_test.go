@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -292,6 +293,13 @@ var testHealth = Health{Name: "github", Version: "v0.0.0-test", PID: 4242, Upstr
 // a dummy token.
 func startHub(t testing.TB, upstream *url.URL, modify func(o *ServerOptions)) *testHub {
 	t.Helper()
+	return startHubWith(t, upstream, modify, nil)
+}
+
+// startHubWith is startHub, and calls prepare (if not nil) with the Server
+// before it starts serving.
+func startHubWith(t testing.TB, upstream *url.URL, modify func(o *ServerOptions), prepare func(s *Server)) *testHub {
+	t.Helper()
 	h := &testHub{Logs: &logBuffer{}, served: make(chan error, 1)}
 	o := ServerOptions{
 		Upstream:     upstream,
@@ -304,6 +312,9 @@ func startHub(t testing.TB, upstream *url.URL, modify func(o *ServerOptions)) *t
 		modify(&o)
 	}
 	h.Server = NewServer(o)
+	if prepare != nil {
+		prepare(h.Server)
+	}
 	h.Sock = testSocketPath(t)
 	l, err := ListenUnix(h.Sock)
 	if err != nil {
@@ -1038,17 +1049,101 @@ func TestUpstreamRefused(t *testing.T) {
 	}
 }
 
+// The upstream closes the connection before it answers. How the hub sees
+// that depends on the timing: the upstream does not read the request body, so
+// its kernel answers with a reset or with a normal close, and the hub may be
+// writing the body when its transport closes the connection. Whichever error
+// comes out, the reason is the same. TestUpstreamClosedFIN and
+// TestUpstreamClosedRST make each of the two closes for certain, and
+// TestForwardFailure has the error of the body write.
 func TestUpstreamClosedEarly(t *testing.T) {
 	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		conn, _, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			t.Errorf("hijack: %v", err)
-			return
-		}
-		_ = conn.Close()
+		closeWithoutAnswer(t, w, false)
 	}))
 	h := startHub(t, up.URL, nil)
+	requireClosedBeforeResponse(t, h, up)
+}
 
+func TestUpstreamClosedFIN(t *testing.T) {
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// With the whole request read, nothing is left unread in the
+		// kernel, so closing sends a FIN.
+		_, _ = io.Copy(io.Discard, r.Body)
+		closeWithoutAnswer(t, w, false)
+	}))
+	errs := make(chan error, 1)
+	h := startHubWith(t, up.URL, nil, captureProxyError(errs))
+	requireClosedBeforeResponse(t, h, up)
+	if err := receiveError(t, errs); !errors.Is(err, io.EOF) {
+		// The type only: the text may quote what the upstream sent.
+		t.Errorf("the hub saw an error of type %T, want io.EOF: the test did not make a normal close", err)
+	}
+}
+
+func TestUpstreamClosedRST(t *testing.T) {
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		closeWithoutAnswer(t, w, true)
+	}))
+	errs := make(chan error, 1)
+	h := startHubWith(t, up.URL, nil, captureProxyError(errs))
+	requireClosedBeforeResponse(t, h, up)
+	if err := receiveError(t, errs); !errors.Is(err, syscall.ECONNRESET) {
+		t.Errorf("the hub saw an error of type %T, want ECONNRESET: the test did not make a reset", err)
+	}
+}
+
+// closeWithoutAnswer takes over the connection of an upstream's request and
+// closes it without a response. With reset, the close is a reset (RST)
+// rather than a normal close (FIN).
+func closeWithoutAnswer(t testing.TB, w http.ResponseWriter, reset bool) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		t.Errorf("hijack: %v", err)
+		return
+	}
+	if reset {
+		tcp, ok := conn.(*net.TCPConn)
+		if !ok {
+			t.Errorf("the upstream's connection is a %T, not a TCP connection", conn)
+		} else if err := tcp.SetLinger(0); err != nil {
+			t.Errorf("SetLinger: %v", err)
+		}
+	}
+	_ = conn.Close()
+}
+
+// captureProxyError makes the Server send the error of a failed forward to
+// errs before it answers, if errs has room for it.
+func captureProxyError(errs chan<- error) func(s *Server) {
+	return func(s *Server) {
+		answer := s.proxy.ErrorHandler
+		s.proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+			select {
+			case errs <- err:
+			default:
+			}
+			answer(w, r, err)
+		}
+	}
+}
+
+// receiveError waits for an error that captureProxyError sent.
+func receiveError(t testing.TB, errs <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-errs:
+		return err
+	case <-time.After(testTimeout):
+		t.Fatal("timed out waiting for the error of the failed forward")
+		return nil
+	}
+}
+
+// requireClosedBeforeResponse posts once and checks the hub's answer and log
+// for an upstream that closed the connection before it answered.
+func requireClosedBeforeResponse(t testing.TB, h *testHub, up *testUpstream) {
+	t.Helper()
 	r := h.post(t, callEchoBody)
 	if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
 		t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
@@ -1057,6 +1152,50 @@ func TestUpstreamClosedEarly(t *testing.T) {
 		t.Errorf("%d requests reached the upstream, want 1 (a POST is not retried)", n)
 	}
 	requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonClosedBeforeAnswer)
+}
+
+// TestForwardFailure sorts errors in the shapes that net/http returns them.
+// Some of them come out only with an unlucky timing, so the end-to-end tests
+// cannot be relied on to meet them.
+func TestForwardFailure(t *testing.T) {
+	opError := func(op string, err error) error {
+		return &net.OpError{Op: op, Net: "tcp", Err: err}
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	draining, cancelDraining := context.WithCancelCause(context.Background())
+	cancelDraining(errDraining)
+	// What RoundTrip returned when the upstream closed the connection while
+	// the body was being written (seen on Linux and macOS).
+	bodyWriteOnClosed := opError("readfrom", opError("write", net.ErrClosed))
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want string
+	}{
+		{"eof", context.Background(), io.EOF, reasonClosedBeforeAnswer},
+		{"unexpected_eof", context.Background(), fmt.Errorf("wrapped: %w", io.ErrUnexpectedEOF), reasonClosedBeforeAnswer},
+		{"reset", context.Background(), opError("read", os.NewSyscallError("read", syscall.ECONNRESET)), reasonClosedBeforeAnswer},
+		{"broken_pipe", context.Background(), opError("write", os.NewSyscallError("write", syscall.EPIPE)), reasonClosedBeforeAnswer},
+		{"body_write_on_closed", context.Background(), bodyWriteOnClosed, reasonClosedBeforeAnswer},
+		{"body_write_on_closed_wrapped", context.Background(), fmt.Errorf("net/http: HTTP/1.x transport connection broken: %w", bodyWriteOnClosed), reasonClosedBeforeAnswer},
+		// The context comes first: canceling a request closes its
+		// connection as well.
+		{"closed_by_client_gone", canceled, bodyWriteOnClosed, reasonClientGone},
+		{"closed_by_drain", draining, bodyWriteOnClosed, reasonShuttingDown},
+		{"refused", context.Background(), opError("dial", os.NewSyscallError("connect", syscall.ECONNREFUSED)), reasonConnectionRefused},
+		{"dial", context.Background(), opError("dial", errors.New("no route")), reasonConnectFailed},
+		{"malformed", context.Background(), errors.New("malformed HTTP response"), reasonBadResponse},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := forwardFailure(c.ctx, c.err); got != c.want {
+				t.Errorf("reason %q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
 func TestUpstreamCutMidStream(t *testing.T) {
