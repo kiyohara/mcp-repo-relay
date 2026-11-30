@@ -58,7 +58,9 @@ func (t Template) Expand(lookup func(Ref) (value string, ok bool)) (string, erro
 }
 
 // String returns the template as it was written, before expansion. It
-// contains no resolved secret, so it can be logged.
+// contains no resolved secret, but a config may have a secret written
+// directly in a value (such a config passes validation), so do not put the
+// result in logs or errors.
 func (t Template) String() string { return t.raw }
 
 // Ref is one placeholder: ${secrets.X} is Ref{NamespaceSecrets, "X"} and
