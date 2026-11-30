@@ -20,9 +20,12 @@
 #
 # --race (opt-in; README §14.2): builds the test binaries with the race
 # detector and runs them. It may come anywhere before `--`, before or after
-# the packages; after `--` it would go to the test binaries. Only the exact
-# `--race` is taken: every other argument before `--` is a package pattern, as
-# without it. The race detector on darwin needs no cgo, so CGO_ENABLED stays 0
+# the packages; after `--` it would go to the test binaries. Before `--`,
+# any other argument that starts with `-` is an error (exit status 1, before
+# anything is built): a `-race` with one hyphen, or a flag meant for the test
+# binaries, would otherwise reach only `go list` and be dropped without a
+# word, and a run meant with the race detector would pass without it. Every
+# argument that does not start with `-` is a package pattern. The race detector on darwin needs no cgo, so CGO_ENABLED stays 0
 # and the binaries still depend on system libraries only. GORACE is not set
 # here (the children of the tests: README §10 D42). Without --race, nothing
 # changes: the same binaries in bin/darwin-test/ and the same output. With
@@ -33,7 +36,9 @@
 # the second of sleep at exit, so the binary prints PASS and then the report.
 #
 # Flags after `--` go to the test binaries, so they need the `-test.` prefix.
-# Exit status: 0 if every package passes, 1 otherwise.
+# Everything after `--` is passed on as it is.
+# Exit status: 0 if every package passes, 1 otherwise (also for a wrong
+# argument).
 # Compatible with the bash 3.2 that ships with macOS.
 
 set -euo pipefail
@@ -68,6 +73,18 @@ while [ "$#" -gt 0 ]; do
     shift
     continue
   fi
+  case "$1" in
+    -race)
+      echo "${self}: unknown option before --: -race (did you mean --race, with two hyphens? the race detector is chosen when the test binaries are built; the test binaries have no race flag to pass after --)" >&2
+      echo "${self}: usage: scripts/test-darwin.sh [--race] [package...] [-- flags for the test binaries, e.g. -test.v]" >&2
+      exit 1
+      ;;
+    -*)
+      echo "${self}: unknown option before --: $1 (before --, only --race and packages are accepted; flags for the test binaries go after --, with the -test. prefix, e.g. -- -test.v)" >&2
+      echo "${self}: usage: scripts/test-darwin.sh [--race] [package...] [-- flags for the test binaries, e.g. -test.v]" >&2
+      exit 1
+      ;;
+  esac
   patterns+=("$1")
   shift
 done
