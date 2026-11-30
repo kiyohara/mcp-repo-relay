@@ -1078,7 +1078,6 @@ func TestInvalidSpecAndOptions(t *testing.T) {
 	}{
 		{"empty ready path", func(_ *ExecSpec, o *Options) { o.ReadyPath = "" }},
 		{"ready path without a leading slash", func(_ *ExecSpec, o *Options) { o.ReadyPath = "no-leading-slash" }},
-		{"ready path that is not a URL path", func(_ *ExecSpec, o *Options) { o.ReadyPath = "/%zz" }},
 		{"zero ready timeout", func(_ *ExecSpec, o *Options) { o.ReadyTimeout = 0 }},
 		{"negative ready timeout", func(_ *ExecSpec, o *Options) { o.ReadyTimeout = -time.Second }},
 		{"negative stop grace", func(_ *ExecSpec, o *Options) { o.StopGrace = -time.Second }},

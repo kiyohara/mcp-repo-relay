@@ -89,10 +89,7 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 		return nil, &StartError{Stage: StageSpawn, Err: err}
 	}
 	base := loopbackURL(s.Port)
-	target, err := readyTarget(base, o.ReadyPath)
-	if err != nil {
-		return nil, &StartError{Stage: StageSpawn, Err: err}
-	}
+	target := readyTarget(base, o.ReadyPath)
 	if err := ctx.Err(); err != nil {
 		return nil, startCanceled(err)
 	}
@@ -319,14 +316,38 @@ func (u *execUpstream) leftBehind(what string) error {
 	return fmt.Errorf("upstream process (pid %d): %s: %w", u.pid, what, ErrLeftBehind)
 }
 
-// reaped reports whether cmd.Wait has already reaped the child. Until then
-// the pid, and with it the id of the group, cannot be given to anybody else.
-// After that the id stays taken only while the group has members.
-func (u *execUpstream) reaped() bool {
-	return errors.Is(u.cmd.Process.Signal(syscall.Signal(0)), os.ErrProcessDone)
+// group returns the process group of the child, for signalGroup and
+// probeGroup.
+func (u *execUpstream) group() processGroup {
+	return processGroup{pid: u.pid, process: u.cmd.Process, kill: u.hooks.kill, log: u.log}
 }
 
-// signalGroup sends sig to the process group of the child.
+// signalGroup sends sig to the process group of the child (see
+// processGroup.signal).
+func (u *execUpstream) signalGroup(sig syscall.Signal) { u.group().signal(sig) }
+
+// probeGroup reports whether the process group of the child is empty (see
+// processGroup.probe).
+func (u *execUpstream) probeGroup() (empty bool, answer string) { return u.group().probe() }
+
+// processGroup is a supervised process that was started in a process group
+// of its own (Setpgid), so that the id of the group is its pid: the child of
+// StartExec, and every docker command of StartDocker.
+type processGroup struct {
+	pid     int
+	process *os.Process // started from the pid; tells whether it was reaped
+	kill    func(pid int, sig syscall.Signal) error
+	log     *slog.Logger
+}
+
+// reaped reports whether cmd.Wait has already reaped the process. Until then
+// the pid, and with it the id of the group, cannot be given to anybody else.
+// After that the id stays taken only while the group has members.
+func (g processGroup) reaped() bool {
+	return errors.Is(g.process.Signal(syscall.Signal(0)), os.ErrProcessDone)
+}
+
+// signal sends sig to the process group.
 //
 // A group id is signaled only before the child has been reaped, or right
 // after the group was seen to have members. The child is reaped inside
@@ -340,20 +361,20 @@ func (u *execUpstream) reaped() bool {
 // group, the signal goes there. Closing that gap would take learning of the
 // exit without reaping the child (waitid with WNOWAIT, kqueue), which this
 // does not do.
-func (u *execUpstream) signalGroup(sig syscall.Signal) {
-	if u.pid <= 1 {
+func (g processGroup) signal(sig syscall.Signal) {
+	if g.pid <= 1 {
 		return // never signal "every process" (-1) or the caller's own group (0)
 	}
-	if u.reaped() {
-		if empty, answer := u.probeGroup(); empty {
-			u.log.Debug("not signaling the upstream process group: nothing is left of it",
-				"pid", u.pid, "signal", sig.String(), "answer", answer)
+	if g.reaped() {
+		if empty, answer := g.probe(); empty {
+			g.log.Debug("not signaling the upstream process group: nothing is left of it",
+				"pid", g.pid, "signal", sig.String(), "answer", answer)
 			return
 		}
 	}
-	err := u.hooks.kill(-u.pid, sig)
+	err := g.kill(-g.pid, sig)
 	if err != nil && !errors.Is(err, syscall.ESRCH) {
-		u.log.Debug("signaling the upstream process group failed", "pid", u.pid, "signal", sig.String(), "error", err.Error())
+		g.log.Debug("signaling the upstream process group failed", "pid", g.pid, "signal", sig.String(), "error", err.Error())
 	}
 }
 
@@ -402,7 +423,9 @@ func (u *execUpstream) groupEmpty() bool {
 	return empty
 }
 
-// probeGroup is groupEmpty with a word for the log about what it saw.
+// probe reports whether the process group has no member that is still
+// running, with a word for the log about what it saw. False also means
+// "cannot tell".
 //
 // Signal 0 to the group answers ESRCH when the group does not exist. A group
 // that holds only zombies (killed processes that nobody has reaped yet) still
@@ -416,11 +439,11 @@ func (u *execUpstream) groupEmpty() bool {
 //   - macOS answers EPERM, the same as for members of another user. That is
 //     "cannot tell", and the callers poll: launchd reaped the zombies within
 //     about 10ms.
-func (u *execUpstream) probeGroup() (empty bool, answer string) {
-	if u.pid <= 1 {
+func (g processGroup) probe() (empty bool, answer string) {
+	if g.pid <= 1 {
 		return false, "not probed"
 	}
-	err := u.hooks.kill(-u.pid, 0)
+	err := g.kill(-g.pid, 0)
 	switch {
 	case errors.Is(err, syscall.ESRCH):
 		return true, "no such group"
@@ -429,7 +452,7 @@ func (u *execUpstream) probeGroup() (empty bool, answer string) {
 	case runtime.GOOS != "linux":
 		return false, "has members"
 	default:
-		return linuxGroupEmpty("/proc", u.pid)
+		return linuxGroupEmpty("/proc", g.pid)
 	}
 }
 

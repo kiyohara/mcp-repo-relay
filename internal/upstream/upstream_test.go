@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -491,5 +493,56 @@ func TestParseProcStat(t *testing.T) {
 		if state != tt.state || pgrp != tt.pgrp || ok != tt.ok {
 			t.Errorf("%s: parseProcStat = %q, %d, %v; want %q, %d, %v", tt.name, state, pgrp, ok, tt.state, tt.pgrp, tt.ok)
 		}
+	}
+}
+
+// The readiness request must go to the same place as a forwarded request:
+// the proxy of the hub puts the path of the configuration into URL.Path, so
+// the request line carries URL.EscapedPath. The bytes are read from a raw
+// listener, before any HTTP library could normalize them.
+func TestReadyRequestLineMatchesTheProxy(t *testing.T) {
+	t.Parallel()
+	paths := []string{
+		"/.well-known/oauth-protected-resource",
+		"/a!b", "/a'b", "/a(b)", "/a*b", "/a[b]",
+		"/a b",
+		"/ä/日本",
+		"/x!'()*[] é/y",
+		"/x%zz", // config rejects "%"; here it is a plain character of the path
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = listener.Close() }()
+			lines := make(chan string, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				line, err := bufio.NewReader(conn).ReadString('\n')
+				if err != nil {
+					lines <- "(no request line: " + err.Error() + ")"
+					return
+				}
+				lines <- strings.TrimSuffix(line, "\r\n")
+				_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			}()
+
+			base := &url.URL{Scheme: "http", Host: listener.Addr().String()}
+			outcome, err := waitReady(context.Background(), readyTarget(base, path), false, 10*time.Second, make(chan struct{}))
+			if outcome != readyOK || err != nil {
+				t.Fatalf("waitReady = %v, %v; want readyOK", outcome, err)
+			}
+			want := "GET " + (&url.URL{Path: path}).EscapedPath() + " HTTP/1.1"
+			if got := <-lines; got != want {
+				t.Errorf("request line = %q, want %q (what the proxy of the hub sends)", got, want)
+			}
+		})
 	}
 }
