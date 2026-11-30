@@ -892,6 +892,11 @@ func TestDockerLeftBehind(t *testing.T) {
 		if !strings.Contains(err.Error(), "did not exit after SIGKILL") {
 			t.Errorf("the error does not say that docker run did not exit: %v", err)
 		}
+		// The final rm -f ran too (rm_fails makes it fail): an rm -f while
+		// waiting for docker run would not put this into the error.
+		if !strings.Contains(err.Error(), "docker rm -f did not confirm") {
+			t.Errorf("the error does not report the final docker rm -f: %v", err)
+		}
 		requireNotDone(t, up)
 		h.requireLastCall("rm", "-f", testContainer)
 	})
@@ -1248,6 +1253,15 @@ func TestDockerCleanupDeadline(t *testing.T) {
 	err := up.Stop(context.Background())
 	elapsed := time.Since(began)
 	requireLeftBehind(t, err)
+	// Where the time ran out: at the final rm -f. The docker run CLI went
+	// right after SIGKILL, even though docker stop had used up the time of
+	// the steps before.
+	if !strings.Contains(err.Error(), "docker rm -f did not confirm") {
+		t.Errorf("the error does not say that the final docker rm -f did not confirm: %v", err)
+	}
+	if strings.Contains(err.Error(), "did not exit after SIGKILL") {
+		t.Errorf("the error says that docker run survived SIGKILL, which it did not: %v", err)
+	}
 	if limit := opts.StopGrace + h.hooks.cleanupMargin; elapsed > limit+2*time.Second {
 		t.Errorf("Stop took %v, want about StopGrace + the cleanup margin (%v)", elapsed, limit)
 	}

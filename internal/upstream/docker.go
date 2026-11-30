@@ -54,14 +54,23 @@ const (
 	//
 	// That is StopGrace + 27s, with 3s to spare. Every command gets the
 	// smaller of its own limit and the time that is left; the steps before
-	// the final `rm -f` end dockerConfirmReserve before the deadline. When
-	// the deadline passes before `rm -f` has confirmed, the cleanup reports
+	// the final `rm -f` end dockerConfirmReserve before the deadline. One
+	// exception: when they have used up their time, the CLI still gets
+	// dockerKillWaitFloor after SIGKILL, borrowed from the reserve, so that a
+	// CLI that is merely slow to be reaped is not reported as one that
+	// survived SIGKILL; the final `rm -f` then has at least 9.5s. When the
+	// deadline passes before `rm -f` has confirmed, the cleanup reports
 	// ErrLeftBehind.
 	dockerCleanupMargin = 30 * time.Second
 
 	// dockerConfirmReserve is the part of the cleanup time kept for the final
 	// `docker rm -f`: one full dockerCommandTimeout.
 	dockerConfirmReserve = dockerCommandTimeout
+
+	// dockerKillWaitFloor is the least time the `docker run` CLI gets after
+	// SIGKILL (at most hooks.killWait), even when the steps before have used
+	// up their share of the cleanup time.
+	dockerKillWaitFloor = 500 * time.Millisecond
 )
 
 // dockerHooks are the points where the tests replace the system and shorten
@@ -563,7 +572,9 @@ func (u *dockerUpstream) terminate(running bool) error {
 		if !isClosed(u.done) {
 			u.log.Warn("docker run did not exit; sending SIGKILL to its process group", "container", u.name, "pid", u.pid)
 			u.group().signal(syscall.SIGKILL)
-			limit := time.NewTimer(min(u.hooks.killWait, max(time.Until(steps), 0)))
+			// The floor comes out of the reserve of the final rm -f.
+			wait := min(u.hooks.killWait, max(time.Until(steps), dockerKillWaitFloor))
+			limit := time.NewTimer(wait)
 			defer limit.Stop()
 			select {
 			case <-u.done:
