@@ -37,7 +37,7 @@ const errorPrefix = "mcp-repo-relay: "
 
 // Run executes the command line args (without the program name) and returns
 // the process exit code. ctx bounds the work of the subcommand; the hub
-// subcommand also stops on SIGINT and SIGTERM by itself.
+// subcommand also stops on SIGINT, SIGTERM and SIGHUP by itself.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)

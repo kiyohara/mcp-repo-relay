@@ -36,8 +36,8 @@ const (
 const hubUsage = `Usage:
   mcp-repo-relay hub --config <file> --socket <path> [--name <n>]
 
-Runs a hub in the foreground until SIGINT or SIGTERM (internal; the form may
-change in M2). The log goes to stderr; nothing is written to stdout.
+Runs a hub in the foreground until SIGINT, SIGTERM or SIGHUP (internal; the
+form may change in M2). The log goes to stderr; nothing is written to stdout.
 `
 
 // Log messages of the hub subcommand.
@@ -51,7 +51,8 @@ const (
 )
 
 // runHub is the hub subcommand: it parses args, then runs [hub.Run] in the
-// foreground until SIGINT or SIGTERM, and maps its result to an exit code.
+// foreground until SIGINT, SIGTERM or SIGHUP, and maps its result to an
+// exit code.
 func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("hub", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -129,8 +130,11 @@ func (w withheldLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// stopOnSignals returns a context that is canceled on the first SIGINT or
-// SIGTERM. Later signals are logged and otherwise ignored, so that the
+// stopOnSignals returns a context that is canceled on the first SIGINT,
+// SIGTERM or SIGHUP. SIGHUP is among them because closing the terminal of a
+// hub in the foreground sends it, and by default it would kill the hub
+// before the cleanup (the upstream, in a process group of its own, would
+// not get it and would be left running, with the socket). Later signals are logged and otherwise ignored, so that the
 // cleanup of the upstream (bounded by hub.Run) always finishes; only SIGKILL
 // ends the hub before that.
 //
@@ -141,7 +145,7 @@ func (w withheldLogWriter) Write(p []byte) (int, error) {
 func stopOnSignals(parent context.Context, logger *slog.Logger) (ctx context.Context, stop func()) {
 	ctx, cancel := context.WithCancel(parent)
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan struct{})
 	go func() {
 		stopping := false

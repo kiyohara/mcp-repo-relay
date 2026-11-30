@@ -359,6 +359,27 @@ func TestHubPipe(t *testing.T) {
 	}
 }
 
+// TestHubHangup stops a hub with SIGHUP, as closing its terminal does: it
+// cleans up and ends with 0, leaving no upstream process and no socket.
+func TestHubHangup(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "upstream.pid")
+	s := newHubSetup(t, `, "-pidfile", `+strconv.Quote(pidFile))
+	p := s.startReady()
+	pid := readPID(t, pidFile)
+
+	p.signal(syscall.SIGHUP)
+	if code := p.wait(); code != ExitOK {
+		t.Fatalf("exit code = %d (%s), want %d; stderr:\n%s", code, p.cmd.ProcessState, ExitOK, p.stderr.String())
+	}
+	if !strings.Contains(p.stderr.String(), msgStopping) {
+		t.Errorf("the hub did not log %q; stderr:\n%s", msgStopping, p.stderr.String())
+	}
+	p.requireClean()
+	requireNoSocket(t, s.sock)
+	requireGone(t, "the upstream", pid)
+}
+
 // readPID reads the process id that the upstream role wrote.
 func readPID(t *testing.T, path string) int {
 	t.Helper()
