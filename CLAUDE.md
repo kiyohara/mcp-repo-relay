@@ -83,7 +83,7 @@ macOS 固有の挙動は、コンテナでクロスビルドしたテスト用�
 - テストの実行中に `go` コマンドを呼ばない（`go build`、`go run` など）。
 - テスト対象のバイナリ、偽 upstream、op のモックは、Go がなくても Mac 上で動く形にする。
 - テスト用バイナリは、そのパッケージのフォルダを cwd にして実行される（`scripts/test-darwin.sh` がそうする）。`testdata/` は相対パスで読む。
-- socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。
+- socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。socket のパスが OS の上限（macOS は 103 バイト）に収まらないときに限り、`os.MkdirTemp` で作った短い名前のフォルダに置き、`t.Cleanup` で消す。
 - `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンドで引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する。
 - **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（README §10 の D20）。この Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届いて承認ダイアログが開く（コンテナと CI には `op` がないので気づけない）。テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath` か `Resolve` に渡して確かめる（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする。使い方は `docs/test-doubles.md` の §1.1。
 - テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする。`ghp_` で始まる値と16進40桁の値は、本物の upstream に送ると GitHub への通信を引き起こす（`docs/test-doubles.md` の §3）。本物の image に何かを送って確かめるときは、コンテナの外向きの通信を止める（同 §2.3）。
@@ -113,4 +113,4 @@ Go と golangci-lint は `dev` コンテナの中にだけある。ホストで 
 - macOS でのテスト: `scripts/test-darwin.sh [パッケージ...] [-- -test.v など]`。socket、lock、プロセスの起動、`$TMPDIR`、パスに関わる変更をしたときは、必ず実行する。
 - Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` で決まり、`tools/dev/Dockerfile` はそれに合わせてある。版を上げるときは、Go なら `go.mod` と `tools/dev/Dockerfile`、golangci-lint なら `ci.yml` と `tools/dev/Dockerfile` を揃え、`docker compose build dev` で image を作り直し、`scripts/dev-doctor.sh` で確かめる。版を上げると、合意済みでない Docker image の pull（と、golangci-lint なら CI の workflow の変更）を伴うので、先にユーザーの確認を得る。
 - CI は Linux だけ。macOS は手元の `scripts/test-darwin.sh` で担保する。
-- レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,state,secret,upstream,hub,relay}`（M1 以降で実装）、`internal/testutil/{opmock,fakeupstream}`（テスト用の代役。使い方は `docs/test-doubles.md`）、`tools/dev`（開発用の image）、`scripts/`（開発用のスクリプト）。
+- レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,procenv,state,secret,upstream,hub,relay}`（M1 以降で実装）、`internal/testutil/{opmock,fakeupstream,fakedocker}`（テスト用の代役。使い方は `docs/test-doubles.md`）、`tools/dev`（開発用の image）、`tools/mcp-host-probe`（host のプロトコル確認用の記録 server。手順は `docs/host-protocol-probe.md`）、`scripts/`（開発用のスクリプト）。
