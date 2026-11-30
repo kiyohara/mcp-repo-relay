@@ -39,6 +39,29 @@ const (
 	// dockerLoopback is the only host address `docker port` may report: the
 	// port is published with -p 127.0.0.1::<port>.
 	dockerLoopback = "127.0.0.1"
+
+	// dockerCleanupMargin bounds a docker cleanup (Stop, and the cleanup
+	// after a failed start): it ends at most StopGrace + dockerCleanupMargin
+	// after it began. The exec upstream ends within StopGrace + cleanupMargin
+	// (+10s: the grace period for SIGTERM, then 10s for SIGKILL and the empty
+	// process group). Docker needs +30s, because every step is a command that
+	// a daemon may answer slowly:
+	//
+	//   - `docker stop -t <grace>`: StopGrace + 10s (dockerCommandTimeout)
+	//   - waiting for `docker run` to exit, repeating `docker rm -f`: 5s
+	//   - the `docker run` CLI after SIGKILL: 2s
+	//   - the final `docker rm -f`: 10s, reserved (dockerConfirmReserve)
+	//
+	// That is StopGrace + 27s, with 3s to spare. Every command gets the
+	// smaller of its own limit and the time that is left; the steps before
+	// the final `rm -f` end dockerConfirmReserve before the deadline. When
+	// the deadline passes before `rm -f` has confirmed, the cleanup reports
+	// ErrLeftBehind.
+	dockerCleanupMargin = 30 * time.Second
+
+	// dockerConfirmReserve is the part of the cleanup time kept for the final
+	// `docker rm -f`: one full dockerCommandTimeout.
+	dockerConfirmReserve = dockerCommandTimeout
 )
 
 // dockerHooks are the points where the tests replace the system and shorten
@@ -46,6 +69,10 @@ const (
 type dockerHooks struct {
 	// kill sends a signal; a negative pid is a process group.
 	kill func(pid int, sig syscall.Signal) error
+	// cleanupMargin and confirmReserve are dockerCleanupMargin and
+	// dockerConfirmReserve.
+	cleanupMargin  time.Duration
+	confirmReserve time.Duration
 	// killWait is how long the `docker run` CLI may take to go after SIGKILL.
 	killWait time.Duration
 	// runExitWait is how long the cleanup waits for the `docker run` CLI to
@@ -59,11 +86,13 @@ type dockerHooks struct {
 }
 
 var defaultDockerHooks = dockerHooks{
-	kill:        syscall.Kill,
-	killWait:    cleanupMargin,
-	runExitWait: 5 * time.Second,
-	rmAttempts:  3,
-	rmPause:     500 * time.Millisecond,
+	kill:           syscall.Kill,
+	cleanupMargin:  dockerCleanupMargin,
+	confirmReserve: dockerConfirmReserve,
+	killWait:       2 * time.Second,
+	runExitWait:    5 * time.Second,
+	rmAttempts:     3,
+	rmPause:        500 * time.Millisecond,
 }
 
 // DockerSpec describes an upstream that runs in a Docker container, started
@@ -98,9 +127,10 @@ type DockerSpec struct {
 }
 
 var (
-	// dockerNamePattern is what Docker accepts as a container name. It also
-	// keeps a name from looking like an option.
-	dockerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	// dockerNamePattern is what Docker accepts as a container name
+	// (RestrictedNamePattern: two characters at least). It also keeps a name
+	// from looking like an option.
+	dockerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`)
 	// envNamePattern is a name that can be passed as -e NAME.
 	envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
@@ -525,19 +555,23 @@ func (u *dockerUpstream) Stop(ctx context.Context) error {
 // exited, `docker rm -f` again and again (the container may be created only
 // after a first `rm -f` found nothing); SIGKILL to the CLI if it still does
 // not exit; and on every path, a last `docker rm -f` whose exit code 0 is
-// the confirmation that no container of that name is left.
+// the confirmation that no container of that name is left. All of it ends
+// within StopGrace + dockerCleanupMargin (see there).
 func (u *dockerUpstream) terminate(running bool) error {
+	deadline := time.Now().Add(u.grace + u.hooks.cleanupMargin)
+	// The steps before the confirmation end here, so that it keeps its time.
+	steps := deadline.Add(-u.hooks.confirmReserve)
 	if running {
 		u.log.Info("stopping upstream container", "container", u.name, "pid", u.pid)
 		stopped := false
 		if !isClosed(u.force) {
-			stopped = u.dockerStop()
+			stopped = u.dockerStop(steps)
 		}
-		u.awaitRunExit(stopped)
+		u.awaitRunExit(stopped, steps)
 		if !isClosed(u.done) {
 			u.log.Warn("docker run did not exit; sending SIGKILL to its process group", "container", u.name, "pid", u.pid)
 			u.group().signal(syscall.SIGKILL)
-			limit := time.NewTimer(u.hooks.killWait)
+			limit := time.NewTimer(min(u.hooks.killWait, max(time.Until(steps), 0)))
 			defer limit.Stop()
 			select {
 			case <-u.done:
@@ -545,11 +579,11 @@ func (u *dockerUpstream) terminate(running bool) error {
 				// The container may still be removed: rm -f on every path.
 				return errors.Join(
 					u.leftBehind("docker run (pid "+strconv.Itoa(u.pid)+") did not exit after SIGKILL"),
-					u.confirmRemoved())
+					u.confirmRemoved(deadline))
 			}
 		}
 	}
-	return u.confirmRemoved()
+	return u.confirmRemoved(deadline)
 }
 
 // group returns the process group of the `docker run` CLI.
@@ -563,9 +597,14 @@ func dockerStopSeconds(grace time.Duration) int {
 	return max(1, int((grace+time.Second-1)/time.Second))
 }
 
-// dockerStop runs `docker stop -t <seconds> <name>` and reports whether it
-// exited with code 0. A caller of Stop that runs out of time aborts it.
-func (u *dockerUpstream) dockerStop() bool {
+// dockerStop runs `docker stop -t <seconds> <name>`, ending by until at the
+// latest, and reports whether it exited with code 0. A caller of Stop that
+// runs out of time aborts it.
+func (u *dockerUpstream) dockerStop(until time.Time) bool {
+	limit := min(u.grace+dockerCommandTimeout, time.Until(until))
+	if limit <= 0 {
+		return false
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -575,7 +614,7 @@ func (u *dockerUpstream) dockerStop() bool {
 		case <-ctx.Done():
 		}
 	}()
-	res := u.cli.run(ctx, u.grace+dockerCommandTimeout, 0, "stop", "-t", strconv.Itoa(dockerStopSeconds(u.grace)), u.name)
+	res := u.cli.run(ctx, limit, 0, "stop", "-t", strconv.Itoa(dockerStopSeconds(u.grace)), u.name)
 	if !res.ok() {
 		u.log.Warn("docker stop failed; removing the container", "container", u.name, "result", res.failure("docker stop").Error())
 		return false
@@ -584,10 +623,16 @@ func (u *dockerUpstream) dockerStop() bool {
 }
 
 // awaitRunExit waits until `docker run` has exited, calling `docker rm -f`
-// meanwhile, for at most hooks.runExitWait. After a `docker stop` that
-// succeeded, the CLI gets a moment to exit before the first `rm -f`.
-func (u *dockerUpstream) awaitRunExit(stopped bool) {
-	limit := time.NewTimer(u.hooks.runExitWait)
+// meanwhile, for at most hooks.runExitWait and not past until. After a
+// `docker stop` that succeeded, the CLI gets a moment to exit before the
+// first `rm -f`.
+func (u *dockerUpstream) awaitRunExit(stopped bool, until time.Time) {
+	wait := min(u.hooks.runExitWait, time.Until(until))
+	if wait <= 0 {
+		return
+	}
+	end := time.Now().Add(wait)
+	limit := time.NewTimer(wait)
 	defer limit.Stop()
 	pause := time.NewTimer(u.hooks.rmPause)
 	defer pause.Stop()
@@ -601,8 +646,12 @@ func (u *dockerUpstream) awaitRunExit(stopped bool) {
 		}
 	}
 	for !isClosed(u.done) {
-		res := u.cli.run(context.Background(), dockerCommandTimeout, 0, "rm", "-f", u.name)
-		u.log.Debug("removed the container while docker run is still running", "container", u.name, "result", res.failure("docker rm -f").Error())
+		remaining := time.Until(end)
+		if remaining <= 0 {
+			return
+		}
+		res := u.cli.run(context.Background(), min(dockerCommandTimeout, remaining), 0, "rm", "-f", u.name)
+		u.log.Debug("attempted to remove the container while docker run is still running", "container", u.name, "result", res.failure("docker rm -f").Error())
 		pause.Reset(u.hooks.rmPause)
 		select {
 		case <-u.done:
@@ -616,14 +665,22 @@ func (u *dockerUpstream) awaitRunExit(stopped bool) {
 
 // confirmRemoved runs `docker rm -f <name>` until it exits with code 0, the
 // confirmation that no container of that name is left (Docker answers 0 also
-// for a name that does not exist), at most hooks.rmAttempts times.
-func (u *dockerUpstream) confirmRemoved() error {
-	var last string
+// for a name that does not exist), at most hooks.rmAttempts times and not
+// past deadline.
+func (u *dockerUpstream) confirmRemoved(deadline time.Time) error {
+	last := "none could run before the cleanup deadline"
 	for attempt := 1; attempt <= u.hooks.rmAttempts; attempt++ {
 		if attempt > 1 {
+			if time.Until(deadline) <= u.hooks.rmPause {
+				break
+			}
 			time.Sleep(u.hooks.rmPause)
 		}
-		res := u.cli.run(context.Background(), dockerCommandTimeout, 0, "rm", "-f", u.name)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		res := u.cli.run(context.Background(), min(dockerCommandTimeout, remaining), 0, "rm", "-f", u.name)
 		if res.ok() {
 			u.log.Info("upstream container is gone", "container", u.name)
 			return nil

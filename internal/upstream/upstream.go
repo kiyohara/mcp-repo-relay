@@ -26,7 +26,9 @@ const (
 
 	// cleanupMargin is how long a cleanup may take on top of StopGrace: after
 	// the forced stop, this is the time allowed for confirming that nothing
-	// is left before the cleanup gives up with ErrLeftBehind.
+	// is left before the cleanup gives up with ErrLeftBehind. It is the bound
+	// of the exec upstream (StopGrace + 10s); docker has its own,
+	// dockerCleanupMargin (StopGrace + 30s).
 	cleanupMargin = 10 * time.Second
 
 	// waitDelay is the exec.Cmd.WaitDelay of every supervised process (the

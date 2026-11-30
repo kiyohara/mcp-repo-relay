@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -31,9 +33,22 @@ import (
 //     never listen, exit on request, leave a grandchild behind).
 //   - upstream-test-linger: the grandchild that upstream-test-child leaves
 //     behind.
+//   - a docker that hangs: with testDockerHangEnv in its environment, the
+//     test binary is a docker command whose subcommands named there never
+//     finish (a daemon that does not answer), and which hands every other
+//     subcommand to the fake docker. Its first argument is the subcommand,
+//     so this role is chosen by the environment, not by a role argument.
 const (
 	testChildArg  = "upstream-test-child"
 	testLingerArg = "upstream-test-linger"
+)
+
+// testDockerHangEnv lists the docker subcommands that hang, separated by
+// commas ("stop,rm"); testDockerWitnessEnv is the directory of the witness
+// lock files of the hanging commands ("docker-<subcommand>.lock").
+const (
+	testDockerHangEnv    = "UPSTREAM_TEST_DOCKER_HANG"
+	testDockerWitnessEnv = "UPSTREAM_TEST_DOCKER_WITNESS"
 )
 
 // testChildLifetime ends a child that a failed test left behind.
@@ -47,6 +62,7 @@ func TestMain(m *testing.M) {
 	fakeupstream.RunIfChild()
 	fakedocker.RunIfChild()
 	runIfTestChild()
+	runIfHangingDocker()
 
 	// Nothing in this package may write to the standard logger: net/http does
 	// so on its own in some corners, quoting bytes of the other side, and in
@@ -73,6 +89,32 @@ func runIfTestChild() {
 	case testLingerArg:
 		os.Exit(testLingerMain(os.Args[2:]))
 	}
+}
+
+func runIfHangingDocker() {
+	hang, ok := os.LookupEnv(testDockerHangEnv)
+	if !ok {
+		return
+	}
+	args := os.Args[1:]
+	if len(args) > 0 && slices.Contains(strings.Split(hang, ","), args[0]) {
+		os.Exit(hangingDockerMain(args[0]))
+	}
+	os.Exit(fakedocker.Main(args, os.Stdout, os.Stderr))
+}
+
+// hangingDockerMain is a docker subcommand that never finishes: it ignores
+// SIGTERM, takes its witness lock and sleeps until its lifetime ends.
+func hangingDockerMain(subcommand string) int {
+	signal.Ignore(syscall.SIGTERM)
+	held, err := holdWitness(os.Getenv(testDockerWitnessEnv), "docker-"+subcommand)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "hanging docker:", err)
+		return 1
+	}
+	defer func() { _ = held.Close() }()
+	time.Sleep(testChildLifetime)
+	return exitTestChildLifetime
 }
 
 // holdWitness takes an exclusive lock on the file <dir>/<role>.lock and keeps

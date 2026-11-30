@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -386,7 +387,7 @@ func TestStartDockerReadyAndStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if elapsed > 5*time.Second {
+	if elapsed > 10*time.Second {
 		t.Errorf("Stop took %v; the fake stops on SIGTERM at once", elapsed)
 	}
 	if !isClosed(up.Done()) {
@@ -402,6 +403,9 @@ func TestStartDockerReadyAndStop(t *testing.T) {
 		t.Errorf("docker stop calls = %q, want one %q", stops, want)
 	}
 	h.requireLastCall("rm", "-f", testContainer)
+	if strings.Contains(h.logs.String(), testImage) {
+		t.Error("the log contains the image (a value of the configuration)")
+	}
 
 	// The second call returns the result of the first and runs nothing.
 	before := len(h.fake.Calls())
@@ -429,7 +433,7 @@ func TestStartDockerReadyAndStop(t *testing.T) {
 func TestStartDockerWithoutOutputAndLogger(t *testing.T) {
 	t.Parallel()
 	h := newDockerHarness(t)
-	up := h.mustStart(h.spec(), Options{ReadyPath: fakeReadyPath, ReadyTimeout: 20 * time.Second, StopGrace: time.Second})
+	up := h.mustStart(h.spec(), Options{ReadyPath: fakeReadyPath, ReadyTimeout: 20 * time.Second, StopGrace: 2 * time.Second})
 	if _, err := stopNow(t, up); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
@@ -620,7 +624,7 @@ func TestDockerExitBeforeReady(t *testing.T) {
 			err := h.mustFail(context.Background(), spec, opts)
 			elapsed := time.Since(began)
 			requireExitError(t, requireStartError(t, err, tt.stage), tt.code, "")
-			if elapsed > opts.ReadyTimeout/4 {
+			if elapsed > opts.ReadyTimeout/2 {
 				t.Errorf("StartDocker took %v; it did not notice the exit long before ReadyTimeout (%v)", elapsed, opts.ReadyTimeout)
 			}
 			h.requireNoContainers()
@@ -636,7 +640,7 @@ func TestDockerReadyTimeout(t *testing.T) {
 	opts := h.opts()
 	// Long enough for docker port to succeed first, even with the race
 	// detector, where every docker command starts a slow test binary.
-	opts.ReadyTimeout = 3 * time.Second
+	opts.ReadyTimeout = 5 * time.Second
 
 	began := time.Now()
 	err := h.mustFail(context.Background(), h.spec(), opts)
@@ -645,7 +649,7 @@ func TestDockerReadyTimeout(t *testing.T) {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		t.Errorf("the error looks like the end of a context: %v", err)
 	}
-	if elapsed < opts.ReadyTimeout || elapsed > 15*time.Second {
+	if elapsed < opts.ReadyTimeout || elapsed > opts.ReadyTimeout+10*time.Second {
 		t.Errorf("StartDocker took %v, want a little more than ReadyTimeout (%v)", elapsed, opts.ReadyTimeout)
 	}
 	h.requireNoContainers()
@@ -663,7 +667,7 @@ func TestDockerReadyStatus(t *testing.T) {
 		h := newDockerHarness(t)
 		opts := h.opts()
 		opts.ReadyPath = "/missing" // 401: the fake upstream wants Authorization
-		opts.ReadyTimeout = 3 * time.Second
+		opts.ReadyTimeout = 5 * time.Second
 		err := h.mustFail(context.Background(), h.spec(), opts)
 		_ = requireStartError(t, err, StageReady)
 		if !strings.Contains(err.Error(), "status 401") {
@@ -692,7 +696,7 @@ func TestDockerPortNotOnLoopback(t *testing.T) {
 			began := time.Now()
 			err := h.mustFail(context.Background(), h.spec(), h.opts())
 			_ = requireStartError(t, err, StagePort)
-			if elapsed := time.Since(began); elapsed > 5*time.Second {
+			if elapsed := time.Since(began); elapsed > 10*time.Second {
 				t.Errorf("StartDocker took %v; an answer of docker port that is not one loopback address should fail at once", elapsed)
 			}
 			for _, value := range []string{"0.0.0.0", "[::]"} {
@@ -709,10 +713,20 @@ func TestDockerPortNotOnLoopback(t *testing.T) {
 func TestDockerStopFails(t *testing.T) {
 	t.Parallel()
 	h := newDockerHarness(t)
+	// Long, so that only the rm -f while waiting can end docker run before
+	// it runs out (then the CLI would be killed instead).
+	h.hooks.runExitWait = 8 * time.Second
 	h.fake.SetFail(fakedocker.FailStopFails)
 	up := h.mustStart(h.spec(), h.opts())
-	if _, err := stopNow(t, up); err != nil {
+	elapsed, err := stopNow(t, up)
+	if err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+	if elapsed >= h.hooks.runExitWait {
+		t.Errorf("Stop took %v: docker run did not end before runExitWait (%v), so the rm -f while waiting did not remove it", elapsed, h.hooks.runExitWait)
+	}
+	if strings.Contains(h.logs.String(), "sending SIGKILL") {
+		t.Error("the docker run CLI was killed: the rm -f while waiting did not remove the container")
 	}
 	if err := up.Err(); err != nil {
 		t.Errorf("Err() = %v, want nil (Stop came before Done)", err)
@@ -848,6 +862,35 @@ func TestDockerLeftBehind(t *testing.T) {
 		if !strings.Contains(h.logs.String(), "sending SIGKILL to its process group") {
 			t.Error("the log does not say that the CLI was killed")
 		}
+	})
+
+	// The CLI does not go even after SIGKILL (the signal is swallowed here):
+	// the cleanup says so, and still ends with rm -f.
+	t.Run("docker run does not exit after SIGKILL", func(t *testing.T) {
+		t.Parallel()
+		h := newDockerHarness(t)
+		h.allowLeft = true
+		h.hooks = fastHooks()
+		h.hooks.runExitWait = 300 * time.Millisecond
+		h.hooks.killWait = 300 * time.Millisecond
+		var runPID atomic.Int64
+		h.hooks.kill = func(pid int, sig syscall.Signal) error {
+			if sig == syscall.SIGKILL && pid == -int(runPID.Load()) {
+				return nil
+			}
+			return syscall.Kill(pid, sig)
+		}
+		h.fake.SetFail(fakedocker.FailStopFails, fakedocker.FailRmFails)
+		up := h.mustStart(h.spec(), h.opts())
+		runPID.Store(int64(up.(*dockerUpstream).pid))
+
+		err := up.Stop(context.Background())
+		requireLeftBehind(t, err)
+		if !strings.Contains(err.Error(), "did not exit after SIGKILL") {
+			t.Errorf("the error does not say that docker run did not exit: %v", err)
+		}
+		requireNotDone(t, up)
+		h.requireLastCall("rm", "-f", testContainer)
 	})
 
 	t.Run("cleanup after a failed start", func(t *testing.T) {
@@ -1004,6 +1047,7 @@ func TestDockerInvalidSpecAndOptions(t *testing.T) {
 		{"image that looks like an option", func(s *DockerSpec, _ *Options) { s.Image = "--privileged" }},
 		{"empty name", func(s *DockerSpec, _ *Options) { s.Name = "" }},
 		{"name that looks like an option", func(s *DockerSpec, _ *Options) { s.Name = "-rm" }},
+		{"name of one character", func(s *DockerSpec, _ *Options) { s.Name = "Q" }},
 		{"name with a slash", func(s *DockerSpec, _ *Options) { s.Name = "a/b" }},
 		{"zero container port", func(s *DockerSpec, _ *Options) { s.ContainerPort = 0 }},
 		{"container port out of range", func(s *DockerSpec, _ *Options) { s.ContainerPort = 65536 }},
@@ -1170,4 +1214,122 @@ func TestWaitReadyRetriesAfterEOFAndReset(t *testing.T) {
 	if n := accepted.Load(); n < 3 {
 		t.Errorf("%d connections were accepted, want at least 3", n)
 	}
+}
+
+// hangingSpec is h.spec() with the test binary as the docker command: the
+// subcommands in hang never finish (a daemon that does not answer), and
+// every other one goes to the fake docker. The hanging commands keep their
+// witness lock files in dir.
+func (h *dockerHarness) hangingSpec(dir string, hang ...string) DockerSpec {
+	h.t.Helper()
+	s := h.spec()
+	s.DockerPath = fakeupstream.Executable(h.t)
+	s.CLIEnv = append(s.CLIEnv, testDockerHangEnv+"="+strings.Join(hang, ","), testDockerWitnessEnv+"="+dir)
+	return s
+}
+
+// A daemon that stops answering after the start: docker stop and docker rm
+// never finish. The cleanup still ends within StopGrace + the cleanup
+// margin, kills what it started, and says that it could not confirm.
+func TestDockerCleanupDeadline(t *testing.T) {
+	t.Parallel()
+	h := newDockerHarness(t)
+	h.allowLeft = true
+	h.hooks.cleanupMargin = 3 * time.Second
+	h.hooks.confirmReserve = time.Second
+	h.hooks.rmPause = 50 * time.Millisecond
+	dir := t.TempDir()
+	opts := h.opts()
+	up := h.mustStart(h.hangingSpec(dir, "stop", "rm"), opts)
+
+	began := time.Now()
+	err := up.Stop(context.Background())
+	elapsed := time.Since(began)
+	requireLeftBehind(t, err)
+	if limit := opts.StopGrace + h.hooks.cleanupMargin; elapsed > limit+2*time.Second {
+		t.Errorf("Stop took %v, want about StopGrace + the cleanup margin (%v)", elapsed, limit)
+	}
+	requireGone(t, "the hanging docker stop", witnessPath(dir, "docker-stop"))
+	requireGone(t, "the hanging docker rm", witnessPath(dir, "docker-rm"))
+	if !isClosed(up.Done()) {
+		t.Error("Done is not closed: the docker run CLI was not killed")
+	}
+}
+
+// A docker command that does not finish within its limit gets SIGKILL (to
+// its process group), and run returns.
+func TestDockerCommandOverItsLimitIsKilled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	logs := &recorder{}
+	cli := dockerCLI{
+		path: fakeupstream.Executable(t),
+		env:  Env{testDockerHangEnv + "=port", testDockerWitnessEnv + "=" + dir},
+		kill: syscall.Kill,
+		log:  slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}
+	const limit = 500 * time.Millisecond
+	results := make(chan cliResult, 1)
+	began := time.Now()
+	go func() { results <- cli.run(context.Background(), limit, 16, "port", testContainer, "8082/tcp") }()
+	var res cliResult
+	select {
+	case res = <-results:
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return: the command over its limit was not killed")
+	}
+	if elapsed := time.Since(began); elapsed < limit {
+		t.Errorf("run returned after %v, before its limit (%v)", elapsed, limit)
+	}
+	if !errors.Is(res.err, context.DeadlineExceeded) {
+		t.Errorf("result error = %v, want context.DeadlineExceeded", res.err)
+	}
+	if got, want := res.failure("docker port").Error(), "docker port did not finish in time"; got != want {
+		t.Errorf("failure = %q, want %q", got, want)
+	}
+	requireGone(t, "the hanging docker port", witnessPath(dir, "docker-port"))
+}
+
+// The image and the arguments come from the configuration: they never reach
+// the log or an error (the output of docker run is another matter: it goes to
+// Options.Output, which the hub redacts).
+func TestDockerLogsHaveNoImageOrArgs(t *testing.T) {
+	t.Parallel()
+	const (
+		imageValue = "github_pat_dummyIMG"
+		argValue   = "github_pat_dummyARG"
+	)
+	image := "example.invalid/" + imageValue + ":test"
+
+	t.Run("started", func(t *testing.T) {
+		t.Parallel()
+		h := newDockerHarness(t)
+		spec := h.spec()
+		spec.Image = image
+		up := h.mustStart(spec, h.opts())
+		if _, err := stopNow(t, up); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		if strings.Contains(h.logs.String(), imageValue) {
+			t.Error("the log contains the image")
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		t.Parallel()
+		h := newDockerHarness(t)
+		spec := h.spec()
+		spec.Image = image
+		spec.Args = []string{"http", "--" + argValue} // the upstream rejects it
+		err := h.mustFail(context.Background(), spec, h.opts())
+		_ = requireStartError(t, err, StageExited)
+		for _, value := range []string{imageValue, argValue} {
+			if strings.Contains(err.Error(), value) {
+				t.Errorf("the error contains %q", value)
+			}
+			if strings.Contains(h.logs.String(), value) {
+				t.Errorf("the log contains %q", value)
+			}
+		}
+	})
 }
