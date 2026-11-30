@@ -27,9 +27,11 @@ const (
 	// drainTimeout is how long requests in flight may take when the hub
 	// stops. Server.Drain may take about a second more.
 	drainTimeout = 5 * time.Second
-	// stopTimeout is how long Run waits for Upstream.Stop: the default stop
-	// grace of the upstream package (5s) and 10s to confirm that nothing is
-	// left. Stop bounds itself in the same way; this is only the outer limit.
+	// stopTimeout is how long Run waits for Upstream.Stop. These are the
+	// numbers of exec: the default stop grace of the upstream package (5s)
+	// and 10s to confirm that nothing is left, the bound an exec Stop keeps
+	// by itself. The cleanup of docker may take StopGrace + 30s in all; H
+	// widens this per kind.
 	stopTimeout = 5*time.Second + 10*time.Second
 	// shutdownTimeout is how long the connections of clients may take to
 	// finish after the listener is closed.
@@ -49,6 +51,7 @@ var execBaseEnv = []string{"PATH", "HOME", "TMPDIR", "USER", "LANG"}
 // Log messages that tests and users look for.
 const (
 	msgPathEntriesRemoved = "removed PATH entries that are empty or not absolute"
+	msgInjectPathRemoved  = "removed PATH entries that are empty or not absolute from inject.env.PATH"
 	msgLeftBehind         = "upstream cleanup failed: a process or container may be left running"
 	msgSecretFailed       = "reading a secret failed"
 	msgUpstreamOutput     = "upstream output"
@@ -108,12 +111,15 @@ func Run(ctx context.Context, o RunOptions) error {
 	return run(ctx, o, defaultRunHooks)
 }
 
-// runHooks are the points where the tests replace the start of the upstream.
+// runHooks are the points where the tests replace parts of Run: the start of
+// the upstream, and the making of the secret resolver (to see the
+// environment that op gets).
 type runHooks struct {
-	startExec func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
+	startExec   func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
+	newResolver func(env []string, opPath string) *secret.Resolver
 }
 
-var defaultRunHooks = runHooks{startExec: upstream.StartExec}
+var defaultRunHooks = runHooks{startExec: upstream.StartExec, newResolver: newResolver}
 
 // Phase says where [Run] failed.
 type Phase int
@@ -226,7 +232,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	}
 
 	// 1, 2. Everything that can be checked without running anything.
-	p, err := prepare(o, env)
+	p, err := prepare(o, env, hooks)
 	if err != nil {
 		return err
 	}
@@ -237,12 +243,22 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	}
 
 	// 5. Secrets.
-	values, err := resolveSecrets(ctx, p, env, o.SecretTimeout, log)
+	if len(p.cfg.Secrets) > 0 {
+		log.Info("resolving secrets", "count", len(p.cfg.Secrets))
+	}
+	values, err := resolveSecrets(ctx, p, env, o.SecretTimeout, hooks)
 	if err != nil {
 		if ctx.Err() != nil {
 			// Stopped by the caller: not a failure of the secrets.
 			log.Info("stopped while resolving secrets")
 			return nil
+		}
+		var se *secret.Error
+		if errors.As(err, &se) && se.Kind == secret.KindFailed {
+			// Detail is not part of Error(); it is for display next to it. It
+			// can repeat a well-formed op:// reference, as Error() does. The
+			// reference itself is not logged.
+			log.Error(msgSecretFailed, "secret", se.Name, "exit_code", se.ExitCode, "detail", se.Detail)
 		}
 		return err
 	}
@@ -257,7 +273,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	if err != nil {
 		return &Error{Phase: PhaseSecrets, Err: err}
 	}
-	spec, err := execSpec(p, env, o.WorkDir, port, lookup)
+	spec, err := execSpec(p, env, o.WorkDir, port, lookup, log)
 	if err != nil {
 		return &Error{Phase: PhaseSecrets, Err: err}
 	}
@@ -336,17 +352,22 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	// Decided now: a cancellation during the cleanup below does not turn an
 	// exit of the upstream or a failure to serve into a stop.
 	canceled := ctx.Err() != nil
+	upstreamGone := isDone(up.Done())
 	switch {
 	case canceled:
 		// Cancellation wins over an upstream that ended at the same time.
 		phase, cause = 0, nil
 		log.Info("stopping the hub")
-	case serveErr != nil:
-		phase, cause = PhaseListen, fmt.Errorf("serving on the socket stopped: %w", serveErr)
-		log.Error("serving on the socket stopped", "error_type", fmt.Sprintf("%T", serveErr))
-	default:
+	case upstreamGone:
+		// Also when Serve returned at the same time: one result for one
+		// situation, whichever case select picked. The exit of the upstream
+		// is the likelier cause of the two, and its exit status is what the
+		// user needs to see.
 		phase, cause = PhaseRuntime, up.Err()
 		log.Error("the upstream exited while the hub was running")
+	default:
+		phase, cause = PhaseListen, fmt.Errorf("serving on the socket stopped: %w", serveErr)
+		log.Error("serving on the socket stopped", "error_type", fmt.Sprintf("%T", serveErr))
 	}
 
 	// The Server must not forward anything once the upstream is being
@@ -418,7 +439,7 @@ func stopUpstream(up upstream.Upstream, output interface{ Close() error }) error
 // prepare does steps 1 and 2 of docs/design/m1-hub.md §7: nothing is run.
 // It collects every problem and returns them at once: PhaseConfig if any of
 // them is one of the definition, PhasePrecondition otherwise.
-func prepare(o RunOptions, env []string) (*plan, error) {
+func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
 	var configProblems, preconditions []error
 
 	var cfg *config.Config
@@ -444,7 +465,7 @@ func prepare(o RunOptions, env []string) (*plan, error) {
 	if cfg != nil {
 		// Secret references: the form, and whether env: variables are set.
 		// The op provider can check without a path.
-		resolver := newResolver(env, "")
+		resolver := hooks.newResolver(env, "")
 		for _, problem := range unjoin(resolver.Check(cfg.Secrets)) {
 			var se *secret.Error
 			if errors.As(problem, &se) && se.Kind == secret.KindNotSet {
@@ -485,8 +506,8 @@ func prepare(o RunOptions, env []string) (*plan, error) {
 
 // resolveSecrets does step 5: it resolves every secret within timeout. A
 // failure is PhaseSecrets, or PhasePrecondition when op could not be started.
-// The caller looks at its own ctx first.
-func resolveSecrets(ctx context.Context, p *plan, env []string, timeout time.Duration, log *slog.Logger) (map[string]secret.Value, error) {
+// The caller looks at its own ctx first, and logs the detail of a failure.
+func resolveSecrets(ctx context.Context, p *plan, env []string, timeout time.Duration, hooks runHooks) (map[string]secret.Value, error) {
 	if len(p.cfg.Secrets) == 0 {
 		return map[string]secret.Value{}, nil
 	}
@@ -495,22 +516,14 @@ func resolveSecrets(ctx context.Context, p *plan, env []string, timeout time.Dur
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	log.Info("resolving secrets", "count", len(p.cfg.Secrets))
-	values, err := newResolver(env, p.opPath).Resolve(ctx, p.cfg.Secrets)
+	values, err := hooks.newResolver(env, p.opPath).Resolve(ctx, p.cfg.Secrets)
 	if err == nil {
 		return values, nil
 	}
 	phase := PhaseSecrets
 	var se *secret.Error
-	if errors.As(err, &se) {
-		switch se.Kind {
-		case secret.KindUnavailable:
-			phase = PhasePrecondition
-		case secret.KindFailed:
-			// Detail is not part of Error(); it is for display next to it.
-			// The reference is not logged.
-			log.Error(msgSecretFailed, "secret", se.Name, "exit_code", se.ExitCode, "detail", se.Detail)
-		}
+	if errors.As(err, &se) && se.Kind == secret.KindUnavailable {
+		phase = PhasePrecondition
 	}
 	return nil, &Error{Phase: phase, Err: err}
 }
@@ -632,7 +645,13 @@ func injectFunc(headers []config.Pair, l lookup) (func(h http.Header), error) {
 // execSpec builds the spec of the exec upstream: the arguments with ${port},
 // and an environment of the base variables of env and [inject.env] (which
 // wins over a base variable of the same name).
-func execSpec(p *plan, env []string, dir string, port int, l lookup) (upstream.ExecSpec, error) {
+//
+// The PATH of that environment is cleaned whatever its source (U1). The PATH
+// of env is clean already, so what is removed here came from
+// inject.env.PATH: a value of the definition, which may hold a secret. Only
+// the numbers are logged. The command was looked up with the PATH of env,
+// not with this one.
+func execSpec(p *plan, env []string, dir string, port int, l lookup, log *slog.Logger) (upstream.ExecSpec, error) {
 	args := make([]string, 0, len(p.cfg.Upstream.Args))
 	for i, arg := range p.cfg.Upstream.Args {
 		value, err := arg.Expand(l.portOnly)
@@ -663,7 +682,22 @@ func execSpec(p *plan, env []string, dir string, port int, l lookup) (upstream.E
 		childEnv = append(childEnv, pair.Name+"="+value)
 	}
 
-	return upstream.ExecSpec{Path: p.cmdPath, Args: args, Env: childEnv, Dir: dir, Port: port}, nil
+	clean, removed := procenv.CleanPath(childEnv)
+	if len(removed) > 0 {
+		log.Warn(msgInjectPathRemoved, "removed_count", len(removed), "remaining_count", pathEntryCount(clean))
+	}
+
+	return upstream.ExecSpec{Path: p.cmdPath, Args: args, Env: clean, Dir: dir, Port: port}, nil
+}
+
+// isDone reports whether ch is closed, without blocking.
+func isDone(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // logLines writes each line of the upstream's output as one log record. The

@@ -49,9 +49,10 @@ const (
 	unsetEnvVar = "HUB_TEST_UNSET"
 )
 
-// runWait bounds the wait for Run to return after it was asked to stop: the
-// drain (5s, and about 1s more), the stop of the upstream (up to 15s), the
-// shutdown (2s).
+// runWait bounds the wait for Run to return after it was asked to stop. These
+// are the numbers of exec: the drain (5s, and about 1s more), the stop of the
+// upstream (StopGrace + 10s), the shutdown (2s). The cleanup of docker may
+// take StopGrace + 30s; H widens this for docker.
 const runWait = 30 * time.Second
 
 // bindAttempts is how often startReady starts Run again when the port it
@@ -101,7 +102,8 @@ type runEnv struct {
 	exe   string
 	op    *opmock.Mock // nil: no op mock in PATH
 	base  []string     // the environment before the op mock's settings
-	logs  *logBuffer
+	logs  *logBuffer   // the log as JSON
+	text  *logBuffer   // the same log as text
 	opts  RunOptions
 	hooks runHooks
 
@@ -119,6 +121,7 @@ func newRunEnv(t *testing.T, config string) *runEnv {
 		exe:   fakeupstream.Executable(t),
 		op:    opmock.New(t),
 		logs:  &logBuffer{},
+		text:  &logBuffer{},
 		hooks: defaultRunHooks,
 	}
 	dir := t.TempDir()
@@ -132,9 +135,18 @@ func newRunEnv(t *testing.T, config string) *runEnv {
 	h.opts = RunOptions{
 		ConfigPath: path,
 		SocketPath: testSocketPath(t),
-		Logger:     slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:     runLogger(h.logs, h.text),
 	}
 	return h
+}
+
+// runLogger writes every record of Run as JSON to jsonLog (which the tests
+// decode) and as text to textLog. Both are checked for leaks: the text
+// handler prints a struct with %+v, unexported fields included (a
+// config.Template, for one), where JSON shows {}. The CLI may choose either.
+func runLogger(jsonLog, textLog io.Writer) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: slog.LevelDebug}
+	return slog.New(slog.NewMultiHandler(slog.NewJSONHandler(jsonLog, opts), slog.NewTextHandler(textLog, opts)))
 }
 
 // withoutOp takes the op mock out: PATH is only an empty directory, and the
@@ -196,6 +208,7 @@ func (h *runEnv) runOnce(ctx context.Context) error {
 type runningHub struct {
 	cancel context.CancelFunc
 	done   chan error
+	sock   string // must be gone once Run has returned
 
 	once sync.Once
 	err  error
@@ -207,6 +220,8 @@ func (r *runningHub) wait(t testing.TB) error {
 	r.once.Do(func() {
 		select {
 		case r.err = <-r.done:
+			// Every way Run ends removes the socket.
+			requireNoSocket(t, r.sock)
 		case <-time.After(runWait):
 			t.Fatal("Run did not return in time")
 		}
@@ -228,7 +243,7 @@ func (h *runEnv) startReady() *runningHub {
 		ctx, cancel := context.WithCancel(context.Background())
 		// Set before Run starts, read by hooks inside Run.
 		h.cancelRun = cancel
-		r := &runningHub{cancel: cancel, done: make(chan error, 1)}
+		r := &runningHub{cancel: cancel, done: make(chan error, 1), sock: h.opts.SocketPath}
 		ready := make(chan struct{})
 		o := h.options()
 		o.OnReady = func() { close(ready) }
@@ -316,7 +331,8 @@ func requireNoValue(t testing.TB, what, text string, values ...string) {
 // requireNoLeak checks the log and the error of a Run for the values.
 func (h *runEnv) requireNoLeak(err error, values ...string) {
 	h.t.Helper()
-	requireNoValue(h.t, "the log", h.logs.String(), values...)
+	requireNoValue(h.t, "the JSON log", h.logs.String(), values...)
+	requireNoValue(h.t, "the text log", h.text.String(), values...)
 	if err != nil {
 		requireNoValue(h.t, "Error()", err.Error(), values...)
 		requireNoValue(h.t, "%+v", fmt.Sprintf("%+v", err), values...)
@@ -580,13 +596,13 @@ func TestRunLate(t *testing.T) {
 	// still PhaseRuntime. What counts is the moment the end was seen.
 	t.Parallel()
 	h := newRunEnv(t, strings.ReplaceAll(envConfig, `"${port}"]`, `"${port}", "-lifetime", "3s"]`))
-	h.hooks = runHooks{startExec: func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+	h.hooks.startExec = func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
 		up, err := upstream.StartExec(ctx, s, o)
 		if err != nil {
 			return nil, err
 		}
 		return cancelOnStop{Upstream: up, cancel: h.cancelRun}, nil
-	}}
+	}
 	r := h.startReady()
 	err := r.wait(t)
 	requirePhase(t, err, PhaseRuntime)
@@ -910,7 +926,7 @@ func TestRunOpStop(t *testing.T) {
 			return ctx, cancel
 		}},
 		{name: "deadline", ctx: func(*runEnv) (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.Background(), 500*time.Millisecond)
+			return context.WithTimeout(context.Background(), 2*time.Second)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -981,10 +997,13 @@ PORT = "${port}"
 	requireNoSocket(t, h.opts.SocketPath)
 }
 
-// listenTaken returns hooks that start the upstream with start and then put
-// a file at the socket path, so that ListenUnix fails.
-func listenTaken(sock string, start func(context.Context, upstream.ExecSpec, upstream.Options) (upstream.Upstream, error)) runHooks {
-	return runHooks{startExec: func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+// startFunc starts an upstream, as upstream.StartExec does.
+type startFunc = func(context.Context, upstream.ExecSpec, upstream.Options) (upstream.Upstream, error)
+
+// listenTaken returns a start that starts the upstream with start and then
+// puts a file at the socket path, so that ListenUnix fails.
+func listenTaken(sock string, start startFunc) startFunc {
+	return func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
 		up, err := start(ctx, s, o)
 		if err == nil {
 			err = os.WriteFile(sock, nil, 0o600)
@@ -994,7 +1013,7 @@ func listenTaken(sock string, start func(context.Context, upstream.ExecSpec, ups
 			}
 		}
 		return up, err
-	}}
+	}
 }
 
 func TestRunListen(t *testing.T) {
@@ -1002,7 +1021,7 @@ func TestRunListen(t *testing.T) {
 	// the result is PhaseListen.
 	t.Parallel()
 	h := newRunEnv(t, envConfig)
-	h.hooks = listenTaken(h.opts.SocketPath, upstream.StartExec)
+	h.hooks.startExec = listenTaken(h.opts.SocketPath, upstream.StartExec)
 	err := h.runOnce(context.Background())
 	requirePhase(t, err, PhaseListen)
 	if !errors.Is(err, ErrSocketExists) {
@@ -1017,10 +1036,10 @@ func TestRunStartCancel(t *testing.T) {
 	h := newRunEnv(t, envConfig)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h.hooks = runHooks{startExec: func(ctx context.Context, _ upstream.ExecSpec, _ upstream.Options) (upstream.Upstream, error) {
+	h.hooks.startExec = func(ctx context.Context, _ upstream.ExecSpec, _ upstream.Options) (upstream.Upstream, error) {
 		cancel()
 		return nil, fmt.Errorf("upstream start canceled: %w", ctx.Err())
-	}}
+	}
 	if err := h.runOnce(ctx); err != nil {
 		t.Errorf("Run returned %v, want nil", err)
 	}
@@ -1071,7 +1090,7 @@ func TestRunLeft(t *testing.T) {
 		// A stop by the caller is not nil when the cleanup failed.
 		t.Parallel()
 		h := newRunEnv(t, envConfig)
-		h.hooks = runHooks{startExec: startLeft}
+		h.hooks.startExec = startLeft
 		r := h.startReady()
 		r.cancel()
 		h.requireLeft(r.wait(t))
@@ -1080,7 +1099,7 @@ func TestRunLeft(t *testing.T) {
 		// Nor is an exit of the upstream PhaseRuntime; the exit is kept.
 		t.Parallel()
 		h := newRunEnv(t, strings.ReplaceAll(envConfig, `"${port}"]`, `"${port}", "-lifetime", "3s"]`))
-		h.hooks = runHooks{startExec: startLeft}
+		h.hooks.startExec = startLeft
 		r := h.startReady()
 		err := r.wait(t)
 		h.requireLeft(err)
@@ -1093,9 +1112,9 @@ func TestRunLeft(t *testing.T) {
 		// Nor is a failed start PhaseUpstream when its cleanup failed.
 		t.Parallel()
 		h := newRunEnv(t, envConfig)
-		h.hooks = runHooks{startExec: func(context.Context, upstream.ExecSpec, upstream.Options) (upstream.Upstream, error) {
+		h.hooks.startExec = func(context.Context, upstream.ExecSpec, upstream.Options) (upstream.Upstream, error) {
 			return nil, errors.Join(&upstream.StartError{Stage: upstream.StageReady, Err: errors.New("test")}, errTestLeft)
-		}}
+		}
 		err := h.runOnce(context.Background())
 		h.requireLeft(err)
 		var startErr *upstream.StartError
@@ -1107,7 +1126,7 @@ func TestRunLeft(t *testing.T) {
 		// Nor is a failed listen PhaseListen.
 		t.Parallel()
 		h := newRunEnv(t, envConfig)
-		h.hooks = listenTaken(h.opts.SocketPath, startLeft)
+		h.hooks.startExec = listenTaken(h.opts.SocketPath, startLeft)
 		err := h.runOnce(context.Background())
 		requirePhase(t, err, PhaseCleanup)
 		if !errors.Is(err, ErrSocketExists) || !errors.Is(err, upstream.ErrLeftBehind) {
@@ -1210,4 +1229,148 @@ func TestRunLeak(t *testing.T) {
 		}
 		h.requireNoLeak(err, values...)
 	})
+}
+
+// ---- what the upstream gets, and what it prints ----
+
+// echoConfig passes a resolved secret to hub-test-child, which prints it.
+const echoConfig = `
+[upstream]
+kind = "exec"
+command = @EXE@
+args = ["hub-test-child", "-port", "${port}", "-echo-env", "TOK"]
+ready_path = "/.well-known/oauth-protected-resource"
+
+[secrets]
+T = "env:HUB_TEST_TOKEN"
+
+[inject.env]
+TOK = "${secrets.T}"
+`
+
+func TestRunRedact(t *testing.T) {
+	// The output of the upstream reaches the log through the Redactor, one
+	// Info record per line, also a value cut over two writes and a last
+	// line without a line break.
+	t.Parallel()
+	const outToken = dummyTokenPrefix + "OUT"
+	h := newRunEnv(t, echoConfig)
+	h.base = append(h.base, "HUB_TEST_TOKEN="+outToken)
+	r := h.startReady()
+	r.cancel()
+	if err := r.wait(t); err != nil {
+		t.Errorf("Run returned %v, want nil", err)
+	}
+
+	var lines []string
+	for _, record := range h.logs.records(t) {
+		if record["msg"] == msgUpstreamOutput {
+			if record["level"] != "INFO" {
+				t.Errorf("upstream output at level %v, want INFO", record["level"])
+			}
+			line, _ := record["line"].(string)
+			lines = append(lines, line)
+		}
+	}
+	for _, want := range []string{"tok=[REDACTED]", "split=[REDACTED]"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("no upstream output line %q in %q", want, lines)
+		}
+	}
+	h.requireNoLeak(nil, outToken)
+}
+
+func TestRunEnvNUL(t *testing.T) {
+	// A secret whose value cannot go into an environment variable: the
+	// error names the variable, not the value.
+	t.Parallel()
+	h := newRunEnv(t, echoConfig)
+	h.base = append(h.base, "HUB_TEST_TOKEN="+envToken+"\x00x")
+	err := h.runOnce(context.Background())
+	requirePhase(t, err, PhaseSecrets)
+	if !strings.Contains(err.Error(), "inject.env.TOK") {
+		t.Errorf("%v: want the name of the variable", err)
+	}
+	h.requireNoLeak(err, envToken)
+}
+
+func TestRunChildEnv(t *testing.T) {
+	t.Parallel()
+	base := []string{
+		"PATH=/usr/bin:/bin", "HOME=/hub/home", "TMPDIR=/hub/tmp", "USER=hubuser", "LANG=C", "UNRELATED=1",
+	}
+	t.Run("base", func(t *testing.T) {
+		// The base variables of J7 reach the upstream, nothing else of the
+		// hub's environment does, and [inject.env] wins over a base
+		// variable of the same name.
+		t.Parallel()
+		h := newRunEnv(t, envConfig+"\n[inject.env]\nHOME = \"/from/config\"\nEXTRA = \"1\"\n")
+		h.base = slices.Clone(base)
+		h.startReady()
+		var env []string
+		getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+		slices.Sort(env)
+		want := []string{
+			"EXTRA=1", "HOME=/from/config", "LANG=C", "PATH=" + h.op.BinDir() + ":/usr/bin:/bin", "TMPDIR=/hub/tmp", "USER=hubuser",
+		}
+		if !slices.Equal(env, want) {
+			t.Errorf("environment of the upstream:\n got %q\nwant %q", env, want)
+		}
+	})
+	t.Run("path", func(t *testing.T) {
+		// A PATH from [inject.env] is cleaned too (U1). The warning has the
+		// numbers only: the entries are values of the definition.
+		t.Parallel()
+		h := newRunEnv(t, envConfig+"\n[inject.env]\nPATH = \":rel/dir:/usr/bin:.\"\n")
+		h.base = slices.Clone(base)
+		h.startReady()
+		var env []string
+		getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+		if got := pathOf(env); got != "/usr/bin" {
+			t.Errorf("PATH of the upstream is %q, want /usr/bin", got)
+		}
+		record, ok := h.record(msgInjectPathRemoved)
+		switch {
+		case !ok:
+			t.Errorf("the log has no %q record", msgInjectPathRemoved)
+		case record["level"] != "WARN" || record["removed_count"] != float64(3) || record["remaining_count"] != float64(1):
+			t.Errorf("record %v, want WARN with removed_count 3 and remaining_count 1", record)
+		}
+		if _, ok := record["removed"]; ok {
+			t.Error("the record lists the removed entries")
+		}
+		if _, ok := h.record(msgPathEntriesRemoved); ok {
+			t.Error("the PATH of the hub was clean, but its warning is there")
+		}
+		requireNoValue(t, "the JSON log", h.logs.String(), "rel/dir")
+		requireNoValue(t, "the text log", h.text.String(), "rel/dir")
+	})
+}
+
+func TestRunOpEnv(t *testing.T) {
+	// op gets the environment with the cleaned PATH, for the checks and for
+	// the resolution.
+	t.Parallel()
+	h := newRunEnv(t, flowConfig)
+	h.base = []string{"PATH=:rel/dir:/usr/bin", "HOME=" + t.TempDir()}
+	h.op.SetFail(opmock.FailDenied)
+	var seen [][]string
+	h.hooks.newResolver = func(env []string, opPath string) *secret.Resolver {
+		seen = append(seen, slices.Clone(env))
+		return newResolver(env, opPath)
+	}
+	err := h.runOnce(context.Background())
+	requirePhase(t, err, PhaseSecrets)
+	if calls := h.opCalls(); len(calls) != 1 {
+		t.Errorf("op was called %d times, want 1", len(calls))
+	}
+	if len(seen) != 2 {
+		t.Fatalf("%d resolvers were made, want 2 (check, resolve)", len(seen))
+	}
+	want := h.op.BinDir() + ":/usr/bin"
+	for i, env := range seen {
+		if got := pathOf(env); got != want {
+			t.Errorf("resolver %d got PATH %q, want %q", i, got, want)
+		}
+	}
 }

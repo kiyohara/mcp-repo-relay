@@ -58,7 +58,8 @@ func TestMain(m *testing.M) {
 // array. Arguments after the flags are accepted and ignored, without being
 // printed. It writes one line to stderr when it listens, and exits 0 on
 // SIGTERM, 1 when it cannot listen or -exit is given (before listening), and
-// 3 when -lifetime has passed.
+// 3 when -lifetime has passed. -echo-env NAME prints the value of NAME on
+// stderr, at the start and at the end (see the code for the exact form).
 //
 // FAKE_UPSTREAM_EXPECT_AUTHORIZATION sets the expected Authorization, as for
 // the fake upstream.
@@ -68,9 +69,20 @@ func testChildMain(args []string, stderr io.Writer) int {
 	port := flags.Int("port", 0, "loopback port to listen on")
 	lifetime := flags.Duration("lifetime", time.Minute, "exit with code 3 after this time")
 	exit := flags.Bool("exit", false, "exit with code 1 at once, without listening")
+	echoEnv := flags.String("echo-env", "", "print the value of this variable on stderr")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(stderr, "hub-test-child: invalid flags")
 		return 2
+	}
+	if *echoEnv != "" {
+		// One line whose value is cut over two writes now, and, on SIGTERM,
+		// one without a line break at the end (it stays unfinished until the
+		// hub closes its writer).
+		value := os.Getenv(*echoEnv)
+		half := len(value) / 2
+		fmt.Fprint(stderr, "tok="+value[:half])
+		fmt.Fprint(stderr, value[half:]+"\n")
+		defer fmt.Fprint(stderr, "split="+value)
 	}
 	if *exit {
 		fmt.Fprintln(stderr, "hub-test-child: exiting as asked")
