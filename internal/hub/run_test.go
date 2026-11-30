@@ -49,11 +49,14 @@ const (
 	unsetEnvVar = "HUB_TEST_UNSET"
 )
 
-// runWait bounds the wait for Run to return after it was asked to stop. These
-// are the numbers of exec: the drain (5s, and about 1s more), the stop of the
-// upstream (StopGrace + 10s), the shutdown (2s). The cleanup of docker may
-// take StopGrace + 30s; H widens this for docker.
-const runWait = 30 * time.Second
+// runWait and runWaitDocker bound the wait for Run to return after it was
+// asked to stop: the drain (5s, and about 1s more), the stop of the upstream
+// (StopGrace + 10s for exec, StopGrace + 30s for docker), the shutdown (2s)
+// and the return of Serve (5s), with some room.
+const (
+	runWait       = 30 * time.Second
+	runWaitDocker = 60 * time.Second
+)
 
 // bindAttempts is how often startReady starts Run again when the port it
 // picked for the upstream was taken (docs/design/m1-hub.md §5.1).
@@ -106,6 +109,7 @@ type runEnv struct {
 	text  *logBuffer   // the same log as text
 	opts  RunOptions
 	hooks runHooks
+	wait  time.Duration // runWait or runWaitDocker
 
 	opBase    int                // op read calls before the latest attempt
 	cancelRun context.CancelFunc // cancels the Run of the latest startReady
@@ -123,6 +127,7 @@ func newRunEnv(t *testing.T, config string) *runEnv {
 		logs:  &logBuffer{},
 		text:  &logBuffer{},
 		hooks: defaultRunHooks,
+		wait:  runWait,
 	}
 	dir := t.TempDir()
 	h.base = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
@@ -188,7 +193,7 @@ func (h *runEnv) opCalls() []string {
 // taken.
 func (h *runEnv) runOnce(ctx context.Context) error {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, testTimeout+runWait)
+	ctx, cancel := context.WithTimeout(ctx, testTimeout+h.wait)
 	defer cancel()
 	for attempt := 1; ; attempt++ {
 		before := len(h.logs.String())
@@ -208,7 +213,8 @@ func (h *runEnv) runOnce(ctx context.Context) error {
 type runningHub struct {
 	cancel context.CancelFunc
 	done   chan error
-	sock   string // must be gone once Run has returned
+	sock   string        // must be gone once Run has returned
+	limit  time.Duration // how long wait waits
 
 	once sync.Once
 	err  error
@@ -222,7 +228,7 @@ func (r *runningHub) wait(t testing.TB) error {
 		case r.err = <-r.done:
 			// Every way Run ends removes the socket.
 			requireNoSocket(t, r.sock)
-		case <-time.After(runWait):
+		case <-time.After(r.limit):
 			t.Fatal("Run did not return in time")
 		}
 	})
@@ -243,7 +249,7 @@ func (h *runEnv) startReady() *runningHub {
 		ctx, cancel := context.WithCancel(context.Background())
 		// Set before Run starts, read by hooks inside Run.
 		h.cancelRun = cancel
-		r := &runningHub{cancel: cancel, done: make(chan error, 1), sock: h.opts.SocketPath}
+		r := &runningHub{cancel: cancel, done: make(chan error, 1), sock: h.opts.SocketPath, limit: h.wait}
 		ready := make(chan struct{})
 		o := h.options()
 		o.OnReady = func() { close(ready) }
@@ -263,7 +269,7 @@ func (h *runEnv) startReady() *runningHub {
 				continue
 			}
 			h.t.Fatalf("Run returned before it was ready: %v", err)
-		case <-time.After(testTimeout + runWait):
+		case <-time.After(testTimeout + h.wait):
 			cancel()
 			h.t.Fatal("Run did not become ready in time")
 		}
@@ -829,31 +835,7 @@ func TestRunConfig(t *testing.T) {
 	}
 }
 
-func TestRunDocker(t *testing.T) {
-	// Until kind = "docker" is implemented, Run refuses it before op runs.
-	t.Parallel()
-	h := newRunEnv(t, `
-[upstream]
-kind = "docker"
-image = "example.test/upstream:1"
-port = 8082
-
-[secrets]
-GITHUB_TOKEN = "op://Vault/Item/token"
-
-[inject.headers]
-"Authorization" = "Bearer ${secrets.GITHUB_TOKEN}"
-`)
-	h.op.SetSecret(tokenRef, runToken)
-	err := h.runOnce(context.Background())
-	requirePhase(t, err, PhaseUpstream)
-	if !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("%v: want errors.ErrUnsupported", err)
-	}
-	if calls := h.opCalls(); len(calls) != 0 {
-		t.Errorf("op was called %d times", len(calls))
-	}
-}
+// The docker upstream is tested in run_docker_test.go.
 
 // ---- secrets ----
 

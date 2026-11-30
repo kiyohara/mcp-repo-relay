@@ -14,4 +14,15 @@
 //
 // The Server and the socket code do not import config, secret, upstream or
 // procenv; whoever assembles a hub passes them plain values and functions.
+//
+// [Run] is that assembly (docs/design/m1-hub.md §7). It reads the server
+// definition, checks what can be checked without running anything, makes
+// sure that the image of a docker upstream is present, resolves the secrets
+// (env: first, then op), starts the upstream (an exec process or a docker
+// container), and serves a Server on the socket until its ctx ends or the
+// upstream exits. Whatever the end, it stops the upstream and confirms that
+// nothing is left before it returns; its error says in which [Phase] it
+// failed, and PhaseCleanup that something may be left running. Run looks up
+// executables only in the PATH it is given and never logs a value of the
+// definition, a secret, or bytes that the upstream chose.
 package hub
