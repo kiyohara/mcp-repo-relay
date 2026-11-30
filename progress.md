@@ -67,7 +67,18 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       6. CLAUDE.md のレイアウトに `internal/procenv`、`internal/testutil/fakedocker`、`tools/mcp-host-probe` を足す。
     - **PR #13（CLAUDE.md だけ。上の 5 と 6 の文面）は draft。merge はユーザーの確認待ち。** worktree は `.claude/worktrees/claude-md-m1`、ブランチは `docs-claude-md-m1`。
     - **次の一団（2026-11-30 に起動。すべて Opus／高）:** 設計メモの直し（`m1-memo-fixes`）、race detector（`m1-race`。CI の workflow を変える）、F `m1-upstream-docker`、G `m1-hub-run`。F と G の依頼文には、上の「設計メモに後でまとめて入れる直し」と決まりを直接書き、優先の順を「main のコード、依頼文、設計メモ」とする（メモの直しの merge を待たない）。**K `m1-readme` は、メモの直しが merge されてから起動する**（K はメモ §10 を README に写すため）。第3波（2本）: H `m1-hub-run-docker`、I `m1-hub-cli`。
-    - merge の確認は、PR #13、メモの直し、race detector の3本をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）の「socket は `t.TempDir()`」と「`-race` は使えない」は、それぞれの PR が入ったら直す。
+    - **main の CI が、`b00b234`（6本の merge の直後）で1回落ちた。** `internal/hub` の `TestUpstreamClosedEarly` が、ログの `reason`（`closed_before_response`）を待って時間切れ。手元（コンテナと macOS）と PR #9 の head の CI では通る。仮説（未確認）: 偽 upstream が body を読まずに閉じるので、タイミングで RST になり、hub の分類が変わる。直す PR `m1-hub-closed-early` を起動した。直るまで、ほかの PR の CI でこのテストだけが落ちたら、再実行してよい。
+
+      | 作業 | ブランチ | ワーカーの id（Opus／高） | 状態（2026-11-30） |
+      |---|---|---|---|
+      | 不安定なテストの直し | `m1-hub-closed-early` | `ad7bfa4b6cc2a28db` | 作業中 |
+      | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | 作業中 |
+      | race detector | `m1-race` | `a58979be51affe7e5` | 作業中 |
+      | F | `m1-upstream-docker` | `abbc74c13ec574188` | 作業中 |
+      | G | `m1-hub-run` | `ac41598a92029ceaa` | 作業中 |
+
+      共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
+    - merge の確認は、PR #13、不安定なテストの直し、メモの直し、race detector をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）の「socket は `t.TempDir()`」と「`-race` は使えない」は、それぞれの PR が入ったら直す。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
