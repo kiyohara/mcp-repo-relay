@@ -519,8 +519,11 @@ func TestDockerPortHint(t *testing.T) {
 	t.Parallel()
 	t.Run("ready", func(t *testing.T) {
 		t.Parallel()
-		d := newDockerEnv(t, strings.ReplaceAll(presetConfig, `"20s"`, `"1s"`))
-		d.docker.SetReadyDelay(4 * time.Second)
+		// The ready timeout leaves room for docker port, which takes about
+		// a second per call under the race detector (D42); the container
+		// does not answer before it has passed.
+		d := newDockerEnv(t, strings.ReplaceAll(presetConfig, `"20s"`, `"8s"`))
+		d.docker.SetReadyDelay(30 * time.Second)
 		d.useFake()
 		err := d.runOnce(context.Background())
 		requirePhase(t, err, PhaseUpstream)
