@@ -1585,14 +1585,22 @@ func (trace *idleTrace) calls() []error {
 const idleAttempts = 3
 
 // TestUpstreamDoneIdle needs a connection to the upstream that is idle in the
-// hub's Transport when the upstream exits. That a connection goes idle after
-// a response is net/http's choice, not the hub's: when the response body has
-// been read, the Transport keeps the connection only if its writer has
-// reported the request written, and it waits 50ms for that report
-// (maxWriteWaitBeforeConnReuse). If the writer goroutine is held up longer
-// (a loaded machine), the Transport closes the connection without logging
-// anything. The upstream then sees a closed connection that the test would
-// take for the hub's reaction to the exit.
+// hub's Transport when the upstream exits. Whether a connection goes idle
+// after a response is not certain: when the response body has been read, the
+// Transport keeps the connection only if its writer has reported the request
+// written without an error, and it closes the connection without logging
+// anything otherwise. Two timings make that happen:
+//
+//   - The writer has not reported within 50ms (maxWriteWaitBeforeConnReuse),
+//     because its goroutine was held up (a loaded machine).
+//   - The writer has sent the body but not yet read the incoming request
+//     body to its end when the hub relays the response header. The hub's HTTP
+//     server then closes the incoming body (it does not run in full duplex),
+//     the writer's last read fails, and the connection is dropped. A delay of
+//     a few milliseconds is enough (PR #27).
+//
+// The upstream then sees a closed connection that the test would take for
+// the hub's reaction to the exit.
 //
 // So the test does not count on it. httptrace's PutIdleConn says, before the
 // proxy sees the end of the body (and so before the hub's handler returns),
