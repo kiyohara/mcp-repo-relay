@@ -79,7 +79,7 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 
 - hub は `scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を使う。`--socket` は、`$TMPDIR` の下に `mktemp -d` で作った 0700 のフォルダの中に置く（README §6.1、D33）。終わったら消す。
 - secret は `env:` の参照にし、値は `github_pat_dummy` で始めるダミーにする（`op://` を書かなければ、hub は `op` を探さない）。本物の `op` は使わない。
-- github-mcp-server の image を起動する項目（#29〜#31。#29 と #30 も、この image を使う）では、外向きの通信を止める必要がある（test-doubles.md の §2.3）。hub は `docker run` の引数を config から作り、`--network` を足す口を持たない（README §10 の D24）。止め方は、**M4 でユーザーが決める**。決まるまで、これらの項目は行わない。考えた案と、その難点（どれも推測で、試していない）: `--network none` では `-p` の port の公開も効かなくなる見込み。PATH の先頭に置いた `docker` の wrapper で `--network none` を足す方法も、同じ理由で使えない。`[inject.env]` で `HTTPS_PROXY` を届かない proxy に向ける方法は、server が環境変数の proxy に従う場合しか効かず、確実に止める手段ではない。
+- github-mcp-server の image を起動する項目（#30 と #31。#29 も、この image で行う場合は同じ）では、外向きの通信を止める必要がある（test-doubles.md の §2.3）。hub は `docker run` の引数を config から作り、`--network` を足す口を持たない（README §10 の D24）。止め方は、**M4 でユーザーが決める**。決まるまで、これらの項目は行わない。考えた案と、その難点（どれも推測で、試していない）: `--network none` では `-p` の port の公開も効かなくなる見込み。PATH の先頭に置いた `docker` の wrapper で `--network none` を足す方法も、同じ理由で使えない。`[inject.env]` で `HTTPS_PROXY` を届かない proxy に向ける方法は、server が環境変数の proxy に従う場合しか効かず、確実に止める手段ではない。
 - 終わったら、`docker ps -a --filter label=mcp-repo-relay.server` で、残ったコンテナがないことを確かめる。
 
 | # | 確かめること | 手順 | 想定（偽物の動き） | 実測（版、日付） |
