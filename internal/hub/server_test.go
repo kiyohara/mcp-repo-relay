@@ -1915,8 +1915,11 @@ func TestServerSettings(t *testing.T) {
 	requireNoSecret(t, "the log", logs.String())
 	var sources []any
 	for _, record := range logs.records(t) {
+		// The message is not printed: where this fails, it may be the
+		// text that was to be dropped, with the token in it.
 		if record["level"] != "WARN" || record["msg"] != withheldMessage {
-			t.Errorf("level %v, message %q; want WARN and %q", record["level"], record["msg"], withheldMessage)
+			t.Errorf("level %v, and the message is the fixed line: %t; want WARN and %q",
+				record["level"], record["msg"] == withheldMessage, withheldMessage)
 		}
 		if size, ok := record["bytes"].(float64); !ok || size <= float64(len(injectedToken)) {
 			t.Errorf("bytes = %v, want the length of the dropped message", record["bytes"])
