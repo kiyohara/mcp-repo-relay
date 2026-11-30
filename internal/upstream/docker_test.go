@@ -22,6 +22,7 @@ import (
 
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // The tests of StartDocker run the fake docker (docs/test-doubles.md §6),
@@ -60,6 +61,8 @@ func newDockerHarness(t *testing.T) *dockerHarness {
 				t.Errorf("container %s (pid %d) was left running", c.Name, c.PID)
 			}
 		}
+		// A race in docker run does not fail the test on its own (raceexit).
+		raceexit.RequireNoReport(t, "output of docker run", h.out.String())
 		if t.Failed() || testing.Verbose() {
 			t.Logf("log of the upstream package:\n%s", h.logs.String())
 		}
@@ -638,8 +641,10 @@ func TestDockerReadyTimeout(t *testing.T) {
 	h := newDockerHarness(t)
 	h.fake.SetReadyDelay(time.Minute)
 	opts := h.opts()
-	// Long enough for docker port to succeed first, even with the race
-	// detector, where every docker command starts a slow test binary.
+	// Long enough for docker port to succeed first. Every docker command
+	// starts the test binary again, which is slower under the race
+	// detector; it no longer sleeps a second at exit (raceexit), so this is
+	// room to spare rather than what it needs.
 	opts.ReadyTimeout = 5 * time.Second
 
 	began := time.Now()
@@ -668,8 +673,9 @@ func TestDockerReadyStatus(t *testing.T) {
 		opts := h.opts()
 		opts.ReadyPath = "/missing" // 401: the fake upstream wants Authorization
 		// Long enough that the last attempt is not cut short by the
-		// timeout (the error names its status), also when the race
-		// detector makes every docker command slow.
+		// timeout (the error names its status). The docker commands are
+		// slower under the race detector, though no longer by a second
+		// each (raceexit): the rest is room to spare.
 		opts.ReadyTimeout = 10 * time.Second
 		err := h.mustFail(context.Background(), h.spec(), opts)
 		_ = requireStartError(t, err, StageReady)
@@ -1231,7 +1237,10 @@ func (h *dockerHarness) hangingSpec(dir string, hang ...string) DockerSpec {
 	h.t.Helper()
 	s := h.spec()
 	s.DockerPath = fakeupstream.Executable(h.t)
-	s.CLIEnv = append(s.CLIEnv, testDockerHangEnv+"="+strings.Join(hang, ","), testDockerWitnessEnv+"="+dir)
+	// This docker is the test binary itself, without the shim that turns off
+	// the sleep at exit under the race detector: the environment does it
+	// here (raceexit).
+	s.CLIEnv = append(s.CLIEnv, testDockerHangEnv+"="+strings.Join(hang, ","), testDockerWitnessEnv+"="+dir, raceexit.Entry)
 	return s
 }
 

@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // ChildArg is the first argument that makes a test binary act as the fake
@@ -215,7 +217,9 @@ type Process struct {
 func StartProcess(t testing.TB, opts Options) *Process {
 	t.Helper()
 	cmd := exec.Command(Executable(t), ChildArgs("127.0.0.1", 0)...)
-	cmd.Env = append(os.Environ(), EnvExpectedAuthorization+"="+opts.ExpectedAuthorization)
+	// It exits with status 0 when stopped: under the race detector it would
+	// sleep a second first (raceexit).
+	cmd.Env = raceexit.Env(append(os.Environ(), EnvExpectedAuthorization+"="+opts.ExpectedAuthorization))
 	pipe, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatalf("fakeupstream: %v", err)
@@ -250,6 +254,7 @@ func StartProcess(t testing.TB, opts Options) *Process {
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		<-p.waited
+		raceexit.RequireNoReport(t, "stderr of the fake upstream process", p.Stderr())
 	})
 
 	select {

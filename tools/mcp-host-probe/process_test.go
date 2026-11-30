@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // childCommand prepares the test binary to run as the probe (see TestMain) in
@@ -66,6 +68,9 @@ func startChild(t *testing.T, dir string, env []string, flags ...string) *child 
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		// A race in the probe does not always fail the test on its own
+		// (raceexit).
+		raceexit.RequireNoReport(t, "stderr of the probe process", stderr.String())
 	})
 	return &child{t: t, cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout), stdoutPipe: stdout, stderr: stderr, logPath: logPath}
 }
@@ -211,7 +216,9 @@ func TestChildSignals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.wantReason, func(t *testing.T) {
-			c := startChild(t, t.TempDir(), []string{"PATH=/usr/bin:/bin"})
+			// The probe exits with 0 here: GORACE turns off its sleep at
+			// exit under the race detector (raceexit).
+			c := startChild(t, t.TempDir(), []string{"PATH=/usr/bin:/bin", raceexit.Entry})
 			c.initialize()
 			if err := c.cmd.Process.Signal(tt.signal); err != nil {
 				t.Fatal(err)
@@ -330,7 +337,9 @@ func TestSDKClient(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			cmd, logPath := childCommand(t, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, tt.flags...)
+			// The probe exits with 0 at the end: GORACE turns off its sleep
+			// at exit under the race detector (raceexit).
+			cmd, logPath := childCommand(t, t.TempDir(), []string{"PATH=/usr/bin:/bin", raceexit.Entry}, tt.flags...)
 			client := mcp.NewClient(&mcp.Implementation{Name: "probe-test-client", Version: "1.2.3"}, nil)
 			var opts *mcp.ClientSessionOptions
 			if tt.version != "" {

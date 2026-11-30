@@ -20,6 +20,7 @@ import (
 
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 )
 
@@ -430,7 +431,9 @@ type hubSetup struct {
 }
 
 // The server definition. The upstream is the cli-test-upstream role; the
-// token comes from an env: reference, so op is never looked up.
+// token comes from an env: reference, so op is never looked up. The
+// upstream role exits with status 0 when the hub stops it, and GORACE turns
+// off its sleep at exit under the race detector (raceexit).
 const hubConfig = `
 [upstream]
 kind = "exec"
@@ -444,6 +447,9 @@ TOKEN = "env:` + tokenEnv + `"
 
 [inject.headers]
 "Authorization" = "Bearer ${secrets.TOKEN}"
+
+[inject.env]
+` + raceexit.Name + ` = "` + raceexit.Value + `"
 `
 
 // newHubSetup writes the server definition with more arguments for the
@@ -471,7 +477,9 @@ func (s *hubSetup) writeConfig(text string) {
 // env returns the environment of the hub process: nothing of the test
 // process. PATH is an empty directory, and the test makes sure that `op`
 // resolves to nothing there (the definitions use no op:// reference, so
-// the hub does not look for it either).
+// the hub does not look for it either). It has no GORACE on purpose: the
+// hub role is product code, and the sleep of the race detector at exit is
+// the only chance to catch a race that starts late in it (raceexit).
 func (s *hubSetup) env() []string {
 	s.t.Helper()
 	path := s.t.TempDir()
@@ -504,6 +512,11 @@ func (s *hubSetup) start() *hubProcess {
 	cmd.Env = s.env()
 	cmd.Dir = s.dir
 	p := &hubProcess{t: s.t, cmd: cmd, sock: s.sock, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})}
+	// Registered before the cleanups below, so it runs once the hub has
+	// ended and its stderr is complete. That stderr has the reports of the
+	// hub itself and, through its log, of the upstream role: a race in
+	// either does not always fail the test on its own (raceexit).
+	s.t.Cleanup(func() { raceexit.RequireNoReport(s.t, "stderr of the hub process", p.stderr.String()) })
 	cmd.Stdout = p.stdout
 	var stderrWriter *os.File
 	if s.stderrPipe {

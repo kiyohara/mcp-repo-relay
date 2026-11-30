@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // fakeReadyPath is the readiness path of the fake upstream (and of
@@ -108,6 +109,8 @@ func newHarness(t *testing.T) *harness {
 				_ = syscall.Kill(p.pid, syscall.SIGKILL)
 			}
 		}
+		// A race in a child does not fail the test on its own (raceexit).
+		raceexit.RequireNoReport(t, "output of the child", h.text())
 		if t.Failed() || testing.Verbose() {
 			t.Logf("log of the upstream package:\n%s", h.logs.String())
 		}
@@ -182,7 +185,9 @@ func (h *harness) requireAnnouncedGone() {
 }
 
 // childSpec is a spec for the upstream-test-child role. serve says whether
-// the child listens on the port at all.
+// the child listens on the port at all. Its environment only turns off the
+// sleep at exit under the race detector, for the tests whose child exits
+// with status 0 (raceexit); the tests of the environment replace it.
 func (h *harness) childSpec(serve bool, flags ...string) ExecSpec {
 	h.t.Helper()
 	port := pickPort(h.t)
@@ -190,17 +195,19 @@ func (h *harness) childSpec(serve bool, flags ...string) ExecSpec {
 	if serve {
 		args = append(args, "-port", strconv.Itoa(port))
 	}
-	return ExecSpec{Path: h.exe, Args: append(args, flags...), Env: Env{}, Port: port}
+	return ExecSpec{Path: h.exe, Args: append(args, flags...), Env: Env{raceexit.Entry}, Port: port}
 }
 
-// fakeSpec is a spec for the fake upstream.
+// fakeSpec is a spec for the fake upstream. The fake upstream exits with
+// status 0 when it is stopped, so its environment turns off the sleep at
+// exit under the race detector (raceexit). No test reads that environment.
 func (h *harness) fakeSpec(env ...string) ExecSpec {
 	h.t.Helper()
 	port := pickPort(h.t)
 	return ExecSpec{
 		Path: h.exe,
 		Args: fakeupstream.ChildArgs("127.0.0.1", port),
-		Env:  append(Env{fakeupstream.EnvMaxLifetime + "=60s"}, env...),
+		Env:  append(Env{fakeupstream.EnvMaxLifetime + "=60s", raceexit.Entry}, env...),
 		Port: port,
 	}
 }

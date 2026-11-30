@@ -26,6 +26,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/secret"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
@@ -83,9 +84,11 @@ GITHUB_TOKEN = "op://Vault/Item/token"
 [inject.env]
 FAKE_UPSTREAM_EXPECT_AUTHORIZATION = "Bearer ${secrets.GITHUB_TOKEN}"
 FAKE_UPSTREAM_MAX_LIFETIME = "@LIFETIME@"
-`
+` + raceExitEnv
 
 	// envConfig serves the environment of the upstream on the hub's /mcp.
+	// It has no raceExitEnv: the tests that read that environment compare
+	// it exactly. quietEnvConfig is for the others.
 	envConfig = `
 [upstream]
 kind = "exec"
@@ -95,7 +98,13 @@ path = "/_test/env"
 ready_path = "/.well-known/oauth-protected-resource"
 ready_timeout = "20s"
 `
+	quietEnvConfig = envConfig + "\n[inject.env]\n" + raceExitEnv
 )
+
+// raceExitEnv is an [inject.env] line that turns off the sleep of the
+// upstream at exit under the race detector: the fake upstream and
+// hub-test-child exit with status 0 when the hub stops them (raceexit).
+const raceExitEnv = raceexit.Name + ` = "` + raceexit.Value + `"` + "\n"
 
 // ---- harness ----
 
@@ -129,6 +138,10 @@ func newRunEnv(t *testing.T, config string) *runEnv {
 		hooks: defaultRunHooks,
 		wait:  runWait,
 	}
+	// Registered before any Run, so it runs after Run has stopped the upstream: the
+	// output of the upstream is in the log, and a race in it does not fail
+	// the test on its own (raceexit).
+	t.Cleanup(func() { raceexit.RequireNoReport(t, "output of the upstream in the log", h.text.String()) })
 	dir := t.TempDir()
 	h.base = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
 	config = strings.ReplaceAll(config, "@EXE@", strconv.Quote(h.exe))
@@ -1002,7 +1015,7 @@ func TestRunListen(t *testing.T) {
 	// Listening fails after the upstream has started: it is stopped, and
 	// the result is PhaseListen.
 	t.Parallel()
-	h := newRunEnv(t, envConfig)
+	h := newRunEnv(t, quietEnvConfig)
 	h.hooks.startExec = listenTaken(h.opts.SocketPath, upstream.StartExec)
 	err := h.runOnce(context.Background())
 	requirePhase(t, err, PhaseListen)
@@ -1071,7 +1084,7 @@ func TestRunLeft(t *testing.T) {
 	t.Run("cancel", func(t *testing.T) {
 		// A stop by the caller is not nil when the cleanup failed.
 		t.Parallel()
-		h := newRunEnv(t, envConfig)
+		h := newRunEnv(t, quietEnvConfig)
 		h.hooks.startExec = startLeft
 		r := h.startReady()
 		r.cancel()
@@ -1107,7 +1120,7 @@ func TestRunLeft(t *testing.T) {
 	t.Run("listen", func(t *testing.T) {
 		// Nor is a failed listen PhaseListen.
 		t.Parallel()
-		h := newRunEnv(t, envConfig)
+		h := newRunEnv(t, quietEnvConfig)
 		h.hooks.startExec = listenTaken(h.opts.SocketPath, startLeft)
 		err := h.runOnce(context.Background())
 		requirePhase(t, err, PhaseCleanup)
@@ -1140,7 +1153,7 @@ TOKEN = "SECRET"
 [inject.env]
 RAW_ENV = "` + rawEnv + `"
 FAKE_UPSTREAM_EXPECT_AUTHORIZATION = "Bearer ${secrets.TOKEN}"
-`
+` + raceExitEnv
 
 func TestRunLeak(t *testing.T) {
 	t.Parallel()
@@ -1228,7 +1241,7 @@ T = "env:HUB_TEST_TOKEN"
 
 [inject.env]
 TOK = "${secrets.T}"
-`
+` + raceExitEnv
 
 func TestRunRedact(t *testing.T) {
 	// The output of the upstream reaches the log through the Redactor, one
