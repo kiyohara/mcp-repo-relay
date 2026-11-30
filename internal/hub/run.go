@@ -1,0 +1,722 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/config"
+	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
+	"github.com/kiyohara/mcp-repo-relay/internal/secret"
+	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
+	"github.com/kiyohara/mcp-repo-relay/internal/version"
+)
+
+// Time limits of Run (docs/design/m1-hub.md §4, §6.3).
+const (
+	// defaultSecretTimeout is used when RunOptions.SecretTimeout is not
+	// positive. It includes the wait for an approval of `op`.
+	defaultSecretTimeout = 90 * time.Second
+	// drainTimeout is how long requests in flight may take when the hub
+	// stops. Server.Drain may take about a second more.
+	drainTimeout = 5 * time.Second
+	// stopTimeout is how long Run waits for Upstream.Stop. These are the
+	// numbers of exec: the default stop grace of the upstream package (5s)
+	// and 10s to confirm that nothing is left, the bound an exec Stop keeps
+	// by itself. The cleanup of docker may take StopGrace + 30s in all; H
+	// widens this per kind.
+	stopTimeout = 5*time.Second + 10*time.Second
+	// shutdownTimeout is how long the connections of clients may take to
+	// finish after the listener is closed.
+	shutdownTimeout = 2 * time.Second
+	// serveReturnTimeout bounds the wait for Server.Serve to return after
+	// Shutdown.
+	serveReturnTimeout = 5 * time.Second
+)
+
+// The executables that Run looks up by name.
+const opName = "op"
+
+// The variables of the hub's environment that an exec upstream gets, besides
+// [inject.env] (J7).
+var execBaseEnv = []string{"PATH", "HOME", "TMPDIR", "USER", "LANG"}
+
+// Log messages that tests and users look for.
+const (
+	msgPathEntriesRemoved = "removed PATH entries that are empty or not absolute"
+	msgInjectPathRemoved  = "removed PATH entries that are empty or not absolute from inject.env.PATH"
+	msgLeftBehind         = "upstream cleanup failed: a process or container may be left running"
+	msgSecretFailed       = "reading a secret failed"
+	msgUpstreamOutput     = "upstream output"
+	msgReady              = "hub is ready"
+)
+
+// RunOptions configures [Run].
+type RunOptions struct {
+	// ConfigPath is the server definition (TOML). Required.
+	ConfigPath string
+	// SocketPath is the unix socket to listen on. Required. Its directory has
+	// to exist and be private (see [CheckSocketPath]).
+	SocketPath string
+	// Name is the server name. Empty means the file name of ConfigPath
+	// without ".toml". It must match [A-Za-z0-9][A-Za-z0-9_.-]{0,62}.
+	Name string
+	// WorkDir is the working directory of an exec upstream. Empty means that
+	// of the hub.
+	WorkDir string
+	// Env is the environment used to look up and start every child process
+	// (op, docker, an exec upstream). Nil means empty: the environment of
+	// this process is never read. The CLI passes os.Environ().
+	Env []string
+	// Logger receives the log of the hub, of the Server and of the upstream
+	// package, and the output of the upstream (one record per line, with the
+	// resolved secrets redacted). Nil discards it.
+	Logger *slog.Logger
+	// SecretTimeout limits the resolution of all secrets. Zero (or less)
+	// means 90s.
+	SecretTimeout time.Duration
+	// OnReady is called once, right after the hub has started to listen.
+	// Nil is allowed.
+	OnReady func()
+}
+
+// Run starts a hub and serves it until ctx is done.
+//
+// In this order (docs/design/m1-hub.md §7) it reads the server definition,
+// checks everything that can be checked without running anything (secret
+// references, executables, the socket path) and reports all of those problems
+// at once, resolves the secrets, starts the upstream, listens on the socket
+// and serves. Executables are looked up only in the PATH of RunOptions.Env,
+// and every child gets that PATH without its empty and relative entries.
+//
+// When ctx is done Run stops: it drains the requests in flight, stops the
+// upstream, closes the socket and returns nil. Every other end is an *Error.
+// On every path where an upstream was started (also when it exited on its
+// own) Run calls Upstream.Stop before it returns, to confirm that no process
+// or container is left, and removes the socket. When that confirmation
+// fails, the result is PhaseCleanup, whatever the end would have been
+// otherwise, and the log has an error record that names what may be left.
+//
+// Neither the log nor the error contains a value from the server definition,
+// a secret, or bytes that the upstream chose (other than the upstream's own
+// output, which goes to the log through a Redactor).
+func Run(ctx context.Context, o RunOptions) error {
+	return run(ctx, o, defaultRunHooks)
+}
+
+// runHooks are the points where the tests replace parts of Run: the start of
+// the upstream, and the making of the secret resolver (to see the
+// environment that op gets).
+type runHooks struct {
+	startExec   func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
+	newResolver func(env []string, opPath string) *secret.Resolver
+}
+
+var defaultRunHooks = runHooks{startExec: upstream.StartExec, newResolver: newResolver}
+
+// Phase says where [Run] failed.
+type Phase int
+
+// The phases, in the order of Run. PhaseCleanup is not a step: it replaces
+// whatever the end would have been when the upstream may be left running.
+const (
+	// PhaseConfig: the server definition cannot be read or is invalid, a
+	// secret reference has a wrong form, or the name is invalid.
+	PhaseConfig Phase = iota + 1
+	// PhasePrecondition: an executable is missing, an env: variable is not
+	// set, the socket path is unusable. Nothing has been started.
+	PhasePrecondition
+	// PhaseSecrets: resolving a secret failed, or a value after expansion is
+	// not usable.
+	PhaseSecrets
+	// PhaseUpstream: the upstream could not be started.
+	PhaseUpstream
+	// PhaseListen: listening on the socket failed, or serving on it stopped.
+	PhaseListen
+	// PhaseRuntime: the upstream exited while the hub was running. Err holds
+	// the *upstream.ExitError.
+	PhaseRuntime
+	// PhaseCleanup: the cleanup of the upstream could not confirm that
+	// nothing is left. It wins over every other end, including a stop by ctx.
+	// Err joins the original cause, if any, and the error of the cleanup.
+	PhaseCleanup
+)
+
+// String returns a short name of the phase.
+func (p Phase) String() string {
+	switch p {
+	case PhaseConfig:
+		return "config"
+	case PhasePrecondition:
+		return "precondition"
+	case PhaseSecrets:
+		return "secrets"
+	case PhaseUpstream:
+		return "upstream"
+	case PhaseListen:
+		return "listen"
+	case PhaseRuntime:
+		return "runtime"
+	case PhaseCleanup:
+		return "cleanup"
+	}
+	return "phase(" + strconv.Itoa(int(p)) + ")"
+}
+
+// describe returns the first words of the message of an Error.
+func (p Phase) describe() string {
+	switch p {
+	case PhaseConfig:
+		return "invalid server definition"
+	case PhasePrecondition:
+		return "preconditions are not met"
+	case PhaseSecrets:
+		return "resolving secrets failed"
+	case PhaseUpstream:
+		return "starting the upstream failed"
+	case PhaseListen:
+		return "serving on the socket failed"
+	case PhaseRuntime:
+		return "the upstream exited while the hub was running"
+	case PhaseCleanup:
+		return "stopping the upstream could not confirm that nothing is left running"
+	}
+	return "hub failed (" + p.String() + ")"
+}
+
+// Error is the error of [Run]. Use errors.As to get it; Err may be an
+// errors.Join of several problems.
+type Error struct {
+	Phase Phase
+	Err   error
+}
+
+// Error describes the phase and the cause. It contains no value from the
+// server definition and no secret.
+func (e *Error) Error() string {
+	if e.Err == nil {
+		return e.Phase.describe()
+	}
+	return e.Phase.describe() + ": " + e.Err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *Error) Unwrap() error { return e.Err }
+
+// plan is what the checks before any child process produce.
+type plan struct {
+	cfg     *config.Config
+	name    string
+	opPath  string // empty when no secret uses op
+	cmdPath string // the exec upstream
+}
+
+func run(ctx context.Context, o RunOptions, hooks runHooks) error {
+	log := o.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+
+	// 1. From here on only env is used, for looking up and for the children.
+	env, removed := procenv.CleanPath(o.Env)
+	if len(removed) > 0 {
+		log.Warn(msgPathEntriesRemoved,
+			"removed", removed, "removed_count", len(removed), "remaining_count", pathEntryCount(env))
+	}
+
+	// 1, 2. Everything that can be checked without running anything.
+	p, err := prepare(o, env, hooks)
+	if err != nil {
+		return err
+	}
+	if p.cfg.Upstream.Kind != config.KindExec {
+		// kind = "docker" comes with its own pull request (H). Refuse before
+		// the secrets are resolved, so that op is not run for nothing.
+		return &Error{Phase: PhaseUpstream, Err: fmt.Errorf("upstream kind docker: %w", errors.ErrUnsupported)}
+	}
+
+	// 5. Secrets.
+	if len(p.cfg.Secrets) > 0 {
+		log.Info("resolving secrets", "count", len(p.cfg.Secrets))
+	}
+	values, err := resolveSecrets(ctx, p, env, o.SecretTimeout, hooks)
+	if err != nil {
+		if ctx.Err() != nil {
+			// Stopped by the caller: not a failure of the secrets.
+			log.Info("stopped while resolving secrets")
+			return nil
+		}
+		var se *secret.Error
+		if errors.As(err, &se) && se.Kind == secret.KindFailed {
+			// Detail is not part of Error(); it is for display next to it. It
+			// can repeat a well-formed op:// reference, as Error() does. The
+			// reference itself is not logged.
+			log.Error(msgSecretFailed, "secret", se.Name, "exit_code", se.ExitCode, "detail", se.Detail)
+		}
+		return err
+	}
+
+	// 6. Values for the upstream and for the headers.
+	port, err := upstream.PickLoopbackPort()
+	if err != nil {
+		return &Error{Phase: PhaseUpstream, Err: err}
+	}
+	lookup := newLookup(values, port)
+	inject, err := injectFunc(p.cfg.Headers, lookup)
+	if err != nil {
+		return &Error{Phase: PhaseSecrets, Err: err}
+	}
+	spec, err := execSpec(p, env, o.WorkDir, port, lookup, log)
+	if err != nil {
+		return &Error{Phase: PhaseSecrets, Err: err}
+	}
+
+	// 7. The upstream. Its output goes through the Redactor to the log; the
+	// writer is closed only after the upstream has stopped writing to it.
+	redacted := make([]secret.Value, 0, len(values))
+	for _, v := range values {
+		redacted = append(redacted, v)
+	}
+	output := secret.NewRedactor(redacted...).Writer(logLines{log: log})
+	readyPath, anyStatus := p.cfg.Upstream.ReadyPath, false
+	if readyPath == "" {
+		readyPath, anyStatus = p.cfg.Upstream.Path, true
+	}
+	up, err := hooks.startExec(ctx, spec, upstream.Options{
+		ReadyPath:      readyPath,
+		ReadyAnyStatus: anyStatus,
+		ReadyTimeout:   p.cfg.Upstream.ReadyTimeout,
+		Output:         output,
+		Logger:         log,
+	})
+	if err != nil {
+		// A failed start has stopped what it started; nothing writes to
+		// output any more.
+		_ = output.Close()
+		return finish(log, ctx.Err() != nil, PhaseUpstream, err, nil)
+	}
+
+	// 8. The socket.
+	if ctx.Err() != nil {
+		return finish(log, true, 0, nil, stopUpstream(up, output))
+	}
+	srv := NewServer(ServerOptions{
+		Upstream:     up.URL(),
+		UpstreamPath: p.cfg.Upstream.Path,
+		UpstreamDone: up.Done(),
+		Inject:       inject,
+		Health: Health{
+			Name:     p.name,
+			Version:  version.String(),
+			PID:      os.Getpid(),
+			Upstream: HealthUpstream{Kind: string(p.cfg.Upstream.Kind)},
+		},
+		Logger: log,
+	})
+	l, err := ListenUnix(o.SocketPath)
+	if err != nil {
+		canceled := ctx.Err() != nil
+		return finish(log, canceled, PhaseListen, err, stopUpstream(up, output))
+	}
+
+	// 9. Serve until ctx is done, the upstream exits, or serving fails.
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(l) }()
+	log.Info(msgReady, "name", p.name, "socket", o.SocketPath)
+	if o.OnReady != nil {
+		o.OnReady()
+	}
+
+	var (
+		phase    Phase
+		cause    error
+		serveErr error
+		serveEnd = served
+	)
+	select {
+	case <-ctx.Done():
+	case <-up.Done():
+	case serveErr = <-served:
+		serveEnd = nil
+		if serveErr == nil {
+			serveErr = errors.New("the server stopped unexpectedly")
+		}
+	}
+	// Decided now: a cancellation during the cleanup below does not turn an
+	// exit of the upstream or a failure to serve into a stop.
+	canceled := ctx.Err() != nil
+	upstreamGone := isDone(up.Done())
+	switch {
+	case canceled:
+		// Cancellation wins over an upstream that ended at the same time.
+		phase, cause = 0, nil
+		log.Info("stopping the hub")
+	case upstreamGone:
+		// Also when Serve returned at the same time: one result for one
+		// situation, whichever case select picked. The exit of the upstream
+		// is the likelier cause of the two, and its exit status is what the
+		// user needs to see.
+		phase, cause = PhaseRuntime, up.Err()
+		log.Error("the upstream exited while the hub was running")
+		if serveErr != nil {
+			// Not the result, but not lost either. The text of a net/http
+			// error is not logged.
+			log.Warn("serving on the socket stopped as well", "error_type", fmt.Sprintf("%T", serveErr))
+		}
+	default:
+		phase, cause = PhaseListen, fmt.Errorf("serving on the socket stopped: %w", serveErr)
+		log.Error("serving on the socket stopped", "error_type", fmt.Sprintf("%T", serveErr))
+	}
+
+	// The Server must not forward anything once the upstream is being
+	// stopped. After the upstream has exited it forwards nothing anyway.
+	if phase != PhaseRuntime {
+		drainCtx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+		srv.Drain(drainCtx)
+		cancel()
+	}
+	stopErr := stopUpstream(up, output)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Warn("closing the socket failed", "error_type", fmt.Sprintf("%T", err))
+	}
+	cancel()
+	if serveEnd != nil {
+		select {
+		case err := <-serveEnd:
+			if err != nil {
+				log.Warn("the server stopped with an error", "error_type", fmt.Sprintf("%T", err))
+			}
+		case <-time.After(serveReturnTimeout):
+			log.Warn("the server did not stop in time")
+		}
+	}
+	// Serve has closed the listener, which removed the socket file. Closing
+	// it once more makes sure of that if Serve did not return.
+	_ = l.Close()
+	return finish(log, canceled, phase, cause, stopErr)
+}
+
+// finish decides the result of Run once an upstream has been started, with
+// one order for every path:
+//
+//  1. The upstream may be left running (the cause or the cleanup wraps
+//     upstream.ErrLeftBehind, or the cleanup failed): PhaseCleanup.
+//  2. ctx was done when the path was decided (canceled): nil. A failure
+//     during a stop by the caller is not one of the hub.
+//  3. Otherwise the phase of the path with its cause, or nil without one.
+func finish(log *slog.Logger, canceled bool, phase Phase, cause, cleanup error) error {
+	leftCause := errors.Is(cause, upstream.ErrLeftBehind)
+	if leftCause || cleanup != nil {
+		// The texts of the upstream package name what may be left (a pid, a
+		// container name) and carry no values.
+		left := cleanup
+		if left == nil {
+			left = cause
+		}
+		log.Error(msgLeftBehind, "error", left.Error())
+		return &Error{Phase: PhaseCleanup, Err: errors.Join(cause, cleanup)}
+	}
+	if canceled || cause == nil {
+		return nil
+	}
+	return &Error{Phase: phase, Err: cause}
+}
+
+// stopUpstream stops up, confirms that nothing is left, and then closes the
+// writer of its output (Stop has returned, so the upstream writes nothing
+// more). It returns the error of Stop.
+func stopUpstream(up upstream.Upstream, output interface{ Close() error }) error {
+	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
+	err := up.Stop(ctx)
+	_ = output.Close()
+	return err
+}
+
+// prepare does steps 1 and 2 of docs/design/m1-hub.md §7: nothing is run.
+// It collects every problem and returns them at once: PhaseConfig if any of
+// them is one of the definition, PhasePrecondition otherwise.
+func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
+	var configProblems, preconditions []error
+
+	var cfg *config.Config
+	if o.ConfigPath == "" {
+		configProblems = append(configProblems, errors.New("no server definition was given"))
+	} else {
+		var err error
+		if cfg, err = config.Load(o.ConfigPath); err != nil {
+			configProblems = append(configProblems, err)
+		}
+	}
+
+	name := o.Name
+	if name == "" && o.ConfigPath != "" {
+		name = strings.TrimSuffix(filepath.Base(o.ConfigPath), ".toml")
+	}
+	if !validName(name) {
+		// The name is not repeated: it may be anything.
+		configProblems = append(configProblems, errors.New("the server name must match [A-Za-z0-9][A-Za-z0-9_.-]{0,62}"))
+	}
+
+	p := &plan{cfg: cfg, name: name}
+	if cfg != nil {
+		// Secret references: the form, and whether env: variables are set.
+		// The op provider can check without a path.
+		resolver := hooks.newResolver(env, "")
+		for _, problem := range unjoin(resolver.Check(cfg.Secrets)) {
+			var se *secret.Error
+			if errors.As(problem, &se) && se.Kind == secret.KindNotSet {
+				preconditions = append(preconditions, problem)
+			} else {
+				configProblems = append(configProblems, problem)
+			}
+		}
+		if usesOp(cfg.Secrets) {
+			path, err := procenv.LookPath(opName, env)
+			if err != nil {
+				preconditions = append(preconditions, fmt.Errorf("the 1Password CLI (op) is needed for an op:// secret and was not found in PATH: %w", err))
+			}
+			p.opPath = path
+		}
+		if cfg.Upstream.Kind == config.KindExec {
+			path, err := procenv.LookPath(cfg.Upstream.Command, env)
+			if err != nil {
+				// The command is a value of the definition: not repeated.
+				preconditions = append(preconditions, fmt.Errorf("upstream.command was not found in PATH or is not an executable file: %w", err))
+			}
+			p.cmdPath = path
+		}
+	}
+
+	if err := CheckSocketPath(o.SocketPath); err != nil {
+		preconditions = append(preconditions, err)
+	}
+
+	switch {
+	case len(configProblems) > 0:
+		return nil, &Error{Phase: PhaseConfig, Err: errors.Join(append(configProblems, preconditions...)...)}
+	case len(preconditions) > 0:
+		return nil, &Error{Phase: PhasePrecondition, Err: errors.Join(preconditions...)}
+	}
+	return p, nil
+}
+
+// resolveSecrets does step 5: it resolves every secret within timeout. A
+// failure is PhaseSecrets, or PhasePrecondition when op could not be started.
+// The caller looks at its own ctx first, and logs the detail of a failure.
+func resolveSecrets(ctx context.Context, p *plan, env []string, timeout time.Duration, hooks runHooks) (map[string]secret.Value, error) {
+	if len(p.cfg.Secrets) == 0 {
+		return map[string]secret.Value{}, nil
+	}
+	if timeout <= 0 {
+		timeout = defaultSecretTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	values, err := hooks.newResolver(env, p.opPath).Resolve(ctx, p.cfg.Secrets)
+	if err == nil {
+		return values, nil
+	}
+	phase := PhaseSecrets
+	var se *secret.Error
+	if errors.As(err, &se) && se.Kind == secret.KindUnavailable {
+		phase = PhasePrecondition
+	}
+	return nil, &Error{Phase: phase, Err: err}
+}
+
+// newResolver returns the resolver of Run: env: first, then op (§4.1).
+func newResolver(env []string, opPath string) *secret.Resolver {
+	return secret.NewResolver(
+		&secret.EnvProvider{Env: env},
+		&secret.OpProvider{Path: opPath, Env: env},
+	)
+}
+
+// usesOp reports whether any reference needs op.
+func usesOp(refs map[string]string) bool {
+	for _, ref := range refs {
+		if secret.SchemeOf(ref) == "op" {
+			return true
+		}
+	}
+	return false
+}
+
+// unjoin returns the errors that errors.Join put together, or err alone.
+func unjoin(err error) []error {
+	if err == nil {
+		return nil
+	}
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		return joined.Unwrap()
+	}
+	return []error{err}
+}
+
+// validName reports whether name matches [A-Za-z0-9][A-Za-z0-9_.-]{0,62}.
+func validName(name string) bool {
+	if name == "" || len(name) > 63 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		case i > 0 && (c == '_' || c == '.' || c == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pathEntryCount returns how many entries the PATH of env has. An empty PATH
+// has none.
+func pathEntryCount(env []string) int {
+	path, _ := procenv.Get(env, "PATH")
+	if path == "" {
+		return 0
+	}
+	return len(strings.Split(path, ":"))
+}
+
+// lookup gives the values of placeholders.
+type lookup struct {
+	secrets map[string]secret.Value
+	port    string
+}
+
+func newLookup(values map[string]secret.Value, port int) lookup {
+	return lookup{secrets: values, port: strconv.Itoa(port)}
+}
+
+// all resolves ${secrets.X} and ${port}. It is the one place where Run
+// reveals a secret; the values go into the injected headers and the
+// environment of the upstream, and nowhere else.
+func (l lookup) all(r config.Ref) (string, bool) {
+	if r == config.RefPort {
+		return l.port, true
+	}
+	if r.Namespace != config.NamespaceSecrets {
+		return "", false
+	}
+	v, ok := l.secrets[r.Name]
+	if !ok {
+		return "", false
+	}
+	return v.Reveal(), true
+}
+
+// portOnly resolves ${port} only: the arguments never get a secret.
+func (l lookup) portOnly(r config.Ref) (string, bool) {
+	if r == config.RefPort {
+		return l.port, true
+	}
+	return "", false
+}
+
+// injectFunc expands [inject.headers] and checks the values. The values stay
+// inside the returned function. Errors name the header, never its value.
+func injectFunc(headers []config.Pair, l lookup) (func(h http.Header), error) {
+	type header struct{ name, value string }
+	expanded := make([]header, 0, len(headers))
+	for _, pair := range headers {
+		value, err := pair.Value.Expand(l.all)
+		if err != nil {
+			return nil, fmt.Errorf("inject.headers.%s: %w", pair.Name, err)
+		}
+		if err := config.CheckHeaderValue(value); err != nil {
+			return nil, fmt.Errorf("inject.headers.%s: the value after expansion is not usable: %w", pair.Name, err)
+		}
+		expanded = append(expanded, header{name: pair.Name, value: value})
+	}
+	return func(h http.Header) {
+		for _, e := range expanded {
+			h.Set(e.name, e.value)
+		}
+	}, nil
+}
+
+// execSpec builds the spec of the exec upstream: the arguments with ${port},
+// and an environment of the base variables of env and [inject.env] (which
+// wins over a base variable of the same name).
+//
+// The PATH of that environment is cleaned whatever its source (U1). The PATH
+// of env is clean already, so what is removed here came from
+// inject.env.PATH: a value of the definition, which may hold a secret. Only
+// the numbers are logged. The command was looked up with the PATH of env,
+// not with this one.
+func execSpec(p *plan, env []string, dir string, port int, l lookup, log *slog.Logger) (upstream.ExecSpec, error) {
+	args := make([]string, 0, len(p.cfg.Upstream.Args))
+	for i, arg := range p.cfg.Upstream.Args {
+		value, err := arg.Expand(l.portOnly)
+		if err != nil {
+			return upstream.ExecSpec{}, fmt.Errorf("upstream.args[%d]: %w", i, err)
+		}
+		args = append(args, value)
+	}
+
+	injected := make(map[string]bool, len(p.cfg.Env))
+	for _, pair := range p.cfg.Env {
+		injected[pair.Name] = true
+	}
+	childEnv := upstream.Env{}
+	for _, name := range execBaseEnv {
+		if value, ok := procenv.Get(env, name); ok && !injected[name] {
+			childEnv = append(childEnv, name+"="+value)
+		}
+	}
+	for _, pair := range p.cfg.Env {
+		value, err := pair.Value.Expand(l.all)
+		if err != nil {
+			return upstream.ExecSpec{}, fmt.Errorf("inject.env.%s: %w", pair.Name, err)
+		}
+		if strings.ContainsRune(value, 0) {
+			return upstream.ExecSpec{}, fmt.Errorf("inject.env.%s: the value after expansion contains a NUL byte", pair.Name)
+		}
+		childEnv = append(childEnv, pair.Name+"="+value)
+	}
+
+	// Only a PATH from [inject.env] needs it: the PATH of env is clean, but
+	// cleaning it again would report its "PATH=" (one empty entry) once more,
+	// and as if it came from the definition.
+	if injected["PATH"] {
+		clean, removed := procenv.CleanPath(childEnv)
+		if len(removed) > 0 {
+			log.Warn(msgInjectPathRemoved, "removed_count", len(removed), "remaining_count", pathEntryCount(clean))
+		}
+		childEnv = clean
+	}
+
+	return upstream.ExecSpec{Path: p.cmdPath, Args: args, Env: childEnv, Dir: dir, Port: port}, nil
+}
+
+// isDone reports whether ch is closed, without blocking.
+func isDone(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// logLines writes each line of the upstream's output as one log record. The
+// Redactor's writer in front of it hands over whole lines, with the resolved
+// secrets already replaced.
+type logLines struct{ log *slog.Logger }
+
+func (w logLines) Write(p []byte) (int, error) {
+	w.log.Info(msgUpstreamOutput, "line", strings.TrimSuffix(string(p), "\n"))
+	return len(p), nil
+}
