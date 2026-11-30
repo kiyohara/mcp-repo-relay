@@ -297,6 +297,64 @@ func TestHubStop(t *testing.T) {
 	requireNoSocket(t, s.sock)
 }
 
+// TestHubPipe stops a hub whose stderr is a pipe that nobody reads any
+// more (`hub ... 2>&1 | tee` after Ctrl-C has ended tee first). Its writes
+// to stderr fail with EPIPE; the hub must not die of SIGPIPE, but clean up
+// and end with 0: no upstream process and no socket are left.
+func TestHubPipe(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "upstream.pid")
+	s := newHubSetup(t, `, "-pidfile", `+strconv.Quote(pidFile))
+	s.stderrPipe = true
+	p := s.startReady()
+	pid := readPID(t, pidFile)
+
+	p.closeStderr()
+	p.signal(syscall.SIGINT)
+	if code := p.wait(); code != ExitOK {
+		t.Errorf("exit code = %d (%s), want %d", code, p.cmd.ProcessState, ExitOK)
+	}
+	requireNoSocket(t, s.sock)
+	requireGone(t, "the upstream", pid)
+	if out := p.stdout.String(); out != "" {
+		t.Errorf("stdout = %q, want empty", out)
+	}
+}
+
+// readPID reads the process id that the upstream role wrote.
+func readPID(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the pid of the upstream: %v", err)
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil || pid <= 0 {
+		t.Fatalf("pid file has %q", data)
+	}
+	return pid
+}
+
+// requireGone fails unless the process pid is gone within a few seconds.
+// A hub that ended has waited for its upstream, so it is not a zombie.
+func requireGone(t *testing.T, what string, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			// Do not leave it running for the other tests.
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("%s (pid %d) is still running (kill 0: %v)", what, pid, err)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // ---- harness ----
 
 // hubSetup is the setting of one hub process.
@@ -307,6 +365,9 @@ type hubSetup struct {
 	config string
 	sock   string
 	token  string // the value of tokenEnv
+
+	hubArgs    []string // more arguments of the hub subcommand
+	stderrPipe bool     // the hub's stderr is a pipe (see hubProcess.closeStderr)
 }
 
 // The server definition. The upstream is the cli-test-upstream role; the
@@ -365,9 +426,13 @@ func (s *hubSetup) env() []string {
 type hubProcess struct {
 	t      *testing.T
 	cmd    *exec.Cmd
+	sock   string
 	stdout *syncBuffer
-	stderr *syncBuffer
+	stderr *syncBuffer // what the hub wrote to stderr (also with stderrPipe)
 	done   chan struct{}
+
+	stderrReader *os.File // with stderrPipe: the read end of the hub's stderr
+	stderrCopied chan struct{}
 }
 
 // start starts a hub process: the cli-test-hub role with the command line of
@@ -375,13 +440,36 @@ type hubProcess struct {
 // killed.
 func (s *hubSetup) start() *hubProcess {
 	s.t.Helper()
-	cmd := exec.Command(s.exe, hubRoleArg, "hub", "--config", s.config, "--socket", s.sock)
+	args := append([]string{hubRoleArg, "hub", "--config", s.config, "--socket", s.sock}, s.hubArgs...)
+	cmd := exec.Command(s.exe, args...)
 	cmd.Env = s.env()
 	cmd.Dir = s.dir
-	p := &hubProcess{t: s.t, cmd: cmd, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})}
+	p := &hubProcess{t: s.t, cmd: cmd, sock: s.sock, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})}
 	cmd.Stdout = p.stdout
-	cmd.Stderr = p.stderr
-	if err := cmd.Start(); err != nil {
+	var stderrWriter *os.File
+	if s.stderrPipe {
+		// The hub writes to the pipe itself, as to a `| tee`; the test reads
+		// it until closeStderr.
+		r, w, err := os.Pipe()
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		p.stderrReader, stderrWriter = r, w
+		p.stderrCopied = make(chan struct{})
+		cmd.Stderr = w
+	} else {
+		cmd.Stderr = p.stderr
+	}
+	err := cmd.Start()
+	if stderrWriter != nil {
+		_ = stderrWriter.Close()
+		go func() {
+			_, _ = io.Copy(p.stderr, p.stderrReader)
+			close(p.stderrCopied)
+		}()
+		s.t.Cleanup(p.closeStderr)
+	}
+	if err != nil {
 		s.t.Fatal(err)
 	}
 	go func() {
@@ -397,6 +485,16 @@ func (s *hubSetup) start() *hubProcess {
 		}
 	})
 	return p
+}
+
+// closeStderr closes the read end of the hub's stderr (stderrPipe): the
+// hub's next write to stderr fails with EPIPE.
+func (p *hubProcess) closeStderr() {
+	if p.stderrReader == nil {
+		return
+	}
+	_ = p.stderrReader.Close()
+	<-p.stderrCopied
 }
 
 // startReady starts a hub process and returns once it serves its health
@@ -421,8 +519,7 @@ func (s *hubSetup) startReady() *hubProcess {
 // waitReady reports whether the hub serves its health endpoint before it
 // ends and within readyWait.
 func (p *hubProcess) waitReady() bool {
-	sock := p.cmd.Args[len(p.cmd.Args)-1]
-	client := unixClient(sock)
+	client := unixClient(p.sock)
 	defer client.CloseIdleConnections()
 	deadline := time.Now().Add(readyWait)
 	for time.Now().Before(deadline) {

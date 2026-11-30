@@ -75,6 +75,16 @@ func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 		return hubUsageError(stderr, "--socket is required")
 	}
 
+	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
+	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
+	// stderr; when the reader goes first (`hub ... 2>&1 | tee`, Ctrl-C), the
+	// next record would kill the hub before the cleanup, leaving the upstream
+	// and the socket. Caught, such a write only returns EPIPE. The channel is
+	// never read: SIGPIPE for any fd lands there, also for a socket of a
+	// client that went away, so it must not stop the hub. signal.Ignore is
+	// not used, since SIG_IGN would be inherited by the upstream across exec.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	// D34: net/http's Transport writes to the standard logger when the
@@ -142,8 +152,10 @@ func stopOnSignals(parent context.Context, logger *slog.Logger) (ctx context.Con
 					continue
 				}
 				stopping = true
-				logger.Info(msgStopping, "signal", s.String())
+				// Cancel first: a write to stderr may block (a reader that
+				// does not read), and the stop must not wait for it.
 				cancel()
+				logger.Info(msgStopping, "signal", s.String())
 			case <-done:
 				return
 			}

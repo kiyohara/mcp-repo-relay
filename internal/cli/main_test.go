@@ -73,9 +73,10 @@ func TestMain(m *testing.M) {
 //     net/http's Transport in the hub quotes such bytes on the standard
 //     logger (D34).
 //
-// It writes nothing that it received to stderr. It exits 1 at once with
-// -exit, 1 when it cannot listen, 0 on SIGTERM or SIGINT (after -slowstop),
-// and 3 when -lifetime has passed.
+// It writes nothing that it received to stderr. With -pidfile it writes its
+// process id there once it listens. It exits 1 at once with -exit, 1 when it
+// cannot listen, 0 on SIGTERM or SIGINT (after -slowstop), and 3 when
+// -lifetime has passed.
 func upstreamMain(args []string) int {
 	flags := flag.NewFlagSet(upstreamRoleArg, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -84,6 +85,7 @@ func upstreamMain(args []string) int {
 	lifetime := flags.Duration("lifetime", time.Minute, "exit with code 3 after this time")
 	slowStop := flags.Duration("slowstop", 0, "wait this long after SIGTERM before exiting")
 	unsolicited := flags.Bool("unsolicited", false, "write unsolicited bytes after a response")
+	pidFile := flags.String("pidfile", "", "write the process id to this file once listening")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, upstreamRoleArg+": invalid flags")
 		return 2
@@ -104,6 +106,12 @@ func upstreamMain(args []string) int {
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "%s: listening on %s\n", upstreamRoleArg, listener.Addr())
+	if *pidFile != "" {
+		if err := os.WriteFile(*pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: writing the pid file failed: %v\n", upstreamRoleArg, err)
+			return 1
+		}
+	}
 	go func() {
 		for {
 			conn, err := listener.Accept()
