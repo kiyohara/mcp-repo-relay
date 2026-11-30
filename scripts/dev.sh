@@ -3,7 +3,7 @@
 #
 #   scripts/dev.sh go test ./...
 #   scripts/dev.sh golangci-lint run
-#   scripts/dev.sh check        # build, vet, test and lint: run this before every push
+#   scripts/dev.sh check        # build, vet, test, race and lint: run this before every push
 #   scripts/dev.sh              # interactive shell (needs a terminal)
 #
 # Go and golangci-lint exist only in the container. The repository (or the git
@@ -20,11 +20,14 @@ DEV_IMAGE="mcp-repo-relay-dev"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo_root}"
 
-# The same steps as .github/workflows/ci.yml.
+# The same steps as .github/workflows/ci.yml. The race detector needs cgo, so
+# CGO_ENABLED=1 is set for that one command only; everything else keeps the
+# CGO_ENABLED=0 of compose.yaml.
 check='set -eux
 go build ./...
 go vet ./...
 go test ./...
+CGO_ENABLED=1 go test -race ./...
 golangci-lint run'
 
 if [ "$#" -eq 0 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
