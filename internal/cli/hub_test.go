@@ -477,16 +477,16 @@ func (s *hubSetup) writeConfig(text string) {
 // env returns the environment of the hub process: nothing of the test
 // process. PATH is an empty directory, and the test makes sure that `op`
 // resolves to nothing there (the definitions use no op:// reference, so
-// the hub does not look for it either). GORACE turns off the sleep of the
-// hub at exit under the race detector (raceexit); it does not reach the
-// exec upstream, which gets only the base variables and [inject.env].
+// the hub does not look for it either). It has no GORACE on purpose: the
+// hub role is product code, and the sleep of the race detector at exit is
+// the only chance to catch a race that starts late in it (raceexit).
 func (s *hubSetup) env() []string {
 	s.t.Helper()
 	path := s.t.TempDir()
 	if found, ok := opmock.Resolve(path); ok {
 		s.t.Fatalf("op resolves to %s in a PATH that should have none", found)
 	}
-	return []string{"PATH=" + path, "HOME=" + s.dir, tokenEnv + "=" + s.token, raceexit.Entry}
+	return []string{"PATH=" + path, "HOME=" + s.dir, tokenEnv + "=" + s.token}
 }
 
 // hubProcess is a running hub process.

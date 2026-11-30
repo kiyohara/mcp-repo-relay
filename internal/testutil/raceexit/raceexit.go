@@ -12,9 +12,24 @@
 // detected and reported on its stderr, and a child that found one still
 // exits with status 66 instead of 0.
 //
-// Tests that compare the environment of a child exactly do not add it, so
-// that what they check stays the same. The shim of the fake docker sets it
-// on its own (internal/testutil/fakedocker/testdata/bin/docker).
+// Which children get it:
+//
+//   - Test doubles do: the fake upstream, the fake docker, and the roles of
+//     a package's own that stand in for an upstream. The shim of the fake
+//     docker sets it on its own
+//     (internal/testutil/fakedocker/testdata/bin/docker). The op mock is a
+//     shell script and needs nothing. The probe of tools/mcp-host-probe, a
+//     development tool and not product code, gets it as well.
+//   - Roles that run product code do not: the hub role of internal/cli
+//     (cli.Run and hub.Run), and the relay in M2. The sleep is the last
+//     window in which a race that starts late in that code, after the work
+//     is done, can still be found, and some of that code (signal handling,
+//     log.SetOutput of the hub subcommand) runs nowhere else. With the sleep
+//     turned off, such a race in the hub role went unnoticed; with it, the
+//     child exited with 66 and the tests failed. It costs about a second
+//     per such child.
+//   - Tests that compare the environment of a child exactly do not add it,
+//     so that what they check stays the same.
 package raceexit
 
 import "strings"
