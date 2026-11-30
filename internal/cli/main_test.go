@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -68,10 +69,11 @@ func TestMain(m *testing.M) {
 //   - GET upstreamReadyPath: 200, and the connection is closed.
 //   - anything else: 200 with the body "{}" (Content-Length), and the
 //     connection is kept. With -unsolicited, when the request carried an
-//     Authorization header, it then writes the start of another response that
-//     repeats that header on the now idle connection, which nobody asked for.
-//     net/http's Transport in the hub quotes such bytes on the standard
-//     logger (D34).
+//     Authorization header, it answers 200ms late, and then writes the start
+//     of another response that repeats that header on the now idle
+//     connection, which nobody asked for; or, if the hub has closed the
+//     connection by then, reports msgHubClosedConn instead. net/http's
+//     Transport in the hub quotes such bytes on the standard logger (D34).
 //
 // It writes nothing that it received to stderr. With -pidfile it writes its
 // process id there once it listens. It exits 1 at once with -exit, 1 when it
@@ -155,13 +157,30 @@ func serveUpstreamConn(conn net.Conn, unsolicited bool) {
 			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 			return
 		}
+		auth := req.Header.Get("Authorization")
+		extra := unsolicited && auth != ""
+		if extra {
+			// (a) After the hub's Transport has read a response, it keeps
+			// the connection (and so reads what comes next) only if its
+			// writeLoop has reported the request as written within 50ms
+			// (net/http's maxWriteWaitBeforeConnReuse); otherwise it closes
+			// the connection without a word. Answering late gives that
+			// report time to arrive first.
+			time.Sleep(200 * time.Millisecond)
+		}
 		if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"); err != nil {
 			return
 		}
-		if auth := req.Header.Get("Authorization"); unsolicited && auth != "" {
+		if extra {
 			// Let the response reach the client first, so that the
 			// connection is idle in the hub's Transport.
 			time.Sleep(100 * time.Millisecond)
+			// (b) If the hub closed the connection after all, the bytes
+			// would go nowhere; say so, for the test to send again.
+			if hubClosed(conn, reader) {
+				fmt.Fprintf(os.Stderr, "%s: %s\n", upstreamRoleArg, msgHubClosedConn)
+				return
+			}
 			if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nX-Echo-Authorization: "+auth+"\r\n\r\n"); err != nil {
 				fmt.Fprintf(os.Stderr, "%s: writing the unsolicited bytes failed (%T)\n", upstreamRoleArg, err)
 				return
@@ -169,6 +188,24 @@ func serveUpstreamConn(conn net.Conn, unsolicited bool) {
 			fmt.Fprintf(os.Stderr, "%s: wrote the unsolicited bytes\n", upstreamRoleArg)
 		}
 	}
+}
+
+// msgHubClosedConn is what the upstream role reports when the hub had
+// closed the connection before the unsolicited bytes (see TestHubLog).
+const msgHubClosedConn = "the hub closed the connection before the unsolicited bytes"
+
+// hubClosed reports whether the peer has closed conn: a short read that
+// ends in an error other than a timeout. Bytes waiting to be read (none are
+// expected) count as open.
+func hubClosed(conn net.Conn, reader *bufio.Reader) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+	_, err := reader.Peek(1)
+	_ = conn.SetReadDeadline(time.Time{})
+	var netErr net.Error
+	if err == nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return false
+	}
+	return true
 }
 
 // syncBuffer is a buffer that several goroutines may write to.

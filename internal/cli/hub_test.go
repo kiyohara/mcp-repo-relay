@@ -227,20 +227,35 @@ func TestHubLog(t *testing.T) {
 
 	client := unixClient(s.sock)
 	defer client.CloseIdleConnections()
-	// Each request makes the upstream write its bytes once. A request is
-	// sent again only if the fixed line does not come: on the Mac, once in
-	// many runs, it did not come within 10s after the first (the hub log
-	// then showed no reason; the upstream role now logs what it did).
-	logged := false
-	for attempt := 1; attempt <= 3 && !logged; attempt++ {
+	// Each request makes the upstream write its bytes once. The hub's
+	// Transport may have closed the connection before (it does so, without a
+	// word, when its writeLoop reports the request as written more than 50ms
+	// after the response was read); the upstream role answers late to avoid
+	// that, and reports msgHubClosedConn when it happened anyway. Only then
+	// is the request sent again. Without that report, a missing fixed line
+	// fails the test at once: the bytes reached an idle connection and went
+	// somewhere other than the standard logger.
+	for attempt := 1; ; attempt++ {
+		closedBefore := strings.Count(p.stderr.String(), msgHubClosedConn)
 		postMCP(t, client)
-		logged = p.waitStderr(msgStandardLogWithheld, 5*time.Second)
-		if !logged {
-			t.Logf("attempt %d: the hub did not log %q yet", attempt, msgStandardLogWithheld)
+		closed := func(stderr string) bool { return strings.Count(stderr, msgHubClosedConn) > closedBefore }
+		p.waitStderrFunc(10*time.Second, func(stderr string) bool {
+			return strings.Contains(stderr, msgStandardLogWithheld) || closed(stderr)
+		})
+		stderr := p.stderr.String()
+		if strings.Contains(stderr, msgStandardLogWithheld) {
+			break
 		}
-	}
-	if !logged {
-		t.Errorf("the hub did not log %q", msgStandardLogWithheld)
+		if closed(stderr) && attempt < 3 {
+			t.Logf("attempt %d: the hub had closed the connection before the upstream wrote its bytes; sending again", attempt)
+			continue
+		}
+		if closed(stderr) {
+			t.Errorf("the hub closed the connection before the upstream wrote its bytes, %d times", attempt)
+		} else {
+			t.Errorf("the hub did not log %q, and the upstream did not report a closed connection", msgStandardLogWithheld)
+		}
+		break
 	}
 	p.signal(syscall.SIGTERM)
 	if code := p.wait(); code != ExitOK {
@@ -542,14 +557,19 @@ func (p *hubProcess) waitReady() bool {
 
 // waitStderr reports whether text appears in the hub's stderr within d.
 func (p *hubProcess) waitStderr(text string, d time.Duration) bool {
+	return p.waitStderrFunc(d, func(stderr string) bool { return strings.Contains(stderr, text) })
+}
+
+// waitStderrFunc reports whether the hub's stderr satisfies ok within d.
+func (p *hubProcess) waitStderrFunc(d time.Duration, ok func(stderr string) bool) bool {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		if strings.Contains(p.stderr.String(), text) {
+		if ok(p.stderr.String()) {
 			return true
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return strings.Contains(p.stderr.String(), text)
+	return ok(p.stderr.String())
 }
 
 func (p *hubProcess) signal(sig os.Signal) {
