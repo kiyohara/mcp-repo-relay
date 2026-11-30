@@ -1,4 +1,4 @@
-# テスト用の代役（op のモックと偽 upstream）
+# テスト用の代役（op のモック、偽 upstream、偽の `docker` コマンド）
 
 M1（hub）と M2（relay）の自動テストで使う代役の使い方と、設計判断の記録。仕様の出どころは README §14.1（テストの書き方の制約）、§14.3（op のモック）と、調査メモ [m0-github-mcp-server.md](investigation/m0-github-mcp-server.md) の §3。
 
@@ -7,12 +7,11 @@ M1（hub）と M2（relay）の自動テストで使う代役の使い方と、�
 | op のモック | `internal/testutil/opmock/testdata/bin/op` と、Go の helper `internal/testutil/opmock` | bash のスクリプト（macOS 標準の bash 3.2 で動く） |
 | 偽 upstream | `internal/testutil/fakeupstream` | Go の package。テストのプロセスの中でも、別プロセスでも動く |
 | 偽の `docker` コマンド | `internal/testutil/fakedocker/testdata/bin/docker` と、Go の package `internal/testutil/fakedocker` | bash の shim が、テスト用バイナリ自身を `fake-docker` の役で起動し直す（§6） |
+| `fake-op`（`internal/secret` 専用） | `internal/secret/testdata/bin/fake-op` | POSIX の sh の固定のスクリプト。op のモックにない動き（process group、任意の出力と終了コード、環境を返す）を試すためのもの。名前は `op` ではなく、絶対パスでだけ実行する（PATH に置かない）。op のモックの代わりではなく、ほかの package からは使わない |
 
-どちらも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
+op のモック、偽 upstream、偽の `docker` コマンドは、どれも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
 
 `internal/testutil` を import してよいのは `_test.go` だけ（`testing` と MCP Go SDK が relay のバイナリに入らないように、`.golangci.yml` の depguard で検査している）。
-
-`kind = "docker"` 用の偽の `docker` コマンドは、§6 にある。これも Go のないホストの Mac で動き、`scripts/dev.sh go test` と `scripts/test-darwin.sh` の両方で通る。
 
 ## 1. op のモック
 
@@ -93,7 +92,7 @@ if n := len(m.ReadCalls()); n != 1 { ... }               // op read が何回呼
 ### 1.4 モックで確かめられないこと
 
 - TTY のない常駐プロセスから呼んだときに、承認ダイアログが本当に出るか（README §11-4。M4）。
-- 複数の参照を続けて `op read` したときに、承認が何回求められるか。`op read` を参照ごとに呼ぶか、`op inject` でまとめるか（README §5.3）の判断材料になるので、[manual-test.md](manual-test.md) の §1 に入れた。
+- 複数の参照を続けて `op read` したときに、承認が何回求められるか。`op read` を参照ごとに呼ぶか、`op inject` でまとめるか（README §5.3）の判断材料になるので、[manual-test.md](manual-test.md) の §1 に入れた。M1 で `op read` に決まった（README §10 の D23）ので、いまは `op inject` に切り替える条件の確認になる（承認が複数回なら切り替える）。
 
 ## 2. 偽 upstream
 
@@ -249,7 +248,7 @@ README §10 には、ここへの参照だけを置いている。
 |---|---|---|
 | T1 | op のモックは bash のスクリプトにする（Go で書いてテスト用バイナリを起動し直す形にしない） | `op` という名前で PATH に置く必要があり、hub のような別プロセスからも呼ばれる。スクリプトなら、hook を入れる相手を選ばず、Go のない Mac でもそのまま動く。`#!/bin/bash` にして、Mac では標準の bash 3.2 で動くことをテストで確かめている |
 | T2 | スクリプトは `internal/testutil/opmock/testdata/bin/op` に置き、テストは cwd から上にたどって見つける。埋め込んで一時フォルダに書き出す形にはしない | helper の package の下に置けば、ほかの package のテストからも同じ方法で使える。実行ファイルを書き出してすぐ実行すると、並行する fork と競合して ETXTBSY で失敗することがある。リポジトリの中のファイルをそのまま使えば起きない。テスト用バイナリはパッケージのフォルダを cwd にして実行する取り決め（README §14.1）なので、たどれば必ず見つかる |
-| T3 | 対応するのは `op read` と `op --version` だけ。`op inject` と `op run` は終了コード 64 で失敗させる | README §14.3 は「hub が実際に使うものだけ」としていて、`read` と `inject` のどちらを使うかは M1 で決める（README §5.3）。使わないコマンドの挙動を想定で作ると、照合する項目だけが増える。M1 で `inject` を選んだら、そこで足す |
+| T3 | 対応するのは `op read` と `op --version` だけ。`op inject` と `op run` は終了コード 64 で失敗させる | README §14.3 は「hub が実際に使うものだけ」としていて、`read` と `inject` のどちらを使うかは M1 で決める（README §5.3）。使わないコマンドの挙動を想定で作ると、照合する項目だけが増える。M1 で `inject` を選んだら、そこで足す。M1 で `op read` に決まった（README §10 の D23）ので、足すものはない（M4 の確認で `op inject` に切り替えるときに足す） |
 | T4 | モックの使い方の誤りは、終了コード 64 と `op mock:` の接頭辞で、`op` の失敗（終了コード 1）と区別する | テストの設定の誤りを、hub の「secret を解決できなかった」と取り違えないため |
 | T5 | 遅延は、標準入出力を切り離した `sleep` を背景で動かして待つ。SIGTERM と SIGINT では `sleep` を止めてから、同じシグナルで自分を終わらせる | hub が承認待ちをあきらめて `op` を kill する場面を試せるようにするため。`exec.CommandContext` は SIGKILL を送るので、スクリプトは後始末ができない。`sleep` が呼び出し元の pipe を持ったままだと、`Wait` が `sleep` の終わりまで戻らない。SIGKILL の場合、`sleep` は残り時間だけ生き残る（害はない） |
 | T6 | 呼び出しの記録は、遅延の前に、1回の追記で書く。引数だけを書き、値は書かない。引数の中のタブ、改行、`%` は `%` 記法で書く | 「待っている間に呼ばれたこと」を外から確かめられる。並列に呼ばれても行が壊れない。引数にタブや改行があっても、1行が1回の呼び出し、タブが引数の区切り、という形が崩れない。`\` で逃がす形にしなかったのは、`${var//pattern/replacement}` の中の `\` と `&` の扱いが bash 3.2 と 5.2 で違うため |
@@ -267,7 +266,7 @@ README §10 には、ここへの参照だけを置いている。
 ## 5. M1 以降で足すもの
 
 - `op inject` を使うと決めた場合の、モックの対応（T3）。
-- `kind = "docker"` 用の偽の `docker` コマンド。
+- （`kind = "docker"` 用の偽の `docker` コマンドは、M1 で足した。§6）
 - SSE を小出しに流す tool（hub が応答をバッファしないことのテスト用）。いまの `echo_headers` は、1つの event を返して閉じるだけ。
 - hub 自身もテスト用バイナリの起動し直しで動かす場合は、`TestMain` の中で `fakeupstream.RunIfChild()` と hub 用の hook を呼ぶ順番を決める。
 - `exec` 方式で hub が port を選んで upstream に渡す場合、選んでから upstream が bind するまでの間に、ほかのプロセスに port を取られることがある。偽 upstream の `--port 0` は使えない（本物にない仕組み）。
