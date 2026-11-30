@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -59,10 +60,10 @@ func (r *recorder) Writes() int {
 type proc struct {
 	role    string
 	pid     int
-	witness int // port of the listener it holds while it lives
+	witness string // the lock file it holds while it lives (holdWitness)
 }
 
-var procLine = regexp.MustCompile(`(?m)^(child|linger) pid=(\d+) witness=(\d+)$`)
+var procLine = regexp.MustCompile(`(?m)^(child|linger) pid=(\d+)$`)
 
 // harness holds what one test gives to StartExec, and checks at the end of
 // the test that no child of this package's own is left.
@@ -73,11 +74,15 @@ type harness struct {
 	text func() string  // the output so far; h.out unless the test redirects it
 	opts func() Options // fresh default options
 	exe  string         // the test binary
+	dir  string         // where the children keep their witness lock files
+
+	mu   sync.Mutex
+	skip int // the output before this offset is of an attempt that was retried
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, out: &recorder{}, logs: &recorder{}, exe: fakeupstream.Executable(t)}
+	h := &harness{t: t, out: &recorder{}, logs: &recorder{}, exe: fakeupstream.Executable(t), dir: t.TempDir()}
 	h.text = h.out.String
 	logger := slog.New(slog.NewTextHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	h.opts = func() Options {
@@ -91,9 +96,15 @@ func newHarness(t *testing.T) *harness {
 	}
 	// Registered first, so it runs after every other cleanup of the test.
 	t.Cleanup(func() {
-		for _, p := range h.procs() {
-			if alive(p.witness) {
-				t.Errorf("the %s process (pid %d) was left running; killing it", p.role, p.pid)
+		for _, role := range []string{"child", "linger"} {
+			if !alive(witnessPath(h.dir, role)) {
+				continue
+			}
+			// The lock is held, so the process that announced itself last in
+			// this role is alive, and the pid is its own.
+			t.Errorf("the %s process was left running", role)
+			if p, ok := h.waitProc(role, 0); ok {
+				t.Logf("killing the %s process (pid %d)", role, p.pid)
 				_ = syscall.Kill(p.pid, syscall.SIGKILL)
 			}
 		}
@@ -114,13 +125,20 @@ func truncate(s string, n int) string {
 	return s[:n] + "\n... (truncated)"
 }
 
-// procs returns the children that have announced themselves so far.
+// procs returns the children that have announced themselves so far, in the
+// order of their lines.
 func (h *harness) procs() []proc {
+	h.mu.Lock()
+	skip := h.skip
+	h.mu.Unlock()
+	text := h.text()
+	if skip > len(text) {
+		return nil
+	}
 	var procs []proc
-	for _, m := range procLine.FindAllStringSubmatch(h.text(), -1) {
+	for _, m := range procLine.FindAllStringSubmatch(text[skip:], -1) {
 		pid, _ := strconv.Atoi(m[2])
-		port, _ := strconv.Atoi(m[3])
-		procs = append(procs, proc{role: m[1], pid: pid, witness: port})
+		procs = append(procs, proc{role: m[1], pid: pid, witness: witnessPath(h.dir, m[1])})
 	}
 	return procs
 }
@@ -145,7 +163,7 @@ func (h *harness) waitProc(role string, timeout time.Duration) (proc, bool) {
 				return p, true
 			}
 		}
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			return proc{}, false
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -168,7 +186,7 @@ func (h *harness) requireAnnouncedGone() {
 func (h *harness) childSpec(serve bool, flags ...string) ExecSpec {
 	h.t.Helper()
 	port := pickPort(h.t)
-	args := []string{testChildArg}
+	args := []string{testChildArg, "-witness", h.dir}
 	if serve {
 		args = append(args, "-port", strconv.Itoa(port))
 	}
@@ -187,11 +205,68 @@ func (h *harness) fakeSpec(env ...string) ExecSpec {
 	}
 }
 
+// bindAttempts is how often the harness starts a child whose port turned out
+// to be taken.
+const bindAttempts = 5
+
+// run is startExec for tests, with one difference. A port from
+// PickLoopbackPort is not reserved (§5.1): now and then another process, or
+// a connection of another test, has it at the moment the child wants to bind
+// it. The child then exits with "address already in use", which is not what
+// any test here is about, so run starts it again on another port and writes
+// that port back to s. Only the tests do this; StartExec never retries.
+func (h *harness) run(ctx context.Context, s *ExecSpec, o Options, hooks execHooks) (Upstream, error) {
+	h.t.Helper()
+	for attempt := 1; ; attempt++ {
+		before := len(h.text())
+		up, err := startExec(ctx, *s, o, hooks)
+		var startErr *StartError
+		if err == nil || attempt == bindAttempts || !errors.As(err, &startErr) || startErr.Stage != StageExited {
+			return up, err
+		}
+		text := h.text()
+		if before > len(text) || !strings.Contains(text[before:], "address already in use") {
+			return up, err
+		}
+		h.t.Logf("port %d was taken when the child wanted to bind it; starting again on another port", s.Port)
+		h.mu.Lock()
+		h.skip = len(text)
+		h.mu.Unlock()
+		*s = withPort(*s, pickPort(h.t))
+	}
+}
+
+// withPort returns s with another port, also in the arguments.
+func withPort(s ExecSpec, port int) ExecSpec {
+	old := strconv.Itoa(s.Port)
+	args := slices.Clone(s.Args)
+	for i, arg := range args {
+		if arg == old {
+			args[i] = strconv.Itoa(port)
+		}
+	}
+	s.Args, s.Port = args, port
+	return s
+}
+
+// startExec is StartExec through run.
+func (h *harness) startExec(ctx context.Context, s ExecSpec, o Options) (Upstream, error) {
+	h.t.Helper()
+	return h.run(ctx, &s, o, defaultExecHooks)
+}
+
 // start calls StartExec, fails the test on an error, and stops the upstream
 // at the end of the test.
 func (h *harness) start(s ExecSpec, o Options) Upstream {
 	h.t.Helper()
-	up, err := StartExec(context.Background(), s, o)
+	return h.startSpec(&s, o)
+}
+
+// startSpec is start for a test that needs the port the child ended up with:
+// it writes the spec that was used back to s.
+func (h *harness) startSpec(s *ExecSpec, o Options) Upstream {
+	h.t.Helper()
+	up, err := h.run(context.Background(), s, o, defaultExecHooks)
 	if err != nil {
 		h.t.Fatalf("StartExec: %v", err)
 	}
@@ -261,34 +336,64 @@ func pickPort(t *testing.T) int {
 	return 0
 }
 
-// alive reports whether something accepts connections on the loopback port.
-func alive(port int) bool {
-	conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 2*time.Second)
+// witnessLooks makes the looks at witness files of this process take turns:
+// a look holds the lock for a moment, and another look at the same file would
+// take that for a living child.
+var witnessLooks sync.Mutex
+
+// alive reports whether the process that holds the witness lock file is
+// running (holdWitness). A file that does not exist was never locked.
+func alive(witness string) bool {
+	witnessLooks.Lock()
+	defer witnessLooks.Unlock()
+	file, err := os.OpenFile(witness, os.O_RDWR, 0)
 	if err != nil {
 		return false
 	}
-	_ = conn.Close()
-	return true
+	defer func() { _ = file.Close() }()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	return false
 }
 
-// requireGone fails the test if the port still accepts connections. A killed
-// process closes its sockets before anybody reaps it, so no waiting is
-// needed; the short retry only covers the kernel finishing the close.
-func requireGone(t *testing.T, what string, port int) {
+// requireGone fails the test if the witness lock is still held. A killed
+// process loses its locks before anybody reaps it, so no waiting is needed;
+// the short retry only covers the kernel finishing the exit.
+func requireGone(t *testing.T, what, witness string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
-	for alive(port) {
+	for alive(witness) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s is still running (port %d accepts connections)", what, port)
+			t.Fatalf("%s is still running (%s is locked)", what, filepath.Base(witness))
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-func requireAlive(t *testing.T, what string, port int) {
+func requireAlive(t *testing.T, what, witness string) {
 	t.Helper()
-	if !alive(port) {
-		t.Fatalf("%s is not running (port %d refuses connections)", what, port)
+	if !alive(witness) {
+		t.Fatalf("%s is not running (%s is not locked)", what, filepath.Base(witness))
+	}
+}
+
+// requirePortClosed fails the test if something still accepts connections on
+// the loopback port. It is for the fake upstream, which has no witness.
+func requirePortClosed(t *testing.T, what string, port int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 2*time.Second)
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+		if time.Now().After(deadline) {
+			t.Fatalf("%s is still running (port %d accepts connections)", what, port)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -350,7 +455,7 @@ func TestStartExecReadyAndStop(t *testing.T) {
 	spec := h.fakeSpec()
 	opts := h.opts()
 	opts.ReadyPath = fakeReadyPath
-	up := h.start(spec, opts)
+	up := h.startSpec(&spec, opts)
 
 	want := "http://127.0.0.1:" + strconv.Itoa(spec.Port)
 	if got := up.URL().String(); got != want {
@@ -381,7 +486,7 @@ func TestStartExecReadyAndStop(t *testing.T) {
 	if err := up.Err(); err != nil {
 		t.Fatalf("Err() after a requested stop = %v, want nil", err)
 	}
-	requireGone(t, "the fake upstream", spec.Port)
+	requirePortClosed(t, "the fake upstream", spec.Port)
 
 	// The second call returns the result of the first.
 	if err := up.Stop(context.Background()); err != nil {
@@ -397,11 +502,11 @@ func TestStartExecWithoutOutputAndLogger(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	spec := h.fakeSpec()
-	up := h.start(spec, Options{ReadyPath: fakeReadyPath, ReadyTimeout: 20 * time.Second})
+	up := h.startSpec(&spec, Options{ReadyPath: fakeReadyPath, ReadyTimeout: 20 * time.Second})
 	if _, err := stopNow(t, up); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	requireGone(t, "the fake upstream", spec.Port)
+	requirePortClosed(t, "the fake upstream", spec.Port)
 }
 
 func TestStopForcesAfterGrace(t *testing.T) {
@@ -491,11 +596,11 @@ func TestExitWhileRunning(t *testing.T) {
 	t.Parallel()
 
 	// check runs after the upstream was made to exit on its own.
-	check := func(t *testing.T, up Upstream, gonePort int, code int, signal string) {
+	check := func(t *testing.T, up Upstream, gone func(), code int, signal string) {
 		t.Helper()
 		waitDone(t, up)
 		requireExitError(t, up.Err(), code, signal)
-		requireGone(t, "the upstream", gonePort)
+		gone()
 
 		// Stop after Done confirms that nothing is left, and leaves Err alone.
 		if _, err := stopNow(t, up); err != nil {
@@ -510,8 +615,8 @@ func TestExitWhileRunning(t *testing.T) {
 		spec := h.fakeSpec(fakeupstream.EnvMaxLifetime + "=2s") // the later entry wins
 		opts := h.opts()
 		opts.ReadyPath = fakeReadyPath
-		up := h.start(spec, opts)
-		check(t, up, spec.Port, 3, "")
+		up := h.startSpec(&spec, opts)
+		check(t, up, func() { requirePortClosed(t, "the fake upstream", spec.Port) }, 3, "")
 	})
 
 	t.Run("exit code 0 is an error too", func(t *testing.T) {
@@ -521,7 +626,7 @@ func TestExitWhileRunning(t *testing.T) {
 		up := h.start(spec, h.opts())
 		child := h.proc("child")
 		h.get(up.URL().String() + "/exit?code=0")
-		check(t, up, child.witness, 0, "")
+		check(t, up, func() { requireGone(t, "the child", child.witness) }, 0, "")
 	})
 
 	t.Run("killed by a signal", func(t *testing.T) {
@@ -532,7 +637,7 @@ func TestExitWhileRunning(t *testing.T) {
 		if err := syscall.Kill(child.pid, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
-		check(t, up, child.witness, -1, syscall.SIGKILL.String())
+		check(t, up, func() { requireGone(t, "the child", child.witness) }, -1, syscall.SIGKILL.String())
 	})
 }
 
@@ -545,7 +650,7 @@ func TestExitBeforeReady(t *testing.T) {
 	opts.ReadyPath = fakeReadyPath
 
 	began := time.Now()
-	up, err := StartExec(context.Background(), spec, opts)
+	up, err := h.startExec(context.Background(), spec, opts)
 	if err == nil {
 		h.stopAtCleanup(up)
 		t.Fatal("StartExec succeeded")
@@ -566,7 +671,7 @@ func TestReadyTimeout(t *testing.T) {
 	opts.ReadyTimeout = 700 * time.Millisecond
 
 	began := time.Now()
-	up, err := StartExec(context.Background(), h.childSpec(false), opts) // never listens
+	up, err := h.startExec(context.Background(), h.childSpec(false), opts) // never listens
 	if err == nil {
 		h.stopAtCleanup(up)
 		t.Fatal("StartExec succeeded")
@@ -591,7 +696,7 @@ func TestReadyStatus(t *testing.T) {
 		opts := h.opts()
 		opts.ReadyPath = "/missing"
 		opts.ReadyTimeout = 700 * time.Millisecond
-		up, err := StartExec(context.Background(), h.childSpec(true), opts)
+		up, err := h.startExec(context.Background(), h.childSpec(true), opts)
 		if err == nil {
 			h.stopAtCleanup(up)
 			t.Fatal("StartExec succeeded although the readiness request is answered with 404")
@@ -644,7 +749,7 @@ func TestReadyDoesNotFollowRedirects(t *testing.T) {
 		h := newHarness(t)
 		opts := h.opts()
 		opts.ReadyTimeout = 700 * time.Millisecond
-		up, err := StartExec(context.Background(), h.childSpec(true, "-redirect"), opts)
+		up, err := h.startExec(context.Background(), h.childSpec(true, "-redirect"), opts)
 		if err == nil {
 			h.stopAtCleanup(up)
 			t.Fatal("StartExec succeeded: the redirect to a path that answers 200 was followed")
@@ -684,7 +789,7 @@ func TestStartCanceled(t *testing.T) {
 			h.waitProc("child", 10*time.Second)
 			cancel()
 		}()
-		up, err := StartExec(ctx, h.childSpec(false), h.opts()) // never listens
+		up, err := h.startExec(ctx, h.childSpec(false), h.opts()) // never listens
 		if err == nil {
 			h.stopAtCleanup(up)
 			t.Fatal("StartExec succeeded")
@@ -704,7 +809,7 @@ func TestStartCanceled(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
 		began := time.Now()
-		up, err := StartExec(ctx, h.childSpec(false), h.opts()) // never listens
+		up, err := h.startExec(ctx, h.childSpec(false), h.opts()) // never listens
 		if err == nil {
 			h.stopAtCleanup(up)
 			t.Fatal("StartExec succeeded")
@@ -726,7 +831,7 @@ func TestStartCanceled(t *testing.T) {
 		h := newHarness(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		up, err := StartExec(ctx, h.childSpec(true), h.opts())
+		up, err := h.startExec(ctx, h.childSpec(true), h.opts())
 		if err == nil {
 			h.stopAtCleanup(up)
 			t.Fatal("StartExec succeeded")
@@ -745,7 +850,7 @@ func TestContextEndAfterStartDoesNotStop(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	up, err := StartExec(ctx, h.childSpec(true), h.opts())
+	up, err := h.startExec(ctx, h.childSpec(true), h.opts())
 	if err != nil {
 		cancel()
 		t.Fatalf("StartExec: %v", err)
@@ -981,7 +1086,7 @@ func TestInvalidSpecAndOptions(t *testing.T) {
 			h := newHarness(t)
 			spec, opts := h.childSpec(true), h.opts()
 			tt.change(&spec, &opts)
-			up, err := StartExec(context.Background(), spec, opts)
+			up, err := h.startExec(context.Background(), spec, opts)
 			if err == nil {
 				h.stopAtCleanup(up)
 				t.Fatal("StartExec succeeded")
@@ -1017,7 +1122,7 @@ func TestSpawnFailure(t *testing.T) {
 			h := newHarness(t)
 			spec := h.childSpec(true)
 			tt.change(&spec)
-			up, err := StartExec(context.Background(), spec, h.opts())
+			up, err := h.startExec(context.Background(), spec, h.opts())
 			if err == nil {
 				h.stopAtCleanup(up)
 				t.Fatal("StartExec succeeded")
@@ -1033,6 +1138,187 @@ func TestSpawnFailure(t *testing.T) {
 				t.Errorf("the error contains the path: %v", err)
 			}
 		})
+	}
+}
+
+// The harness, not StartExec: when the port of the spec is taken, the tests
+// start the child again on another port (see run). Without this, a test now
+// and then fails with "address already in use".
+func TestHarnessStartsAgainWhenThePortIsTaken(t *testing.T) {
+	t.Parallel()
+	specs := map[string]func(h *harness) (ExecSpec, Options){
+		"child": func(h *harness) (ExecSpec, Options) { return h.childSpec(true), h.opts() },
+		"fake upstream": func(h *harness) (ExecSpec, Options) {
+			opts := h.opts()
+			opts.ReadyPath = fakeReadyPath
+			return h.fakeSpec(), opts
+		},
+	}
+	for name, build := range specs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			taken, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = taken.Close() }()
+			takenPort := taken.Addr().(*net.TCPAddr).Port
+
+			spec, opts := build(h)
+			spec = withPort(spec, takenPort)
+			up := h.startSpec(&spec, opts)
+			if spec.Port == takenPort {
+				t.Fatalf("the child is said to listen on port %d, which this test holds", takenPort)
+			}
+			if got, want := up.URL().Port(), strconv.Itoa(spec.Port); got != want {
+				t.Errorf("URL() has port %s, want %s (the port of the attempt that worked)", got, want)
+			}
+			if name == "child" {
+				// The child of the first attempt announced itself too; this
+				// must be the one that runs.
+				requireAlive(t, "the child", h.proc("child").witness)
+				if got := len(h.procs()); got != 1 {
+					t.Errorf("%d processes count as announced, want 1 (only those of the attempt that worked)", got)
+				}
+			}
+		})
+	}
+}
+
+// signalRecorder is a kill function for execHooks that passes everything on
+// and writes down every signal other than 0 that goes to a process group.
+type signalRecorder struct {
+	mu   sync.Mutex
+	sent []string
+	// pretendInUse makes the group ids look taken from then on: signal 0 to
+	// a group succeeds, and nothing is passed on to a group at all. It stands
+	// for an id that the system has given to somebody else.
+	pretendInUse atomic.Bool
+}
+
+func (r *signalRecorder) kill(pid int, sig syscall.Signal) error {
+	if pid >= 0 {
+		return syscall.Kill(pid, sig)
+	}
+	if sig != 0 {
+		// What a look at the group says at the very moment of the signal.
+		look := "the group exists"
+		if err := syscall.Kill(pid, 0); err != nil {
+			look = err.Error()
+		}
+		r.mu.Lock()
+		r.sent = append(r.sent, fmt.Sprintf("%s to %d (a look at the group just before: %s)", sig, pid, look))
+		r.mu.Unlock()
+	}
+	if r.pretendInUse.Load() {
+		return nil
+	}
+	return syscall.Kill(pid, sig)
+}
+
+func (r *signalRecorder) Sent() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sent)
+}
+
+// The child is reaped inside cmd.Wait, and Done closes only when its output
+// has been read to the end or WaitDelay has passed. In between, the group may
+// be empty already, and its id may belong to somebody else: a Stop that comes
+// then must look before it signals, and send nothing.
+//
+// The grandchild here is in a session of its own (outside the group) and
+// holds the output, so the group is empty as soon as the child is reaped,
+// and Done stays open for WaitDelay.
+func TestStopBetweenReapAndDoneDoesNotSignalAnEmptyGroup(t *testing.T) {
+	t.Parallel()
+	for _, forced := range []bool{false, true} {
+		name := "graceful"
+		if forced {
+			name = "forced because the ctx has ended"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			var signals signalRecorder
+			spec := h.childSpec(true, "-linger", "-linger-setsid")
+			up, err := h.run(context.Background(), &spec, h.opts(), execHooks{kill: signals.kill, killWait: cleanupMargin})
+			if err != nil {
+				t.Fatalf("startExec: %v", err)
+			}
+			h.stopAtCleanup(up)
+			child, linger := h.proc("child"), h.proc("linger")
+			// The grandchild left the group on purpose, so Stop does not see
+			// it. The test ends it.
+			t.Cleanup(func() {
+				if alive(linger.witness) {
+					_ = syscall.Kill(linger.pid, syscall.SIGKILL)
+					requireGone(t, "the grandchild", linger.witness)
+				}
+			})
+
+			h.get(up.URL().String() + "/exit?code=0")
+			// A zombie still answers signal 0; ESRCH means that cmd.Wait has
+			// reaped the child.
+			deadline := time.Now().Add(10 * time.Second)
+			for !errors.Is(syscall.Kill(child.pid, 0), syscall.ESRCH) {
+				if time.Now().After(deadline) {
+					t.Fatal("the child was not reaped")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if isClosed(up.Done()) {
+				t.Skip("Done closed before Stop could be called: this machine is too slow to hit the time between the reaping and Done")
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if forced {
+				cancel()
+			}
+			if err := up.Stop(ctx); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			if sent := signals.Sent(); len(sent) != 0 {
+				t.Errorf("signals went to the group id of a reaped child whose group was empty:\n%s", strings.Join(sent, "\n"))
+			}
+			if err := up.Err(); err != nil {
+				t.Errorf("Err() = %v, want nil (Stop came before Done)", err)
+			}
+			// Stop is about the process group. What left the group is still
+			// there, and Stop does not claim otherwise.
+			requireAlive(t, "the grandchild (in its own session)", linger.witness)
+		})
+	}
+}
+
+// When the group was empty at the moment the child was reaped, a later Stop
+// does not touch the group id at all, not even to look: the id may have been
+// given to somebody else since. Here the id is made to look taken after
+// Done; a Stop that looked would see "members" and kill them.
+func TestStopAfterExitWithEmptyGroupSendsNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var signals signalRecorder
+	spec := h.childSpec(true)
+	up, err := h.run(context.Background(), &spec, h.opts(), execHooks{kill: signals.kill, killWait: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("startExec: %v", err)
+	}
+	h.stopAtCleanup(up)
+	child := h.proc("child")
+
+	h.get(up.URL().String() + "/exit?code=0")
+	waitDone(t, up)
+	requireGone(t, "the child", child.witness)
+
+	signals.pretendInUse.Store(true)
+	if err := up.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if sent := signals.Sent(); len(sent) != 0 {
+		t.Errorf("signals went to a group id that may belong to somebody else:\n%s", strings.Join(sent, "\n"))
 	}
 }
 
@@ -1077,7 +1363,8 @@ func TestLeftBehind(t *testing.T) {
 		h := newHarness(t)
 		opts := h.opts()
 		opts.StopGrace = 100 * time.Millisecond
-		up, err := startExec(context.Background(), h.childSpec(true, "-ignore-term"), opts, noGroupKill())
+		spec := h.childSpec(true, "-ignore-term")
+		up, err := h.run(context.Background(), &spec, opts, noGroupKill())
 		if err != nil {
 			t.Fatalf("startExec: %v", err)
 		}
@@ -1102,7 +1389,8 @@ func TestLeftBehind(t *testing.T) {
 		opts := h.opts()
 		opts.ReadyTimeout = 300 * time.Millisecond
 		opts.StopGrace = 100 * time.Millisecond
-		up, err := startExec(context.Background(), h.childSpec(false, "-ignore-term"), opts, noGroupKill())
+		spec := h.childSpec(false, "-ignore-term")
+		up, err := h.run(context.Background(), &spec, opts, noGroupKill())
 		if err == nil {
 			h.stopAtCleanup(up)
 			t.Fatal("startExec succeeded")

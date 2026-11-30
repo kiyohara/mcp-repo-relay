@@ -50,10 +50,12 @@ const invalidEnvName = "(invalid)"
 // printing an Env with fmt, slog or encoding/json shows the names only.
 //
 // That is a safety net and not a guarantee. The rule is not to hand an Env,
-// or a spec that holds one, to anything that prints. One known gap: when fmt
-// reports a verb that does not fit a pointer nested in another value (%s, %q
-// or %d of a struct with a *ExecSpec field), it prints the pointee without
-// calling any Format method, values included.
+// or a spec that holds one, to anything that prints. One known gap: for a
+// pointer inside a struct, slice or map (a *ExecSpec field, a []*ExecSpec)
+// and a verb that fmt reports as wrong for a pointer (such as %s, %q or %t),
+// fmt prints what the pointer points to without calling any Format method,
+// values included. %v, %+v and %#v print the address there, and so do %d and
+// %x.
 type Env []string
 
 // names returns the part before the first "=" of every entry.
@@ -111,6 +113,18 @@ type Upstream interface {
 	// confirmation. If it cannot confirm, the error wraps ErrLeftBehind and
 	// names what may be left. Stop also cleans up after an upstream that
 	// exited on its own. Every call returns the result of the first one.
+	//
+	// "Nothing is left" covers what the upstream was started as, not every
+	// descendant. For exec that is the process group of the child: a process
+	// that left the group (setsid, setpgid; a server that turns itself into
+	// a daemon) is neither stopped nor noticed.
+	//
+	// For exec, signals go to the id of that group. The id cannot be reused
+	// while the child has not been reaped or the group still has members.
+	// After the child has been reaped, Stop looks at the group before every
+	// signal and sends nothing to a group that is gone. If the last member
+	// exits and the system gives the id to a new group between that look and
+	// the signal, the signal reaches the new group; that gap is not closed.
 	Stop(ctx context.Context) error
 }
 
@@ -356,6 +370,15 @@ const (
 // (docs/design/m1-hub.md §5.1), so exited is also checked after a successful
 // request. When ctx has ended and the process has exited, ctx wins.
 func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
+	attempt := func(ctx context.Context, limit time.Duration) error {
+		return readyAttempt(ctx, target, anyStatus, limit)
+	}
+	return waitReadyWith(ctx, attempt, timeout, exited)
+}
+
+// waitReadyWith is waitReady with the single request passed in: attempt
+// returns nil when its request counts as ready.
+func waitReadyWith(ctx context.Context, attempt func(ctx context.Context, limit time.Duration) error, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
 	// A request in flight ends when ctx ends and when the process exits.
 	attemptCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -378,10 +401,12 @@ func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.
 		if remaining <= 0 {
 			return readyTimedOut, lastErr
 		}
-		err := readyAttempt(attemptCtx, target, anyStatus, min(remaining, readyAttemptTimeout))
+		err := attempt(attemptCtx, min(remaining, readyAttemptTimeout))
 		if ctx.Err() != nil {
 			return readyCanceled, ctx.Err()
 		}
+		// Also after a request that succeeded: if the process is gone, the
+		// answer came from somebody else on its port (§5.1).
 		if isClosed(exited) {
 			return readyExited, nil
 		}

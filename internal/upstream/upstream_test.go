@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -305,6 +307,166 @@ func TestReadyFailureWording(t *testing.T) {
 			t.Errorf("readyFailure(%v) = %q, want %q", tt.err, got, tt.want)
 		}
 	}
+}
+
+// A request that succeeds does not make a process ready that has exited: the
+// answer came from somebody else on its port (§5.1). The request here itself
+// reports the exit and then succeeds, so nothing but the check after a
+// successful request can turn that into readyExited.
+func TestWaitReadyChecksTheExitAfterASuccessfulRequest(t *testing.T) {
+	t.Parallel()
+	exited := make(chan struct{})
+	attempts := 0
+	attempt := func(context.Context, time.Duration) error {
+		attempts++
+		close(exited)
+		return nil
+	}
+	outcome, err := waitReadyWith(context.Background(), attempt, time.Minute, exited)
+	if outcome != readyExited || err != nil {
+		t.Errorf("waitReadyWith = %v, %v; want readyExited (%v)", outcome, err, readyExited)
+	}
+	if attempts != 1 {
+		t.Errorf("%d requests were sent, want 1", attempts)
+	}
+}
+
+// writeProcStat makes <dir>/<pid>/stat the way Linux shows a process.
+func writeProcStat(t *testing.T, dir string, pid int, state byte, pgrp int) {
+	t.Helper()
+	procDir := filepath.Join(dir, strconv.Itoa(pid))
+	if err := os.Mkdir(procDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stat := fmt.Sprintf("%d (some (odd) name) %c 1 %d %d 0 -1 4194560 100", pid, state, pgrp, pgrp)
+	if err := os.WriteFile(filepath.Join(procDir, "stat"), []byte(stat), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// linuxGroupEmpty decides, on Linux, whether a group that still answers
+// signal 0 holds only zombies. Whenever it cannot tell, the answer must not
+// be "nothing is left". The directory stands in for /proc, so this runs on
+// macOS too.
+func TestLinuxGroupEmpty(t *testing.T) {
+	t.Parallel()
+	const pgid = 4200
+
+	// base has two processes of other groups and the entries of /proc that
+	// are not processes.
+	base := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		writeProcStat(t, dir, 1, 'S', 1)
+		writeProcStat(t, dir, 77, 'Z', 76)
+		if err := os.Mkdir(filepath.Join(dir, "self"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "uptime"), []byte("1 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	tests := []struct {
+		name        string
+		prepare     func(t *testing.T, dir string)
+		wantRunning int
+		wantZombies int
+		wantOK      bool // of linuxGroupMembers
+		wantEmpty   bool
+	}{
+		{
+			// The group exists (it answered signal 0), yet /proc shows none
+			// of it: hidden, or gone a moment ago. Not "empty".
+			name:    "no member shows up",
+			prepare: func(*testing.T, string) {},
+			wantOK:  true,
+		},
+		{
+			name: "only zombies",
+			prepare: func(t *testing.T, dir string) {
+				writeProcStat(t, dir, 4201, 'Z', pgid)
+				writeProcStat(t, dir, 4202, 'X', pgid)
+			},
+			wantZombies: 2,
+			wantOK:      true,
+			wantEmpty:   true,
+		},
+		{
+			name: "a running member among zombies",
+			prepare: func(t *testing.T, dir string) {
+				writeProcStat(t, dir, 4201, 'Z', pgid)
+				writeProcStat(t, dir, 4202, 'S', pgid)
+			},
+			wantRunning: 1,
+			wantZombies: 1,
+			wantOK:      true,
+		},
+		{
+			name: "a process that went away meanwhile is not counted",
+			prepare: func(t *testing.T, dir string) {
+				writeProcStat(t, dir, 4201, 'Z', pgid)
+				// The directory is still listed, the stat file is gone.
+				if err := os.Mkdir(filepath.Join(dir, "4300"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantZombies: 1,
+			wantOK:      true,
+			wantEmpty:   true,
+		},
+		{
+			name: "a stat file that cannot be read may hide a member",
+			prepare: func(t *testing.T, dir string) {
+				writeProcStat(t, dir, 4201, 'Z', pgid)
+				// Reading a directory fails with something other than "does
+				// not exist", like a /proc that denies access does (and unlike
+				// a mode of 000, this also fails for root).
+				if err := os.MkdirAll(filepath.Join(dir, "4300", "stat"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantOK: false,
+		},
+		{
+			name: "a stat file that cannot be parsed may hide a member",
+			prepare: func(t *testing.T, dir string) {
+				writeProcStat(t, dir, 4201, 'Z', pgid)
+				if err := os.Mkdir(filepath.Join(dir, "4300"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "4300", "stat"), []byte("garbage"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantOK: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := base(t)
+			tt.prepare(t, dir)
+			running, zombies, ok := linuxGroupMembers(dir, pgid)
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
+			}
+			if ok && (running != tt.wantRunning || zombies != tt.wantZombies) {
+				t.Errorf("running, zombies = %d, %d; want %d, %d", running, zombies, tt.wantRunning, tt.wantZombies)
+			}
+			if empty, answer := linuxGroupEmpty(dir, pgid); empty != tt.wantEmpty {
+				t.Errorf("linuxGroupEmpty = %v (%s), want %v", empty, answer, tt.wantEmpty)
+			}
+		})
+	}
+
+	t.Run("a directory that cannot be listed", func(t *testing.T) {
+		t.Parallel()
+		if empty, answer := linuxGroupEmpty(filepath.Join(t.TempDir(), "missing"), pgid); empty {
+			t.Errorf("linuxGroupEmpty = true (%s) for a directory that does not exist", answer)
+		}
+	})
 }
 
 func TestParseProcStat(t *testing.T) {

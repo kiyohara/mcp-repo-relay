@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
@@ -70,20 +71,39 @@ func runIfTestChild() {
 	}
 }
 
-// witness opens a listener that nothing accepts from. A test can tell that
-// the process is alive (connecting works) or gone (connecting is refused)
-// without asking about the pid, which a zombie would still answer for.
-func witness() (net.Listener, int, error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return nil, 0, err
+// holdWitness takes an exclusive lock on the file <dir>/<role>.lock and keeps
+// it for the life of the process. A test can tell that the process is alive
+// (the file is locked) or gone (it is not) without asking about the pid,
+// which a zombie would still answer for: the system drops the lock when the
+// process dies, before anybody reaps it. It is a file and not a listening
+// port, because a port can be taken by another process, and a unix socket
+// under t.TempDir() is too long a path on macOS.
+//
+// An empty dir means that nobody watches: nothing is locked.
+func holdWitness(dir, role string) (*os.File, error) {
+	if dir == "" {
+		return nil, nil
 	}
-	return listener, listener.Addr().(*net.TCPAddr).Port, nil
+	file, err := os.OpenFile(witnessPath(dir, role), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	// Blocking: a test that is looking at the file right now holds the lock
+	// for a moment.
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
-// testChildMain is the upstream-test-child role. It prints
-// "child pid=<pid> witness=<port>" on stdout first, and one line per request
-// on stderr. With -port it serves:
+func witnessPath(dir, role string) string {
+	return filepath.Join(dir, role+".lock")
+}
+
+// testChildMain is the upstream-test-child role. It takes its witness lock,
+// prints "child pid=<pid>" on stdout, and then one line per request on
+// stderr. With -port it serves:
 //
 //	GET /ready       200, or with -redirect a 302 to /target
 //	GET /target      200
@@ -99,6 +119,8 @@ func testChildMain(args []string) int {
 	redirect := flags.Bool("redirect", false, "answer /ready with a redirect to /target")
 	linger := flags.Bool("linger", false, "start a grandchild that keeps stdout and stderr open")
 	lingerIgnoreTerm := flags.Bool("linger-ignore-term", false, "the grandchild ignores SIGTERM")
+	lingerSetsid := flags.Bool("linger-setsid", false, "the grandchild runs in a session of its own, outside the process group")
+	witnessDir := flags.String("witness", "", "directory of the witness lock files")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -106,13 +128,13 @@ func testChildMain(args []string) int {
 		signal.Ignore(syscall.SIGTERM)
 	}
 
-	held, witnessPort, err := witness()
+	held, err := holdWitness(*witnessDir, "child")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "child:", err)
 		return 1
 	}
 	defer func() { _ = held.Close() }()
-	fmt.Printf("child pid=%d witness=%d\n", os.Getpid(), witnessPort)
+	fmt.Printf("child pid=%d\n", os.Getpid())
 
 	if *linger {
 		exe, err := os.Executable()
@@ -120,9 +142,12 @@ func testChildMain(args []string) int {
 			fmt.Fprintln(os.Stderr, "child:", err)
 			return 1
 		}
-		// Same process group, same stdout and stderr; never waited for.
-		grandchild := exec.Command(exe, testLingerArg, "-ignore-term="+strconv.FormatBool(*lingerIgnoreTerm))
+		// Same stdout and stderr; never waited for. Same process group,
+		// unless it is asked to leave it.
+		grandchild := exec.Command(exe, testLingerArg,
+			"-ignore-term="+strconv.FormatBool(*lingerIgnoreTerm), "-witness", *witnessDir)
 		grandchild.Env = []string{}
+		grandchild.SysProcAttr = &syscall.SysProcAttr{Setsid: *lingerSetsid}
 		grandchild.Stdout = os.Stdout
 		grandchild.Stderr = os.Stderr
 		if err := grandchild.Start(); err != nil {
@@ -190,11 +215,12 @@ func testChildMain(args []string) int {
 }
 
 // testLingerMain is the upstream-test-linger role: a process that outlives
-// its parent and keeps writing to the stdout it inherited. It prints
-// "linger pid=<pid> witness=<port>" first and then "tick" every 20ms.
+// its parent and keeps writing to the stdout it inherited. It takes its
+// witness lock, prints "linger pid=<pid>", and then "tick" every 20ms.
 func testLingerMain(args []string) int {
 	flags := flag.NewFlagSet(testLingerArg, flag.ContinueOnError)
 	ignoreTerm := flags.Bool("ignore-term", false, "ignore SIGTERM")
+	witnessDir := flags.String("witness", "", "directory of the witness lock files")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -205,13 +231,13 @@ func testLingerMain(args []string) int {
 		signal.Ignore(syscall.SIGTERM)
 	}
 
-	held, witnessPort, err := witness()
+	held, err := holdWitness(*witnessDir, "linger")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "linger:", err)
 		return 1
 	}
 	defer func() { _ = held.Close() }()
-	fmt.Printf("linger pid=%d witness=%d\n", os.Getpid(), witnessPort)
+	fmt.Printf("linger pid=%d\n", os.Getpid())
 
 	deadline := time.Now().Add(testChildLifetime)
 	for time.Now().Before(deadline) {

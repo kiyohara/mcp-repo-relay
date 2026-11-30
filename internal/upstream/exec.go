@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
@@ -216,8 +217,8 @@ func (u *execUpstream) wait() {
 	exitErr := exitErrorFromState(u.cmd.ProcessState)
 
 	// Look at the group right after reaping the child. If it is already
-	// empty, a later Stop sends no signal at all: once a group is empty, its
-	// id can be given to an unrelated process, which must not be signaled.
+	// empty, a later Stop neither looks at the group id again nor signals
+	// it: from now on the id can be given to an unrelated group.
 	groupEmpty := u.groupEmpty()
 
 	u.mu.Lock()
@@ -318,10 +319,35 @@ func (u *execUpstream) leftBehind(what string) error {
 	return fmt.Errorf("upstream process (pid %d): %s: %w", u.pid, what, ErrLeftBehind)
 }
 
+// reaped reports whether cmd.Wait has already reaped the child. Until then
+// the pid, and with it the id of the group, cannot be given to anybody else.
+// After that the id stays taken only while the group has members.
+func (u *execUpstream) reaped() bool {
+	return errors.Is(u.cmd.Process.Signal(syscall.Signal(0)), os.ErrProcessDone)
+}
+
 // signalGroup sends sig to the process group of the child.
+//
+// A group id is signaled only before the child has been reaped, or right
+// after the group was seen to have members. The child is reaped inside
+// cmd.Wait, up to WaitDelay before Done closes, so Done does not tell: once
+// the child is reaped and the group is empty, the id can belong to an
+// unrelated group, which must not be signaled.
+//
+// What is left is the moment between that look and the signal: if the last
+// member exits and the id is given to a new group within it, the signal goes
+// there. Closing that gap would take learning of the exit without reaping
+// the child (waitid with WNOWAIT, kqueue), which this does not do.
 func (u *execUpstream) signalGroup(sig syscall.Signal) {
 	if u.pid <= 1 {
 		return // never signal "every process" (-1) or the caller's own group (0)
+	}
+	if u.reaped() {
+		if empty, answer := u.probeGroup(); empty {
+			u.log.Debug("not signaling the upstream process group: nothing is left of it",
+				"pid", u.pid, "signal", sig.String(), "answer", answer)
+			return
+		}
 	}
 	err := u.hooks.kill(-u.pid, sig)
 	if err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -383,7 +409,8 @@ func (u *execUpstream) groupEmpty() bool {
 //
 //   - Linux answers success, the same as for running members, so the members
 //     are looked up in /proc. Where nothing reaps orphans (a container whose
-//     PID 1 is not an init), the zombies stay for good.
+//     PID 1 is not an init), the zombies stay for good. The group counts as
+//     empty only if /proc shows its members and every one is a zombie.
 //   - macOS answers EPERM, the same as for members of another user. That is
 //     "cannot tell", and the callers poll: launchd reaped the zombies within
 //     about 10ms.
@@ -399,38 +426,64 @@ func (u *execUpstream) probeGroup() (empty bool, answer string) {
 		return false, err.Error()
 	case runtime.GOOS != "linux":
 		return false, "has members"
-	case linuxGroupHasRunningMember(u.pid):
-		return false, "has running members"
 	default:
-		return true, "has only zombies"
+		return linuxGroupEmpty("/proc", u.pid)
 	}
 }
 
-// linuxGroupHasRunningMember looks through /proc for a process of the group
-// pgid that is not a zombie. Anything it cannot read or parse counts as
-// running, so that an error never turns into "nothing is left".
-func linuxGroupHasRunningMember(pgid int) bool {
-	entries, err := os.ReadDir("/proc")
+// linuxGroupEmpty decides about a group that answered signal 0 with success
+// on Linux: it is empty only if procDir (/proc) shows members of it and every
+// one is a zombie. When in doubt, something is left.
+func linuxGroupEmpty(procDir string, pgid int) (empty bool, answer string) {
+	switch running, zombies, ok := linuxGroupMembers(procDir, pgid); {
+	case !ok:
+		return false, "has members that /proc does not let us see"
+	case running > 0:
+		return false, "has running members"
+	case zombies > 0:
+		return true, "has only zombies"
+	default:
+		// The group exists but none of its members showed up. They may have
+		// gone in between (the next look says ESRCH then), or /proc hides
+		// them. Either way this is not the place to conclude "empty".
+		return false, "has members that /proc does not show"
+	}
+}
+
+// linuxGroupMembers counts the processes of the group pgid under procDir
+// (/proc), split into zombies and the rest. ok is false when it cannot tell:
+// procDir cannot be listed, or the stat file of some process cannot be read
+// or parsed, so that a member may have been missed. A process whose stat file
+// is gone has exited meanwhile and is not counted.
+func linuxGroupMembers(procDir string, pgid int) (running, zombies int, ok bool) {
+	entries, err := os.ReadDir(procDir)
 	if err != nil {
-		return true
+		return 0, 0, false
 	}
 	for _, entry := range entries {
 		if _, err := strconv.Atoi(entry.Name()); err != nil {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
-		if err != nil {
+		data, err := os.ReadFile(filepath.Join(procDir, entry.Name(), "stat"))
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 			continue // the process went away meanwhile
 		}
-		state, group, ok := parseProcStat(data)
-		if !ok {
-			return true
+		if err != nil {
+			return 0, 0, false
 		}
-		if group == pgid && state != 'Z' && state != 'X' {
-			return true
+		state, group, parsed := parseProcStat(data)
+		if !parsed {
+			return 0, 0, false
+		}
+		switch {
+		case group != pgid:
+		case state == 'Z' || state == 'X':
+			zombies++
+		default:
+			running++
 		}
 	}
-	return false
+	return running, zombies, true
 }
 
 // parseProcStat reads the state and the process group from the contents of
