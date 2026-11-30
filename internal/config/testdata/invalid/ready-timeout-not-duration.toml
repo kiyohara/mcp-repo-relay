@@ -1,0 +1,6 @@
+# upstream.ready_timeout: a duration as time.ParseDuration reads it.
+[upstream]
+kind          = "docker"
+image         = "example.test/server:1"
+port          = 8082
+ready_timeout = "soon"

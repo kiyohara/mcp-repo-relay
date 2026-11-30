@@ -1,0 +1,25 @@
+# A made-up token pasted into every kind of value. The syntax is correct, so each
+# problem is found by the validation, and no message may repeat the token.
+[upstream]
+kind          = "docker"
+image         = "github_pat_dummyA1 "
+port          = 8082
+args          = ["--token", "github_pat_dummyA1${secrets.GITHUB_TOKEN}", "${github_pat_dummyA1}"]
+path          = "github_pat_dummyA1"
+ready_path    = "/github_pat_dummyA1?"
+ready_timeout = "github_pat_dummyA1"
+
+[secrets]
+GITHUB_TOKEN = "github_pat_dummyA1"
+
+[inject.headers]
+"Authorization" = "Bearer github_pat_dummyA1 ${github_pat_dummyA1}"
+"X-Other"       = "${secrets.github_pat_dummyA1}"
+"X-Control"     = "github_pat_dummyA1\n"
+
+[inject.env]
+GITHUB_PERSONAL_ACCESS_TOKEN = "github_pat_dummyA1\u0000"
+PATH                         = "github_pat_dummyA1"
+
+[lifecycle]
+idle_timeout = "github_pat_dummyA1"

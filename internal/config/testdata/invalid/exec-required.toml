@@ -1,0 +1,6 @@
+# An exec upstream needs command, and cannot have image or port.
+[upstream]
+kind  = "exec"
+image = "example.test/server:1"
+port  = 8082
+args  = ["--port", "${port}"]

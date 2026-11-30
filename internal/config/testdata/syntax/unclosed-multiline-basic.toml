@@ -1,0 +1,9 @@
+# A multi-line basic string that is not closed (the parser reports the end of the file).
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = """github_pat_dummyA1
+OTHER = "env:OTHER"

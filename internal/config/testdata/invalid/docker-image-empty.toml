@@ -1,0 +1,5 @@
+# upstream.image: required means not empty.
+[upstream]
+kind  = "docker"
+image = ""
+port  = 8082

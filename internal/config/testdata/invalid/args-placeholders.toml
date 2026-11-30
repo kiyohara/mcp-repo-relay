@@ -1,0 +1,20 @@
+# upstream.args can use ${port} only. A secret must never be a command-line argument.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+args  = [
+  "http",
+  "--token=${secrets.API_TOKEN}",
+  1,
+  "${env.HOME}",
+  "--port=${port",
+  "${secrets.NOT_DEFINED}",
+  "--port=${port}",
+]
+
+[secrets]
+API_TOKEN = "op://Vault/Item/token"
+
+[inject.headers]
+"Authorization" = "Bearer ${secrets.API_TOKEN}"

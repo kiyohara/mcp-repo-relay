@@ -1,0 +1,18 @@
+# An exec upstream with an absolute command that learns its port from [inject.env] only.
+# PATH, HOME and DOCKER_* are ordinary names for exec, and empty tables are fine.
+[upstream]
+kind          = "exec"
+command       = "/opt/server/bin/server"
+ready_timeout = "1s"
+
+[secrets]
+
+[inject.headers]
+
+[inject.env]
+LISTEN      = "127.0.0.1:${port}"
+PATH        = "/usr/bin:/bin"
+HOME        = "/nonexistent"
+DOCKER_HOST = "unix:///nonexistent.sock"
+
+[lifecycle]

@@ -1,0 +1,8 @@
+# A table is expected in each of these places.
+upstream  = "docker"
+secrets   = ["op://Vault/Item/token"]
+lifecycle = "30m"
+
+[inject]
+headers = "Authorization"
+env     = 1

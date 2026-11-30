@@ -1,0 +1,5 @@
+# Only the required keys of a docker upstream: everything else takes its default.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 1

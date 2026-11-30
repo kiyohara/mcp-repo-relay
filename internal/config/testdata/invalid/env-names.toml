@@ -1,0 +1,12 @@
+# [inject.env]: names match [A-Za-z_][A-Za-z0-9_]*.
+[upstream]
+kind    = "exec"
+command = "server"
+args    = ["--port", "${port}"]
+
+[inject.env]
+"1ST"       = "a"
+"WITH-DASH" = "a"
+"A=B"       = "a"
+""          = "a"
+"NAME "     = "a"

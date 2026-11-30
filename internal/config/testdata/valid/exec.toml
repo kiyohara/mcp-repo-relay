@@ -1,0 +1,5 @@
+# The exec example of docs/design/m1-hub.md §3.2: a command name and ${port} in args.
+[upstream]
+kind    = "exec"
+command = "github-mcp-server"
+args    = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]

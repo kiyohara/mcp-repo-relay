@@ -1,0 +1,15 @@
+# [inject.env] values: ${secrets.NAME} and ${port}, and no NUL.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = "op://Vault/Item/token"
+
+[inject.env]
+FINE      = "${secrets.API_TOKEN}:${port}"
+NUL       = "a\u0000b"
+UNDEFINED = "${secrets.NOT_DEFINED}"
+UNKNOWN   = "${home}"
+UNCLOSED  = "${port"

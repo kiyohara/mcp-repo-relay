@@ -1,0 +1,35 @@
+# [inject.headers]: names the client or the hub decides cannot be injected, in any case.
+# The names after the blank line are not reserved.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[inject.headers]
+"Host"                 = "a"
+"content-length"       = "a"
+"Content-Type"         = "a"
+"CONTENT-ENCODING"     = "a"
+"Accept"               = "a"
+"accept-encoding"      = "a"
+"Expect"               = "a"
+"Last-Event-ID"        = "a"
+"Connection"           = "a"
+"Transfer-Encoding"    = "a"
+"Upgrade"              = "a"
+"te"                   = "a"
+"Trailer"              = "a"
+"Keep-Alive"           = "a"
+"Proxy-Authorization"  = "a"
+"proxy-anything"       = "a"
+"Mcp-Session-Id"       = "a"
+"MCP-Protocol-Version" = "a"
+"mcp-method"           = "a"
+"X-Relay-Error"        = "a"
+
+"X-MCP-Tools"     = "a"
+"Proxy"           = "a"
+"Mcp"             = "a"
+"Accept-Language" = "a"
+"X-Host"          = "a"
+"Authorization"   = "a"

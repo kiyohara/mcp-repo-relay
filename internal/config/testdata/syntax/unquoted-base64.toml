@@ -1,0 +1,8 @@
+# A value without quotes in the form of base64.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[secrets]
+API_TOKEN = QUJDREVG+R0hJSktM/TU5PUFE=

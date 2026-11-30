@@ -1,0 +1,30 @@
+# Every key, both kinds of secret reference, every placeholder that is allowed in each place.
+[upstream]
+kind          = "docker"
+image         = "example.test/server@sha256:0000"
+args          = ["serve", "--port=${port}", "--price", "5$$", "a$b", "end$"]
+port          = 65535
+path          = "/api/mcp"
+ready_path    = "/healthz"
+ready_timeout = "5m"
+
+[secrets]
+API_TOKEN = "op://Vault/Item/Section/field"
+_second2  = "env:SECOND_VALUE"
+
+[inject.headers]
+"x-zebra"       = "last"
+"X-MCP-Tools"   = "a,b"
+"Authorization" = "Bearer ${secrets.API_TOKEN}"
+"x-both"        = "${secrets.API_TOKEN}:${secrets._second2}:${secrets.API_TOKEN}"
+"X-Literal"     = "$$ {port} $ ${secrets.API_TOKEN}$"
+
+[inject.env]
+b_lower    = "plain"
+TOKEN      = "${secrets._second2}"
+LISTEN     = "0.0.0.0:${port}"
+MY_PATH    = "/x"
+DOCKER     = "no underscore, so it is allowed"
+
+[lifecycle]
+idle_timeout = "1h30m"

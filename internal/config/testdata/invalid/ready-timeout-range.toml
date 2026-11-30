@@ -1,0 +1,6 @@
+# upstream.ready_timeout: 1s to 5m.
+[upstream]
+kind          = "docker"
+image         = "example.test/server:1"
+port          = 8082
+ready_timeout = "10m"

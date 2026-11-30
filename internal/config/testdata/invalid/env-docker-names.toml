@@ -1,0 +1,19 @@
+# [inject.env] of a docker upstream: PATH, HOME and DOCKER_* would also change the docker
+# command itself. The names after the blank line are allowed.
+[upstream]
+kind  = "docker"
+image = "example.test/server:1"
+port  = 8082
+
+[inject.env]
+PATH          = "/usr/bin"
+HOME          = "/root"
+DOCKER_HOST   = "tcp://127.0.0.1:1"
+DOCKER_CONFIG = "/x"
+DOCKER_       = "x"
+
+DOCKER      = "x"
+Path        = "x"
+home        = "x"
+MY_HOME     = "x"
+docker_host = "x"
