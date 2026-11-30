@@ -365,6 +365,11 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		// user needs to see.
 		phase, cause = PhaseRuntime, up.Err()
 		log.Error("the upstream exited while the hub was running")
+		if serveErr != nil {
+			// Not the result, but not lost either. The text of a net/http
+			// error is not logged.
+			log.Warn("serving on the socket stopped as well", "error_type", fmt.Sprintf("%T", serveErr))
+		}
 	default:
 		phase, cause = PhaseListen, fmt.Errorf("serving on the socket stopped: %w", serveErr)
 		log.Error("serving on the socket stopped", "error_type", fmt.Sprintf("%T", serveErr))
@@ -682,12 +687,18 @@ func execSpec(p *plan, env []string, dir string, port int, l lookup, log *slog.L
 		childEnv = append(childEnv, pair.Name+"="+value)
 	}
 
-	clean, removed := procenv.CleanPath(childEnv)
-	if len(removed) > 0 {
-		log.Warn(msgInjectPathRemoved, "removed_count", len(removed), "remaining_count", pathEntryCount(clean))
+	// Only a PATH from [inject.env] needs it: the PATH of env is clean, but
+	// cleaning it again would report its "PATH=" (one empty entry) once more,
+	// and as if it came from the definition.
+	if injected["PATH"] {
+		clean, removed := procenv.CleanPath(childEnv)
+		if len(removed) > 0 {
+			log.Warn(msgInjectPathRemoved, "removed_count", len(removed), "remaining_count", pathEntryCount(clean))
+		}
+		childEnv = clean
 	}
 
-	return upstream.ExecSpec{Path: p.cmdPath, Args: args, Env: clean, Dir: dir, Port: port}, nil
+	return upstream.ExecSpec{Path: p.cmdPath, Args: args, Env: childEnv, Dir: dir, Port: port}, nil
 }
 
 // isDone reports whether ch is closed, without blocking.

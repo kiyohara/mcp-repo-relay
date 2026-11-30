@@ -1345,6 +1345,38 @@ func TestRunChildEnv(t *testing.T) {
 		requireNoValue(t, "the JSON log", h.logs.String(), "rel/dir")
 		requireNoValue(t, "the text log", h.text.String(), "rel/dir")
 	})
+	for name, path := range map[string]string{"hubempty": "", "hubrel": ".:rel"} {
+		t.Run(name, func(t *testing.T) {
+			// A PATH of the hub with nothing usable in it is reported once,
+			// as the hub's: "PATH=" is left, and it is not reported again as
+			// if it came from [inject.env], which has no PATH.
+			t.Parallel()
+			h := newRunEnv(t, envConfig)
+			h.withoutOp() // the definition needs no op
+			h.base = []string{"PATH=" + path, "HOME=/hub/home"}
+			if found, ok := opmock.Resolve(path); ok {
+				t.Fatalf("op resolves to %s", found)
+			}
+			h.startReady()
+			var env []string
+			getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+			if got, ok := procenv.Get(env, "PATH"); !ok || got != "" {
+				t.Errorf("PATH of the upstream is %q (set: %v), want empty", got, ok)
+			}
+			hubWarnings, injectWarnings := 0, 0
+			for _, record := range h.logs.records(t) {
+				switch record["msg"] {
+				case msgPathEntriesRemoved:
+					hubWarnings++
+				case msgInjectPathRemoved:
+					injectWarnings++
+				}
+			}
+			if hubWarnings != 1 || injectWarnings != 0 {
+				t.Errorf("%d warnings about the hub's PATH and %d about inject.env.PATH, want 1 and 0", hubWarnings, injectWarnings)
+			}
+		})
+	}
 }
 
 func TestRunOpEnv(t *testing.T) {
