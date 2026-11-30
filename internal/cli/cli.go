@@ -1,21 +1,24 @@
 // Package cli parses the command line and dispatches to subcommands.
 //
 // In relay mode stdout carries MCP JSON-RPC only, so everything diagnostic
-// (usage, errors) is written to stderr. Only subcommands whose purpose is to
-// print a result (such as "version") write to stdout.
+// (usage, errors, logs) is written to stderr. Only subcommands whose purpose
+// is to print a result (such as "version") write to stdout. The hub
+// subcommand follows the same rule: it writes nothing to stdout.
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// Exit codes (README §8).
+// Exit codes (README §8). The hub subcommand has its own codes for the ways a
+// hub can end; see the Exit* constants in hub.go.
 const (
 	ExitOK    = 0
-	ExitError = 1 // configuration or precondition error
+	ExitError = 1 // configuration or precondition error, or a wrong command line
 )
 
 const usage = `Usage:
@@ -25,12 +28,17 @@ const usage = `Usage:
   mcp-repo-relay logs <name> [--root <dir>] [-f]
   mcp-repo-relay doctor [<name>]
   mcp-repo-relay init <preset>
+  mcp-repo-relay hub --config <file> --socket <path> [--name <n>]
   mcp-repo-relay version
 `
 
+// errorPrefix starts every line of an error that the CLI prints.
+const errorPrefix = "mcp-repo-relay: "
+
 // Run executes the command line args (without the program name) and returns
-// the process exit code.
-func Run(args []string, stdout, stderr io.Writer) int {
+// the process exit code. ctx bounds the work of the subcommand; the hub
+// subcommand also stops on SIGINT, SIGTERM and SIGHUP by itself.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return ExitError
@@ -42,12 +50,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		fmt.Fprint(stderr, usage)
 		return ExitOK
-	case "ps", "stop", "logs", "doctor", "init", "hub":
-		fmt.Fprintf(stderr, "mcp-repo-relay: %q is not implemented yet\n", args[0])
+	case "hub":
+		return runHub(ctx, args[1:], stderr)
+	case "ps", "stop", "logs", "doctor", "init":
+		fmt.Fprintf(stderr, errorPrefix+"%q is not implemented yet\n", args[0])
 		return ExitError
 	default:
 		// Anything else is a server name for relay mode.
-		fmt.Fprintln(stderr, "mcp-repo-relay: relay mode is not implemented yet")
+		fmt.Fprintln(stderr, errorPrefix+"relay mode is not implemented yet")
 		return ExitError
 	}
 }
