@@ -67,13 +67,16 @@
 
 - E2E 用 PAT は 1Password だけに置き、`op://` の secret reference で参照する。E2E は本物の `op` で読む（README §14.4、§10 の D19）。**raw の値を、環境変数、ファイル、コマンドライン引数に置かない。op のモックの fixture にも渡さない。値を表示、ログ出力、テスト出力、コミットしない。** cloud で使っていた環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` は、もう使わない。
 - 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（README §14.3）を使う。本物の `op` は、手動の確認と、明示的に有効にした E2E に限り、ユーザーの確認を得てから呼ぶ。
-- 実装でも secret を log、コマンドライン引数、ファイル、エラーメッセージに出さない（README §7）。
+- 実装でも secret を log、コマンドライン引数、ファイル、エラーメッセージに出さない（README §7）。hub が自分で書くもの（ログ、エラー、hub が自分で作る応答）には、次のものも出さない。
+  - token を書きうる config の値（`[inject.headers]` と `[inject.env]` の値、`args`。展開した後も）と、`env:` の参照の名前。
+  - upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言）。外の package のエラーは、固定の分類と型の名前だけをログに出す（README §10 の D34）。secret を伏せる仕組み（`Redactor`）は、upstream の子プロセスの出力に使うもので、この決まりを守る手段にはしない。
+  - hub のプロセスでは `slog.SetDefault` を使わない。標準の `log` の出力が slog に流れ、`net/http` がそこに書く upstream のバイト列がログに出るため。
 - `.worktreeinclude` には、raw secret を含むファイルを載せない。
 
 ## 実装上の原則（README §15）
 
 - relay の stdout は MCP の JSON-RPC 専用。診断メッセージは stderr へ出す。
-- 中継は JSON-RPC の中身を解釈せず素通しする（v1。`server/discover` の扱いは README §10 の D14）。
+- 中継は JSON-RPC の中身を解釈せず素通しする（v1。`server/discover` の扱いは README §10 の D14）。これは本文についての原則で、hub は受けるパスとクライアントのヘッダを制限する（D21）。
 - fail-loud。失敗時に暗黙の代替手段へ切り替えない。
 
 ## テストの書き方の制約（README §14.1）
@@ -83,8 +86,8 @@ macOS 固有の挙動は、コンテナでクロスビルドしたテスト用�
 - テストの実行中に `go` コマンドを呼ばない（`go build`、`go run` など）。
 - テスト対象のバイナリ、偽 upstream、op のモックは、Go がなくても Mac 上で動く形にする。
 - テスト用バイナリは、そのパッケージのフォルダを cwd にして実行される（`scripts/test-darwin.sh` がそうする）。`testdata/` は相対パスで読む。
-- socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。socket のパスが OS の上限（macOS は 103 バイト）に収まらないときに限り、`os.MkdirTemp` で作った短い名前のフォルダに置き、`t.Cleanup` で消す。
-- `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンドで引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する。
+- socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。socket は、`t.TempDir()` の下に作った 0700 のフォルダに置く（`t.TempDir()` が返すフォルダは 0755 で、hub の親フォルダの検査に通らない。README §10 の D33）。socket のパスが OS の上限（macOS は 103 バイト）に収まらないときに限り、`os.MkdirTemp` で作った短い名前のフォルダに置き、`t.Cleanup` で消す。
+- `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンド（`internal/testutil/fakedocker`）で引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する。テストは、`docker` を名前で実行する前に、解決先が偽物であることを確かめる（`op` と同じ。この Mac には本物の `docker` がある）。テスト対象が使う PATH の値を、`fakedocker` の `RequireFirstInPath` か `Resolve` に渡す。絶対パスを受け取る関数には、偽物のパス（`f.Path()`）を渡す。使い方は `docs/test-doubles.md` の §6。
 - **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（README §10 の D20）。この Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届いて承認ダイアログが開く（コンテナと CI には `op` がないので気づけない）。テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath` か `Resolve` に渡して確かめる（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする。使い方は `docs/test-doubles.md` の §1.1。
 - テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする。`ghp_` で始まる値と16進40桁の値は、本物の upstream に送ると GitHub への通信を引き起こす（`docs/test-doubles.md` の §3）。本物の image に何かを送って確かめるときは、コンテナの外向きの通信を止める（同 §2.3）。
 - `internal/testutil`（テスト用の代役）を import するのは `_test.go` だけ。
@@ -106,11 +109,12 @@ Go と golangci-lint は `dev` コンテナの中にだけある。ホストで 
 - コンテナでコマンドを実行する: `scripts/dev.sh <command...>`（image は最初の実行で作られる）
   - ビルド: `scripts/dev.sh go build ./...`
   - テスト: `scripts/dev.sh go test ./...`
+  - race detector: `scripts/dev.sh env CGO_ENABLED=1 go test -race ./...`（Linux の `-race` は cgo を要するので、このコマンドの中でだけ有効にする。全体の `CGO_ENABLED=0` は変えない。子プロセスを起動するテストの時間の余裕は README §10 の D42）
   - vet: `scripts/dev.sh go vet ./...`
   - lint: `scripts/dev.sh golangci-lint run`（設定は `.golangci.yml`。v2 系）
-- **push の前に `scripts/dev.sh check` を通す**（build、vet、test、lint。CI の `.github/workflows/ci.yml` と同じ内容）。
+- **push の前に `scripts/dev.sh check` を通す**（build、vet、test、race detector つきの test、lint。CI の `.github/workflows/ci.yml` と同じ内容）。
 - macOS 向けのバイナリ: `scripts/build-darwin.sh` で `bin/mcp-repo-relay` を作り、`bin/mcp-repo-relay version` などで動作を確かめる（`bin/` は `.gitignore` 済み）。
 - macOS でのテスト: `scripts/test-darwin.sh [パッケージ...] [-- -test.v など]`。socket、lock、プロセスの起動、`$TMPDIR`、パスに関わる変更をしたときは、必ず実行する。
 - Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` で決まり、`tools/dev/Dockerfile` はそれに合わせてある。版を上げるときは、Go なら `go.mod` と `tools/dev/Dockerfile`、golangci-lint なら `ci.yml` と `tools/dev/Dockerfile` を揃え、`docker compose build dev` で image を作り直し、`scripts/dev-doctor.sh` で確かめる。版を上げると、合意済みでない Docker image の pull（と、golangci-lint なら CI の workflow の変更）を伴うので、先にユーザーの確認を得る。
-- CI は Linux だけ。macOS は手元の `scripts/test-darwin.sh` で担保する。
+- CI は Linux だけ。macOS は手元の `scripts/test-darwin.sh` で担保する。race detector は、いまは Linux（`dev` コンテナと CI）でだけ走らせている。
 - レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,procenv,state,secret,upstream,hub,relay}`（M1 以降で実装）、`internal/testutil/{opmock,fakeupstream,fakedocker}`（テスト用の代役。使い方は `docs/test-doubles.md`）、`tools/dev`（開発用の image）、`tools/mcp-host-probe`（host のプロトコル確認用の記録 server。手順は `docs/host-protocol-probe.md`）、`scripts/`（開発用のスクリプト）。
