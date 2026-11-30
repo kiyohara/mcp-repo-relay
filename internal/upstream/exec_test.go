@@ -229,6 +229,14 @@ func (h *harness) run(ctx context.Context, s *ExecSpec, o Options, hooks execHoo
 			return up, err
 		}
 		h.t.Logf("port %d was taken when the child wanted to bind it; starting again on another port", s.Port)
+		// A grandchild that left the process group outlived the cleanup of
+		// the failed attempt and holds the witness lock of its role.
+		if slices.Contains(s.Args, "-linger-setsid") {
+			if p, ok := h.waitProc("linger", 5*time.Second); ok {
+				_ = syscall.Kill(p.pid, syscall.SIGKILL)
+				requireGone(h.t, "the grandchild of the failed attempt", p.witness)
+			}
+		}
 		h.mu.Lock()
 		h.skip = len(text)
 		h.mu.Unlock()

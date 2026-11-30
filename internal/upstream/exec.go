@@ -334,10 +334,12 @@ func (u *execUpstream) reaped() bool {
 // the child is reaped and the group is empty, the id can belong to an
 // unrelated group, which must not be signaled.
 //
-// What is left is the moment between that look and the signal: if the last
-// member exits and the id is given to a new group within it, the signal goes
-// there. Closing that gap would take learning of the exit without reaping
-// the child (waitid with WNOWAIT, kqueue), which this does not do.
+// What is left is the moment between the check (is the child reaped, and if
+// so, does the group have members) and the signal. If the child is reaped
+// within it, or the last member exits, and the id is then given to a new
+// group, the signal goes there. Closing that gap would take learning of the
+// exit without reaping the child (waitid with WNOWAIT, kqueue), which this
+// does not do.
 func (u *execUpstream) signalGroup(sig syscall.Signal) {
 	if u.pid <= 1 {
 		return // never signal "every process" (-1) or the caller's own group (0)

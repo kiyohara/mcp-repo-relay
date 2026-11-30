@@ -121,10 +121,12 @@ type Upstream interface {
 	//
 	// For exec, signals go to the id of that group. The id cannot be reused
 	// while the child has not been reaped or the group still has members.
-	// After the child has been reaped, Stop looks at the group before every
-	// signal and sends nothing to a group that is gone. If the last member
-	// exits and the system gives the id to a new group between that look and
-	// the signal, the signal reaches the new group; that gap is not closed.
+	// Before every signal, Stop checks whether the child has been reaped and,
+	// if it has, whether the group still has members, and it sends nothing to
+	// a group that is gone. The check and the signal are separate steps. If,
+	// between them, the child is reaped or the last member exits, and the
+	// system then gives the id to a new group, the signal reaches that group.
+	// That gap, a few system calls long, is not closed.
 	Stop(ctx context.Context) error
 }
 
