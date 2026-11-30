@@ -667,7 +667,10 @@ func TestDockerReadyStatus(t *testing.T) {
 		h := newDockerHarness(t)
 		opts := h.opts()
 		opts.ReadyPath = "/missing" // 401: the fake upstream wants Authorization
-		opts.ReadyTimeout = 5 * time.Second
+		// Long enough that the last attempt is not cut short by the
+		// timeout (the error names its status), also when the race
+		// detector makes every docker command slow.
+		opts.ReadyTimeout = 10 * time.Second
 		err := h.mustFail(context.Background(), h.spec(), opts)
 		_ = requireStartError(t, err, StageReady)
 		if !strings.Contains(err.Error(), "status 401") {
