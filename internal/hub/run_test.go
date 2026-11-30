@@ -105,7 +105,8 @@ type runEnv struct {
 	opts  RunOptions
 	hooks runHooks
 
-	opBase int // op read calls before the latest attempt
+	opBase    int                // op read calls before the latest attempt
+	cancelRun context.CancelFunc // cancels the Run of the latest startReady
 }
 
 // newRunEnv writes config (with @EXE@ and @LIFETIME@ replaced) and prepares the
@@ -170,16 +171,25 @@ func (h *runEnv) opCalls() []string {
 	return h.op.ReadCalls()[h.opBase:]
 }
 
-// runOnce runs Run once and returns its result. For runs that end by
-// themselves.
+// runOnce runs Run and returns its result, for runs that end by themselves.
+// Like startReady, it starts Run again when the port of the upstream was
+// taken.
 func (h *runEnv) runOnce(ctx context.Context) error {
 	h.t.Helper()
-	if h.op != nil {
-		h.opBase = len(h.op.ReadCalls())
-	}
 	ctx, cancel := context.WithTimeout(ctx, testTimeout+runWait)
 	defer cancel()
-	return run(ctx, h.options(), h.hooks)
+	for attempt := 1; ; attempt++ {
+		before := len(h.logs.String())
+		if h.op != nil {
+			h.opBase = len(h.op.ReadCalls())
+		}
+		err := run(ctx, h.options(), h.hooks)
+		if attempt < bindAttempts && portTaken(err, h.logs.String()[before:]) {
+			h.t.Logf("the port of the upstream was taken; starting Run again")
+			continue
+		}
+		return err
+	}
 }
 
 // runningHub is a Run that became ready.
@@ -216,6 +226,8 @@ func (h *runEnv) startReady() *runningHub {
 			h.opBase = len(h.op.ReadCalls())
 		}
 		ctx, cancel := context.WithCancel(context.Background())
+		// Set before Run starts, read by hooks inside Run.
+		h.cancelRun = cancel
 		r := &runningHub{cancel: cancel, done: make(chan error, 1)}
 		ready := make(chan struct{})
 		o := h.options()
@@ -550,6 +562,38 @@ func TestRunExited(t *testing.T) {
 		t.Errorf("the log has no error record about the exit: %v", r)
 	}
 	h.requireNoLeak(err, runToken)
+}
+
+// cancelOnStop is a real upstream whose Stop first cancels the Run.
+type cancelOnStop struct {
+	upstream.Upstream
+	cancel context.CancelFunc
+}
+
+func (u cancelOnStop) Stop(ctx context.Context) error {
+	u.cancel()
+	return u.Upstream.Stop(ctx)
+}
+
+func TestRunLate(t *testing.T) {
+	// The upstream exits on its own, and Run's ctx ends while Run cleans up:
+	// still PhaseRuntime. What counts is the moment the end was seen.
+	t.Parallel()
+	h := newRunEnv(t, strings.ReplaceAll(envConfig, `"${port}"]`, `"${port}", "-lifetime", "3s"]`))
+	h.hooks = runHooks{startExec: func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+		up, err := upstream.StartExec(ctx, s, o)
+		if err != nil {
+			return nil, err
+		}
+		return cancelOnStop{Upstream: up, cancel: h.cancelRun}, nil
+	}}
+	r := h.startReady()
+	err := r.wait(t)
+	requirePhase(t, err, PhaseRuntime)
+	var exitErr *upstream.ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 3 {
+		t.Errorf("%v: want the exit with code 3", err)
+	}
 }
 
 // ---- PATH (U1) ----

@@ -284,12 +284,12 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		// A failed start has stopped what it started; nothing writes to
 		// output any more.
 		_ = output.Close()
-		return finish(ctx, log, PhaseUpstream, err, nil)
+		return finish(log, ctx.Err() != nil, PhaseUpstream, err, nil)
 	}
 
 	// 8. The socket.
 	if ctx.Err() != nil {
-		return finish(ctx, log, 0, nil, stopUpstream(up, output))
+		return finish(log, true, 0, nil, stopUpstream(up, output))
 	}
 	srv := NewServer(ServerOptions{
 		Upstream:     up.URL(),
@@ -306,7 +306,8 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	})
 	l, err := ListenUnix(o.SocketPath)
 	if err != nil {
-		return finish(ctx, log, PhaseListen, err, stopUpstream(up, output))
+		canceled := ctx.Err() != nil
+		return finish(log, canceled, PhaseListen, err, stopUpstream(up, output))
 	}
 
 	// 9. Serve until ctx is done, the upstream exits, or serving fails.
@@ -332,8 +333,11 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 			serveErr = errors.New("the server stopped unexpectedly")
 		}
 	}
+	// Decided now: a cancellation during the cleanup below does not turn an
+	// exit of the upstream or a failure to serve into a stop.
+	canceled := ctx.Err() != nil
 	switch {
-	case ctx.Err() != nil:
+	case canceled:
 		// Cancellation wins over an upstream that ended at the same time.
 		phase, cause = 0, nil
 		log.Info("stopping the hub")
@@ -371,7 +375,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	// Serve has closed the listener, which removed the socket file. Closing
 	// it once more makes sure of that if Serve did not return.
 	_ = l.Close()
-	return finish(ctx, log, phase, cause, stopErr)
+	return finish(log, canceled, phase, cause, stopErr)
 }
 
 // finish decides the result of Run once an upstream has been started, with
@@ -379,10 +383,10 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 //
 //  1. The upstream may be left running (the cause or the cleanup wraps
 //     upstream.ErrLeftBehind, or the cleanup failed): PhaseCleanup.
-//  2. ctx is done: nil. A failure during a stop by the caller is not one of
-//     the hub.
+//  2. ctx was done when the path was decided (canceled): nil. A failure
+//     during a stop by the caller is not one of the hub.
 //  3. Otherwise the phase of the path with its cause, or nil without one.
-func finish(ctx context.Context, log *slog.Logger, phase Phase, cause, cleanup error) error {
+func finish(log *slog.Logger, canceled bool, phase Phase, cause, cleanup error) error {
 	leftCause := errors.Is(cause, upstream.ErrLeftBehind)
 	if leftCause || cleanup != nil {
 		// The texts of the upstream package name what may be left (a pid, a
@@ -394,7 +398,7 @@ func finish(ctx context.Context, log *slog.Logger, phase Phase, cause, cleanup e
 		log.Error(msgLeftBehind, "error", left.Error())
 		return &Error{Phase: PhaseCleanup, Err: errors.Join(cause, cleanup)}
 	}
-	if ctx.Err() != nil || cause == nil {
+	if canceled || cause == nil {
 		return nil
 	}
 	return &Error{Phase: phase, Err: cause}
