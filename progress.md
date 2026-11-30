@@ -75,8 +75,8 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | **PR #16。** 未決3点の決定（下）と、PR #14、#15 の結果を足させている。済んだらレビューに回す |
       | race detector | `m1-race` | `a58979be51affe7e5` | **PR #14、レビュー中**（レビュー役 `a4f1f44e0c5404d7f`）。**CI の workflow を変える。** race の発見はなし。CI の `test` job は 37 s から約 2分。image は変えていない |
       | config の後追い | `m1-config-followup` | `a13513661756619d2` | 作業中（NUL と `%` を断る、`Template.String()` の doc comment） |
-      | F | `m1-upstream-docker` | `abbc74c13ec574188` | 作業中 |
-      | G | `m1-hub-run` | `ac41598a92029ceaa` | 作業中 |
+      | F | `m1-upstream-docker` | `abbc74c13ec574188` | **PR #18、レビュー中**（レビュー役 `a41bb4f29008b003f`）。`exec.go` を挙動を変えずに作り替えた（`processGroup`）。決めること: 後始末の時間の上限（メモ §2.4 の「`StopGrace` + 10 秒」と §5 のコマンドごとの上限が合わない。daemon が応答しないと最悪で約 `StopGrace` + 66 秒）。`daemon_down` が終了コード 4 に見えること |
+      | G | `m1-hub-run` | `ac41598a92029ceaa` | **PR #17、レビュー中**（レビュー役 `a49df686a0953afc6`）。exec で M1 の完了条件のテスト（`TestRunFlow`）が通る。Phase と終了コードの表は PR の本文。決めること: (a) `Detail` に `op://` の参照が出うる（見立て: 受け入れる）。(b) exec の `[inject.env]` の `PATH` が U1 の掃除を通らない（見立て: 最終的に子へ渡す PATH に同じ掃除をかけ、config から来た値はログに数だけ出す）。(c) `internal/hub/doc.go` の記述が古い。レビューの意見を見て決める |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
     - **設計メモの未決3点を、オーケストレーターが決めた（2026-11-30。ユーザーへの報告に入れる。異論があれば戻せる）:** (1) `image`、`command`、`args` の NUL は config の検証で断る。(2) `path` と `ready_path` の `%` は config の検証で断る（転送と ready の確認で `%` の読み方が違うため。v1 では書けないことにする）。(3) `config.Template` に `Formatter` や `LogValuer` は足さない（ユーザーの決定 4 と同じ線。漏れが見つかったら見直す）。実装は `m1-config-followup`。
