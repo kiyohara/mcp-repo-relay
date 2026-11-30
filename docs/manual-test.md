@@ -71,3 +71,18 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 23 | `docker port` の出力の形 | 動いているコンテナに `docker port <n> <port>/tcp`。コンテナができる前にも実行する | `127.0.0.1:<p>` の1行。コンテナができる前は終了コード 1（設計メモの実測）。Docker Desktop 以外（colima、podman など）で複数行や `0.0.0.0` が出たら、hub は失敗にする | |
 | 24 | `-e NAME`（名前だけ）で値がコンテナに渡る | `FOO=x docker run --rm -e FOO <image> sh -c 'echo $FOO'`。環境にない名前を `-e` で渡した場合も見る | 値が渡る。環境にない名前は渡らない（設計メモの実測） | |
 | 25 | `docker stop -t <秒>` で、attached の `docker run` がコンテナの終了コードで終わり、`--rm` でコンテナが消える | `docker run --rm --name <n> ...`（attached）を `docker stop -t 1 <n>` で止め、CLI の終了コードと `docker ps -a` を見る | コンテナの終了コードで終わり、コンテナは消える（設計メモの実測） | |
+
+**hub から本物の Docker を動かす項目（M4）。** ここからは、`mcp-repo-relay hub` で本物の Docker を動かす項目（設計メモ §7 の H、README §12 の M1）。手順は、まだ実行していない下書き。M4 で実行する人が、確かめながら直す。
+
+- hub は `scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を使う。`--socket` は、`$TMPDIR` の下に `mktemp -d` で作った 0700 のフォルダの中に置く（README §6.1、D33）。終わったら消す。
+- secret は `env:` の参照にし、値は `github_pat_dummy` で始めるダミーにする（`op://` を書かなければ、hub は `op` を探さない）。本物の `op` は使わない。
+- github-mcp-server の image を起動する項目では、外向きの通信を止める手立て（test-doubles.md の §2.3）を先に決める。hub は `docker run` の引数を config から作り、`--network` を足す口を持たない（README §10 の D24）ので、止め方が決まらなければ、その項目は行わない。
+- 終わったら、`docker ps -a --filter label=mcp-repo-relay.server` で、残ったコンテナがないことを確かめる。
+
+| # | 確かめること | 手順 | 想定（偽物の動き） | 実測（版、日付） |
+|---|---|---|---|---|
+| 26 | `--rm` で消えかけているコンテナへの `docker stop` と `docker rm -f` の終了コード | 寿命の短いコンテナ（`golang:1.26.11` で `sleep 1`）を `docker run --rm --name <n>` で起動し、終わる瞬間に重ねて `docker stop -t 1 <n>` と `docker rm -f <n>` を何回か実行する。終了コードと stderr を記録する | hub は、`rm -f` が 0 なら「いない」とみなし、0 以外なら短く待ってやり直す。やり直しても 0 にならなければ、後始末の失敗（終了コード 4）になる。自動の削除と重なって 0 以外が続くなら、片づいているのに 4 になりうる（設計メモ §11.2）。偽物は、なければ 0 | |
+| 27 | Docker の daemon が固まったときの、hub の後始末の時間 | hub を docker の upstream（`golang:1.26.11` で、`--port` を受けて HTTP を返す小さなもの。または #29 の image）で起動し、ready の後に daemon を止める（Docker Desktop を一時停止する、など）。hub に SIGINT を送り、終わるまでの時間と終了コード、ログの `upstream cleanup failed` の行（コンテナ名）を記録する。daemon を戻してから、残ったコンテナを `docker rm -f` で消す | upstream の後始末は `StopGrace` + 30 秒（既定で 35 秒）で打ち切り、hub は約 48 秒以内に終了コード 4 で終わる（README §8、D37）。偽物では、daemon が固まる場面を作れない | |
+| 28 | `upstream.port` と、upstream が実際に listen する port が食い違ったとき | #29 の image で、`port = 9000`、`args = ["http"]`（upstream は既定の 8082 で listen する）にして hub を起動する | ready にならず、`ready_timeout` の後に終了コード 2。エラーの先頭に、`upstream.port` と `ready_timeout` を確かめる案内が付く（README §10 の D49、D50）。偽物は、起動の時点で終了コード 2 で断り（`StageExited`）、案内は付かない | |
+| 29 | 本物の github-mcp-server の image を、hub から起動して使う | config は README §5.2 の例（`args = ["http"]`、`port = 8082`、`--listen-host` なし、`ready_path = "/.well-known/oauth-protected-resource"`）。外向きの通信を止めたうえで起動し、socket ごしに `initialize` と `tools/list` を送る。`X-MCP-Tools` で絞った tool だけが返ることと、hub を SIGINT で止めた後にコンテナが残らないことを見る | ready になり、`tools/list` は `X-MCP-Tools` の tool だけを返す。SIGINT で終了コード 0、コンテナは残らない | |
+| 30 | Docker Desktop の `docker port` に、IPv6 の binding が足されないか | hub が使う形（`-p 127.0.0.1::<port>`）でコンテナを起動し、`docker port <n> <port>/tcp` の出力を記録する（#23 を Docker Desktop で行うときに一緒に見る） | `127.0.0.1:<p>` の1行。2行目（`[::1]:<p>` など）が出ると、hub は port を得られずに起動に失敗する（README §12 の M1） | |
