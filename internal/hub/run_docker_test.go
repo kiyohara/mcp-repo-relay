@@ -455,15 +455,20 @@ func TestDockerImageLimit(t *testing.T) {
 	// alive (a time limit of the check): that is a failed check, not a stop.
 	// A docker that hangs must not end with exit code 0.
 	t.Parallel()
-	d := newDockerEnv(t, dockerConfig)
-	d.op.SetSecret(tokenRef, runToken)
-	d.hooks.checkDockerImage = func(context.Context, upstream.DockerSpec) error {
-		return &upstream.StartError{Stage: upstream.StagePreflight, Err: fmt.Errorf("test: %w", context.DeadlineExceeded)}
-	}
-	err := d.runOnce(context.Background())
-	requirePhase(t, err, PhasePrecondition)
-	if calls := d.opCalls(); len(calls) != 0 {
-		t.Errorf("op was called %d times", len(calls))
+	for name, ctxErr := range map[string]error{"deadline": context.DeadlineExceeded, "cancel": context.Canceled} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := newDockerEnv(t, dockerConfig)
+			d.op.SetSecret(tokenRef, runToken)
+			d.hooks.checkDockerImage = func(context.Context, upstream.DockerSpec) error {
+				return &upstream.StartError{Stage: upstream.StagePreflight, Err: fmt.Errorf("test: %w", ctxErr)}
+			}
+			err := d.runOnce(context.Background())
+			requirePhase(t, err, PhasePrecondition)
+			if calls := d.opCalls(); len(calls) != 0 {
+				t.Errorf("op was called %d times", len(calls))
+			}
+		})
 	}
 }
 
@@ -537,17 +542,32 @@ func TestDockerPortHint(t *testing.T) {
 		_, name := d.runArgs()
 		d.requireRemovedLast(name)
 	})
-	t.Run("exited", func(t *testing.T) {
-		t.Parallel()
-		d := newDockerEnv(t, presetConfig)
-		d.docker.SetFail(fakedocker.FailExitEarly)
-		d.useFake()
-		err := d.runOnce(context.Background())
-		requirePhase(t, err, PhaseUpstream)
-		if strings.Contains(err.Error(), portHint) {
-			t.Errorf("%v: the hint about upstream.port is wrong here", err)
-		}
-	})
+	for _, tc := range []struct {
+		name  string
+		fail  fakedocker.FailKind
+		stage upstream.Stage
+	}{
+		{name: "exited", fail: fakedocker.FailExitEarly, stage: upstream.StageExited},
+		// docker port does not report one address on 127.0.0.1: the port
+		// inside the container has nothing to do with it.
+		{name: "port", fail: fakedocker.FailPortWildcard, stage: upstream.StagePort},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDockerEnv(t, presetConfig)
+			d.docker.SetFail(tc.fail)
+			d.useFake()
+			err := d.runOnce(context.Background())
+			requirePhase(t, err, PhaseUpstream)
+			var startErr *upstream.StartError
+			if !errors.As(err, &startErr) || startErr.Stage != tc.stage {
+				t.Errorf("%v: want stage %s", err, tc.stage)
+			}
+			if strings.Contains(err.Error(), portHint) {
+				t.Errorf("%v: the hint about upstream.port is wrong here", err)
+			}
+		})
+	}
 }
 
 func TestDockerNoDocker(t *testing.T) {

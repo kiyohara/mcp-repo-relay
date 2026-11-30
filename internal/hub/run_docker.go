@@ -75,18 +75,23 @@ func checkImage(ctx context.Context, p *plan, env []string, hooks runHooks) (sto
 		image, image, err)}
 }
 
-// portHint is added to a start of the docker upstream that failed because no
-// port was found or the upstream never answered on it: the likeliest cause is
-// a server that listens on another port inside the container than
-// upstream.port, which is the port that is published. The hub does not read
-// the arguments, so it cannot tell; the text is fixed.
-const portHint = "check that upstream.port is the port that the server listens on inside the container (for example, pass it with --port ${port} in args)"
+// portHint is added to a start of the docker upstream that failed because the
+// upstream never answered on the published port. A server that listens on
+// another port inside the container than upstream.port (the port that is
+// published) ends this way, and so does one that only starts slowly. The hub
+// does not read the arguments, so it cannot tell; the text is fixed.
+//
+// StagePort does not get it: `docker port` reports what -p published,
+// whoever listens inside, so a port that disagrees never ends there.
+const portHint = "the upstream may listen on another port inside the container than upstream.port, " +
+	"or may need more time to start: check that upstream.port is that port " +
+	"(for example, pass it with `--port ${port}` in args), and that ready_timeout is long enough"
 
 // withPortHint adds portHint to err when it is a start of the docker upstream
-// that failed at StagePort or StageReady.
+// that failed at StageReady.
 func withPortHint(err error) error {
 	var startErr *upstream.StartError
-	if errors.As(err, &startErr) && (startErr.Stage == upstream.StagePort || startErr.Stage == upstream.StageReady) {
+	if errors.As(err, &startErr) && startErr.Stage == upstream.StageReady {
 		return fmt.Errorf("%s: %w", portHint, err)
 	}
 	return err
