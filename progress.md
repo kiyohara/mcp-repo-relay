@@ -43,7 +43,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       - B: 取り消しと期限切れでは、`op` 本体が終わった後も、group に残りがあれば group に SIGKILL を送る（レビューの案 A。C と同じ考え方）。成功の経路では kill しない（本物の `op` が補助のプロセスを残す作りかを確かめていない。M4 で見る）。
       - B: `env:` の参照は、エラーのどの Kind にも写さない（名前の場所に token を貼り間違えると、エラーに出るため）。メモ §4.2 の「エラーには参照を入れてよい」を、`env:` について狭めた。
       - B: `WaitDelay` は `KillGrace` + 1s のまま（縮める案は、M4 で本物の `op` の所要を見てから）。
-      - D: **upstream が決められるバイト列を、hub 自身が書くものに出さない**（新しい決まり。README §7 の下。メモに D の番号で入れる）。`http.Transport` は、upstream がリクエストより先に送ったバイト列を、標準の `log` に引用つきで出す（レビューが再現。ダミーの token が出た）。対処: keep-alive はやめない（レビューの案 A は採らない。経路が狭まるだけで、upstream に届くヘッダとメモ §6.3 が変わる）。hub のプロセスの入口（I の CLI）で、標準の `log` の出力先を「中身を出さず、固定の1行だけを出す writer」に向ける。`Redactor` には頼らない（config に token を直接書いた場合、`Redactor` はその値を知らない）。hub のプロセスでは `slog.SetDefault` を使わない（slog と標準の `log` はつながっている）。G の `TestMain` で、標準の logger に書かれたらテストを失敗させる。hub のプロセスを相手に、upstream の役がダミーの token 入りの余分なバイト列を書き、stderr に出ないことを確かめるテストを、G か I に1本持たせる。
+      - D: **upstream が決められるバイト列を、hub 自身が書くものに出さない**（新しい決まり。README §7 の下。メモに D の番号で入れる）。`http.Transport` は、upstream がリクエストより先に送ったバイト列を、標準の `log` に引用つきで出す（レビューが再現。ダミーの token が出た）。対処: keep-alive はやめない（レビューの案 A は採らない。経路が狭まるだけで、upstream に届くヘッダとメモ §6.3 が変わる）。hub のプロセスの入口（I の CLI）で、標準の `log` の出力先を「中身を出さず、固定の1行だけを出す writer」に向ける。`Redactor` には頼らない（config に token を直接書いた場合、`Redactor` はその値を知らない）。hub のプロセスでは `slog.SetDefault` を使わない（slog と標準の `log` はつながっている）。G の `TestMain` で、標準の logger に書かれたらテストを失敗させる。hub のプロセスを相手に、upstream の役がダミーの token 入りの余分なバイト列を書き、stderr に出ないことを確かめるテストを、I に1本持たせる（G では `TestMain` の見張りに掛かるため）。
       - D: `Activity()` の時刻を、リクエストが終わった時点でも更新するか（長い SSE の直後に idle と見なされうる）は、メモ §2.2 と §6.3 で決める（使うのは M3）。D の merge は止めない。
       - D（追加の確認の結果）: 壊れた応答の中身（upstream が写した `Authorization` など）が、Go のエラーの文言ごしに hub の Logger に warn で出る（レビューが再現。標準の `log` は通らないので、CLI の対処では塞がらない）。D で直す: 転送のエラーは固定の分類だけを出す。`ErrorLog` は文言を捨てて固定の1行だけを出す。
       - C: reap の後、`Done` が閉じる前（最大 500ms）の `Stop` が、group を確かめずに signal を送る（レビューが、消えた group に送ることを再現）。直し方: reap 済みなら、送る前に group を確かめる。**残る窓（確かめてから送るまでの間）は M1 では受け入れ、メモ §11.2 に書く**（reap せずに終了を知る作りは入れない）。ユーザーに、残るリスクとして伝える。あわせて、後始末の確認は、分からないときに「残っている」に倒す。CI で 10 回に 1 回落ちる port の衝突は、テストの側で直す。`Env` を型で守る変更（§2.2 の宣言の変更）は、M1 では入れない。
@@ -71,14 +71,17 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
       | 作業 | ブランチ | ワーカーの id（Opus／高） | 状態（2026-11-30） |
       |---|---|---|---|
-      | 不安定なテストの直し | `m1-hub-closed-early` | `ad7bfa4b6cc2a28db` | 作業中 |
-      | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | 作業中 |
-      | race detector | `m1-race` | `a58979be51affe7e5` | 作業中 |
+      | 不安定なテストの直し | `m1-hub-closed-early` | `ad7bfa4b6cc2a28db` | **PR #15、レビュー中**（レビュー役 `a3d6de2a537ce768a`）。原因は RST ではなく、body を書いている途中に接続が閉じられたときの `net.ErrClosed` が `bad_response` に落ちること（作者の再現。CI のログでは未確認）。**main の CI は、同じコードで5回のうち3回落ちた**（作者の見積もりの 1% 未満より、ずっと高い）。CI で起きていることが説明どおりかを、レビュー役に確かめさせている |
+      | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | **PR #16。** 未決3点の決定（下）と、PR #14、#15 の結果を足させている。済んだらレビューに回す |
+      | race detector | `m1-race` | `a58979be51affe7e5` | **PR #14、レビュー中**（レビュー役 `a4f1f44e0c5404d7f`）。**CI の workflow を変える。** race の発見はなし。CI の `test` job は 37 s から約 2分。image は変えていない |
+      | config の後追い | `m1-config-followup` | `a13513661756619d2` | 作業中（NUL と `%` を断る、`Template.String()` の doc comment） |
       | F | `m1-upstream-docker` | `abbc74c13ec574188` | 作業中 |
       | G | `m1-hub-run` | `ac41598a92029ceaa` | 作業中 |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
-    - merge の確認は、不安定なテストの直し、メモの直し、race detector をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）は、2026-11-30 に直した（socket の文言、race のかけ方、Opus の署名、優先の順）。race の PR が入ったら、race の項をもう一度直す。
+    - **設計メモの未決3点を、オーケストレーターが決めた（2026-11-30。ユーザーへの報告に入れる。異論があれば戻せる）:** (1) `image`、`command`、`args` の NUL は config の検証で断る。(2) `path` と `ready_path` の `%` は config の検証で断る（転送と ready の確認で `%` の読み方が違うため。v1 では書けないことにする）。(3) `config.Template` に `Formatter` や `LogValuer` は足さない（ユーザーの決定 4 と同じ線。漏れが見つかったら見直す）。実装は `m1-config-followup`。
+    - **ユーザーに伝えること・聞くこと（次の報告で）:** race の作者によると、darwin の race は cgo を要さず、クロスビルドは通る（Mac での実行は未確認）。`scripts/test-darwin.sh` に race を足すかは別に決める（推奨は、PR #14 のレビューの意見を見てから）。PR #15 のコミットメッセージの1つに、macOS の発生率の数字の誤りがある（PR の本文は正しい。直すには force-push が要るので、直さない）。
+    - merge の確認は、不安定なテストの直し（#15）、メモの直し（#16）、race detector（#14）、config の後追いをまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）は、2026-11-30 に直した（socket の文言、race のかけ方、Opus の署名、優先の順）。race の PR が入ったら、race の項をもう一度直す。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
