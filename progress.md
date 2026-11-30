@@ -72,16 +72,17 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       | 作業 | ブランチ | ワーカーの id（Opus／高） | 状態（2026-11-30） |
       |---|---|---|---|
       | 不安定なテストの直し | `m1-hub-closed-early` | `ad7bfa4b6cc2a28db` | **PR #15、レビュー中**（レビュー役 `a3d6de2a537ce768a`）。原因は RST ではなく、body を書いている途中に接続が閉じられたときの `net.ErrClosed` が `bad_response` に落ちること（作者の再現。CI のログでは未確認）。**main の CI は、同じコードで5回のうち3回落ちた**（作者の見積もりの 1% 未満より、ずっと高い）。CI で起きていることが説明どおりかを、レビュー役に確かめさせている |
-      | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | **PR #16。** 未決3点の決定（下）と、PR #14、#15 の結果を足させている。済んだらレビューに回す |
-      | race detector | `m1-race` | `a58979be51affe7e5` | **PR #14、レビュー中**（レビュー役 `a4f1f44e0c5404d7f`）。**CI の workflow を変える。** race の発見はなし。CI の `test` job は 37 s から約 2分。image は変えていない |
-      | config の後追い | `m1-config-followup` | `a13513661756619d2` | 作業中（NUL と `%` を断る、`Template.String()` の doc comment） |
+      | 設計メモの直し | `m1-memo-fixes` | `a62a560b4ca6e9ead` | **PR #16、レビュー中**（レビュー役 `a997b385ee4f01550`）。未決3点の決定（D35、D36 など）と、PR #14、#15 の結果は入った（`4832679`）。F と G のレビューの後に決まること（後始末の時間の上限、`[inject.env]` の `PATH`、`Detail` の `op://`）は、後で足す |
+      | race detector | `m1-race` | `a58979be51affe7e5` | **PR #14、レビュー済み（「このまま merge してよい」。必須なし）。merge の確認待ち**（レビュー役 `a4f1f44e0c5404d7f`）。**CI の workflow を変える**（`test` job に step を1つ足すだけ）。race の発見はなし。CI の `test` job は 37 s から約 2分。**merge は #15 の後**（先に入れると、不安定なテストが1回の CI で2回走る） |
+      | config の後追い | `m1-config-followup` | `a13513661756619d2` | **PR #19、レビュー中**（レビュー役 `a381fd4361ea76c5d`）。エラーの文言は PR の本文（README §5.2 に写す） |
       | F | `m1-upstream-docker` | `abbc74c13ec574188` | **PR #18、レビュー中**（レビュー役 `a41bb4f29008b003f`）。`exec.go` を挙動を変えずに作り替えた（`processGroup`）。決めること: 後始末の時間の上限（メモ §2.4 の「`StopGrace` + 10 秒」と §5 のコマンドごとの上限が合わない。daemon が応答しないと最悪で約 `StopGrace` + 66 秒）。`daemon_down` が終了コード 4 に見えること |
       | G | `m1-hub-run` | `ac41598a92029ceaa` | **PR #17、レビュー中**（レビュー役 `a49df686a0953afc6`）。exec で M1 の完了条件のテスト（`TestRunFlow`）が通る。Phase と終了コードの表は PR の本文。決めること: (a) `Detail` に `op://` の参照が出うる（見立て: 受け入れる）。(b) exec の `[inject.env]` の `PATH` が U1 の掃除を通らない（見立て: 最終的に子へ渡す PATH に同じ掃除をかけ、config から来た値はログに数だけ出す）。(c) `internal/hub/doc.go` の記述が古い。レビューの意見を見て決める |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
     - **設計メモの未決3点を、オーケストレーターが決めた（2026-11-30。ユーザーへの報告に入れる。異論があれば戻せる）:** (1) `image`、`command`、`args` の NUL は config の検証で断る。(2) `path` と `ready_path` の `%` は config の検証で断る（転送と ready の確認で `%` の読み方が違うため。v1 では書けないことにする）。(3) `config.Template` に `Formatter` や `LogValuer` は足さない（ユーザーの決定 4 と同じ線。漏れが見つかったら見直す）。実装は `m1-config-followup`。
     - **ユーザーに伝えること・聞くこと（次の報告で）:** race の作者によると、darwin の race は cgo を要さず、クロスビルドは通る（Mac での実行は未確認）。`scripts/test-darwin.sh` に race を足すかは別に決める（推奨は、PR #14 のレビューの意見を見てから）。PR #15 のコミットメッセージの1つに、macOS の発生率の数字の誤りがある（PR の本文は正しい。直すには force-push が要るので、直さない）。
-    - merge の確認は、不安定なテストの直し（#15）、メモの直し（#16）、race detector（#14）、config の後追いをまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）は、2026-11-30 に直した（socket の文言、race のかけ方、Opus の署名、優先の順）。race の PR が入ったら、race の項をもう一度直す。
+    - **race のもとで遅い理由（PR #14 のレビューで判明）:** race つきのバイナリは、終了コード 0 で終わるたびに 1 秒眠る（`atexit_sleep_ms`）。テストは自分自身を子として起動し直すので、子ごとに積み上がる。子には最小限の環境しか渡さないので、親の `GORACE` は届かない。**対処（オーケストレーターの判断）: 第2波の PR が入った後に、小さな PR で、テストが起動する子に `GORACE=atexit_sleep_ms=0` を渡す**（偽の `docker` の shim、`upstream` と `hub` の harness、`mcp-host-probe`。子の環境を厳密に比べるテストには足さない）。先に入れると、レビュー中の PR と同じテストのファイルで衝突する。それまでの注意: race の step では、子が 0 で終わるたびに約 1 s 遅れる。F の「`ReadyTimeout` より十分早く戻る」テストと、偽の `docker stop -t 1` は余裕が小さい（`StopGrace` は 2 s 以上が安全）。M2 への注意: 子プロセスの中で起きた race では、親のテストが落ちないことがある（未確認）。
+    - merge の確認は、不安定なテストの直し（#15）、メモの直し（#16）、race detector（#14）、config の後追い（#19）をまとめて聞く。レビュー役の共通の依頼文（`orchestrator/m1-review-common.md`）は、2026-11-30 に直した（socket の文言、race のかけ方、Opus の署名、優先の順）。race の PR が入ったら、race の項をもう一度直す。
 - 開発はすべて、ユーザーの Mac 上のローカルの Claude Code セッションで行う。Go と golangci-lint は Docker の `dev` コンテナの中にだけある（README §10 の D12、D15）。
 
 ## 2. 次の手順
