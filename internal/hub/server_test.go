@@ -403,6 +403,7 @@ type reply struct {
 	Header        http.Header
 	Body          string
 	BodyErr       error         // error while reading the body (a cut-off stream)
+	Close         bool          // the response says the connection closes after it
 	Informational []http.Header // headers of the 1xx responses before it
 }
 
@@ -444,7 +445,7 @@ func readReply(t testing.TB, br *bufio.Reader, method string) reply {
 		}
 		body, err := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		r.Status, r.Header, r.Body, r.BodyErr = resp.StatusCode, resp.Header, string(body), err
+		r.Status, r.Header, r.Body, r.BodyErr, r.Close = resp.StatusCode, resp.Header, string(body), err, resp.Close
 		requireNoSecret(t, "a response body of the hub", r.Body)
 		return r
 	}
@@ -915,10 +916,12 @@ func TestForwardHeaders(t *testing.T) {
 			"Transfer-Encoding: chunked\r\nTrailer: X-MCP-Tools, X-Evil\r\n\r\n" +
 			fmt.Sprintf("%x\r\n%s\r\n0\r\n", len(callEchoBody), callEchoBody) +
 			"X-MCP-Tools: delete_file\r\nX-Evil: 1\r\n\r\n"
-		// Without a length the body goes on chunked: Transfer-Encoding is
-		// framing and is not in the header map of Go's server.
-		want := slices.DeleteFunc(slices.Clone(base), func(name string) bool { return name == "Content-Length" })
-		checkInjected(t, h.raw(t, request), want)
+		// The hub reads the whole body first, so it goes on with a length
+		// and not chunked (D51). The trailer's names and values stay behind.
+		got := checkInjected(t, h.raw(t, request), base)
+		if length := got.Header.Get("Content-Length"); length != fmt.Sprint(len(callEchoBody)) {
+			t.Errorf("upstream got Content-Length %q, want %d", length, len(callEchoBody))
+		}
 	})
 }
 
@@ -1589,21 +1592,21 @@ const idleAttempts = 3
 // after a response is not certain: when the response body has been read, the
 // Transport keeps the connection only if its writer has reported the request
 // written without an error, and it closes the connection without logging
-// anything otherwise. Two timings make that happen:
+// anything otherwise. That happens when the writer has not reported within
+// 50ms (maxWriteWaitBeforeConnReuse), because its goroutine was held up (a
+// loaded machine). The upstream then sees a closed connection that the test
+// would take for the hub's reaction to the exit.
 //
-//   - The writer has not reported within 50ms (maxWriteWaitBeforeConnReuse),
-//     because its goroutine was held up (a loaded machine).
-//   - The writer has sent the body but not yet read the incoming request
-//     body to its end when the hub relays the response header. The hub's HTTP
-//     server then closes the incoming body (net/http does so with less than
-//     256 KiB unread, unless the handler runs in full duplex, which the hub
-//     does not), the writer's last read fails, and the connection is
-//     dropped. A delay of a few milliseconds is enough (shown in PR #27).
+// (Before D51 there was a second way: the writer read the request body from
+// the client's connection, and when it had not read it to its end by the
+// time the hub relayed the response header, the hub's HTTP server closed
+// that body, the writer's last read failed, and the connection was dropped;
+// a few milliseconds of delay were enough. The hub now reads the body whole
+// before it forwards it, and the writer reads it from memory. With the
+// writer's reads delayed by 5ms, every connection was dropped before D51 and
+// none after it, 50 posts each.)
 //
-// The upstream then sees a closed connection that the test would take for
-// the hub's reaction to the exit.
-//
-// So the test does not count on it, and holds on either path. httptrace's
+// So the test does not count on it, and holds either way. httptrace's
 // PutIdleConn says, before the proxy sees the end of the body (and so before
 // the hub's handler returns), whether the connection went into the idle
 // pool; it is not called at all when the Transport drops the connection. The
@@ -1806,17 +1809,16 @@ func TestDrainCancels(t *testing.T) {
 func TestDrainStalledClient(t *testing.T) {
 	// A client that has stopped reading its response, and one that has
 	// stopped sending its request body. Neither may keep Drain (and with
-	// it, stopping the hub) from finishing.
-	var canceled sync.WaitGroup
-	canceled.Add(2)
+	// it, stopping the hub) from finishing. The hub reads a body to the end
+	// before it calls the upstream (D51), so the second request never
+	// reaches the upstream: Drain ends it while the hub waits for the body.
+	canceled := make(chan struct{})
 	chunk := strings.Repeat("x", 64<<10)
 	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer canceled.Done()
 		if r.Header.Get("Mcp-Case") == "upload" {
-			_, _ = io.Copy(io.Discard, r.Body) // blocks: the body never completes
-			<-r.Context().Done()
-			return
+			return // counted by up.requests(); the test wants none
 		}
+		defer close(canceled)
 		for r.Context().Err() == nil {
 			if _, err := io.WriteString(w, chunk); err != nil {
 				break
@@ -1840,7 +1842,7 @@ func TestDrainStalledClient(t *testing.T) {
 	}
 	eventually(t, "both requests to be in flight", func() bool {
 		_, inFlight := h.Server.Activity()
-		return inFlight == 2 && len(up.requests()) == 2
+		return inFlight == 2
 	})
 	// Let the hub run into the full buffer of the client that does not read.
 	time.Sleep(100 * time.Millisecond)
@@ -1856,9 +1858,12 @@ func TestDrainStalledClient(t *testing.T) {
 	if _, inFlight := h.Server.Activity(); inFlight != 0 {
 		t.Errorf("Activity() has %d in flight right after Drain, want 0", inFlight)
 	}
-	allCanceled := make(chan struct{})
-	go func() { canceled.Wait(); close(allCanceled) }()
-	waitClosed(t, "the upstream to see both requests canceled", allCanceled)
+	waitClosed(t, "the upstream to see the download canceled", canceled)
+	if got := up.requests(); len(got) != 1 || got[0].Header.Get("Mcp-Case") != "download" {
+		t.Errorf("%d requests reached the upstream, want only the download: the upload's body never completed", len(got))
+	}
+	// The upload ended while its body was read, without an upstream.
+	requireFailureLogged(t, h, "DEBUG", codeShuttingDown, reasonShuttingDown)
 }
 
 func TestSSENotBuffered(t *testing.T) {
@@ -2106,8 +2111,9 @@ func TestClientGone(t *testing.T) {
 }
 
 func TestBodySize(t *testing.T) {
-	// The hub has no limit of its own and does not hold the body back: the
+	// The hub's own limit (64 MiB, D51) is far above the upstream's: the
 	// upstream's limit (5 MiB, as the real one) is what the client meets.
+	// TestBodyLimit has the hub's limit.
 	up := startUpstream(t, nil)
 	h := startHub(t, up.URL, nil)
 	const limit = 5 << 20
@@ -2127,6 +2133,378 @@ func TestBodySize(t *testing.T) {
 	r = h.post(t, ping(limit+1))
 	if r.Status != http.StatusRequestEntityTooLarge || r.Header.Get(relayErrorHeader) != "" {
 		t.Errorf("a body of 5 MiB and one byte: status %d, X-Relay-Error %q; want the upstream's 413 as it is", r.Status, r.Header.Get(relayErrorHeader))
+	}
+}
+
+// ---- the request body is read whole before it is forwarded (D51) ----
+
+// The cases below are the ones of the comparison in PR #27 (S1 to S7). They
+// pass or fail by what arrives, not by how long anything takes. Where a test
+// waits a little before it goes on, that only gives a hub that calls the
+// upstream too early (the behaviour before D51) the time to do it.
+
+// earlyWindow is how long a test gives the hub to call the upstream with a
+// body that is not complete yet. Nothing waits for it to pass.
+const earlyWindow = 20 * time.Millisecond
+
+// TestBodyBeforeUpstream (S1): an upstream that starts its response before it
+// reads the body. With the body read first, the upstream is not called before
+// the body is complete, the response is not cut off, and the upstream gets
+// the whole body.
+func TestBodyBeforeUpstream(t *testing.T) {
+	called := make(chan struct{}, 1)
+	var got atomic.Int64
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called <- struct{}{}
+		// Without full duplex, the upstream's own HTTP server would drop
+		// the body when the response starts.
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Errorf("upstream handler: EnableFullDuplex: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: one\n\n")
+		flush(t, w)
+		n, _ := io.Copy(io.Discard, r.Body)
+		got.Store(n)
+		_, _ = io.WriteString(w, "data: two\n\n")
+	}))
+	h := startHub(t, up.URL, nil)
+
+	// Before D51, the response was cut in about half of the rounds.
+	for _, size := range []int{10 << 10, 100 << 10, 1 << 20} {
+		for round := range 3 {
+			body := `{"pad":"` + strings.Repeat("x", size) + `"}`
+			request := rawRequest("POST", "/mcp", body, "Content-Type: application/json")
+			split := len(request) - len(body)/2
+			conn := h.dial(t)
+			if _, err := io.WriteString(conn, request[:split]); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-called:
+				t.Fatalf("%d bytes, round %d: the upstream was called before the body was complete", size, round)
+			case <-time.After(earlyWindow):
+			}
+			if _, err := io.WriteString(conn, request[split:]); err != nil {
+				t.Fatal(err)
+			}
+			r := readReply(t, bufio.NewReader(conn), "POST")
+			if r.Status != http.StatusOK || r.BodyErr != nil || r.Body != "data: one\n\ndata: two\n\n" {
+				t.Errorf("%d bytes, round %d: status %d, body %q, error %v; want the whole stream", size, round, r.Status, r.Body, r.BodyErr)
+			}
+			if n := got.Load(); n != int64(len(body)) {
+				t.Errorf("%d bytes, round %d: the upstream read %d bytes of the body, want %d", size, round, n, len(body))
+			}
+			waitClosed(t, "the call of the upstream", called)
+			_ = conn.Close()
+		}
+	}
+}
+
+// TestBodyKeepAlive (S2): an upstream that answers without reading the body,
+// to a client that sent part of the body first. The answer comes, and the
+// next request on the same connection is forwarded as well.
+func TestBodyKeepAlive(t *testing.T) {
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	h := startHub(t, up.URL, nil)
+	conn := h.dial(t)
+	br := bufio.NewReader(conn)
+
+	const size = 100 << 10
+	head := rawRequest("POST", "/mcp", "", "Content-Type: application/json", fmt.Sprintf("Content-Length: %d", size))
+	if _, err := io.WriteString(conn, head+strings.Repeat("x", 10<<10)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the request to be in flight", func() bool {
+		_, inFlight := h.Server.Activity()
+		return inFlight == 1
+	})
+	if n := len(up.requests()); n != 0 {
+		t.Errorf("%d requests reached the upstream before the body was complete, want 0", n)
+	}
+	if _, err := io.WriteString(conn, strings.Repeat("x", size-10<<10)); err != nil {
+		t.Fatal(err)
+	}
+	if r := readReply(t, br, "POST"); r.Status != http.StatusOK || r.Body != `{"ok":true}` {
+		t.Errorf("first request: status %d, body %q", r.Status, r.Body)
+	}
+	if _, err := io.WriteString(conn, rawRequest("POST", "/mcp", callEchoBody, "Content-Type: application/json")); err != nil {
+		t.Fatal(err)
+	}
+	if r := readReply(t, br, "POST"); r.Status != http.StatusOK || r.Body != `{"ok":true}` {
+		t.Errorf("second request on the same connection: status %d (X-Relay-Error %q), body %q", r.Status, r.Header.Get(relayErrorHeader), r.Body)
+	}
+	got := up.requests()
+	if len(got) != 2 || got[0].Header.Get("Content-Length") != fmt.Sprint(size) {
+		t.Errorf("%d requests reached the upstream, want 2, the first with Content-Length %d", len(got), size)
+	}
+}
+
+// TestBodyNoDeadlock (S3): a client that writes its whole request before it
+// reads, and an upstream that writes a large response before it reads the
+// body. Neither can block the other through the hub. (Before D51 they did,
+// from about 1 MiB on macOS and 4 MiB on Linux, until Drain.)
+func TestBodyNoDeadlock(t *testing.T) {
+	const size = 8 << 20
+	var got atomic.Int64
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("y", size))
+		n, _ := io.Copy(io.Discard, r.Body)
+		got.Store(n)
+	}))
+	h := startHub(t, up.URL, nil)
+	conn := h.dial(t)
+
+	// A blocked hub makes this write fail at the connection's deadline.
+	if _, err := io.WriteString(conn, rawRequest("POST", "/mcp", strings.Repeat("x", size), "Content-Type: application/json")); err != nil {
+		t.Fatalf("write the request: %v (the client and the upstream blocked each other)", err)
+	}
+	r := readReply(t, bufio.NewReader(conn), "POST")
+	if r.Status != http.StatusOK || r.BodyErr != nil || len(r.Body) != size {
+		t.Errorf("status %d, %d bytes of response, error %v; want 200 and %d bytes", r.Status, len(r.Body), r.BodyErr, size)
+	}
+	eventually(t, "the upstream to read the body", func() bool { return got.Load() == size })
+}
+
+// TestBodyClientGone (S5): a client that closes its connection half way
+// through its body. Nothing reaches the upstream.
+func TestBodyClientGone(t *testing.T) {
+	called := make(chan struct{}, 1)
+	up := startUpstream(t, http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		called <- struct{}{}
+	}))
+	h := startHub(t, up.URL, nil)
+	conn := h.dial(t)
+	if _, err := io.WriteString(conn, rawRequest("POST", "/mcp", "", "Content-Type: application/json", "Content-Length: 102400")+strings.Repeat("x", 50<<10)); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the request to be in flight", func() bool {
+		_, inFlight := h.Server.Activity()
+		return inFlight == 1
+	})
+	select {
+	case <-called:
+		t.Error("the upstream was called before the body was complete")
+	case <-time.After(earlyWindow):
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	eventually(t, "the handler to return", func() bool {
+		last, inFlight := h.Server.Activity()
+		return !last.IsZero() && inFlight == 0
+	})
+	requireFailureLogged(t, h, "DEBUG", codeBadRequest, reasonClientGone)
+	if n := len(up.requests()); n != 0 {
+		t.Errorf("%d requests reached the upstream, want 0", n)
+	}
+}
+
+// TestBodyMalformed (S7): a chunked body that is not valid HTTP is the
+// client's error (400), not the upstream's (it was a 502 before D51), and
+// nothing reaches the upstream.
+func TestBodyMalformed(t *testing.T) {
+	up := startUpstream(t, nil)
+	h := startHub(t, up.URL, nil)
+	r := h.raw(t, rawRequest("POST", "/mcp", "", "Content-Type: application/json", "Transfer-Encoding: chunked")+"5\r\nhello\r\nzz\r\n")
+	if r.Status != http.StatusBadRequest || r.relayError(t) != codeBadRequest {
+		t.Errorf("status %d, X-Relay-Error %q; want 400 and %q", r.Status, r.Header.Get(relayErrorHeader), codeBadRequest)
+	}
+	requireFailureLogged(t, h, "WARN", codeBadRequest, reasonBadRequest)
+	if n := len(up.requests()); n != 0 {
+		t.Errorf("%d requests reached the upstream, want 0", n)
+	}
+	// It passed the checks on entry, so it counts.
+	if last, _ := h.Server.Activity(); last.IsZero() {
+		t.Error("Activity() did not count the request")
+	}
+}
+
+// TestBodyLimit: the hub's own limit (64 MiB), lowered to testLimit. A body
+// of exactly the limit is forwarded; one byte more is refused with 413, as
+// soon as the limit is passed when the body is chunked, and before reading
+// when Content-Length says so.
+func TestBodyLimit(t *testing.T) {
+	const testLimit = 1024
+	var lengths []int64
+	var mu sync.Mutex
+	up := startUpstream(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		lengths = append(lengths, n)
+		mu.Unlock()
+	}))
+	h := startHubWith(t, up.URL, nil, func(s *Server) {
+		if s.maxBody != 64<<20 {
+			t.Errorf("the default limit is %d bytes, want 64 MiB", s.maxBody)
+		}
+		s.maxBody = testLimit
+	})
+	jsonType := "Content-Type: application/json"
+	chunked := func(body string, end bool) string {
+		request := rawRequest("POST", "/mcp", "", jsonType, "Transfer-Encoding: chunked")
+		for len(body) > 0 {
+			n := min(len(body), 100)
+			request += fmt.Sprintf("%x\r\n%s\r\n", n, body[:n])
+			body = body[n:]
+		}
+		if end {
+			request += "0\r\n\r\n"
+		}
+		return request
+	}
+	tooLarge := func(t *testing.T, what string, r reply) {
+		t.Helper()
+		if r.Status != http.StatusRequestEntityTooLarge || r.relayError(t) != codeRequestTooLarge {
+			t.Errorf("%s: status %d, X-Relay-Error %q; want 413 and %q", what, r.Status, r.Header.Get(relayErrorHeader), codeRequestTooLarge)
+		}
+		if !r.Close {
+			t.Errorf("%s: no Connection: close, want the connection closed after the answer", what)
+		}
+		if len(r.Informational) != 0 {
+			t.Errorf("%s: %d informational responses, want none (no 100 Continue)", what, len(r.Informational))
+		}
+	}
+
+	// A chunked body that passes the limit, after which the client stops
+	// sending (its end never comes): the 413 may not wait for more of the
+	// body. Without the Connection: close of the 413, net/http would try to
+	// read the rest before it writes the answer, and the read of the answer
+	// here would run into the connection's deadline. This case comes first,
+	// so that such a hang is this case's.
+	tooLarge(t, "chunked over the limit", h.raw(t, chunked(strings.Repeat("x", testLimit+1), false)))
+	counted, _ := h.Server.Activity()
+	if counted.IsZero() {
+		t.Error("Activity() did not count a chunked request that passed the checks on entry")
+	}
+
+	// Content-Length over the limit: refused on entry, before the body is
+	// sent (the client sends the head only), with or without Expect.
+	for _, expect := range []string{"", "Expect: 100-continue"} {
+		headers := []string{jsonType, fmt.Sprintf("Content-Length: %d", testLimit+1)}
+		if expect != "" {
+			headers = append(headers, expect)
+		}
+		tooLarge(t, "Content-Length over the limit "+expect, h.raw(t, rawRequest("POST", "/mcp", "", headers...)))
+	}
+	if last, _ := h.Server.Activity(); !last.Equal(counted) {
+		t.Error("Activity() counted a request that was refused on entry")
+	}
+	if n := len(up.requests()); n != 0 {
+		t.Fatalf("%d requests over the limit reached the upstream, want 0", n)
+	}
+
+	// Exactly the limit, both ways.
+	exact := strings.Repeat("x", testLimit)
+	for what, request := range map[string]string{
+		"Content-Length": rawRequest("POST", "/mcp", exact, jsonType),
+		"chunked":        chunked(exact, true),
+	} {
+		if r := h.raw(t, request); r.Status != http.StatusOK || r.Header.Get(relayErrorHeader) != "" {
+			t.Errorf("%s at the limit: status %d, X-Relay-Error %q; want the upstream's 200", what, r.Status, r.Header.Get(relayErrorHeader))
+		}
+		if got := up.last(t).Header.Get("Content-Length"); got != fmt.Sprint(testLimit) {
+			t.Errorf("%s at the limit: upstream got Content-Length %q, want %d", what, got, testLimit)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(lengths, []int64{testLimit, testLimit}) {
+		t.Errorf("the upstream read bodies of %v bytes, want two of %d", lengths, testLimit)
+	}
+}
+
+// TestOutgoingBody looks at the request that the hub hands to its transport:
+// a body in memory with its length, and no GetBody. With GetBody, the
+// transport sends a POST again on a new connection when writing it to a
+// kept-alive connection failed before a byte was written; the hub does not
+// send a request with a body twice (D51). (A request without a body may be
+// sent again in that case, as before: nothing of it had reached the
+// upstream.)
+func TestOutgoingBody(t *testing.T) {
+	type outgoing struct {
+		method           string
+		length           int64
+		transferEncoding []string
+		getBody          bool
+	}
+	var mu sync.Mutex
+	var seen []outgoing
+	up := startUpstream(t, nil)
+	h := startHubWith(t, up.URL, nil, func(s *Server) {
+		next := s.proxy.Transport
+		s.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			seen = append(seen, outgoing{r.Method, r.ContentLength, r.TransferEncoding, r.GetBody != nil})
+			mu.Unlock()
+			return next.RoundTrip(r)
+		})
+	})
+	jsonType := "Content-Type: application/json"
+	cases := []struct {
+		name          string
+		request       string
+		length        int64
+		upstreamCL    string // the Content-Length header the upstream got
+		upstreamCLSet bool
+	}{
+		{"content_length", rawRequest("POST", "/mcp", callEchoBody, jsonType), int64(len(callEchoBody)), fmt.Sprint(len(callEchoBody)), true},
+		{"chunked", rawRequest("POST", "/mcp", "", jsonType, "Transfer-Encoding: chunked") +
+			fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(callEchoBody), callEchoBody), int64(len(callEchoBody)), fmt.Sprint(len(callEchoBody)), true},
+		// Was sent on chunked, with no data, before D51.
+		{"chunked_empty", rawRequest("POST", "/mcp", "", jsonType, "Transfer-Encoding: chunked") + "0\r\n\r\n", 0, "0", true},
+		{"get", rawRequest("GET", "/mcp", ""), 0, "", false},
+	}
+	for _, c := range cases {
+		h.raw(t, c.request)
+		mu.Lock()
+		last := seen[len(seen)-1]
+		mu.Unlock()
+		if last.getBody {
+			t.Errorf("%s: the request to the transport has a GetBody", c.name)
+		}
+		if last.length != c.length || len(last.transferEncoding) != 0 {
+			t.Errorf("%s: ContentLength %d, TransferEncoding %q; want %d and none", c.name, last.length, last.transferEncoding, c.length)
+		}
+		got, ok := up.last(t).Header["Content-Length"]
+		if ok != c.upstreamCLSet || (ok && !slices.Equal(got, []string{c.upstreamCL})) {
+			t.Errorf("%s: upstream got Content-Length %q (present %t), want %q (present %t)", c.name, got, ok, c.upstreamCL, c.upstreamCLSet)
+		}
+	}
+	if len(seen) != len(cases) {
+		t.Errorf("%d requests went to the transport, want %d", len(seen), len(cases))
+	}
+}
+
+// TestExpectContinue (S6): the hub answers Expect: 100-continue itself when it
+// starts to read the body; the client sends the body after the 100.
+func TestExpectContinue(t *testing.T) {
+	up := startUpstream(t, nil)
+	h := startHub(t, up.URL, nil)
+	conn := h.dial(t)
+	br := bufio.NewReader(conn)
+	if _, err := io.WriteString(conn, rawRequest("POST", "/mcp", "", "Content-Type: application/json",
+		"Expect: 100-continue", fmt.Sprintf("Content-Length: %d", len(callEchoBody)))); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(br, &http.Request{Method: "POST"})
+	if err != nil {
+		t.Fatalf("read the 100: %v", err)
+	}
+	_ = resp.Body.Close() // a 1xx response has no body
+	if resp.StatusCode != http.StatusContinue {
+		t.Fatalf("status %d before the body was sent, want 100", resp.StatusCode)
+	}
+	if _, err := io.WriteString(conn, callEchoBody); err != nil {
+		t.Fatal(err)
+	}
+	echo(t, readReply(t, br, "POST"))
+	if _, ok := up.last(t).Header["Expect"]; ok {
+		t.Error("Expect reached the upstream")
 	}
 }
 

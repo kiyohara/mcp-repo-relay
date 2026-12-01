@@ -5,8 +5,10 @@
 // /_relay/health, forwards /mcp to one fixed upstream URL, lets through only
 // an allowlist of client headers, and adds the headers that the caller
 // injects (the secret lives in those; the Server never sees its type and
-// never logs a header value). The request and response bodies are passed on
-// unread.
+// never logs a header value). It reads a request body to the end (up to
+// 64 MiB) before it sends anything to the upstream, and forwards it with its
+// length; the response is passed on as it comes. Neither body is interpreted
+// or logged.
 //
 // [ListenUnix] creates the socket the Server listens on, readable and
 // writable by the current user only, inside a directory that only the current

@@ -5,6 +5,7 @@ M1（README §12）を複数のワーカーで並行して実装するための�
 - 作成: 2026-11-27。PR #6 のレビュー（2回と、差分の確認）と、ユーザーの決定（J1〜J8、2026-11-28 の U1、U2）を受けて改訂した。前提は README §3〜§8、§10（D1〜D20）、§14、調査メモ、`docs/test-doubles.md`。
 - **2026-11-30 の改訂（第1波の後）:** 第1波の6本（P、A、B、C、D、E。PR #7〜#12）のレビューで分かった直しと、main に入ったコードとの食い違いを入れた。§2.2 の宣言のコメントは、main のコード（`6b5b93b`）の doc comment の契約に合わせた。あわせて、ユーザーが 2026-11-30 に決めた点（U3〜U7）、オーケストレーターが第1波で決めた点、新しい設計判断 D34〜D42 を入れた（§10.1、§10.2）。**メモとコードが食い違うときは、レビューを経た main のコードが正しい。** この改訂の途中で未決だった3点（`image` などの NUL、`path` の `%`、`Template` の表示）は、オーケストレーターが決めた（D35、D36、§3.1）。config の2点を入れるのは A の後追いの `m1-config-followup` で、それが入るまで main の config は通す。
 - **2026-11-30 の改訂（M1 の実装の完了後）:** M1 の実装の PR（#7〜#23）がすべて main に入った後に、「実装中」「まだ」「H が広げる」のような途中の状態の記述を、main のコード（`f41052a`）に合わせて、いまの状態に直した。§2.2 の宣言は、main の `go doc -all` と名前ごとに比べた（F、G、H は §2.2 にない公開の名前を足していない。直したのはコメントだけ）。最後の PR（#21 の H、#23 の I）で決まったことを、§7、§8、§9.3 と、新しい設計判断 D43〜D50（§10.2）に入れた（README §10 に入れない細部は、§10.1 の第3波の表に番号なしで残した）。ユーザーが 2026-11-30 に決めた2点（SIGHUP で止まる、終了コード 2 の扱い）は §10.1 にある。D42 の文面は、`GORACE` を子に渡す PR #25（`m1-race-children`）のできあがった形に直した（§8）。§9 は経緯の記録なので、PR の番号と結果を添えるだけにした。
+- **2026-12-01 の改訂（D51）:** ユーザーの決定（hub は、リクエストの本文を最後まで受け取ってから upstream に渡す。上限は 64 MiB）を、実装の PR（`m1-hub-buffer-body`）が §6.2、§6.3、§8、§10.1、§10.2、§11.2 に入れた。前の版の「本文は読まない」「本文の上限は hub では設けない」は、この決定で変わった。
 - 印: **【実測】** はこのメモの作業で試したこと。**【レビューの実測】** は PR #6 のレビューと再レビューが試したこと（条件はどちらも §11.1）。**【第1波の実測】** は、PR #7〜#12 の作者かレビュー役が試したこと（どの PR かを添える。条件は各 PR の本文とコメント）。**【推測】** は試していないこと。**（J1）** などは、ユーザーが 2026-11-27 に決めた点（§10。すべて、このメモの推奨どおり）。**（U1）**、**（U2）** は、2026-11-28 に決めた点、**（U3）**〜**（U10）** は、2026-11-30 に決めた点（どれも §10.1）。印のない細部は、合意済みの方針の範囲内でここで決めたもの。
 
 ## 1. 範囲
@@ -21,7 +22,7 @@ M1（README §12）を複数のワーカーで並行して実装するための�
 | PATH の補完 | しない。hub の子プロセスの解決は、すべて渡された環境で行う（§2.1） | 補完の実装と、その形（M3、D20）。relay の側の解決（M2） |
 | ログ | `*slog.Logger` を受け取る。CLI は stderr に出す。hub 自身が書くものに、upstream が決められるバイト列を出さない。CLI は、標準の `log` の出力先を、中身を出さない writer に向ける（D34。§6.3） | `hub.log`、`meta.json`（M2、M3） |
 | コンテナの label | `mcp-repo-relay.server=<name>` | key の label（M2。孤児を探すのは M3） |
-| D14 | 何もしない（本文を読まない）。`Mcp-` で始まるヘッダは通す | `server/discover` の扱い（M2、relay） |
+| D14 | 何もしない（本文を解釈しない。D51 で本文を最後まで受け取るようになったが、中身は見ない）。`Mcp-` で始まるヘッダは通す | `server/discover` の扱い（M2、relay） |
 
 ## 2. package の境界と契約
 
@@ -832,11 +833,30 @@ unix socket で受ける。**`http.ServeMux` は使わず**、`r.URL.Path` の�
 - upstream の 101（Switching Protocols）は `ModifyResponse` で断る（hub は `Upgrade` を転送しないので、切り替える先がない。断ると、proxy が upstream の接続を閉じる。放っておくと、proxy は 101 を断るが接続を開いたまま残す。PR #9）。
 - 届くヘッダ（POST の実測。PR #9）: `Accept`、`Authorization`（注入）、`Content-Length`、`Content-Type`、`User-Agent` と、注入したもの、クライアントの `Mcp-*` と `Last-Event-ID`。
 - `FlushInterval: -1`。専用の `http.Transport`（`Proxy: nil`、`DisableCompression: true`、応答ヘッダの timeout なし、dial は 10s、idle の接続は 90s で最大 32。**keep-alive は使う**）。SSE は、最初の event が、2つ目を upstream が書く前にクライアントに届く【実測】。クライアントが切れると、upstream へのリクエストも取り消される【実測】。
-- `http.Server` は `ReadHeaderTimeout`（10s）だけを設定する。本文の上限は hub では設けない（upstream が 5 MiB で断る）。
+- `http.Server` は `ReadHeaderTimeout`（10s）だけを設定する。本文の上限は、`http.Server` ではなく、下の「本文は最後まで受け取ってから渡す」の 64 MiB（D51）。
 - **`http.Server` と `ReverseProxy` の `ErrorLog` は、文言を捨てて、固定の1行を `ServerOptions.Logger` に warn で出す writer にする**（メッセージは `net/http reported an error; details withheld`、属性は `source`（`proxy` か `server`）と、捨てた文言の長さ `bytes`）。既定の標準 `log`（stderr）には出さない。`ReverseProxy` の `ErrorLog` には、upstream の壊れた応答を引用した文言（`httputil: ReverseProxy read error during body copy: malformed MIME header: ...`）が来るため（D34。PR #9 のレビューが、注入した `Authorization` が出ることを再現した）。前の版の「`slog.NewLogLogger` で向ける」は採らない。
 - リクエストごとのログ（debug）: メソッド、hub 側のパス、ステータス、時間、`X-Relay-Error` の code（応答が途中で切れたら `aborted`）。**ヘッダの値、query、本文は出さない**（README §7）。パスはクライアントが決めるもので、404 になったパスも出る（upstream のバイト列ではないので D34 に当たらない）。`status` は「書こうとした値」で、送れたとは限らない。
 
-**本文は読まない。** JSON-RPC の解釈（D14 の `server/discover` を含む）は hub に入れない。`Mcp-` で始まるヘッダを通すので、M2 で「relay が 2026-07-28 のヘッダを作る」と決まっても、hub は変えずに済む。
+**本文は解釈しない。** JSON-RPC の解釈（D14 の `server/discover` を含む）は hub に入れない。`Mcp-` で始まるヘッダを通すので、M2 で「relay が 2026-07-28 のヘッダを作る」と決まっても、hub は変えずに済む。
+
+**本文は最後まで受け取ってから渡す（D51。ユーザーの決定、2026-12-01。PR #27 の経緯）。** 前の版の「本文は読まない（流しながら渡す）」と「本文の上限は hub では設けない」は、この形に変えた。
+
+- `forward` は、入口の確認（§6.3 の順番）を通った後、flight に登録してから、本文を `io.ReadAll` で最後まで読む。それから、本文を `bytes.Reader`（空なら `http.NoBody`）にし、`ContentLength` をその長さにし、`TransferEncoding` を空にして、reverse proxy に渡す。upstream には `Content-Length` つきで届く（chunked で受けたものも）。本文がそろうまで、upstream には何も送らない（dial もしない）。GET、DELETE と、本文のない POST（`Content-Length: 0`。サーバーの `Body` が `http.NoBody`）は、何も読まずにそのまま渡す。
+- 中身は解釈しない（JSON として読まない）。README §15 の「バイト列またはメッセージ単位で素通しする」の、メッセージ単位。MCP の POST の本文が1つの完結したメッセージ（か batch）であることは、MCP の Go SDK（`github.com/modelcontextprotocol/go-sdk` v1.8.0、`mcp/streamable.go`）のソースで確かめた: server の `servePOST` は `io.ReadAll` で全部を読んでから解釈し、client は1つのメッセージを marshal して `bytes.NewReader` で送る（PR #27 の比較）。**MCP の仕様の原文は確かめていない**（流しながら送る本文を仕様が禁じているかは分からない）。github-mcp-server（v2.3.0）がこの SDK で本文を読むかも、確かめていない。
+- **`GetBody` は設定しない。** transport は、`GetBody` があると、keep-alive の接続にリクエストを書く前に失敗したとき（1バイトも書けなかったとき）に、POST を新しい接続で送り直す（go1.26.11 の `transport.go` の `shouldRetryRequest`。書いた後の失敗では、`GetBody` があっても POST は送り直さない）。hub は、本文のあるリクエストを upstream に2回送らない、という前の形を保つ（`TestOutgoingBody` が見る）。本文のないリクエスト（長さ 0）は、1バイトも書けなかったときに、`GetBody` なしでも送り直されうる（前から。何も届いていないので害はない）。D51 で、空の chunked の POST も長さ 0 になったので、これに入るようになった。GET は前から、ほかの場合（`errServerClosedIdle` など）にも送り直されうる（PR #30 のレビュー）。
+- **上限は 64 MiB**（hub の定数 `maxRequestBody`）。壊れたクライアントが hub のメモリを使い切るのを防ぐ安全弁で、upstream の上限には合わせない（github-mcp-server は 5 MiB。5 MiB を超えて 64 MiB 以下の本文は、これまでどおり upstream に渡り、upstream の 413 がそのまま返る。`TestBodySize`）。超えたら hub が 413 `request_too_large` で断る（§6.3）。
+  - `Content-Length` が上限を超えているリクエストは、入口の確認（`Content-Encoding` の次）で、読む前に断る。`Activity()` に数えない（415 と同じ）。
+  - chunked の本文は、`http.MaxBytesReader` で読み、上限を超えた時点で断る。`Activity()` には数える（入口の確認は通っているので。§6.3 の `Activity()`）。`MaxBytesReader` には、handler の writer（`statusRecorder`）をそのまま渡す。`MaxBytesReader` は、上限に当たったことを、HTTP server が作った writer の非公開のメソッド（`requestTooLarge`）でも伝えようとするが（go1.26.11 の `request.go`。`Unwrap` はたどらない）、hub はそれに頼らない。読み捨てを止めるのは、下の `Connection: close`（PR #30 のレビューが、どちらか一方で足りること、ラッパーを外す作りは Go の内部の型アサートに頼り、効かなくなっても気づくテストがないことを確かめた。そのため、ラッパーを外す作りはやめた）。
+  - どちらの 413 にも `Connection: close` を付ける。付けないと、HTTP server は、handler が戻った後に応答を書き出す時点で、残りの本文を読み捨てて（chunked なら最大 256 KiB、`Content-Length` の残りが 256 KiB 未満ならその全部）接続を残そうとする（go1.26.11 の `server.go` の `(*chunkWriter).writeHeader`。2 KiB 未満の応答は handler の中では書き出されない）。本文を送るのをやめたクライアントでは、その読みで接続の goroutine が止まり、**413 が届かない**（`TestBodyLimit` の chunked の場面が見る。`Connection: close` を外すと、そこで落ちる）。本番の上限（64 MiB）での `Content-Length` の 413 は、残りが 256 KiB を超えるので、`net/http` が自分で `Connection: close` にする。付けると、応答の後に、server は、chunked の本文なら最大 256 KiB を読み、`Content-Length` の残りが 256 KiB を超えていれば読まずに、接続を閉じる（`(*body).Close`）。そのため、上限を超えた後も送り続けるクライアントは、413 の代わりに接続の reset を見ることがある（§6.3 の M2 への申し送り）。
+- 本文の読みが失敗したとき（壊れた chunked、クライアントが途中で切った、`Drain` の締め切り）は、upstream を呼ばずに hub が答える（§6.3 の表と、`reason` の表）。
+- 上限のテストは、上限を非公開の口（`Server` のフィールド `maxBody`。`startHubWith` の `prepare` で差し替える）で 1024 バイトに下げて行う（64 MiB の本文を作らない）。公開の宣言（§2.2）は変えていない。
+- 本文は、そのリクエストの handler が戻るまで（SSE の応答なら、ストリームが閉じるまで）メモリに残る（§11.2）。
+
+**Go の HTTP の部品の、本文に関わる挙動**（D51 の理由。go1.26.11 のソースと、PR #27 のレビューと比較の実測）:
+
+- hub の `http.Server` は full duplex でない。handler が応答のヘッダを書く時点で、受けた本文が EOF まで読まれていないと、未読が 256 KiB 未満なら読み捨てて本文を閉じ、256 KiB 以上なら `Connection: close` にする（`(*chunkWriter).writeHeader`）。本文を流しながら渡していたときは、upstream が本文を読み終える前に応答を始めると、hub の `Transport` の `writeLoop` が閉じた本文を読んで失敗し（`http.ErrBodyReadAfterClose`）、upstream の接続が閉じられて、**200 の応答が途中で切れた**（PR #27 の比較の S1: 10 KiB と 100 KiB で、およそ半分の回）。
+- 本文を全部受け取ってから渡すと、受け取りと転送が1つの読み手を共有しないので、この経路がなくなる。あわせて、クライアントと upstream がどちらも書き終えてから読む組で固まること（S3）と、本文の途中で止まった、または切れたクライアントのリクエストが途中まで upstream に届くこと（S4、S5）もなくなる。
+- 採らなかった直し（full duplex。PR #27、保留）は、§10.1 の D51 の行。
 
 ### 6.3 hub が返すエラーと、止まり方
 
@@ -846,13 +866,24 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 |---|---|---|
 | パスが違う / メソッドが違う | 404 / 405 | `not_found` / `method_not_allowed` |
 | `Content-Encoding` がある | 415 | `unsupported_content_encoding` |
+| 本文が 64 MiB を超える（`Content-Length` で分かれば入口で、読む前に。chunked なら読んでいる途中で。どちらも `Connection: close`。D51。§6.2） | 413 | `request_too_large` |
+| 本文を読めない（壊れた chunked。クライアントが本文の途中で接続を閉じた場合も。D51） | 400 | `bad_request` |
 | upstream に接続できない、応答ヘッダの前に切れた、応答が壊れている | 502【実測: `ErrorHandler` が呼ばれる】 | `upstream_unreachable` |
-| `Drain` の後（`Drain` が取り消した、応答ヘッダを待っているリクエストも） | 503 | `shutting_down` |
+| `Drain` の後（`Drain` が取り消した、応答ヘッダを待っているリクエストと、本文を読んでいる途中のリクエストも） | 503 | `shutting_down` |
 | `UpstreamDone` が閉じた後（入口の確認。`DialContext` が dial を断った場合も、502 ではなくこれ。PR #9） | 503 | `upstream_exited` |
 
-- `/mcp` の判定の順番: パス、メソッド、停止中、upstream の終了、`Content-Encoding`。**停止中と upstream の終了が重なったら、停止中を優先する**（`/mcp` は `shutting_down`、health は `"stopping"`。`Run` の「取り消しを優先する」と合う。PR #9）。
+- `/mcp` の判定の順番: パス、メソッド、停止中、upstream の終了、`Content-Encoding`、`Content-Length` が上限を超えるか（D51 で足した。最後）。ここまでが入口の確認で、通ったら flight に登録して本文を読む（§6.2）。**停止中と upstream の終了が重なったら、停止中を優先する**（`/mcp` は `shutting_down`、health は `"stopping"`。`Run` の「取り消しを優先する」と合う。PR #9）。
+- **本文の読みの失敗（D51）:** upstream は呼ばない（dial もしない）。分類は、`ctx` と型だけで、上から順に見る: `Drain` の締め切り（`context.Cause` が `errDraining`）→ 503 `shutting_down`、`reason` は `shutting_down`。クライアントが切れた（`ctx` が取り消された）→ 400 `bad_request`、`reason` は `client_gone`（誰も読まない応答）。上限（`*http.MaxBytesError`）→ 413 `request_too_large`（ログの行は出さない。入口の 415 と同じく、hub の決まりで断ったもので、失敗ではない。リクエストのログの `relay_error` には出る）。それ以外 → 400 `bad_request`、`reason` は `bad_request`（実際には、壊れた chunked）。D51 の前は、壊れた chunked は upstream に渡り、502 `upstream_unreachable`（`reason` は `bad_response`）になっていた（upstream のせいに見えた）。
+- **足した code と `reason` を最小にした理由（D51）:** code は2つ（413 と 400。どちらもクライアントのリクエストの問題で、既存の code（`upstream_unreachable` など）では upstream のせいに見える）。`reason` は1つ（`bad_request`）で、`Drain` と取り消しは既存の `shutting_down` と `client_gone` をそのまま使う。クライアントが切れたときの code を `bad_request` にしたのは、本文が完結しなかったのは事実で、誰も読まない応答に新しい code を足す理由がないため。
 - **M2 への申し送り（PR #9）:** relay は、hub の印を**ヘッダの `X-Relay-Error` からだけ**読む（trailer は見ない。§6.2）。印のない 400、431、501 は、upstream のものとは限らない: `net/http` 自身が返す応答（壊れたヘッダ行や Host が2つで 400、巨大なヘッダで 431、`Transfer-Encoding: gzip, chunked` で 501）には印がない。`OPTIONS *` には `net/http` が 200 を返す（hub の handler にも upstream にも届かない）。health の 503 にも印がない（§6.1）。
 - **M2 への申し送り（F と G のレビュー）:** upstream が idle の接続を閉じる瞬間に POST が重なると、client は 502（`upstream_unreachable`）を受ける（`net/http` は POST を再送しない）。relay に再試行を持たせるか、hub の `idleConnTimeout`（90s）を upstream の idle timeout より短くするかを、M2 の設計で決める。
+  - 補足（D51 の PR）: このうち、hub の transport が1バイトも書けずに失敗した場合（upstream の reset を先に受けていた、など）は、upstream に何も届いていないので、送り直しても安全。`GetBody` を設定すれば transport が送り直すが、D51 は設定しない形を選んだ（hub は本文のあるリクエストを2回送らない、という前の形を保つ。§6.2）。M2 で 502 の扱いを決めるときに、この区別を使うかを検討できる。書いた後に接続が閉じた場合（upstream が読んだかもしれない）は、どちらにしても送り直さない。
+- **M2 への申し送り（D51。PR #27 のレビューと比較）:**
+  - hub が本文の扱いで返す code は、413 `request_too_large` と 400 `bad_request`。どちらも upstream は呼ばれていない。**知らない `X-Relay-Error` の code は、hub の失敗として扱う**（hub が code を足しても、upstream の応答と取り違えない）。
+  - **200 の応答でも、途中で終わりうる**（upstream が途中で切った、`Drain` が取り消した。ヘッダの後なので印は付かない）。終わりまで届かなかった応答は、そのリクエストの失敗として扱う。`tools/call` は、tool が実行済みでありうるので、無条件に再試行しない。
+  - hub は本文を最後まで受け取ってから upstream を呼ぶので、relay は、応答を待たずに本文を送り切る形にする（Go の `http.Transport` はそうなっている。本文を書いている途中でも応答を読める）。応答を待ってから本文の残りを送る作りにはしない（`Drain` まで止まる）。
+  - 接続は予告なしに閉じられうる（413 の後の `Connection: close` は予告つき。`Drain` の締め切りや、hub の停止では予告がない）。
+  - **64 MiB を超える本文の 413 は、クライアントに届かないことが多い**（PR #30 のレビューの実測。unix socket で、Linux と macOS で同じ傾向）。`Content-Length` つきの本文を Go の `http.Transport` で送ると、hub は入口で、本文を1バイトも読まずに 413 を返し、約 0.5 秒後に接続を閉じる（`closeWriteAndWait`）。Transport はその間も本文を書き続け、書き込みの `broken pipe` を 413 より先に受けて、それを返すことが多い（新しい接続ごとに 64 MiB + 1 バイトで 10 回中 8 回。上限を 1024 に下げた 8 MiB で 20 回中 12 回。keep-alive の接続では 10/10 で 413 が届いた。Transport の中で何が先に返るかは、結果からの推測）。chunked の本文では 413 が届いた（10/10、20/20）。生の socket のクライアントは、書き込みが失敗した後に 413 を読めた（20/20）。そのため、**relay は、本文（メモリにある完結したメッセージ）が 64 MiB を超えるかを、送る前に自分で確かめて断る。** あわせて、hub への本文の書き込みのエラーは、「hub が受け付けなかった（upstream には何も届いていない）」失敗として扱える（hub は本文がそろうまで upstream を呼ばないため）。
 
 応答の途中で upstream が切れたら、ストリームを閉じる（ヘッダは送信済み）。
 
@@ -868,8 +899,11 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | `connect_failed` | そのほかの接続の失敗 |
 | `closed_before_response` | 応答の前に upstream が接続を閉じた（`io.EOF`、`io.ErrUnexpectedEOF`、ECONNRESET、EPIPE、`net.ErrClosed`）。**`net.ErrClosed` は PR #15（`m1-hub-closed-early`）で足した**（それまでは `bad_response`）。仕組み（PR #15 の本文。レビューで確定）: upstream が本文を読まずに閉じると、hub の transport の読む側が EOF か reset を見て接続を閉じる。そのときリクエストの本文をまだ書いていると、書き込みが `net.ErrClosed` で失敗し、transport はそれ（`*net.OpError{readfrom}` → `*net.OpError{write}` → `net.ErrClosed`）を読む側のエラーより先に返す。どちらも 502 `upstream_unreachable` で、変わるのはログの `reason` だけ |
 | `bad_response` | ほかのすべて（実際には、HTTP として正しくない応答） |
+| `bad_request` | クライアントのリクエストの本文を読めなかった（実際には、壊れた chunked）。upstream には何も送っていない（D51。この1つだけ、本文の読みの失敗の行で使う） |
 
 分類は表の上から順に見る（main の `forwardFailure`）。`ctx` の確認（`shutting_down`、`client_gone`）は、接続のエラーの分類（`connection_refused` 以下）より先なので、取り消しは PR #15 の後も `client_gone` か `shutting_down` のまま。
+
+**本文の読みの失敗も、同じメッセージの行で出す**（D51。`bodyError`）: `forwarding to the upstream failed` に、`code`、`reason`、`error_type`。`reason` は `shutting_down`、`client_gone`、`bad_request` のどれか（分類は上の「本文の読みの失敗」）。レベルの決まりも同じ（`bad_request` は warn、ほかの2つは debug）。上限で断った 413 は、この行を出さない。
 
 **upstream が終わった後は、dial しない。** 空いた port を別のプロセスが取ると、注入したヘッダがそこへ届くため。`Server` は `UpstreamDone` を2か所で見る: handler の入口（閉じていれば 503）と、`Transport` の `DialContext`（閉じていれば dial せずにエラー。入口の確認と dial の間を塞ぐ）【実測: 閉じた後のリクエストは 503 で、dial は 0 回】。docker でも同じ（コンテナが終わると、port が空く）。
 
@@ -889,9 +923,9 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 
 | 操作 | 意味 |
 |---|---|
-| `Drain(ctx)` | 「停止中」の印を立てる。以後の `/mcp` は 503 `shutting_down`、health は 503 `"stopping"`。応答中の `/mcp` が終わるのを `ctx` まで待ち、残っていれば、その upstream へのリクエストを取り消す。**戻ったときには、転送中のリクエストはない**。取り消したリクエストのクライアントの接続に、読み書きの締め切り（今 + 約 1s）を付けて、読まなくなったクライアントでも handler が戻るようにする。そのため、**`Drain` は `ctx` から最大で約 1s 遅れて戻る**（PR #9。【第1波の実測: ctx 20ms で 1.02s】）。締め切りは、その接続に残る（停止の途中なので害はない） |
+| `Drain(ctx)` | 「停止中」の印を立てる。以後の `/mcp` は 503 `shutting_down`、health は 503 `"stopping"`。応答中の `/mcp` が終わるのを `ctx` まで待ち、残っていれば、その upstream へのリクエストを取り消す。**戻ったときには、転送中のリクエストはない**。取り消したリクエストのクライアントの接続に、読み書きの締め切り（今 + 約 1s）を付けて、読まなくなったクライアントでも、本文を送らなくなったクライアントでも、handler が戻るようにする（本文を読んでいる途中のリクエストは、upstream に何も送らずに終わる。D51）。そのため、**`Drain` は `ctx` から最大で約 1s 遅れて戻る**（PR #9。【第1波の実測: ctx 20ms で 1.02s】）。締め切りは、その接続に残る（停止の途中なので害はない） |
 | `Shutdown(ctx)` | listener を閉じ、接続が終わるのを `ctx` まで待ち、残りを閉じる。`Serve` は nil で戻る。「停止中」の印も立てるが、upstream へのリクエストは取り消さない（先に `Drain` を呼ぶ）。`ctx` の後に接続を閉じたことはエラーにしない |
-| `Activity()` | **入口の確認（パス、メソッド、停止中、upstream の終了、`Content-Encoding`）を通った `/mcp` のリクエスト**ごとに、来た時刻を記録し、handler が戻るまで（SSE が閉じるまで）を応答中として数える。確認を通った後の hub 自身の 502 と、dial を断った 503 `upstream_exited` も数える（クライアントが upstream を使おうとした事実なので。PR #9 のレビュー）。health と、入口で断ったリクエスト（404、405、415、停止中と upstream の終了の 503）は数えない |
+| `Activity()` | **入口の確認（パス、メソッド、停止中、upstream の終了、`Content-Encoding`、`Content-Length` の上限）を通った `/mcp` のリクエスト**ごとに、来た時刻を記録し、本文を読んでいる間から handler が戻るまで（SSE が閉じるまで）を応答中として数える（D51: アップロードの途中で idle と見なさない）。確認を通った後の hub 自身の 400、413（chunked の本文が読んでいる途中で上限を超えた）、502 と、dial を断った 503 `upstream_exited` も数える（クライアントが upstream を使おうとした事実なので。PR #9 のレビュー）。health と、入口で断ったリクエスト（404、405、415、`Content-Length` が上限を超える 413、停止中と upstream の終了の 503）は数えない |
 
 **`Activity()` の `last` は、リクエストが来た時刻**（main のコード。終わった時刻では動かない）。そのため、長い SSE（たとえば2時間）が閉じた直後に `Activity()` を見ると、`inFlight` は 0 で、`last` は2時間前になる。M3 が `inFlight == 0 && now - last > idle_timeout` で判定すると、長い応答が終わった直後に idle と見なしうる。**M1 では実装を変えない**（使うのは M3）。直し方（`forward` の後始末で `last` も更新し「来た時刻か終わった時刻の遅いほう」にする、または M3 の側で終わった時刻を数える）は、**M3 の idle 判定を設計するときに決める**（§11.2）。
 
@@ -989,7 +1023,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 | `secret` | 正常、遅延、4種の失敗、期限切れで `op` が kill されること、呼び出しの回数と順番（`env` が先）、`Check` が全件を返すこと、`Env` が nil でも親の環境が渡らないこと、§4.2 の B の行。group の signal（SIGTERM が group に届く、TERM を無視する子に `KillGrace` の後の SIGKILL、`op` が終わった時点で、pipe を持たない子も SIGKILL） | op のモック（`m.Path()` を `OpProvider.Path` に渡す。名前で実行しない）。**`internal/secret/testdata/bin/fake-op`**（B が足した、この package 専用の代役。POSIX の sh の固定のスクリプトで、名前は `op` ではなく、絶対パスでだけ実行する。op のモックにない動き（process group、任意の出力と終了コード、環境を返す）のため。op のモックは変えていない。`docs/test-doubles.md` への記載は K） |
 | `upstream`（exec） | ready、`Stop`（graceful と強制、2回呼ぶ、別の goroutine から）、運転中の終了（`Done` と `Err`。終了コード 0 でも `*ExitError`）、ready の前の終了、ready の時間切れ、`ctx` の取り消し（起動中は止まる、起動後は止まらない）、どの失敗でもプロセスが残らないこと、子が終わっても孫が出力を持ち続けるときに `WaitDelay` で `Done` が閉じ、`Err()` が子の終了コードの `*ExitError` であること、`Done` の後の `Stop` が group の残り（その孫）を片づけること、`Done` の後に `Output` へ書かないこと、渡した環境だけが届くこと、redirect をたどらないこと。reap と `Done` の間の `Stop` が空の group に signal を送らないこと、成功した ready の要求の後でも終わった子を ready にしないこと。**後始末の確認の失敗（`ErrLeftBehind`）は、kill の差し替え口（非公開の `execHooks`）で作る**（`TestLeftBehind`） | 偽 upstream（別プロセス）。偽 upstream にない動き（環境を返す、redirect を返す、孫プロセスを残す）は、C が `main_test.go` に自前の子の役を足す（偽 upstream は変えない）。子の生存は、port ではなく `t.TempDir()` の下のファイルの lock で示す。テストの harness は、port が取られていたら（`address already in use`）別の port でやり直す（テストだけ。`StartExec` はやり直さない。§5.1） |
 | `upstream`（docker） | 引数の形、`-e` が名前だけであること、`CLIEnv` と `ContainerEnv` の重ね方、port の取得（複数行と `0.0.0.0` は失敗）、停止の手順（どの経路でも最後に `rm -f`。`stop` が失敗しても進む）、`Done` の後の `Stop` も `rm -f` を呼ぶこと（`crash_after` の後で `Stop` を呼び、`Calls()` の最後が `rm -f <name>` であることを見る。偽では、コンテナが `docker run` のプロセスそのものなので、「CLI だけが終わってコンテナが残る」場面は作れない）、**`rm_fails` で、`Stop` のエラーと、起動の失敗（`rm_fails,exit_early`）のエラーが `ErrLeftBehind` を包むこと**、image なし、daemon なし、失敗でコンテナが残らないこと（`Stop` の直後に `Containers()` が空）。「port は得られたが ready の前に終わる」（`exit_early` + ready の遅延）で `StageExited` になり、戻るまでの時間が `ReadyTimeout` より十分短いこと（細部は §9.3 の F） | 偽の `docker` |
-| `hub`（Server） | §6.1 の表、§6.2 の 1〜4、`Connection: X-MCP-Tools` と `Connection: X-MCP-Tools, Authorization` で注入が残ること、`Connection: Upgrade` と `Upgrade` が届かないこと、§6.3 の表、`UpstreamDone` の後に dial しないこと（入口と `DialContext` を別々に）、`Drain` の後に転送中がないこと、SSE を溜めないこと、`Activity()`、§6.4、壊れた応答が Logger と `ErrorLog` に値を出さないこと（§6.3。生の TCP の upstream の役）、Logger が nil でも `slog.Default()` と標準の `log` に落ちないこと | 偽 upstream（プロセスの中）。SSE と dial の数は、テストの中の handler と listener で数える。**SSE のテスト:** handler が1つ目の event を流して flush し、テストが hub ごしにそれを読み終えたという合図を待ってから、2つ目を流す（溜めていれば、1つ目が届かずに止まる。時間に頼らない） |
+| `hub`（Server） | §6.1 の表、§6.2 の 1〜4、`Connection: X-MCP-Tools` と `Connection: X-MCP-Tools, Authorization` で注入が残ること、`Connection: Upgrade` と `Upgrade` が届かないこと、§6.3 の表、`UpstreamDone` の後に dial しないこと（入口と `DialContext` を別々に）、`Drain` の後に転送中がないこと、SSE を溜めないこと、`Activity()`、§6.4、壊れた応答が Logger と `ErrorLog` に値を出さないこと（§6.3。生の TCP の upstream の役）、Logger が nil でも `slog.Default()` と標準の `log` に落ちないこと。**本文を最後まで受け取ってから渡すこと（D51。PR #27 の比較の S1〜S7 を、時間に頼らない形で）:** `TestBodyBeforeUpstream`（S1。本文を読む前に応答を始める upstream で、本文がそろうまで upstream が呼ばれず、応答が切れず、upstream が本文を全部受け取る）、`TestBodyKeepAlive`（S2。本文を読まずに答える upstream でも、同じ接続の次のリクエストが 200）、`TestBodyNoDeadlock`（S3。書き終えてから読むクライアントと、本文を読む前に 8 MiB を返す upstream で固まらない）、`TestDrainStalledClient` の upload（S4。本文の途中で止まったまま `Drain` すると、期限の内に解け、upstream は呼ばれない）、`TestBodyClientGone`（S5）、`TestExpectContinue`（S6）、`TestBodyMalformed`（S7。400 `bad_request`）、`TestBodyLimit`（上限ちょうどは通り、1 バイト超えは 413。`Content-Length` は読む前に、chunked は終わりを待たずに）、`TestOutgoingBody`（transport に渡すリクエストに `GetBody` がなく、長さが付き、chunked でない。空の chunked は `Content-Length: 0`）。S1 などで upstream が早く呼ばれないことを見るために、20ms だけ待つ所がある（その時間に頼って通るのではなく、D51 の前の形が upstream を早く呼ぶ時間を与えるだけ） | 偽 upstream（プロセスの中）。SSE と dial の数は、テストの中の handler と listener で数える。**SSE のテスト:** handler が1つ目の event を流して flush し、テストが hub ごしにそれを読み終えたという合図を待ってから、2つ目を流す（溜めていれば、1つ目が届かずに止まる。時間に頼らない） |
 | `hub`（Run）= **完了条件** | 下 | op のモック、偽 upstream（exec）、偽の `docker` |
 | `cli` | `hub` サブコマンドの引数と、Phase から終了コードへの対応（§7 の表の 0〜4 の全部。`errors.Join` に包まれた `*hub.Error` でも取り出せること）。**標準の `log` の向け先（D34）: hub のプロセスを相手に、upstream の役が idle の接続に余分なバイト列（ダミーの token 入り）を書き、hub のプロセスの stderr に出ないこと**。signal（D43、D44、D46）: SIGINT、SIGHUP で終了 0 と後始末、2回目の signal の warn、stderr の読み手が閉じた後の SIGINT でも終了 0 で何も残らないこと | 下の「I のテスト」 |
 
@@ -1218,6 +1252,12 @@ J1〜J8 は、ユーザーがすべてこのメモの推奨どおりに決めた
 |---|---|---|---|
 | U10 | macOS のテスト（`scripts/test-darwin.sh`）に、指定したときだけ race detector を走らせる `--race` を足す。ふだんは付けない。プロセスを扱う変更（socket、lock、子プロセスの起動と停止、signal）の PR と、マイルストーンの区切りで使う。CI は変えない（Linux だけ）。開発の手順の決定なので、README §10 に D は足さない（README §14.2 に書く） | macOS だけで起きる競合を見つける手段を持つ。ふだんの実行の時間（約 43 秒）は増やさず、付けたときだけ約 62 秒。使うのは、プロセスを扱う変更の PR と、マイルストーンの区切り。引き換え: 毎回は付けないので、ふだんの PR では macOS の race は走らない。採らなかった案: 「いつも両方（race なしと race つき）を走らせる」は、毎回の待ちが倍以上（約 105 秒）になる。補足（macOS だけの経路の例。決定の理由とは別）: `upstream` の、プロセスの group が空かを確かめる処理は、macOS では `/proc` を使わない側を通り、その側は Linux の race では動かない | §8 |
 
+**2026-12-01 の決定**（PR #27 の保留と、直し方の比較（案 A: full duplex と本文の guard、案 B: 本文を最後まで受け取ってから渡す、案 C: そのまま）の後。ユーザーが決めた）
+
+| # | 決定 | 理由と、引き換え | メモの箇所 |
+|---|---|---|---|
+| D51 | hub は、リクエストの本文を最後まで受け取ってから upstream に渡す（案 B）。本文の上限は 64 MiB（hub の定数）。超えたら hub の 413（`request_too_large`）。本文を読めなければ、upstream を呼ばずに 400（`bad_request`）。`GetBody` は設定しない。full duplex は使わず、`internal_error` の code も足さない | 受け取りと転送が1つの読み手を共有すると、応答が途中で切れる、固まる、upstream が途中までのリクエストを受け取る、という失敗が起きた（S1〜S5）。案 A は応答の切れを直すが、接続が 502 を返し続ける失敗を持ち込み、遅くなり（400 件で 0.08 秒が約 2.8 秒）、固まる場面は解けない。引き換え: 本文がメモリに載る。応答が来るまで本文の残りを送らないクライアントは `Drain` まで止まる（§11.2）。上限を upstream（5 MiB）に合わせないのは、hub が upstream ごとの決まりを知らずに済むため | §6.2、§6.3、§8、§11.2 |
+
 **第1波でオーケストレーターが決めた点**（2026-11-30。ユーザーに伝えてあり、異論は出ていない。合意済みの方針の範囲内の細部）
 
 | 点 | 決めたこと | メモの箇所 |
@@ -1295,7 +1335,7 @@ README への反映は、K の PR（`m1-readme`）が行う。このメモの PR
 > | config のキーの名前 | キーの名前（`=` の左。`[secrets]`、`[inject.headers]`、`[inject.env]` の名前、未知のキー）は secret として扱わない。エラーやログに出る。docker では、`[inject.env]` の名前が `docker run -e NAME` のコマンドライン引数に出る。キーの名前に token を書かない |
 > | config に直接書いた token | token は `[secrets]` の参照（`op://` か `env:`）で渡す。`[inject.headers]` や `[inject.env]` の値、`args` に token を直接書くのは誤った使い方。config の検証は、ほかの文字列と区別できないので通す。hub 自身は、token を書きうる値（`[inject.headers]` と `[inject.env]` の値、`args`。展開した後も）をログやエラーに出さない（`image`、`command`、`path` などは出る）が、upstream の子プロセスの出力を伏せる仕組みが知っているのは、解決した secret の値だけなので、upstream が直接書かれた token を出力すると、そのままログに残る |
 
-§10 に足す設計判断（文面は K の PR で整える。日付は、断りがなければ 2026-11-27）。番号は、K（PR #20）が README §10 に入れた番号で確定した（D21〜D42。下の表と同じ）。D21〜D28 は、ユーザーが決めた J1〜J8。D29 の後半（U1）と、D30 の「後始末に失敗したら 0 以外で終わる」（U2）は、ユーザーが 2026-11-28 に決めた。**D29 の前半、D30 の 3 と 4 という番号、D31〜D33 は、ユーザーに聞かずにこのメモで決めた、利用者に見える点**（合意済みの方針の範囲内の細部）。**D34〜D42 は、オーケストレーターが 2026-11-30 に第1波と第2波のレビューを受けて、合意済みの方針の範囲内の細部として決めた**（D34 はユーザーに伝えてあり、異論なし）。日付は 2026-11-30。**D43〜D50 は、第3波（PR #21、#23）とそのレビューで決まった点**（日付は 2026-11-30）。README §10 に入れるのは、`internal/hub` の外（利用者、relay、`stop`、M3 の掃除）が依る判断だけにした（オーケストレーターの判断。PR #24 のレビュー）。image の確認の最中の取り消しの判定、docker を起動できないときの案内、`Upstream.Stop` を待つ時間は、§10.1 の第3波の表に番号なしで残した。D43（U8）と D48（U9）は、ユーザーが 2026-11-30 に決めた。ほかは、オーケストレーターの判断か、作者が「任せる」の中で決めてレビューが認めた、合意済みの方針の範囲内の細部（§10.1 の第3波の表）:
+§10 に足す設計判断（文面は K の PR で整える。日付は、断りがなければ 2026-11-27）。番号は、K（PR #20）が README §10 に入れた番号で確定した（D21〜D42。下の表と同じ）。D21〜D28 は、ユーザーが決めた J1〜J8。D29 の後半（U1）と、D30 の「後始末に失敗したら 0 以外で終わる」（U2）は、ユーザーが 2026-11-28 に決めた。**D29 の前半、D30 の 3 と 4 という番号、D31〜D33 は、ユーザーに聞かずにこのメモで決めた、利用者に見える点**（合意済みの方針の範囲内の細部）。**D34〜D42 は、オーケストレーターが 2026-11-30 に第1波と第2波のレビューを受けて、合意済みの方針の範囲内の細部として決めた**（D34 はユーザーに伝えてあり、異論なし）。日付は 2026-11-30。**D43〜D50 は、第3波（PR #21、#23）とそのレビューで決まった点**（日付は 2026-11-30）。**D51 は、ユーザーが 2026-12-01 に決めた**（PR #27 の比較の後。実装の PR `m1-hub-buffer-body` が、README と同時に入れた）。README §10 に入れるのは、`internal/hub` の外（利用者、relay、`stop`、M3 の掃除）が依る判断だけにした（オーケストレーターの判断。PR #24 のレビュー）。image の確認の最中の取り消しの判定、docker を起動できないときの案内、`Upstream.Stop` を待つ時間は、§10.1 の第3波の表に番号なしで残した。D43（U8）と D48（U9）は、ユーザーが 2026-11-30 に決めた。ほかは、オーケストレーターの判断か、作者が「任せる」の中で決めてレビューが認めた、合意済みの方針の範囲内の細部（§10.1 の第3波の表）:
 
 | # | 判断 | 理由 |
 |---|---|---|
@@ -1329,6 +1369,7 @@ README への反映は、K の PR（`m1-readme`）が行う。このメモの PR
 | D48 | 終了コード 2 は、Go の runtime による終了（panic、fatal error、SIGQUIT）でも出る。このときは後始末がされず、upstream や socket が残りうる。番号は変えない（D30 のまま）。hub の終了を待つ側（relay、`stop`）は、1 以外の 0 でない終了では、upstream や socket が残っていることがあるとして、残りを探す（2026-11-30） | runtime の終了コードは hub から変えられず、起動の失敗の 2 とぶつかる。番号を変えると D30 の変更になる。待つ側が残りを探すのは、何も残っていなくても無害 |
 | D49 | docker の upstream では、`${port}` と、コンテナの側の port（公開する port）は、どちらも `upstream.port`。hub は `args` を読まない（フラグの名前を知らない）。`args` に `--port` を書くなら `${port}` で書く。起動が ready の時間切れで失敗したときだけ、hub は固定の案内（`upstream.port` がコンテナの中で listen する port か、`ready_timeout` が足りているか）をエラーの先頭に足す（2026-11-30） | `upstream.port` を「コンテナの中の listen port」とした config のスキーマ（D24）に合う。hub が `args` からフラグを読むと、upstream ごとのフラグの名前を hub が知ることになる（`${port}` を入れた理由と逆）。config の検証で `args` の `${port}` を必須にできないのは、GitHub のプリセットが `--port` を書かずに既定の 8082 に頼るため。引き換え: 食い違うと、upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で失敗する見込み（本物の Docker では確かめていない。M4。`docs/manual-test.md` の #30）。案内を ready の時間切れだけに付けるのは、`docker port` が答えるのは `-p` で公開した対応表で、中で誰が listen しているかに依らず、その段の失敗（127.0.0.1 の1行以外の答え、時間内にコンテナができない）は port の食い違いでは起きないため。案内には定義の値を入れない |
 | D50 | docker の upstream のコンテナ名は `mcp-repo-relay-<server 名>-<乱数8桁の16進>`、label は `mcp-repo-relay.server=<server 名>`（2026-11-30） | 乱数の部分で、同じ server の hub が2つあってもコンテナ名が重ならない。名前と label は、後始末の失敗のログ（`docker rm -f <name>` で消せる形）と、hub が kill -9 されたときの掃除（M3）の手がかりになる（key の label は M2 で足す）。引き換え: 乱数の部分が既存のコンテナと重なると（2^-32）、起動が失敗し、その後片づけが相手のコンテナを消しうる。確率から見て受け入れる |
+| D51 | hub は、`/mcp` のリクエストの本文を最後まで受け取ってから upstream に渡す。`Content-Length` を付けて渡し（chunked で受けたものも）、本文は解釈しない。本文がそろうまで、upstream には何も送らない。1件の本文の上限は 64 MiB（hub の定数。upstream の上限には合わせない）。超えたら、upstream に渡さずに 413（`request_too_large`）で断り、接続を閉じる（`Content-Length` で分かるときは、読む前に断る）。本文を読めなかったとき（壊れた chunked）は、upstream を呼ばずに 400（`bad_request`）を返す。本文のあるリクエストを upstream に2回送らない（2026-12-01。ユーザーの決定） | README §10 の D51 と同じ文面（理由: 応答が途中で切れる、固まる、upstream が途中までのリクエストを受け取る。採らなかった案: full duplex。引き換え: 本文がメモリに載る、応答を待ってから本文の残りを送るクライアントは `Drain` まで止まる）。経緯は PR #27 のコメント（レビューと比較） |
 
 CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認を得てから、オーケストレーターが入れる。**結果:** ユーザーの承認を得て、PR #22 で CLAUDE.md に入った。2026-11-30）:
 
@@ -1371,6 +1412,11 @@ CLAUDE.md の変更の案（K の PR の本文に書き、ユーザーの承認�
 - **偽の `docker` と本物の差:** 実物の Docker を hub 経由で動かすのは M4。このメモとレビューが測った Docker の挙動（125、`docker port`、`-e NAME`、`docker stop`、`image inspect`）は、K の PR（#20）が `docs/manual-test.md` に照合項目として足した（#17〜#25。`docker rm -f` がいない名前でも 0 を返すこと、CLI を kill するとコンテナが残ることを含む）。F と H（PR #18、#21）の後に分かった、実物の Docker でしか確かめられない点は、`m1-docs-wrapup` が足した: docker のコマンドを直接動かす #26〜#28（`--rm` で消えかけているコンテナへの `stop` と `rm -f`、`docker port` が一時的に 0 で別の形を返すか、`docker port` の IPv6 の binding）と、hub から動かす #29〜#31（daemon が固まったときの後始末の時間、`upstream.port` と `--port` の食い違い、本物の image を hub から起動すること。外向きの通信の止め方は M4 でユーザーが決める）。
 - **hub が kill -9 されたとき:** exec の子も、コンテナも残る。M3 で扱う（コンテナ名と label が手がかり。別のリポジトリの同じ名前の server と区別するための key の label は、M2 で足す）。
 - **止まった upstream:** 応答ヘッダの timeout を置かないので、応答しない upstream へのリクエストは、クライアントが切るまで残る。
+- **本文がメモリに載る（D51）:** hub は、転送中のリクエストの本文を全部メモリに持つ。合計は、同時に転送中のリクエストの本文の合計（1件 64 MiB まで。件数の上限はない）。本文は、そのリクエストの handler が戻るまで（SSE の応答なら、ストリームが閉じるまで）放さない（transport が送り終えた時点で放す作りにはしていない）。量は、PR #30 のレビューの実測で、応答が終わるまで本文の約 1 倍。読み込みの途中は、`io.ReadAll` が伸ばしながら読むので、確保の合計が一時的に本文の 2 倍強（約 2.2〜2.5 倍）になる。hub のクライアントは同じユーザーのプロセスだけで、MCP の POST の本文はふつう数 KiB〜数百 KiB なので、受け入れる。`Content-Length` だけを大きく宣言して止まるクライアントは、`io.ReadAll` が届いた分だけを持つので、宣言の分は取らない。
+- **応答が来るまで本文の残りを送らないクライアント（D51）:** hub は本文がそろうまで upstream を呼ばないので、そのクライアントは `Drain`（の締め切り）まで止まる。本文の途中で止まったクライアントも同じ（応答中として数えるので、M3 の idle の判定でも止まったまま残る）。MCP のクライアント（Go の `http.Transport`、MCP の Go SDK）は応答を待たずに本文を送り切るので、起きない使い方。読みの timeout（`http.Server` の `ReadTimeout`）は置いていない（SSE の応答を切らないため。§6.2）。
+- **本文の読みに期限がない（D51 の後も、前と同じ。PR #30 のレビューの推奨 3）:** 本文の途中で止まったクライアント、いつまでも少しずつ送るクライアントは、`Drain` まで flight に残る（upstream は呼ばれない。D51 の前も、transport が本文を待つ間、flight に残っていた）。そのあいだ、M3 の idle の判定（応答中が 0 であること）では、hub は終わらない。D51 で本文を handler の中で読むようになったので、本文の読みにだけ期限を付けるのは簡単になった（読む前に `ResponseController.SetReadDeadline` を付け、読み終えたら外す。SSE の応答には効かない。`Drain` が付ける締め切りと重ならない順番にする必要がある）。入れるかどうかは M3 で決める（README §12 の M3）。
+- **上限を超えた後の接続（D51）:** 413 の後、HTTP server は接続を閉じるが、その前に、chunked の本文なら最大 256 KiB を読む。上限を超えた直後に本文を送るのをやめたクライアントの接続は、そのクライアントが閉じるか、hub の `Shutdown` まで残る（handler は戻っているので、`Drain` と `Activity()` には関わらない）。そのとき、hub の停止が最大 2 秒（`Run` の `Shutdown` の期限）延びる。これは既存の停止の上限（§6.3。exec 約 28 秒、docker 約 48 秒）の内に入っている（PR #30 のレビューの実測）。入口で断る既存の応答（404、405、415、503）にも同じことがあり、しかも `Connection: close` がないので、本文を送り終えていないクライアントには応答そのものが届かない（D51 の前からある。この PR の範囲の外。直すかは別の判断）。上限を超えた後も送り続けるクライアントは、413 の代わりに接続の reset を見ることがある。`Content-Length` で入口で断った 413 は、Go の `http.Transport` には届かないことが多い（§6.3 の M2 への申し送り）。
+- **MCP の POST の本文の単位（D51）:** 「1つの完結したメッセージ」は MCP の Go SDK のソースで確かめただけで、MCP の仕様の原文と、github-mcp-server（v2.3.0）が本文をどう読むかは確かめていない（§6.2）。
 - **secret はメモリの中の Go の string。** 消去はしない。`[inject.env]` に入れた secret は、コンテナの環境として `docker inspect` で見える（README §7 の「必要な upstream を除く」の範囲）。`Redactor` は、同じバイト列だけを伏せる。8 バイト未満の値（改行を含む値では、8 バイト未満の行）と、形を変えて出された値（base64 など）は伏せない。
 - **子に渡す PATH から要素を除くこと（§2.1、U1）:** 規則のとおりに実装でき、op のモックを PATH の先頭に置く前提を壊さないことは、レビューが試しの実装で確かめている【レビューの実測: 44 項目】。docker の CLI が、plugin や credential helper を cwd から実際に拾うかどうかは、試していない。相対の PATH に頼る upstream は、起動した後に自分の中で失敗する（ログの1行が手がかり）。exec の `[inject.env]` の `PATH` も、子に渡す前に掃除する（D38。PR #17 で実装済み。§2.1）。
 - **PATH の要素がすべて除かれたとき:** `PATH=`（空の値）が残り、子の側は cwd を探す【レビューの実測】。PATH が空と相対の要素だけ、という隅の場合で、除く前より悪くはならない。ログの1行（除いた要素の並びと、残った要素の数 0）で、この状態だと分かる。もとから `PATH=` だった場合も、同じ行が出る（§2.3）。空の PATH を、存在しない絶対パスなどに置き換えて cwd の探索まで止める形は、入れていない（利用者の PATH に要素を足さない、という D20 の範囲を出るので、要るなら M3 で PATH の補完と一緒に決める）。
