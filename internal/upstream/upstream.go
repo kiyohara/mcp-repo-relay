@@ -360,7 +360,7 @@ const (
 	readyOK       readyOutcome = iota + 1
 	readyExited                // the process exited first
 	readyCanceled              // ctx ended first; the error is ctx.Err()
-	readyTimedOut              // the timeout passed; the error is that of the last attempt
+	readyTimedOut              // the timeout passed; the error is that of the last attempt that ended in time (see waitReadyWith)
 )
 
 // waitReady sends GET requests to target until one counts as ready: any HTTP
@@ -383,6 +383,14 @@ func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.
 
 // waitReadyWith is waitReady with the single request passed in: attempt
 // returns nil when its request counts as ready.
+//
+// On readyTimedOut, the error is that of the last attempt that ended before
+// the timeout. An attempt that ends after the timeout has been cut short by
+// it (the limit of an attempt never reaches past the timeout), so its error
+// tells about the timeout and not about the upstream. It does not replace the
+// error of an earlier attempt, which names the cause (for example the status
+// of the answer); that would hide why the upstream did not become ready.
+// Only when no attempt ended in time is the error that of the cut one.
 func waitReadyWith(ctx context.Context, attempt func(ctx context.Context, limit time.Duration) error, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
 	// A request in flight ends when ctx ends and when the process exits.
 	attemptCtx, cancel := context.WithCancel(ctx)
@@ -400,11 +408,13 @@ func waitReadyWith(ctx context.Context, attempt func(ctx context.Context, limit 
 	defer pause.Stop()
 	<-pause.C
 
-	lastErr := errors.New("no request was sent")
+	// lastErr is the error of the last attempt that ended in time, or of
+	// the cut one if none did.
+	var lastErr error
 	for {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return readyTimedOut, lastErr
+			return readyTimedOut, cmp.Or(lastErr, errors.New("no request was sent"))
 		}
 		err := attempt(attemptCtx, min(remaining, readyAttemptTimeout))
 		if ctx.Err() != nil {
@@ -418,9 +428,10 @@ func waitReadyWith(ctx context.Context, attempt func(ctx context.Context, limit 
 		if err == nil {
 			return readyOK, nil
 		}
-		lastErr = err
-
 		remaining = time.Until(deadline)
+		if lastErr == nil || remaining > 0 {
+			lastErr = err
+		}
 		if remaining <= 0 {
 			return readyTimedOut, lastErr
 		}
@@ -496,7 +507,10 @@ func readyAttempt(ctx context.Context, target string, anyStatus bool, timeout ti
 func readyFailure(err error) error {
 	var errno syscall.Errno
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
+	// A dial whose limit passes can return the deadline error of the poller
+	// (os.ErrDeadlineExceeded) before ctx has ended, and that error is not
+	// context.DeadlineExceeded (measured with go1.26.11 on Linux and macOS).
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return errors.New("the readiness request timed out")
 	case errors.Is(err, context.Canceled):
 		return errors.New("the readiness request was canceled")

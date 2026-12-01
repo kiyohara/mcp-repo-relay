@@ -300,6 +300,9 @@ func TestReadyFailureWording(t *testing.T) {
 		want string
 	}{
 		{fmt.Errorf("Get %q: %w", "http://127.0.0.1:1/secret-path", context.DeadlineExceeded), "the readiness request timed out"},
+		// A dial whose limit passes may return the deadline of the poller
+		// before ctx has ended: still a timeout, not an invalid response.
+		{&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, "the readiness request timed out"},
 		{context.Canceled, "the readiness request was canceled"},
 		{&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, "the readiness request failed: " + syscall.ECONNREFUSED.Error()},
 		{errors.New(`malformed HTTP response "secret"`), "the readiness request got no valid HTTP response"},
@@ -330,6 +333,69 @@ func TestWaitReadyChecksTheExitAfterASuccessfulRequest(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Errorf("%d requests were sent, want 1", attempts)
+	}
+}
+
+// The timeout ends the attempt in flight. That attempt says nothing about the
+// upstream, so the error on readyTimedOut is that of the last attempt that
+// ended in time: the cause (here a status) is not lost. Only without such an
+// attempt is the error that of the cut one. The attempts are stand-ins, and a
+// cut attempt ends no earlier than the timeout (the limit it is given is the
+// rest of the timeout), so the outcome does not depend on the speed of the
+// machine. CI once lost the status this way (PR #32, run 46663876946).
+func TestWaitReadyKeepsTheCauseWhenTheTimeoutCutsAnAttempt(t *testing.T) {
+	t.Parallel()
+	errStatus := errors.New("the readiness request was answered with status 401")
+	errRefused := errors.New("the readiness request failed: connection refused")
+	errCut := errors.New("the readiness request timed out")
+	// answer returns its error at once; cut waits for its limit (the rest of
+	// the timeout) and then reports the timeout, like a request in flight.
+	answer := func(err error) func(context.Context, time.Duration) error {
+		return func(context.Context, time.Duration) error { return err }
+	}
+	cut := func(ctx context.Context, limit time.Duration) error {
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		return errCut
+	}
+
+	tests := []struct {
+		name     string
+		attempts []func(context.Context, time.Duration) error // the last one repeats
+		want     error
+	}{
+		{"a status, then cut", []func(context.Context, time.Duration) error{answer(errStatus), cut}, errStatus},
+		{"a status, then refused, then cut", []func(context.Context, time.Duration) error{answer(errStatus), answer(errRefused), cut}, errRefused},
+		{"cut without an earlier attempt", []func(context.Context, time.Duration) error{cut}, errCut},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			const timeout = time.Second
+			began := time.Now()
+			calls := 0
+			attempt := func(ctx context.Context, limit time.Duration) error {
+				// Every attempt before the last one must be over before the
+				// timeout, or the case does not test what it says.
+				if calls < len(tt.attempts)-1 && time.Since(began) >= timeout {
+					t.Errorf("attempt %d started after the timeout (machine too slow for this case)", calls+1)
+				}
+				f := tt.attempts[min(calls, len(tt.attempts)-1)]
+				calls++
+				return f(ctx, limit)
+			}
+			outcome, err := waitReadyWith(context.Background(), attempt, timeout, make(chan struct{}))
+			if outcome != readyTimedOut || !errors.Is(err, tt.want) {
+				t.Errorf("waitReadyWith = %v, %v; want readyTimedOut (%v) and %q", outcome, err, readyTimedOut, tt.want)
+			}
+			if calls < len(tt.attempts) {
+				t.Errorf("%d attempts, want at least %d (the last one cut by the timeout)", calls, len(tt.attempts))
+			}
+		})
 	}
 }
 
