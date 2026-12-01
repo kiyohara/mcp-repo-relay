@@ -318,7 +318,7 @@ func (h *runEnv) startReady() *runningHub {
 				h.t.Logf("the port of the upstream was taken; starting Run again")
 				continue
 			}
-			h.t.Fatalf("Run returned before it was ready: %v", err)
+			h.t.Fatalf("Run returned %s before it was ready; the log of the attempt: %s", runResult(err), h.logTrace(h.logBase))
 		case <-time.After(testTimeout + h.wait):
 			h.abandon(r, "Run did not become ready in time")
 		}
@@ -653,9 +653,17 @@ func callEcho(t testing.TB, session *mcp.ClientSession) fakeupstream.EchoResult 
 // the port Run picked, answers the readiness check while the child is alive
 // but not yet listening, and the child then exits with "address already in
 // use" after OnReady (docs/design/m1-hub.md §5.1, §8). startReady must start
-// Run again and return a hub whose upstream is its own child. The order does
-// not depend on time: the child binds only once the first start has
-// returned.
+// Run again and return a hub whose upstream is its own child.
+//
+// Nothing here depends on time or on the port Run picked. On the first
+// attempt the other listener holds a port of its own from the start, and the
+// spec is pointed at that port; the child binds only once that start has
+// returned. (An earlier form listened on the port Run had picked, and took
+// a failed bind there for a port that stays taken. On macOS under the race
+// detector, with the whole package running, that bind failed now and then
+// although the child could bind the same port a moment later: something
+// that did not accept connections held it for less than about 20ms. What
+// it was is not known.)
 func TestRunTakenAfterReady(t *testing.T) {
 	t.Parallel()
 	gate := filepath.Join(t.TempDir(), "bind")
@@ -665,24 +673,24 @@ func TestRunTakenAfterReady(t *testing.T) {
 		if placed {
 			return upstream.StartExec(ctx, s, o)
 		}
-		// The child of an attempt before has exited: StartExec failed. This
-		// runs in Run's goroutine, so no t.Fatal here.
-		if err := os.Remove(gate); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// This runs in Run's goroutine, so no t.Fatal here.
+		// Answers every request with an empty 200, which the child's
+		// /_test/env never is.
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
 			t.Error(err)
 			return nil, err
 		}
-		// Answers every request with an empty 200, which the child's
-		// /_test/env never is.
-		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Port)))
-		if err != nil {
-			// Something else took the port first (the same race). This
-			// attempt fails as one before ready, and startReady starts
-			// Run again.
-			if werr := os.WriteFile(gate, nil, 0o600); werr != nil {
-				t.Error(werr)
-			}
-			return upstream.StartExec(ctx, s, o)
+		taken := l.Addr().(*net.TCPAddr).Port
+		args := slices.Clone(s.Args)
+		i := slices.Index(args, "-port")
+		if i < 0 || i+1 >= len(args) {
+			_ = l.Close()
+			t.Error("the arguments of the upstream have no -port")
+			return nil, errors.New("no -port")
 		}
+		args[i+1] = strconv.Itoa(taken)
+		s.Args, s.Port = args, taken
 		placed = true
 		other := &http.Server{
 			Handler:  http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
@@ -701,7 +709,7 @@ func TestRunTakenAfterReady(t *testing.T) {
 	h.startReady()
 
 	if !placed {
-		t.Fatal("the other listener never got the port")
+		t.Fatal("the hook did not place the other listener")
 	}
 	var env []string
 	getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
