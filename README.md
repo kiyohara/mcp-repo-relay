@@ -609,7 +609,7 @@ mcp-repo-relay version
   - upstream が idle の接続を閉じる瞬間に POST が重なると、client は 502 を受ける（`net/http` は POST を再送しない）。relay に再試行を持たせるか、hub の idle の接続の timeout（90 秒）を upstream の idle timeout より短くするかを、M2 の設計で決める。
   - hub が本文の扱いで返す code（D51）: 413 `request_too_large`（本文が 64 MiB を超えた）、400 `bad_request`（本文を読めなかった）。どちらも upstream は呼ばれていない。code の一覧は設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) の §6.3。**知らない `X-Relay-Error` の code は、hub の失敗として扱う**（hub が後から code を足しても、upstream の応答と取り違えない）。
   - **200 の応答でも、途中で終わりうる**（upstream が応答の途中で切れた、`Drain` が取り消した、など。ヘッダは送った後なので、hub は印を付けられない）。本文が終わりまで届かなかった応答は、そのリクエストの失敗として扱う。`tools/call` は、tool が実行済みでありうるので、無条件に再試行しない。
-  - hub は本文を最後まで受け取ってから upstream を呼ぶ（D51）。relay は、本文を送り終えてから応答を読む形でよい。応答を待ってから本文の残りを送る作りにはしない（`Drain` まで止まる）。
+  - hub は本文を最後まで受け取ってから upstream を呼ぶ（D51）。relay は、応答を待たずに本文を送り切る形にする（Go の `http.Transport` はそうなっている）。応答を待ってから本文の残りを送る作りにはしない（`Drain` まで止まる）。
 - repo root と key の計算、state dir、flock、hub の spawn と ready 待ち、stale の掃除。
 - macOS 固有の挙動（socket のパス長、flock、プロセスの切り離し）は `scripts/test-darwin.sh` で確かめる。CI に macOS のランナーを足すかを検討する（D16）。
 - stdio ⇔ Streamable HTTP の中継（`Mcp-Session-Id` の保持、SSE の応答と通知の stdout への書き出し）。

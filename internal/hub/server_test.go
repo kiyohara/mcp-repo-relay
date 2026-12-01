@@ -2248,7 +2248,12 @@ func TestBodyLimit(t *testing.T) {
 		lengths = append(lengths, n)
 		mu.Unlock()
 	}))
-	h := startHubWith(t, up.URL, nil, func(s *Server) { s.maxBody = testLimit })
+	h := startHubWith(t, up.URL, nil, func(s *Server) {
+		if s.maxBody != 64<<20 {
+			t.Errorf("the default limit is %d bytes, want 64 MiB", s.maxBody)
+		}
+		s.maxBody = testLimit
+	})
 	jsonType := "Content-Type: application/json"
 	chunked := func(body string, end bool) string {
 		request := rawRequest("POST", "/mcp", "", jsonType, "Transfer-Encoding: chunked")
