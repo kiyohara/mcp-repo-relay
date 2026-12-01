@@ -1595,18 +1595,20 @@ const idleAttempts = 3
 //     because its goroutine was held up (a loaded machine).
 //   - The writer has sent the body but not yet read the incoming request
 //     body to its end when the hub relays the response header. The hub's HTTP
-//     server then closes the incoming body (it does not run in full duplex),
-//     the writer's last read fails, and the connection is dropped. A delay of
-//     a few milliseconds is enough (PR #27).
+//     server then closes the incoming body (net/http does so with less than
+//     256 KiB unread, unless the handler runs in full duplex, which the hub
+//     does not), the writer's last read fails, and the connection is
+//     dropped. A delay of a few milliseconds is enough (shown in PR #27).
 //
 // The upstream then sees a closed connection that the test would take for
 // the hub's reaction to the exit.
 //
-// So the test does not count on it. httptrace's PutIdleConn says, before the
-// proxy sees the end of the body (and so before the hub's handler returns),
-// whether the connection went into the idle pool; it is not called at all
-// when the Transport drops the connection. The test posts again (on a new
-// connection) only in that case, and fails on any other result.
+// So the test does not count on it, and holds on either path. httptrace's
+// PutIdleConn says, before the proxy sees the end of the body (and so before
+// the hub's handler returns), whether the connection went into the idle
+// pool; it is not called at all when the Transport drops the connection. The
+// test posts again (on a new connection) only in that case, and fails on any
+// other result.
 func TestUpstreamDoneIdle(t *testing.T) {
 	up := startUpstream(t, nil)
 	done := make(chan struct{})
