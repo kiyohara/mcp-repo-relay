@@ -300,9 +300,16 @@ func (h *runEnv) startReady() *runningHub {
 				// Not this race: the test sees the result as it is.
 				r.done <- err
 			}
+			base := h.logBase
 			h.t.Cleanup(func() {
 				r.cancel()
-				_ = r.wait(h.t)
+				err := r.wait(h.t)
+				// When the test failed, what Run returned and what it logged
+				// tell why (a failed dial, for one, says only that the
+				// socket was gone).
+				if h.t.Failed() {
+					h.t.Logf("Run returned %s; the log of the attempt: %s", runResult(err), h.logTrace(base))
+				}
 			})
 			return r
 		case err := <-r.done:
@@ -313,10 +320,57 @@ func (h *runEnv) startReady() *runningHub {
 			}
 			h.t.Fatalf("Run returned before it was ready: %v", err)
 		case <-time.After(testTimeout + h.wait):
-			cancel()
-			h.t.Fatal("Run did not become ready in time")
+			h.abandon(r, "Run did not become ready in time")
 		}
 	}
+}
+
+// abandon stops a Run that the test gives up on, waits until it has
+// returned (so that the upstream and the socket are gone before the test
+// ends), and fails the test with msg.
+func (h *runEnv) abandon(r *runningHub, msg string) {
+	h.t.Helper()
+	r.cancel()
+	err := r.wait(h.t)
+	h.t.Fatalf("%s (Run returned %s; the log of the attempt: %s)", msg, runResult(err), h.logTrace(h.logBase))
+}
+
+// runResult describes what Run returned by its shape only: the type, the
+// phase, the stage of a failed start, the exit code of the upstream. No
+// text of an error, which could quote the upstream.
+func runResult(err error) string {
+	if err == nil {
+		return "nil"
+	}
+	s := fmt.Sprintf("an error of type %T", err)
+	var hubErr *Error
+	if errors.As(err, &hubErr) {
+		s += ", phase " + hubErr.Phase.String()
+	}
+	var startErr *upstream.StartError
+	if errors.As(err, &startErr) {
+		s += ", stage " + startErr.Stage.String()
+	}
+	var exitErr *upstream.ExitError
+	if errors.As(err, &exitErr) {
+		s += fmt.Sprintf(", exit code %d", exitErr.Code)
+	}
+	return s
+}
+
+// logTrace lists the messages of the JSON log after offset, in order. The
+// lines of the upstream's output are not shown (a test may have it print a
+// dummy token); only whether one said "address already in use".
+func (h *runEnv) logTrace(offset int) string {
+	var msgs []string
+	for _, rec := range h.logs.recordsFrom(h.t, offset) {
+		msg, _ := rec["msg"].(string)
+		if line, ok := rec["line"].(string); ok && strings.Contains(line, "address already in use") {
+			msg += " (address already in use)"
+		}
+		msgs = append(msgs, msg)
+	}
+	return fmt.Sprintf("%q", msgs)
 }
 
 // waitChildListening waits, for an exec upstream, until the attempt's log
@@ -333,7 +387,7 @@ func (h *runEnv) waitChildListening(r *runningHub) (ended bool, runErr error) {
 	}
 	port, ok := started["port"].(float64)
 	if !ok {
-		h.t.Fatal("the record of the upstream process has no port")
+		h.abandon(r, "the record of the upstream process has no port")
 	}
 	want := "listening on " + net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
 	listening := func() bool {
@@ -353,8 +407,7 @@ func (h *runEnv) waitChildListening(r *runningHub) (ended bool, runErr error) {
 			return true, err
 		case <-tick.C:
 		case <-limit:
-			r.cancel()
-			h.t.Fatalf("the upstream did not write %q in time", want)
+			h.abandon(r, fmt.Sprintf("the upstream did not write %q in time", want))
 		}
 	}
 	return false, nil
@@ -612,9 +665,11 @@ func TestRunTakenAfterReady(t *testing.T) {
 		if placed {
 			return upstream.StartExec(ctx, s, o)
 		}
-		// The child of an attempt before has exited: StartExec failed.
+		// The child of an attempt before has exited: StartExec failed. This
+		// runs in Run's goroutine, so no t.Fatal here.
 		if err := os.Remove(gate); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
+			t.Error(err)
+			return nil, err
 		}
 		// Answers every request with an empty 200, which the child's
 		// /_test/env never is.
