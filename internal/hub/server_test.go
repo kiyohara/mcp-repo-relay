@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
@@ -1542,38 +1543,127 @@ func TestUpstreamDoneDial(t *testing.T) {
 	requireFailureLogged(t, h, "WARN", codeUpstreamExited, reasonUpstreamExited)
 }
 
+// idleTrace records what net/http's Transport reports through
+// httptrace.ClientTrace.PutIdleConn about the connections to the upstream.
+type idleTrace struct {
+	mu      sync.Mutex
+	results []error // one per call, in order; nil means the connection went idle
+}
+
+// traceIdle makes the Server's requests to the upstream report to trace. It
+// wraps the RoundTripper of the reverse proxy and leaves the Transport itself
+// (and so what CloseIdleConnections closes) as it is.
+func traceIdle(trace *idleTrace) func(s *Server) {
+	return func(s *Server) {
+		next := s.proxy.Transport
+		s.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			ctx := httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+				PutIdleConn: func(err error) {
+					trace.mu.Lock()
+					defer trace.mu.Unlock()
+					trace.results = append(trace.results, err)
+				},
+			})
+			return next.RoundTrip(r.WithContext(ctx))
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// calls returns the results reported so far.
+func (trace *idleTrace) calls() []error {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return slices.Clone(trace.results)
+}
+
+// idleAttempts bounds how often TestUpstreamDoneIdle posts until a
+// connection to the upstream stays in the idle pool.
+const idleAttempts = 3
+
+// TestUpstreamDoneIdle needs a connection to the upstream that is idle in the
+// hub's Transport when the upstream exits. Whether a connection goes idle
+// after a response is not certain: when the response body has been read, the
+// Transport keeps the connection only if its writer has reported the request
+// written without an error, and it closes the connection without logging
+// anything otherwise. Two timings make that happen:
+//
+//   - The writer has not reported within 50ms (maxWriteWaitBeforeConnReuse),
+//     because its goroutine was held up (a loaded machine).
+//   - The writer has sent the body but not yet read the incoming request
+//     body to its end when the hub relays the response header. The hub's HTTP
+//     server then closes the incoming body (net/http does so with less than
+//     256 KiB unread, unless the handler runs in full duplex, which the hub
+//     does not), the writer's last read fails, and the connection is
+//     dropped. A delay of a few milliseconds is enough (shown in PR #27).
+//
+// The upstream then sees a closed connection that the test would take for
+// the hub's reaction to the exit.
+//
+// So the test does not count on it, and holds on either path. httptrace's
+// PutIdleConn says, before the proxy sees the end of the body (and so before
+// the hub's handler returns), whether the connection went into the idle
+// pool; it is not called at all when the Transport drops the connection. The
+// test posts again (on a new connection) only in that case, and fails on any
+// other result.
 func TestUpstreamDoneIdle(t *testing.T) {
 	up := startUpstream(t, nil)
 	done := make(chan struct{})
 	var injected atomic.Int64
-	h := startHub(t, up.URL, func(o *ServerOptions) {
+	trace := &idleTrace{}
+	h := startHubWith(t, up.URL, func(o *ServerOptions) {
 		o.UpstreamDone = done
 		o.Inject = func(h http.Header) { injected.Add(1); defaultInject(h) }
-	})
+	}, traceIdle(trace))
 
-	// One request leaves a connection to the upstream in the idle pool.
-	echo(t, h.post(t, callEchoBody))
-	if n := up.accepts.Load(); n != 1 {
-		t.Fatalf("the hub opened %d connections, want 1", n)
+	// Requests until one leaves its connection in the idle pool. Each of
+	// them had to dial: the connections before were not put back.
+	posts := 0
+	for {
+		posts++
+		echo(t, h.post(t, callEchoBody))
+		// When the handler has returned, the proxy has read the end of the
+		// body, and the Transport has decided on the connection.
+		eventually(t, "the hub's handler to return", func() bool { _, inFlight := h.Server.Activity(); return inFlight == 0 })
+		calls := trace.calls()
+		if len(calls) == 1 && calls[0] == nil {
+			break
+		}
+		if len(calls) != 0 {
+			t.Fatalf("PutIdleConn reported %v, want one call with nil", calls)
+		}
+		if posts == idleAttempts {
+			t.Fatalf("net/http's Transport did not keep the connection to the upstream after any of %d requests", posts)
+		}
+		t.Logf("net/http's Transport did not keep the connection to the upstream after request %d; posting again", posts)
 	}
-	if n := up.closed.Load(); n != 0 {
-		t.Fatalf("%d connections are closed already, want the one kept alive", n)
+	if n := up.accepts.Load(); n != int64(posts) {
+		t.Fatalf("the hub opened %d connections, want %d", n, posts)
 	}
+	// The connections that were not kept are closed; the one in the idle
+	// pool is the only one left.
+	eventually(t, "the connections that were not kept to be closed", func() bool { return up.closed.Load() == int64(posts-1) })
 
 	// When the upstream exits, the hub closes that connection.
 	close(done)
-	eventually(t, "the hub to close its idle connection to the upstream", func() bool { return up.closed.Load() == 1 })
+	eventually(t, "the hub to close its idle connection to the upstream", func() bool { return up.closed.Load() == int64(posts) })
 
 	// And the look on entry refuses the next request.
 	r := h.post(t, callEchoBody)
 	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeUpstreamExited {
 		t.Errorf("status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamExited)
 	}
-	if n := injected.Load(); n != 1 {
-		t.Errorf("Inject was called %d times, want 1 (only the request before the exit)", n)
+	if n := injected.Load(); n != int64(posts) {
+		t.Errorf("Inject was called %d times, want %d (only the requests before the exit)", n, posts)
 	}
-	if n := up.acceptsAfterProbe(t); n != 1 {
-		t.Errorf("the hub opened %d connections in total, want 1", n)
+	if n := up.acceptsAfterProbe(t); n != int64(posts) {
+		t.Errorf("the hub opened %d connections in total, want %d", n, posts)
+	}
+	if calls := trace.calls(); len(calls) != 1 {
+		t.Errorf("PutIdleConn was called %d times in all, want 1", len(calls))
 	}
 }
 
