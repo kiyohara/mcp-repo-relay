@@ -1592,21 +1592,21 @@ const idleAttempts = 3
 // after a response is not certain: when the response body has been read, the
 // Transport keeps the connection only if its writer has reported the request
 // written without an error, and it closes the connection without logging
-// anything otherwise. Two timings make that happen:
+// anything otherwise. That happens when the writer has not reported within
+// 50ms (maxWriteWaitBeforeConnReuse), because its goroutine was held up (a
+// loaded machine). The upstream then sees a closed connection that the test
+// would take for the hub's reaction to the exit.
 //
-//   - The writer has not reported within 50ms (maxWriteWaitBeforeConnReuse),
-//     because its goroutine was held up (a loaded machine).
-//   - The writer has sent the body but not yet read the incoming request
-//     body to its end when the hub relays the response header. The hub's HTTP
-//     server then closes the incoming body (net/http does so with less than
-//     256 KiB unread, unless the handler runs in full duplex, which the hub
-//     does not), the writer's last read fails, and the connection is
-//     dropped. A delay of a few milliseconds is enough (shown in PR #27).
+// (Before D51 there was a second way: the writer read the request body from
+// the client's connection, and when it had not read it to its end by the
+// time the hub relayed the response header, the hub's HTTP server closed
+// that body, the writer's last read failed, and the connection was dropped;
+// a few milliseconds of delay were enough. The hub now reads the body whole
+// before it forwards it, and the writer reads it from memory. With the
+// writer's reads delayed by 5ms, every connection was dropped before D51 and
+// none after it, 50 posts each.)
 //
-// The upstream then sees a closed connection that the test would take for
-// the hub's reaction to the exit.
-//
-// So the test does not count on it, and holds on either path. httptrace's
+// So the test does not count on it, and holds either way. httptrace's
 // PutIdleConn says, before the proxy sees the end of the body (and so before
 // the hub's handler returns), whether the connection went into the idle
 // pool; it is not called at all when the Transport drops the connection. The
@@ -2479,10 +2479,6 @@ func TestOutgoingBody(t *testing.T) {
 		t.Errorf("%d requests went to the transport, want %d", len(seen), len(cases))
 	}
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // TestExpectContinue (S6): the hub answers Expect: 100-continue itself when it
 // starts to read the body; the client sends the body after the 100.
