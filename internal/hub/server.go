@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,8 @@ const (
 	codeNotFound            = "not_found"
 	codeMethodNotAllowed    = "method_not_allowed"
 	codeUnsupportedEncoding = "unsupported_content_encoding"
+	codeRequestTooLarge     = "request_too_large"
+	codeBadRequest          = "bad_request"
 	codeUpstreamUnreachable = "upstream_unreachable"
 	codeShuttingDown        = "shutting_down"
 	codeUpstreamExited      = "upstream_exited"
@@ -55,6 +58,13 @@ const (
 	// upstream answers 400 unless both media types are listed, and Go's
 	// HTTP client sends no Accept header on its own.
 	defaultAccept = "application/json, text/event-stream"
+
+	// maxRequestBody is the largest request body that the hub accepts
+	// (README §10 D51). The hub reads a body whole before it forwards it, so
+	// this bounds what one request can make it hold in memory. It is a guard
+	// against a broken client, not the upstream's limit: a body below it
+	// reaches the upstream, which may refuse it itself.
+	maxRequestBody = 64 << 20
 
 	readHeaderTimeout = 10 * time.Second
 	dialTimeout       = 10 * time.Second
@@ -82,6 +92,7 @@ const (
 	reasonConnectFailed      = "connect_failed"         // any other failure to connect
 	reasonClosedBeforeAnswer = "closed_before_response" // the upstream closed the connection before a response
 	reasonBadResponse        = "bad_response"           // everything else: in practice, a response that is not valid HTTP
+	reasonBadRequest         = "bad_request"            // the client's request body could not be read: in practice, a broken chunked encoding; nothing was sent to the upstream
 )
 
 // withheldMessage is the only thing the hub logs about a message that
@@ -148,6 +159,15 @@ type HealthUpstream struct {
 // listener (a unix socket, see [ListenUnix]) and forwards /mcp to the
 // upstream with the injected headers.
 //
+// The Server reads the body of a /mcp request to the end before it sends
+// anything to the upstream, and forwards it with its length; it never
+// interprets it. A body larger than 64 MiB is refused with 413. Reading the
+// body whole keeps the client's connection and the upstream's from sharing
+// one reader: when they did, a response that the upstream started before it
+// had read the body could be cut off, a client and an upstream that each
+// write everything before they read could block each other, and the upstream
+// could get a request whose body ends half way (README §10 D51).
+//
 // What the Server writes itself (its log, its error responses) contains
 // nothing that the upstream can choose: no error text of net/http, only fixed
 // words. The upstream's responses are passed on to the client as they are.
@@ -168,6 +188,7 @@ type Server struct {
 	transport *http.Transport
 	proxy     *httputil.ReverseProxy
 	http      *http.Server
+	maxBody   int64 // maxRequestBody; a test may lower it before Serve
 
 	mu       sync.Mutex
 	draining bool                 // set by Drain and Shutdown, never cleared
@@ -207,6 +228,7 @@ func NewServer(o ServerOptions) *Server {
 		opts:      o,
 		log:       logger,
 		userAgent: "mcp-repo-relay/" + version.String(),
+		maxBody:   maxRequestBody,
 		flights:   map[*flight]struct{}{},
 		stop:      make(chan struct{}),
 	}
@@ -305,11 +327,13 @@ func (s *Server) watchUpstream() {
 // 503 ("stopping"). Drain then waits for the /mcp requests in flight until
 // ctx is done. The ones still running then have their upstream requests
 // canceled; a client that is waiting for response headers gets 503
-// (shutting_down), and a response that is already streaming is cut off. Drain
-// waits for those handlers to return as well, which takes at most about a
-// second more: after that grace period, reads and writes on the client's
-// connection fail, so that a client that no longer reads cannot hold up the
-// handler. It is this deadline that bounds the wait. The deadline stays on
+// (shutting_down), and a response that is already streaming is cut off. A
+// request whose body the hub is still reading is ended without anything sent
+// to the upstream. Drain waits for those handlers to return as well, which
+// takes at most about a second more: after that grace period, reads and
+// writes on the client's connection fail, so that a client that no longer
+// reads, or no longer sends its body, cannot hold up the handler. It is this
+// deadline that bounds the wait. The deadline stays on
 // such a connection, so a client that keeps using it is cut off; the hub is
 // stopping anyway.
 //
@@ -383,15 +407,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // Activity reports on the /mcp requests that passed the checks on entry
-// (path, method, not stopping, upstream not gone, no Content-Encoding): when
-// the latest of them arrived (the zero time if there was none) and how many
-// are in flight. A request is in flight until its handler returns, which for
-// an SSE response is when the stream ends.
+// (path, method, not stopping, upstream not gone, no Content-Encoding, no
+// Content-Length over the limit): when the latest of them arrived (the zero
+// time if there was none) and how many are in flight. A request is in flight
+// from the end of those checks, while the hub reads its body, until its
+// handler returns, which for an SSE response is when the stream ends.
 //
 // Whatever happens after the checks does not change that a request counts:
-// one that ends in the hub's own 502, or in the 503 of a dial refused because
-// the upstream had just exited, has counted. Health requests and requests
-// refused on entry (404, 405, 415, and 503 while stopping or after the
+// one that ends in the hub's own 400 or 413 (a body that could not be read,
+// or that turned out too large while it was read), in its 502, or in the 503
+// of a dial refused because the upstream had just exited, has counted. Health
+// requests and requests refused on entry (404, 405, 415, the 413 of a
+// Content-Length over the limit, and 503 while stopping or after the
 // upstream exited) do not count. The time is that of the arrival; the end of
 // a long response does not move it.
 func (s *Server) Activity() (last time.Time, inFlight int) {
@@ -455,8 +482,9 @@ func (s *Server) serveHealth(w http.ResponseWriter) {
 	writeJSON(w, status, health)
 }
 
-// forward hands a /mcp request to the reverse proxy, unless the hub is
-// stopping, the upstream is gone or the body is encoded.
+// forward reads the body of a /mcp request and hands the request to the
+// reverse proxy, unless the hub is stopping, the upstream is gone, the body
+// is encoded, or its announced length is over the limit.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	// Dropping Content-Encoding silently (it is not on the allowlist) would
 	// deliver a compressed body as if it were plain.
@@ -479,13 +507,21 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
 	case encoded:
 		status, code, message = http.StatusUnsupportedMediaType, codeUnsupportedEncoding, "requests with a Content-Encoding are not supported"
+	case r.ContentLength > s.maxBody:
+		// Refused before a byte of the body is read (-1, a chunked body,
+		// is checked while it is read).
+		status, code, message = http.StatusRequestEntityTooLarge, codeRequestTooLarge, s.tooLargeMessage()
 	default:
 		s.last = time.Now()
 		s.flights[f] = struct{}{}
 	}
 	s.mu.Unlock()
 	if code != "" {
-		refuse(w, status, code, message)
+		if code == codeRequestTooLarge {
+			refuseTooLarge(w, message)
+		} else {
+			refuse(w, status, code, message)
+		}
 		return
 	}
 	defer func() {
@@ -500,7 +536,95 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	s.proxy.ServeHTTP(w, r.WithContext(ctx))
+	// The body is read inside the flight, so that Drain's deadline ends a
+	// client that stops sending it.
+	out, ok := s.readBody(w, r.WithContext(ctx))
+	if !ok {
+		return
+	}
+	s.proxy.ServeHTTP(w, out)
+}
+
+// readBody reads the whole body of r, a copy of the client's request that
+// forward made, and puts it back into r in memory, with its length. It
+// returns false if it could not, after it has answered the request itself.
+// Nothing is sent to the upstream before the body is complete.
+//
+// The body is not interpreted (README §15): it is one message of the client
+// (an MCP POST body is one complete JSON-RPC message or batch), and it goes
+// to the upstream as the same bytes.
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
+	if r.Body == nil || r.Body == http.NoBody {
+		// GET, DELETE, and a POST with Content-Length: 0 go on as they are.
+		return r, true
+	}
+	// MaxBytesReader tells the HTTP server that the limit was hit only
+	// through the writer that the server made, not through the
+	// statusRecorder around it. The server then reads no more of the body
+	// before it answers, and closes the connection after the answer.
+	limited := w
+	if rec, ok := w.(*statusRecorder); ok {
+		limited = rec.ResponseWriter
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(limited, r.Body, s.maxBody))
+	if err != nil {
+		s.bodyError(w, r, err)
+		return nil, false
+	}
+
+	// Sent with Content-Length, also when the client sent it chunked. The
+	// trailer, if the client sent one, is not forwarded (rewrite).
+	r.ContentLength = int64(len(body))
+	r.TransferEncoding = nil
+	r.Body = http.NoBody
+	if len(body) > 0 {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	// No GetBody, although the body could now be read again: the
+	// transport is not to send the request a second time (README §10 D51).
+	r.GetBody = nil
+	return r, true
+}
+
+// bodyError answers a request whose body could not be read. Nothing has been
+// sent to the upstream. The failure is sorted by the context and the type of
+// the error, never by its text, and logged like a failed forward.
+func (s *Server) bodyError(w http.ResponseWriter, r *http.Request, err error) {
+	ctx := r.Context()
+	level, reason := slog.LevelWarn, reasonBadRequest
+	status, code, message := http.StatusBadRequest, codeBadRequest, "the request body could not be read"
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.Is(context.Cause(ctx), errDraining):
+		// Drain's deadline ended the read.
+		level, reason = slog.LevelDebug, reasonShuttingDown
+		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
+	case ctx.Err() != nil:
+		// The client closed its connection before the body was complete.
+		// Nobody reads this response.
+		level, reason = slog.LevelDebug, reasonClientGone
+	case errors.As(err, &tooLarge):
+		// The hub's own limit, like the refusal on entry: not a failure.
+		refuseTooLarge(w, s.tooLargeMessage())
+		return
+	}
+	s.log.Log(ctx, level, "forwarding to the upstream failed",
+		"code", code, "reason", reason, "error_type", fmt.Sprintf("%T", err))
+	refuse(w, status, code, message)
+}
+
+func (s *Server) tooLargeMessage() string {
+	return fmt.Sprintf("the request body is larger than %d bytes, the most the hub accepts", s.maxBody)
+}
+
+// refuseTooLarge answers 413 (request_too_large) and has the connection
+// closed after the answer, so that the HTTP server does not read the rest of
+// the body to keep the connection. (After the handler, net/http still reads
+// at most 256 KiB of a chunked body, and nothing of a body whose announced
+// length is larger than that.)
+func refuseTooLarge(w http.ResponseWriter, message string) {
+	w.Header().Set("Connection", "close")
+	refuse(w, http.StatusRequestEntityTooLarge, codeRequestTooLarge, message)
 }
 
 // rewrite builds the request to the upstream. The order matters (design
@@ -513,8 +637,9 @@ func (s *Server) rewrite(pr *httputil.ProxyRequest) {
 	pr.Out.URL.Path = s.opts.UpstreamPath
 	pr.Out.URL.RawPath = ""
 	pr.Out.URL.RawQuery = ""
-	// Trailer values would not get through the proxy, but the names the
-	// client announces would.
+	// The client's trailer is not forwarded. Since the body has been read
+	// to the end, pr.Out.Trailer holds the names the client announced and
+	// the values it sent.
 	pr.Out.Trailer = nil
 
 	for name := range pr.Out.Header {
