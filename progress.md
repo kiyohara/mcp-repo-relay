@@ -13,10 +13,10 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | マイルストーン | 状態 |
 |---|---|
 | M0（調査と雛形） | **完了。** PR #1（雛形）、#2（調査）、#3（開発環境のローカル化）、#4（op のモックと偽 upstream）を merge 済み |
-| M1（hub 単体） | **実装は完了（2026-11-30）。** 設計メモ（PR #6）と、実装の PR #7〜#23、後片付けの PR #24、#25 を merge 済み。exec と docker の両方で、完了条件の自動テストが通る。実物（Docker、`op`、MCP host）での確認は M4。**残りは、macOS のテストに `--race` を足す PR（作業中）と、それに伴う CLAUDE.md の2か所** |
+| M1（hub 単体） | **実装は完了（2026-11-30）。** 設計メモ（PR #6）、実装の PR #7〜#23、後片付けの PR #24〜#26、#28 を merge 済み。exec と docker の両方で、完了条件の自動テストが通る。実物（Docker、`op`、MCP host）での確認は M4。**残りは PR #27（hub が応答を途中で切る件の直しと、不安定なテストの直し。作業中）と、それに伴う README と設計メモの追記** |
 | M2（relay）〜 M5（配布） | 未着手 |
 
-- main には PR #1〜#25 が入っている（最新の merge は PR #24 の `52ae011`、2026-12-01）。PR #23 までをまとめた main で、`scripts/dev.sh check`（race を含む）、`scripts/test-darwin.sh`、`scripts/build-darwin.sh` が通ることを確かめた（stub の `op` は呼ばれていない）。**不安定だった `TestUpstreamClosedEarly`: 直し（PR #15）が main に入ってから、全 branch の CI が 21 回続けて成功、失敗 0**（直す前は約 18%。偶然なら約 1.5%）。直ったと見てよい。CI の race の step は、PR #25 で約 150 s から 80〜98 s になった。
+- main には PR #1〜#26 と #28 が入っている（最新の merge は PR #28 の CLAUDE.md、2026-12-01）。PR #25 までをまとめた main で、`scripts/dev.sh check`（race を含む。約 30 秒）と `scripts/test-darwin.sh`（11 パッケージ）が通ることを確かめた（stub の `op` は呼ばれていない）。`TestUpstreamClosedEarly`（PR #15 で直した）は、その後の CI で再発していない。CI の race の step は、PR #25 で約 150 s から 80〜98 s になった。
 - **M0 の後に進めた作業（2026-11-27〜）:**
   - **PR #5（host のプロトコル確認用の道具）は merge 済み**（merge commit `a3e5a6b`、main の CI は成功）。記録用の stdio MCP server は `tools/mcp-host-probe/`、手順書は `docs/host-protocol-probe.md`。レビューの詳細は PR #5 のコメント。
     - **host の確認はまだ行っていない。ユーザー本人が手順書に沿って実行する**（確認用のフォルダで host を起動すると、user 側の MCP server、hook、plugin も動き、承認や trust の記録も残るため、ワーカーには任せない）。所要の見込みは、最小限で30〜45分、全部で2時間ほど。M2 の依頼文を作る前に、最小限の回が済んでいれば足りる。結果は手順書の表に書き込んでもらい、このファイルと M2 の計画に反映する。
@@ -82,7 +82,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       | H | `m1-hub-run-docker` | - | **PR #21、merge 済み**（`f41052a`）。README の Status と §12 の M1 が「完了」になった |
       | 後片付け: race の時間 | `m1-race-children` | - | **PR #25、merge 済み**（`5327e5a`、2026-12-01）。`internal/testutil/raceexit`。製品のコードを子として動かす役には `GORACE` を渡さない。子を起動する harness は `raceexit.RequireNoReport` を使う |
       | 後片付け: 文書 | `m1-docs-wrapup` | - | **PR #24、merge 済み**（`52ae011`、2026-12-01）。README §10 に D43〜D50。§8、§12、§14 |
-      | 後片付け: macOS の race | `m1-darwin-race` | `ad367e77ac795cdaa` | **PR #26。レビュー済み（「このまま merge してよい」。必須なし）。推奨を入れた（`a876495`）。同じレビュー役（`ad0704efb0d7f6ed5`）が差分を再レビュー中。** `scripts/test-darwin.sh [--race] [パッケージ...] [-- ...]`。race なし 42〜44 秒、`--race` 59〜62 秒。`--` より前の、`-` で始まる知らない引数はエラー（`-race` と書くと race なしのまま通る落とし穴を塞いだ）。設計メモ §10.1 に U10。**PR の本文に CLAUDE.md の案が3か所**（macOS のテストの行、race の文、レイアウトの行の `raceexit`。ユーザーの承認が要る） |
+      | 後片付け: macOS の race | `m1-darwin-race` | - | **PR #26、merge 済み**（`2eaa923`、2026-12-01）。`scripts/test-darwin.sh [--race] [パッケージ...] [-- ...]`。プロセスを扱う変更の PR と、マイルストーンの区切りで `--race` も実行する。CLAUDE.md の3か所（macOS のテストの行、race の文、レイアウトの `raceexit`）は、ユーザーの承認を得て PR #28 で入れた |
       | 不安定なテストと、応答が途中で切れる件 | `m1-hub-done-idle` | `a4c76c93083154eb4` | **PR #27。作者が、製品のコードの直しを足している（2026-12-01）。済んだらレビュー。** 分かったこと: (1) `TestUpstreamDoneIdle` は、接続が keep-alive で残ると決めつけていた。`PutIdleConn` で、idle に戻ったことを直接確かめる形に直した。(2) **製品のコードの問題が見つかった:** hub の `http.Server` は full duplex でないので、reverse proxy がクライアントに応答のヘッダを書く時点で、受けたリクエストの本文が EOF まで読まれていない（未読が 256 KiB 未満）と、その本文を閉じる。同じ本文を読んでいる Transport の `writeLoop` が失敗し、upstream の接続が閉じられ、**200 の応答が途中で切れる**。upstream は本文を途中までしか受け取れないことがある。起きる条件: upstream が本文を読み終える前に応答を始める場合と、本文を送り終えた直後のごく短い隙間。壊さずに再現済み（10 KiB、100 KiB。1 MiB では起きない）。12-01 の失敗の、より有力な原因。**オーケストレーターの判断: `forward` で `EnableFullDuplex()` を呼んで直す**（この PR に、別のコミットで。回帰のテスト、full duplex で変わる挙動の調査つき）。README と設計メモに D を足す必要がある（別にまとめる）。M2 の relay への申し送り: 本文を送りながら応答を読める作りにする |
 
       共通の依頼文は scratchpad の `orchestrator/m1-wave2-common.md`（第1波のものから、優先の順、コミットの区切り、race のかけ方、socket の文言、upstream のバイト列の決まりを直した）。「upstream が余分なバイト列を書く」テストは、G ではなく I が持つ（G の `TestMain` の見張りに掛かるため）。
