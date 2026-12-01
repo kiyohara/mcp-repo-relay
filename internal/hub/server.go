@@ -558,15 +558,9 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request
 		// GET, DELETE, and a POST with Content-Length: 0 go on as they are.
 		return r, true
 	}
-	// MaxBytesReader tells the HTTP server that the limit was hit only
-	// through the writer that the server made, not through the
-	// statusRecorder around it. The server then reads no more of the body
-	// before it answers, and closes the connection after the answer.
-	limited := w
-	if rec, ok := w.(*statusRecorder); ok {
-		limited = rec.ResponseWriter
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(limited, r.Body, s.maxBody))
+	// What keeps the HTTP server from reading on after the limit is the
+	// Connection: close of the 413 (refuseTooLarge), not MaxBytesReader.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.maxBody))
 	if err != nil {
 		s.bodyError(w, r, err)
 		return nil, false
@@ -581,7 +575,8 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	// No GetBody, although the body could now be read again: the
-	// transport is not to send the request a second time (README §10 D51).
+	// transport is not to send a request with a body a second time (README
+	// §10 D51). (It still may resend one without a body, as before.)
 	r.GetBody = nil
 	return r, true
 }
@@ -617,11 +612,13 @@ func (s *Server) tooLargeMessage() string {
 	return fmt.Sprintf("the request body is larger than %d bytes, the most the hub accepts", s.maxBody)
 }
 
-// refuseTooLarge answers 413 (request_too_large) and has the connection
-// closed after the answer, so that the HTTP server does not read the rest of
-// the body to keep the connection. (After the handler, net/http still reads
-// at most 256 KiB of a chunked body, and nothing of a body whose announced
-// length is larger than that.)
+// refuseTooLarge answers 413 (request_too_large) with Connection: close.
+// Without it, the HTTP server would try to read the rest of the body when it
+// writes the answer (after the handler has returned), to keep the
+// connection; a client that has stopped sending would then never get the
+// 413. With it, the connection is closed after the answer. (net/http still
+// reads at most 256 KiB of a chunked body after the answer, and nothing of a
+// body whose announced length is larger than that.)
 func refuseTooLarge(w http.ResponseWriter, message string) {
 	w.Header().Set("Connection", "close")
 	refuse(w, http.StatusRequestEntityTooLarge, codeRequestTooLarge, message)

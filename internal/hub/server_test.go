@@ -2234,10 +2234,10 @@ func TestBodyMalformed(t *testing.T) {
 	}
 }
 
-// TestBodyLimit: the hub's own limit, lowered to testLimit. A body of exactly
-// the limit is forwarded; one byte more is refused with 413, before reading
-// when Content-Length says so, and as soon as the limit is passed when the
-// body is chunked.
+// TestBodyLimit: the hub's own limit (64 MiB), lowered to testLimit. A body
+// of exactly the limit is forwarded; one byte more is refused with 413, as
+// soon as the limit is passed when the body is chunked, and before reading
+// when Content-Length says so.
 func TestBodyLimit(t *testing.T) {
 	const testLimit = 1024
 	var lengths []int64
@@ -2280,6 +2280,18 @@ func TestBodyLimit(t *testing.T) {
 		}
 	}
 
+	// A chunked body that passes the limit, after which the client stops
+	// sending (its end never comes): the 413 may not wait for more of the
+	// body. Without the Connection: close of the 413, net/http would try to
+	// read the rest before it writes the answer, and the read of the answer
+	// here would run into the connection's deadline. This case comes first,
+	// so that such a hang is this case's.
+	tooLarge(t, "chunked over the limit", h.raw(t, chunked(strings.Repeat("x", testLimit+1), false)))
+	counted, _ := h.Server.Activity()
+	if counted.IsZero() {
+		t.Error("Activity() did not count a chunked request that passed the checks on entry")
+	}
+
 	// Content-Length over the limit: refused on entry, before the body is
 	// sent (the client sends the head only), with or without Expect.
 	for _, expect := range []string{"", "Expect: 100-continue"} {
@@ -2289,15 +2301,8 @@ func TestBodyLimit(t *testing.T) {
 		}
 		tooLarge(t, "Content-Length over the limit "+expect, h.raw(t, rawRequest("POST", "/mcp", "", headers...)))
 	}
-	if last, _ := h.Server.Activity(); !last.IsZero() {
+	if last, _ := h.Server.Activity(); !last.Equal(counted) {
 		t.Error("Activity() counted a request that was refused on entry")
-	}
-
-	// A chunked body that passes the limit, and whose end never comes: the
-	// answer may not wait for more of it.
-	tooLarge(t, "chunked over the limit", h.raw(t, chunked(strings.Repeat("x", testLimit+1), false)))
-	if last, _ := h.Server.Activity(); last.IsZero() {
-		t.Error("Activity() did not count a chunked request that passed the checks on entry")
 	}
 	if n := len(up.requests()); n != 0 {
 		t.Fatalf("%d requests over the limit reached the upstream, want 0", n)
@@ -2326,8 +2331,10 @@ func TestBodyLimit(t *testing.T) {
 // TestOutgoingBody looks at the request that the hub hands to its transport:
 // a body in memory with its length, and no GetBody. With GetBody, the
 // transport sends a POST again on a new connection when writing it to a
-// kept-alive connection failed before a byte was written; the hub never
-// sends a request twice (D51).
+// kept-alive connection failed before a byte was written; the hub does not
+// send a request with a body twice (D51). (A request without a body may be
+// sent again in that case, as before: nothing of it had reached the
+// upstream.)
 func TestOutgoingBody(t *testing.T) {
 	type outgoing struct {
 		method           string
