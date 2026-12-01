@@ -32,10 +32,13 @@
 //     (cli.Run and hub.Run), and the relay in M2. The sleep is the last
 //     window in which a race that starts late in that code, after the work
 //     is done, can still be found, and some of that code (signal handling,
-//     log.SetOutput of the hub subcommand) runs nowhere else. With the sleep
-//     turned off, such a race in the hub role went unnoticed; with it, the
-//     child exited with 66 and the tests failed. It costs about a second
-//     per such child.
+//     log.SetOutput of the hub subcommand) runs nowhere else. The window
+//     exists only when the child exits with status 0: a child that ends
+//     with another status or by a signal does not sleep, so a race that
+//     would start after that point is not found, sleep kept or not. With
+//     the sleep turned off, such a race in the hub role went unnoticed;
+//     with it, the child exited with 66 and the tests failed. It costs
+//     about a second per such child.
 //   - Tests that compare the environment of a child exactly do not add it,
 //     so that what they check stays the same.
 package raceexit
