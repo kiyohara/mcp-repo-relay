@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -262,6 +263,16 @@ func (r *runningHub) wait(t testing.TB) error {
 // could not bind the port Run picked, because something else had it, Run
 // is started again: that race (§5.1) is not what any test here is about.
 // Run itself never retries.
+//
+// For an exec upstream, being ready is not enough: the readiness check
+// takes a 200 from whatever listens on the port while the child is alive,
+// and right after the start the child is alive but has not tried to bind
+// yet. Another listener of this test binary (an upstream of a parallel Run,
+// a fake docker container, a test server) can take the port between
+// PickLoopbackPort and the child's bind, answer the check, and leave the
+// child to exit with "address already in use" just after OnReady: Run then
+// ends with PhaseRuntime and removes the socket under the test. So
+// startReady also waits for the child's own "listening on" line.
 func (h *runEnv) startReady() *runningHub {
 	h.t.Helper()
 	for attempt := 1; ; attempt++ {
@@ -280,6 +291,15 @@ func (h *runEnv) startReady() *runningHub {
 
 		select {
 		case <-ready:
+			if ended, err := h.waitChildListening(r); ended {
+				if attempt < bindAttempts && portTaken(err, h.logs.String()[h.logBase:]) {
+					cancel()
+					h.t.Logf("the port of the upstream was taken after it was ready; starting Run again")
+					continue
+				}
+				// Not this race: the test sees the result as it is.
+				r.done <- err
+			}
 			h.t.Cleanup(func() {
 				r.cancel()
 				_ = r.wait(h.t)
@@ -299,14 +319,69 @@ func (h *runEnv) startReady() *runningHub {
 	}
 }
 
-// portTaken reports whether err is the start of an upstream that exited
-// because its port was taken.
+// waitChildListening waits, for an exec upstream, until the attempt's log
+// has the child's own "listening on 127.0.0.1:<port>" line (the fake
+// upstream and hub-test-child both write one), or until Run returns. In the
+// second case it returns true and what Run returned. A docker upstream has
+// no "upstream process started" record and is not waited for: the fake
+// docker binds the host port itself and keeps it.
+func (h *runEnv) waitChildListening(r *runningHub) (ended bool, runErr error) {
+	h.t.Helper()
+	started, ok := h.record("upstream process started")
+	if !ok {
+		return false, nil
+	}
+	port, ok := started["port"].(float64)
+	if !ok {
+		h.t.Fatal("the record of the upstream process has no port")
+	}
+	want := "listening on " + net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
+	listening := func() bool {
+		for _, rec := range h.attemptRecords() {
+			if line, ok := rec["line"].(string); ok && rec["msg"] == "upstream output" && strings.Contains(line, want) {
+				return true
+			}
+		}
+		return false
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	limit := time.After(testTimeout)
+	for !listening() {
+		select {
+		case err := <-r.done:
+			return true, err
+		case <-tick.C:
+		case <-limit:
+			r.cancel()
+			h.t.Fatalf("the upstream did not write %q in time", want)
+		}
+	}
+	return false, nil
+}
+
+// portTaken reports whether err is the end of a Run whose upstream exited
+// because its port was taken: before it was ready (PhaseUpstream), or after
+// another listener on that port had answered the readiness check
+// (PhaseRuntime; see startReady).
 func portTaken(err error, logs string) bool {
+	if !strings.Contains(logs, "address already in use") {
+		return false
+	}
 	var hubErr *Error
+	if !errors.As(err, &hubErr) {
+		return false
+	}
 	var startErr *upstream.StartError
-	return errors.As(err, &hubErr) && hubErr.Phase == PhaseUpstream &&
-		errors.As(err, &startErr) && startErr.Stage == upstream.StageExited &&
-		strings.Contains(logs, "address already in use")
+	var exitErr *upstream.ExitError
+	switch hubErr.Phase {
+	case PhaseUpstream:
+		return errors.As(err, &startErr) && startErr.Stage == upstream.StageExited
+	case PhaseRuntime:
+		return errors.As(err, &exitErr)
+	default:
+		return false
+	}
 }
 
 // pathOf returns the value of PATH in env.
@@ -519,6 +594,75 @@ func callEcho(t testing.TB, session *mcp.ClientSession) fakeupstream.EchoResult 
 		t.Fatal(err)
 	}
 	return echo
+}
+
+// TestRunTakenAfterReady checks startReady itself: another listener takes
+// the port Run picked, answers the readiness check while the child is alive
+// but not yet listening, and the child then exits with "address already in
+// use" after OnReady (docs/design/m1-hub.md §5.1, §8). startReady must start
+// Run again and return a hub whose upstream is its own child. The order does
+// not depend on time: the child binds only once the first start has
+// returned.
+func TestRunTakenAfterReady(t *testing.T) {
+	t.Parallel()
+	gate := filepath.Join(t.TempDir(), "bind")
+	h := newRunEnv(t, strings.ReplaceAll(quietEnvConfig, `"${port}"]`, `"${port}", "-listen-after", `+strconv.Quote(gate)+`]`))
+	var placed bool
+	h.hooks.startExec = func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+		if placed {
+			return upstream.StartExec(ctx, s, o)
+		}
+		// The child of an attempt before has exited: StartExec failed.
+		if err := os.Remove(gate); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		// Answers every request with an empty 200, which the child's
+		// /_test/env never is.
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Port)))
+		if err != nil {
+			// Something else took the port first (the same race). This
+			// attempt fails as one before ready, and startReady starts
+			// Run again.
+			if werr := os.WriteFile(gate, nil, 0o600); werr != nil {
+				t.Error(werr)
+			}
+			return upstream.StartExec(ctx, s, o)
+		}
+		placed = true
+		other := &http.Server{
+			Handler:  http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+			ErrorLog: log.New(io.Discard, "", 0),
+		}
+		go func() { _ = other.Serve(l) }()
+		t.Cleanup(func() { _ = other.Close() })
+		// The child waits for the gate, so only the other listener can have
+		// answered the readiness check.
+		up, err := upstream.StartExec(ctx, s, o)
+		if werr := os.WriteFile(gate, nil, 0o600); werr != nil {
+			t.Error(werr)
+		}
+		return up, err
+	}
+	h.startReady()
+
+	if !placed {
+		t.Fatal("the other listener never got the port")
+	}
+	var env []string
+	getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+	if !slices.Contains(env, raceexit.Name+"="+raceexit.Value) {
+		t.Errorf("the upstream answered with %q, want the environment of the child", env)
+	}
+	// The first attempt was the race after ready, not the one before it.
+	var exited bool
+	for _, r := range h.logs.records(t) {
+		if r["msg"] == "the upstream exited while the hub was running" {
+			exited = true
+		}
+	}
+	if !exited || !strings.Contains(h.text.String(), "address already in use") {
+		t.Error("the first Run did not end with the child's failed bind after it was ready")
+	}
 }
 
 // ---- the completion criterion of M1 (README §12) ----

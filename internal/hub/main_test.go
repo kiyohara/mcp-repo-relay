@@ -62,8 +62,11 @@ func TestMain(m *testing.M) {
 // array. Arguments after the flags are accepted and ignored, without being
 // printed. It writes one line to stderr when it listens, and exits 0 on
 // SIGTERM, 1 when it cannot listen or -exit is given (before listening), and
-// 3 when -lifetime has passed. -echo-env NAME prints the value of NAME on
-// stderr, at the start and at the end (see the code for the exact form).
+// 3 when -lifetime has passed. -listen-after FILE waits until FILE exists
+// before listening (the child is alive but does not hold its port yet), and
+// exits 1 when it does not appear in time. -echo-env NAME prints the
+// value of NAME on stderr, at the start and at the end (see the code for the
+// exact form).
 //
 // FAKE_UPSTREAM_EXPECT_AUTHORIZATION sets the expected Authorization, as for
 // the fake upstream.
@@ -73,6 +76,7 @@ func testChildMain(args []string, stderr io.Writer) int {
 	port := flags.Int("port", 0, "loopback port to listen on")
 	lifetime := flags.Duration("lifetime", time.Minute, "exit with code 3 after this time")
 	exit := flags.Bool("exit", false, "exit with code 1 at once, without listening")
+	listenAfter := flags.String("listen-after", "", "wait until this file exists before listening")
 	echoEnv := flags.String("echo-env", "", "print the value of this variable on stderr")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(stderr, "hub-test-child: invalid flags")
@@ -93,6 +97,10 @@ func testChildMain(args []string, stderr io.Writer) int {
 		return 1
 	}
 
+	if *listenAfter != "" && !waitForFile(*listenAfter, 30*time.Second) {
+		fmt.Fprintln(stderr, "hub-test-child: the file to listen after did not appear")
+		return 1
+	}
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
 	if err != nil {
 		// "address already in use" is what the tests look for when a port
@@ -130,5 +138,19 @@ func testChildMain(args []string, stderr io.Writer) int {
 	case <-timer.C:
 		_ = server.Close()
 		return 3
+	}
+}
+
+// waitForFile reports whether path exists within limit, looking every 10ms.
+func waitForFile(path string, limit time.Duration) bool {
+	deadline := time.Now().Add(limit)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
