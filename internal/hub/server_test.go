@@ -2220,6 +2220,12 @@ func earlyAnswer(t *testing.T, size int) {
 // forwards both ways as they come and has no deadline of its own on either
 // (with or without full duplex: a body with 256 KiB or more unread was
 // never held back). Drain must still end it.
+//
+// That the two really get stuck was shown apart from this test (PR #27: on
+// Linux at 16 MiB of body, on macOS already at 1 MiB, with 8 MiB of
+// response); the test itself passes whether or not they are stuck when
+// Drain starts. The body is 32 MiB, well beyond the socket buffers, so that
+// the client cannot have written all of it.
 func TestDrainWriteFirst(t *testing.T) {
 	canceled := make(chan struct{})
 	answering := make(chan struct{})
@@ -2237,11 +2243,14 @@ func TestDrainWriteFirst(t *testing.T) {
 	conn := h.dial(t)
 	wrote := make(chan error, 1)
 	go func() {
-		_, err := io.WriteString(conn, rawRequest("POST", "/mcp", strings.Repeat("x", 16<<20), "Content-Type: application/json"))
+		_, err := io.WriteString(conn, rawRequest("POST", "/mcp", strings.Repeat("x", 32<<20), "Content-Type: application/json"))
 		wrote <- err
 	}()
 	waitClosed(t, "the upstream to start its response", answering)
 	eventually(t, "the request to be in flight", func() bool { _, inFlight := h.Server.Activity(); return inFlight == 1 })
+	// Let both directions run into their full buffers (as in
+	// TestDrainStalledClient).
+	time.Sleep(100 * time.Millisecond)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
@@ -2257,7 +2266,7 @@ func TestDrainWriteFirst(t *testing.T) {
 	select {
 	case err := <-wrote:
 		if err == nil {
-			t.Error("the client wrote all of its 16 MiB body; want the hub to have stopped taking it")
+			t.Error("the client wrote all of its 32 MiB body; want the hub to have stopped taking it")
 		}
 	case <-time.After(testTimeout):
 		t.Fatal("the client's write did not end")
