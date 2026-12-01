@@ -121,6 +121,7 @@ type runEnv struct {
 	wait  time.Duration // runWait or runWaitDocker
 
 	opBase    int                // op read calls before the latest attempt
+	logBase   int                // bytes of the JSON log before the latest attempt
 	cancelRun context.CancelFunc // cancels the Run of the latest startReady
 }
 
@@ -201,6 +202,15 @@ func (h *runEnv) opCalls() []string {
 	return h.op.ReadCalls()[h.opBase:]
 }
 
+// attemptRecords returns the JSON log records of the latest attempt. A test
+// that counts records uses it: when startReady or runOnce started Run again
+// after a taken port, the attempt before logged the same records. The log
+// itself keeps every attempt, so the leak checks see all of them.
+func (h *runEnv) attemptRecords() []map[string]any {
+	h.t.Helper()
+	return h.logs.recordsFrom(h.t, h.logBase)
+}
+
 // runOnce runs Run and returns its result, for runs that end by themselves.
 // Like startReady, it starts Run again when the port of the upstream was
 // taken.
@@ -209,12 +219,12 @@ func (h *runEnv) runOnce(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, testTimeout+h.wait)
 	defer cancel()
 	for attempt := 1; ; attempt++ {
-		before := len(h.logs.String())
+		h.logBase = len(h.logs.String())
 		if h.op != nil {
 			h.opBase = len(h.op.ReadCalls())
 		}
 		err := run(ctx, h.options(), h.hooks)
-		if attempt < bindAttempts && portTaken(err, h.logs.String()[before:]) {
+		if attempt < bindAttempts && portTaken(err, h.logs.String()[h.logBase:]) {
 			h.t.Logf("the port of the upstream was taken; starting Run again")
 			continue
 		}
@@ -255,7 +265,7 @@ func (r *runningHub) wait(t testing.TB) error {
 func (h *runEnv) startReady() *runningHub {
 	h.t.Helper()
 	for attempt := 1; ; attempt++ {
-		before := len(h.logs.String())
+		h.logBase = len(h.logs.String())
 		if h.op != nil {
 			h.opBase = len(h.op.ReadCalls())
 		}
@@ -277,7 +287,7 @@ func (h *runEnv) startReady() *runningHub {
 			return r
 		case err := <-r.done:
 			cancel()
-			if attempt < bindAttempts && portTaken(err, h.logs.String()[before:]) {
+			if attempt < bindAttempts && portTaken(err, h.logs.String()[h.logBase:]) {
 				h.t.Logf("the port of the upstream was taken; starting Run again")
 				continue
 			}
@@ -359,9 +369,9 @@ func (h *runEnv) requireNoLeak(err error, values ...string) {
 	}
 }
 
-// record returns the first log record with message msg.
+// record returns the first log record with message msg in the latest attempt.
 func (h *runEnv) record(msg string) (map[string]any, bool) {
-	for _, r := range h.logs.records(h.t) {
+	for _, r := range h.attemptRecords() {
 		if r["msg"] == msg {
 			return r, true
 		}
@@ -651,7 +661,7 @@ func TestRunPath(t *testing.T) {
 			r := h.startReady()
 
 			removed := 0
-			for _, record := range h.logs.records(t) {
+			for _, record := range h.attemptRecords() {
 				if record["msg"] != msgPathEntriesRemoved {
 					continue
 				}
@@ -1258,7 +1268,7 @@ func TestRunRedact(t *testing.T) {
 	}
 
 	var lines []string
-	for _, record := range h.logs.records(t) {
+	for _, record := range h.attemptRecords() {
 		if record["msg"] == msgUpstreamOutput {
 			if record["level"] != "INFO" {
 				t.Errorf("upstream output at level %v, want INFO", record["level"])
@@ -1359,7 +1369,7 @@ func TestRunChildEnv(t *testing.T) {
 				t.Errorf("PATH of the upstream is %q (set: %v), want empty", got, ok)
 			}
 			hubWarnings, injectWarnings := 0, 0
-			for _, record := range h.logs.records(t) {
+			for _, record := range h.attemptRecords() {
 				switch record["msg"] {
 				case msgPathEntriesRemoved:
 					hubWarnings++
