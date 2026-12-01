@@ -677,7 +677,7 @@ func TestDockerChildEnv(t *testing.T) {
 		t.Errorf("the container got %q, want only TOK", names)
 	}
 	hubWarnings, injectWarnings := 0, 0
-	for _, record := range d.logs.records(t) {
+	for _, record := range d.attemptRecords() {
 		switch record["msg"] {
 		case msgPathEntriesRemoved:
 			hubWarnings++
