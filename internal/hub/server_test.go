@@ -1589,15 +1589,12 @@ const idleAttempts = 3
 // after a response is not certain: when the response body has been read, the
 // Transport keeps the connection only if its writer has reported the request
 // written without an error, and it closes the connection without logging
-// anything otherwise. Two timings make that happen:
-//
-//   - The writer has not reported within 50ms (maxWriteWaitBeforeConnReuse),
-//     because its goroutine was held up (a loaded machine).
-//   - The writer has sent the body but not yet read the incoming request
-//     body to its end when the hub relays the response header. The hub's HTTP
-//     server then closes the incoming body (it does not run in full duplex),
-//     the writer's last read fails, and the connection is dropped. A delay of
-//     a few milliseconds is enough (PR #27).
+// anything otherwise. That still happens when the writer has not reported
+// within 50ms (maxWriteWaitBeforeConnReuse), because its goroutine was held
+// up (a loaded machine). Before the hub ran its requests in full duplex
+// (PR #27), a delay of a few milliseconds was enough: the hub's HTTP server
+// closed the incoming request body when it relayed the response header, and
+// the writer's last read of that body failed.
 //
 // The upstream then sees a closed connection that the test would take for
 // the hub's reaction to the exit.
@@ -2126,6 +2123,187 @@ func TestBodySize(t *testing.T) {
 	if r.Status != http.StatusRequestEntityTooLarge || r.Header.Get(relayErrorHeader) != "" {
 		t.Errorf("a body of 5 MiB and one byte: status %d, X-Relay-Error %q; want the upstream's 413 as it is", r.Status, r.Header.Get(relayErrorHeader))
 	}
+}
+
+// TestEarlyAnswer: an upstream may start its response before it has read the
+// whole request body. The hub passes on the whole response and the whole
+// body. Without full duplex, the hub's HTTP server closed the request body
+// when it wrote the response header (with less than 256 KiB of it unread),
+// the Transport could no longer read the rest, and it closed the connection
+// to the upstream: the client got a response cut off after the first event,
+// and the upstream got part of the body.
+//
+// The client sends the second half of the body only after the upstream has
+// started its response, so that the response header is relayed while the
+// body is still coming. Without full duplex, whether the response was cut
+// off depended on which of two goroutines in net/http took the lock of the
+// request body first (about half of the attempts at 100 KiB), so each size is
+// tried earlyAnswerRounds times.
+func TestEarlyAnswer(t *testing.T) {
+	for _, size := range []int{10 << 10, 100 << 10, 1 << 20} {
+		t.Run(fmt.Sprintf("%dKiB", size>>10), func(t *testing.T) {
+			for round := 1; round <= earlyAnswerRounds && !t.Failed(); round++ {
+				earlyAnswer(t, size)
+			}
+		})
+	}
+}
+
+const earlyAnswerRounds = 20
+
+// earlyAnswer posts a body of about size bytes to an upstream that answers
+// before it reads the body, and checks that both get through whole.
+func earlyAnswer(t *testing.T, size int) {
+	t.Helper()
+	type received struct {
+		n   int64
+		err error
+	}
+	answered := make(chan struct{})
+	bodies := make(chan received, 1)
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// This upstream reads while it writes, as one that is not written
+		// with Go's HTTP/1 server may.
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Errorf("upstream handler: EnableFullDuplex: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: one\n\n")
+		flush(t, w)
+		close(answered)
+		n, err := io.Copy(io.Discard, r.Body)
+		bodies <- received{n, err}
+		_, _ = io.WriteString(w, "data: two\n\n")
+	}))
+	h := startHub(t, up.URL, nil)
+
+	body := `{"pad":"` + strings.Repeat("x", size) + `"}`
+	request := rawRequest("POST", "/mcp", body, "Content-Type: application/json")
+	split := len(request) - len(body)/2
+	conn := h.dial(t)
+	wrote := make(chan error, 1)
+	go func() {
+		if _, err := io.WriteString(conn, request[:split]); err != nil {
+			wrote <- err
+			return
+		}
+		select {
+		case <-answered:
+		case <-time.After(testTimeout):
+			wrote <- errors.New("the upstream did not start its response")
+			return
+		}
+		_, err := io.WriteString(conn, request[split:])
+		wrote <- err
+	}()
+
+	r := readReply(t, bufio.NewReader(conn), "POST")
+	if r.Status != http.StatusOK || r.BodyErr != nil || r.Body != "data: one\n\ndata: two\n\n" {
+		t.Errorf("response: status %d, body %q, error %v; want 200 with both events", r.Status, r.Body, r.BodyErr)
+	}
+	if err := <-wrote; err != nil {
+		t.Errorf("write the request: %v", err)
+	}
+	select {
+	case got := <-bodies:
+		if got.n != int64(len(body)) || got.err != nil {
+			t.Errorf("the upstream read %d of %d bytes of the body, error %v", got.n, len(body), got.err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the upstream did not finish reading the body")
+	}
+}
+
+// TestDrainWriteFirst: a client that sends its whole body before it reads,
+// and an upstream that sends a large response before it reads the body.
+// Each side waits for the other once the socket buffers are full; the hub
+// forwards both ways as they come and has no deadline of its own on either
+// (with or without full duplex: a body with 256 KiB or more unread was
+// never held back). Drain must still end it.
+func TestDrainWriteFirst(t *testing.T) {
+	canceled := make(chan struct{})
+	answering := make(chan struct{})
+	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Errorf("upstream handler: EnableFullDuplex: %v", err)
+		}
+		close(answering)
+		_, _ = io.WriteString(w, strings.Repeat("y", 8<<20)) // and never reads the body
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	h := startHub(t, up.URL, nil)
+
+	conn := h.dial(t)
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(conn, rawRequest("POST", "/mcp", strings.Repeat("x", 16<<20), "Content-Type: application/json"))
+		wrote <- err
+	}()
+	waitClosed(t, "the upstream to start its response", answering)
+	eventually(t, "the request to be in flight", func() bool { _, inFlight := h.Server.Activity(); return inFlight == 1 })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	drained := make(chan struct{})
+	go func() { defer close(drained); h.Server.Drain(ctx) }()
+	waitClosed(t, "Drain to return", drained)
+	if _, inFlight := h.Server.Activity(); inFlight != 0 {
+		t.Errorf("Activity() has %d in flight right after Drain, want 0", inFlight)
+	}
+	waitClosed(t, "the upstream to see the request canceled", canceled)
+	// The hub does not take the rest of the body: the client's write fails
+	// (the connection's own deadline would end it otherwise, and fail).
+	select {
+	case err := <-wrote:
+		if err == nil {
+			t.Error("the client wrote all of its 16 MiB body; want the hub to have stopped taking it")
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the client's write did not end")
+	}
+}
+
+// TestDuplexRefused: if full duplex cannot be enabled (the writer chain does
+// not lead to net/http's own writer, which cannot happen through Serve), the
+// hub refuses the request instead of forwarding it in a way that can cut
+// the response off.
+func TestDuplexRefused(t *testing.T) {
+	up := startUpstream(t, nil)
+	logs := &logBuffer{}
+	s := NewServer(ServerOptions{
+		Upstream:     up.URL,
+		UpstreamPath: "/mcp",
+		Inject:       defaultInject,
+		Health:       testHealth,
+		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
+	})
+	// httptest.ResponseRecorder has no EnableFullDuplex and no Unwrap.
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(callEchoBody))
+	req.Header.Set("Content-Type", "application/json")
+	s.forward(w, req)
+
+	r := reply{Status: w.Code, Header: w.Header(), Body: w.Body.String()}
+	if r.Status != http.StatusInternalServerError || r.relayError(t) != codeInternalError {
+		t.Errorf("status %d, X-Relay-Error %q; want 500 and %q", r.Status, r.Header.Get(relayErrorHeader), codeInternalError)
+	}
+	if n := up.acceptsAfterProbe(t); n != 0 {
+		t.Errorf("the hub opened %d connections to the upstream, want 0", n)
+	}
+	if last, inFlight := s.Activity(); !last.IsZero() || inFlight != 0 {
+		t.Errorf("Activity() = %v, %d; a refused request does not count", last, inFlight)
+	}
+	var found bool
+	for _, record := range logs.records(t) {
+		if record["level"] == "ERROR" && record["error_type"] != nil && record["error_type"] != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no error line with error_type in the log: %s", logs.String())
+	}
+	requireNoSecret(t, "the hub's log", logs.String())
 }
 
 func TestServerSettings(t *testing.T) {

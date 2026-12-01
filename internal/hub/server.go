@@ -41,6 +41,9 @@ const (
 	codeUpstreamUnreachable = "upstream_unreachable"
 	codeShuttingDown        = "shutting_down"
 	codeUpstreamExited      = "upstream_exited"
+	// codeInternalError: the hub cannot forward the request as it must
+	// (full duplex could not be enabled). Not expected to happen.
+	codeInternalError = "internal_error"
 )
 
 // Values of [Health.Status].
@@ -455,8 +458,8 @@ func (s *Server) serveHealth(w http.ResponseWriter) {
 	writeJSON(w, status, health)
 }
 
-// forward hands a /mcp request to the reverse proxy, unless the hub is
-// stopping, the upstream is gone or the body is encoded.
+// forward hands a /mcp request to the reverse proxy in full duplex, unless
+// the hub is stopping, the upstream is gone or the body is encoded.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	// Dropping Content-Encoding silently (it is not on the allowlist) would
 	// deliver a compressed body as if it were plain.
@@ -471,6 +474,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	var status int
 	var code, message string
+	var duplexErr error
 	switch {
 	case s.draining:
 		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
@@ -480,10 +484,27 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	case encoded:
 		status, code, message = http.StatusUnsupportedMediaType, codeUnsupportedEncoding, "requests with a Content-Encoding are not supported"
 	default:
+		// The upstream may start its response before the Transport has read
+		// the request body to its end (it answers early, or the Transport is
+		// a moment late for the final read). Without full duplex, writing
+		// the response header closes the request body when less than 256 KiB
+		// of it is unread; the Transport's next read of it fails, and it
+		// closes the connection to the upstream: the response is cut off and
+		// the upstream gets part of the body. On HTTP/1.x and HTTP/2 this
+		// only sets a flag and cannot fail; an error means the writer chain
+		// lost its Unwrap, and forwarding anyway would bring the cut back.
+		if duplexErr = f.client.EnableFullDuplex(); duplexErr != nil {
+			status, code, message = http.StatusInternalServerError, codeInternalError, "the hub cannot read the request body while it answers"
+			break
+		}
 		s.last = time.Now()
 		s.flights[f] = struct{}{}
 	}
 	s.mu.Unlock()
+	if duplexErr != nil {
+		// The error is net/http's: its type only (D34).
+		s.log.Error("cannot enable full duplex on the client's connection; the request is not forwarded", "error_type", fmt.Sprintf("%T", duplexErr))
+	}
 	if code != "" {
 		refuse(w, status, code, message)
 		return
