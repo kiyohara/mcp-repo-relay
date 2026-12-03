@@ -111,11 +111,11 @@ scripts/test-darwin.sh ./zz-portpoc -- -test.v -test.run 'TestStartScenes|TestRu
 
 ### 3.4 当て直すとき（D53）
 
-A1b' を組んだ後は、PoC の `findGroupListener` と `recheck` ではなく、製品の確認を通して場面を作り直す。少なくとも次を当てる（調査メモ §5.1.4 の「直した形でも残るもの」と照らす）。
+A1b' を組んだ後は、PoC の `findGroupListener` と `recheck` ではなく、製品の確認を通して場面を作り直す。少なくとも次の場面を当て、token が相手に届くか、どの確認で断ったかを見る。製品がどう振る舞うべきか（何を断るか、断ったときにどうするか）は、M2 の設計で決まる（D53、調査メモ §9 の判断点 1、3〜6）。結果は、調査メモ §5.1.4 の「直した形でも残るもの」と照らす。
 
-- J: 同じ session と別の session（`TestRVJoin` の作り）。hub が session leader のときに、hub の子孫以外が入れないこと。
-- G: 子の `SO_REUSEPORT` を、Linux でも ready で断ること（`TestRVGap` の B、`TestRVReusePortRace`）。
-- G': 子が ready の後に `SO_REUSEPORT` を立てる形（`TestRV2LateReusePort`）。Linux で試しの bind を接続ごとに行うか、macOS で再確認が `soi_options` を見るか。
+- J: 同じ session と別の session から、子の group に入る（`TestRVJoin` の作り）。
+- G: 子が最初から `SO_REUSEPORT` を立てる。hook の形と競争の形（`TestRVGap` の B、`TestRVReusePortRace`）。
+- G': 子が ready の後に `SO_REUSEPORT` を立てる（`TestRV2LateReusePort`）。
 - S1〜S4、R1〜R3、隙 A（`TestStartScenes`、`TestRuntimeScenes`、`TestRVGap` の A）。
 
 ## 4. `hub-pr31/`: PR #31 の作業中に使った一時テスト

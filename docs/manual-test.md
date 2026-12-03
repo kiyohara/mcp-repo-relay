@@ -109,14 +109,14 @@ README §7 の「docker 方式の port」の行と D52 は、次の前提に立�
 
 ### 準備
 
-作業用のフォルダを、リポジトリの `bin/` の下に作る（`bin/` は gitignore 済み。Docker Desktop が `/Users` の下を共有しているので、`-v` で渡せる）。
+作業用のフォルダを、リポジトリの `bin/` の下に作る（`bin/` は gitignore 済み。`-v` で渡すので、Docker Desktop の File sharing に `/Users` が入っている必要がある。既定で入っている見込みだが、確かめていない）。
 
 ```sh
 mkdir -p bin
 WORK=$(mktemp -d "$PWD/bin/m4-port.XXXXXX")
 ```
 
-`$WORK/server.go` に、次を書く（`:8080` で listen し、どの要求にも `ok` を返す。`EXIT_AFTER=<秒>` なら、その秒数の後に自分で終わる。`CLOSE_AFTER=<秒>` なら、その秒数の後に listener だけを閉じて、プロセスは生き続ける）。
+`$WORK/server.go` に、次を書く（`:8080` で listen し、どの要求にも `ok` を返す。`EXIT_AFTER=<秒>` なら、listen してからその秒数の後に自分で終わる。`CLOSE_AFTER=<秒>` なら、listen してからその秒数の後に listener だけを閉じて、プロセスは生き続ける。秒数は、`go run` のコンパイルの後から数える）。
 
 ```go
 // A stand-in upstream for the M4 port checks. Standard library only.
@@ -185,7 +185,7 @@ host の port を知る（端末 B。`docker port` が答えるまで繰り返�
 until out=$(docker port mrr-port-check 8080/tcp 2>/dev/null); do :; done; echo "$out"; P=${out##*:}
 ```
 
-`go run` がコンパイルを終えるまで、数秒かかる。server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`ok` が返る）で見る。
+`go run` がコンパイルを終えるまで、しばらくかかる（`net/http` を含むので、最初の回は数十秒かかりうる。測っていない）。server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`ok` が返る）で見る。
 
 記録の共通の欄: 日付、macOS の版、Docker Desktop の版と `docker version --format '{{.Server.Version}}'`、Linux の Docker Engine で行った場合は、その版と `userland-proxy` の設定。
 
@@ -220,9 +220,9 @@ until out=$(docker port mrr-port-check 8080/tcp 2>/dev/null); do :; done; echo "
 | 場面 | 起動のときの環境変数 | 終わらせる操作（端末 C） |
 |---|---|---|
 | a. コンテナを kill する | なし | `stamped docker kill mrr-port-check` |
-| b. upstream が自分で終わる（hub の運転中の終了に当たる形） | `-e EXIT_AFTER=20`（`bind_poll` を、起動から 20 秒より前に始める） | なし（20 秒後に server が終わる） |
+| b. upstream が自分で終わる（hub の運転中の終了に当たる形） | `-e EXIT_AFTER=20`（server が答えるようになったら、すぐ `bind_poll` を始める） | なし（listen してから 20 秒後に server が終わる） |
 | c. `docker stop`（hub が自分で止める形。hub は先に `Drain` するので、窓があっても当たらない。比べるために測る） | なし | `stamped docker stop -t 1 mrr-port-check` |
-| d. コンテナの中の server だけが listener を閉じ、コンテナは生き続ける | `-e CLOSE_AFTER=20` | なし。20 秒の後、`curl -sv "http://127.0.0.1:$P/"` の結果（接続の失敗、reset、EOF のどれか）を記録し、30 秒たったら `docker kill mrr-port-check` |
+| d. コンテナの中の server だけが listener を閉じ、コンテナは生き続ける | `-e CLOSE_AFTER=20` | なし。listen してから 20 秒の後、`curl -sv "http://127.0.0.1:$P/"` の結果（接続の失敗、reset、EOF のどれか）を記録し、30 秒たったら `docker kill mrr-port-check` |
 
 想定（確かめていない）: a〜c では、port が空くのは CLI の終了とほぼ同時か、その後。d では、コンテナが生きている間、bind は通らない（Docker が port を持ち続ける）。偽の `docker` では、`docker run` のプロセス自身が port を持つので、この比較はできない（PR #32 のコメントの §2）。
 
