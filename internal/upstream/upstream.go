@@ -385,12 +385,21 @@ func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.
 // returns nil when its request counts as ready.
 //
 // On readyTimedOut, the error is that of the last attempt that ended before
-// the timeout. An attempt that ends after the timeout has been cut short by
-// it (the limit of an attempt never reaches past the timeout), so its error
-// tells about the timeout and not about the upstream. It does not replace the
-// error of an earlier attempt, which names the cause (for example the status
-// of the answer); that would hide why the upstream did not become ready.
-// Only when no attempt ended in time is the error that of the cut one.
+// the timeout. The limit of an attempt is the rest of the timeout (or less),
+// so an attempt cut by the timeout never ends before it; an attempt that ends
+// after the timeout is treated as cut, and its error, which tells about the
+// timeout rather than the upstream, does not replace the error of an earlier
+// attempt that names the cause (for example the status of the answer). Only
+// when no attempt ended in time is the error that of the cut one. An attempt
+// that succeeds after the timeout still makes the upstream ready: success is
+// checked before the timeout.
+//
+// The trade-off: an older error can outlive a later attempt that got further
+// before it was cut (for example "connection refused" from an earlier
+// attempt, when the cut one had connected but got no answer). That happens
+// only when the upstream changed in the last min(timeout, readyAttemptTimeout)
+// before the timeout: an attempt that started earlier ends by its own limit
+// before the timeout and replaces the older error.
 func waitReadyWith(ctx context.Context, attempt func(ctx context.Context, limit time.Duration) error, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
 	// A request in flight ends when ctx ends and when the process exits.
 	attemptCtx, cancel := context.WithCancel(ctx)

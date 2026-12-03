@@ -672,10 +672,12 @@ func TestDockerReadyStatus(t *testing.T) {
 		h := newDockerHarness(t)
 		opts := h.opts()
 		opts.ReadyPath = "/missing" // 401: the fake upstream wants Authorization
-		// The timeout usually cuts an attempt short; the error still names
-		// the status of the last attempt that ended in time (waitReadyWith,
-		// TestWaitReadyKeepsTheCauseWhenTheTimeoutCutsAnAttempt). No length
-		// of the timeout avoids the cut. The length leaves room for docker
+		// The timeout may cut an attempt short (with a probability of about
+		// t / (100ms + t), t the time of one attempt: around 1% in CI, more
+		// with a slow upstream); the error still
+		// names the status of the last attempt that ended in time
+		// (waitReadyWith, TestWaitReadyKeepsTheCauseWhenTheTimeoutCutsAnAttempt).
+		// No length of the timeout avoids the cut. The length leaves room for docker
 		// port, which is slower under the race detector, though no longer
 		// by a second per call (raceexit).
 		opts.ReadyTimeout = 10 * time.Second

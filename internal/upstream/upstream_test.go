@@ -284,7 +284,7 @@ func TestWaitReadyErrorHasNoPeerBytes(t *testing.T) {
 	const readyPath = "/ready-path-from-the-config"
 	outcome, err := waitReady(context.Background(), "http://"+listener.Addr().String()+readyPath, true, 300*time.Millisecond, make(chan struct{}))
 	if outcome != readyTimedOut || err == nil {
-		t.Fatalf("waitReady = %v, %v; want readyTimedOut and the error of the last attempt", outcome, err)
+		t.Fatalf("waitReady = %v, %v; want readyTimedOut and the error of the last attempt that ended in time", outcome, err)
 	}
 	for _, value := range []string{garbage, "NOT-HTTP", readyPath, listener.Addr().String()} {
 		if strings.Contains(err.Error(), value) {
@@ -339,10 +339,13 @@ func TestWaitReadyChecksTheExitAfterASuccessfulRequest(t *testing.T) {
 // The timeout ends the attempt in flight. That attempt says nothing about the
 // upstream, so the error on readyTimedOut is that of the last attempt that
 // ended in time: the cause (here a status) is not lost. Only without such an
-// attempt is the error that of the cut one. The attempts are stand-ins, and a
-// cut attempt ends no earlier than the timeout (the limit it is given is the
-// rest of the timeout), so the outcome does not depend on the speed of the
-// machine. CI once lost the status this way (PR #32, run 46663876946).
+// attempt is the error that of the cut one. An attempt that succeeds after the
+// timeout still makes the upstream ready. The attempts are stand-ins, and an
+// attempt that waits for its limit (the rest of the timeout) ends no earlier
+// than the timeout, so whether it ends after the timeout does not depend on
+// the speed of the machine; the earlier attempts return at once and must be
+// over within the timeout (checked below). CI once lost the status this way
+// (PR #32, run 46663876946).
 func TestWaitReadyKeepsTheCauseWhenTheTimeoutCutsAnAttempt(t *testing.T) {
 	t.Parallel()
 	errStatus := errors.New("the readiness request was answered with status 401")
@@ -362,15 +365,30 @@ func TestWaitReadyKeepsTheCauseWhenTheTimeoutCutsAnAttempt(t *testing.T) {
 		}
 		return errCut
 	}
+	// late succeeds when its limit (the rest of the timeout) has passed:
+	// an answer that comes in after the timeout. It still counts as ready.
+	late := func(ctx context.Context, limit time.Duration) error {
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return errCut
+		}
+	}
 
 	tests := []struct {
-		name     string
-		attempts []func(context.Context, time.Duration) error // the last one repeats
-		want     error
+		name        string
+		attempts    []func(context.Context, time.Duration) error // the last one repeats
+		wantOutcome readyOutcome
+		want        error
 	}{
-		{"a status, then cut", []func(context.Context, time.Duration) error{answer(errStatus), cut}, errStatus},
-		{"a status, then refused, then cut", []func(context.Context, time.Duration) error{answer(errStatus), answer(errRefused), cut}, errRefused},
-		{"cut without an earlier attempt", []func(context.Context, time.Duration) error{cut}, errCut},
+		{"a status, then cut", []func(context.Context, time.Duration) error{answer(errStatus), cut}, readyTimedOut, errStatus},
+		{"a status, then refused, then cut", []func(context.Context, time.Duration) error{answer(errStatus), answer(errRefused), cut}, readyTimedOut, errRefused},
+		{"cut without an earlier attempt", []func(context.Context, time.Duration) error{cut}, readyTimedOut, errCut},
+		// Only results that are not ready are dropped after the timeout.
+		{"a status, then success after the timeout", []func(context.Context, time.Duration) error{answer(errStatus), late}, readyOK, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -389,11 +407,11 @@ func TestWaitReadyKeepsTheCauseWhenTheTimeoutCutsAnAttempt(t *testing.T) {
 				return f(ctx, limit)
 			}
 			outcome, err := waitReadyWith(context.Background(), attempt, timeout, make(chan struct{}))
-			if outcome != readyTimedOut || !errors.Is(err, tt.want) {
-				t.Errorf("waitReadyWith = %v, %v; want readyTimedOut (%v) and %q", outcome, err, readyTimedOut, tt.want)
+			if outcome != tt.wantOutcome || !errors.Is(err, tt.want) {
+				t.Errorf("waitReadyWith = %v, %v; want %v and %v", outcome, err, tt.wantOutcome, tt.want)
 			}
 			if calls < len(tt.attempts) {
-				t.Errorf("%d attempts, want at least %d (the last one cut by the timeout)", calls, len(tt.attempts))
+				t.Errorf("%d attempts, want at least %d (the last one ending after the timeout)", calls, len(tt.attempts))
 			}
 		})
 	}
