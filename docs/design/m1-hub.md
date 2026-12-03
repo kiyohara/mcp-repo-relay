@@ -762,7 +762,9 @@ GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
   - 変わらない点: 期限の後に成功した試み（200。`ReadyAnyStatus` なら任意の HTTP 応答）は、前の版と同じく ready になる（成功の判定が期限の判定より前にある）。捨てるのは、期限の後に終わった試みの ready でない結果だけ。
   - 引き換え: 期限の前に終わった古いエラーが、その後の、より先まで進んだ試みより後まで残りうる。たとえば、はじめは listen しておらず（`connection refused`）、期限の近くで接続は受けるが答えない upstream では、エラーは `connection refused` になる（前の版は `timed out`）【PR #34 のレビューの実測: 期限 1s、300ms の後は接続を受けるが答えない listener で、PR は `connection refused`、main は `timed out`】。残りうるのは、upstream の様子が期限の前の min(`ReadyTimeout`, 2s) の内に変わった場合だけ（1回の試みの上限は 2s なので、それより前に始まった、接続できたが答えない試みは、期限の前に `timed out` で終わり、そちらが残る。コードを読んだ）。既定の 30s では最後の 2s だが、下限の `ready_timeout = "1s"` では全体になる。exec では D49 の port の案内が付かないので、「listen していない」「port が違う」と読まれうる。docker では、公開した port の手前の proxy が接続を受けるので、起きにくい見込み（本物の Docker では確かめていない。M4）。
   - 採らなかった変形: 前の試みのエラーを返すときに、「その後の試みが期限で切れた」ことを固定の語で併記する（PR #34 のレビューの推奨 2）。M1 では足さない。M4 で本物の upstream の起動の遅さを見て決める。
-  - 同じ形の上書き（期限で切れた試みが前の結果を上書きする）は、`docker port` の待ちと `docker rm -f` の繰り返しにもある（直していない。文言を見るテストもない。StagePort の文言を見るテストを書くときに思い出す）。あわせて、dial の期限切れを `timed out` に分類する: 期限が来たとき、poller の `os.ErrDeadlineExceeded` が `ctx` の終わりより先に返ることがあり、これは `context.DeadlineExceeded` ではないので、前の版は `got no valid HTTP response` と誤って名付けていた【実測。go1.26.11、Linux と macOS】（`readyFailure`）。メッセージの `last attempt` という語は変えていない（exec と docker の両方の文言で、期限の前に終わった最後の試み、という意味になる）。
+  - 同じ形の上書き（期限で切れた試みが前の結果を上書きする）は、`docker port` の待ちと `docker rm -f` の繰り返しにもある（直していない。文言を見るテストもない。StagePort の文言を見るテストを書くときに思い出す）。
+  - あわせて、dial の期限切れを `timed out` に分類する: 期限が来たとき、poller の `os.ErrDeadlineExceeded` が `ctx` の終わりより先に返ることがあり、これは `context.DeadlineExceeded` ではないので、前の版は `got no valid HTTP response` と誤って名付けていた【実測。go1.26.11、Linux と macOS】（`readyFailure`）。
+  - メッセージの `last attempt` という語は変えていない（exec と docker の両方の文言で、期限の前に終わった最後の試み、という意味になる）。
 - `upstream`（F）は、`Name` が空かを見るだけでなく、起動の前に、コンテナの名前の形、image、label のキー、`ContainerEnv` の名前も検証する（PR #18。config の検証と食い違わず、config を通った値がここで落ちることはない）。
 
 ### 5.1 exec の port の取り合い（J8）
