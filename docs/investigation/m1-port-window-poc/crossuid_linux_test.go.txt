@@ -1,0 +1,133 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): a listener and a checker of other users, in
+// the dev container (root starts them with other uids).
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// crossUIDMain roles:
+//
+//	listen PORT        listen on 127.0.0.1:PORT and wait
+//	check PORT         start a slow child told to use PORT, then run the owner check
+//	unixdial PATH      try to connect to and to create the unix socket PATH
+func crossUIDMain(args []string) int {
+	fs := flag.NewFlagSet("poc-crossuid", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil || fs.NArg() != 2 {
+		return 2
+	}
+	what, arg := fs.Arg(0), fs.Arg(1)
+	switch what {
+	case "listen":
+		l, err := net.Listen("tcp4", "127.0.0.1:"+arg)
+		if err != nil {
+			fmt.Println("listen:", err)
+			return 1
+		}
+		fmt.Println("listening", os.Getuid())
+		time.Sleep(10 * time.Second)
+		_ = l.Close()
+		return 0
+	case "check":
+		port, _ := strconv.Atoi(arg)
+		self, _ := os.Executable()
+		cmd := exec.Command(self, "poc-child", "-port", arg, "-listen-after", "300ms")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			fmt.Println("start:", err)
+			return 1
+		}
+		time.Sleep(50 * time.Millisecond)
+		rows, err := listenRows(port)
+		fmt.Printf("checker uid %d sees rows=%d err=%v\n", os.Getuid(), len(rows), err)
+		for _, r := range rows {
+			fmt.Printf("  row laddr=%s uid=%d inode!=0:%v\n", r.laddr, r.uid, r.inode != 0)
+		}
+		ol, reason, err := findGroupListener(cmd.Process.Pid, port)
+		fmt.Printf("findGroupListener: found=%v reason=%q err=%v\n", ol.id != 0, reason, err)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return 0
+	case "unixdial":
+		_, err := net.Dial("unix", arg)
+		fmt.Printf("uid %d dial: %v\n", os.Getuid(), errors.Unwrap(errors.Unwrap(err)))
+		_, err = net.Listen("unix", filepath.Join(filepath.Dir(arg), "other.sock"))
+		fmt.Printf("uid %d create: %v\n", os.Getuid(), err)
+		return 0
+	}
+	return 2
+}
+
+// TestCrossUID needs root in the dev container: it starts an impostor as
+// uid 65534 and a checker (with its own child) as uid 1000.
+func TestCrossUID(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root (dev container)")
+	}
+	self := execPath(t)
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+
+	imp := exec.Command(self, "poc-crossuid", "listen", port)
+	imp.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	out, err := imp.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imp.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = imp.Process.Kill(); _ = imp.Wait() }()
+	buf := make([]byte, 64)
+	n, _ := out.Read(buf)
+	t.Logf("impostor: %s", strings.TrimSpace(string(buf[:n])))
+
+	chk := exec.Command(self, "poc-crossuid", "check", port)
+	chk.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000}}
+	res, err := chk.CombinedOutput()
+	t.Logf("checker (uid 1000): err=%v\n%s", err, res)
+
+	// The impostor's fds, from a user that is not root.
+	rd := exec.Command("/bin/ls", "/proc/"+strconv.Itoa(imp.Process.Pid)+"/fd")
+	rd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 1000, Gid: 1000}}
+	res, err = rd.CombinedOutput()
+	t.Logf("uid 1000 lists the impostor's fds: err=%v %s", err, strings.TrimSpace(string(res)))
+
+	// A unix socket in a 0700 directory of uid 1000; uid 65534 tries it.
+	dir, err := os.MkdirTemp("", "pocx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sockDir := filepath.Join(dir, "s")
+	if err := os.Mkdir(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o755)
+	_ = os.Chown(sockDir, 1000, 1000)
+	ul, err := net.Listen("unix", filepath.Join(sockDir, "u.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ul.Close()
+	ud := exec.Command(self, "poc-crossuid", "unixdial", filepath.Join(sockDir, "u.sock"))
+	ud.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+	res, err = ud.CombinedOutput()
+	t.Logf("uid 65534 against a 0700 dir of uid 1000: err=%v\n%s", err, res)
+}

@@ -1,0 +1,56 @@
+package portpoc
+
+// TEMPORARY review PoC (not committed): the child turns SO_REUSEPORT on
+// after the ready-time probe. Can a same-uid listener then share the port,
+// and does the per-connection re-check notice?
+
+import (
+	"net"
+	"strconv"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestRV2LateReusePort(t *testing.T) {
+	pgid, _ := syscall.Getpgid(0)
+	for i := 0; i < 5; i++ {
+		port := freePort(t)
+		lc, err := bindMode("v4", port, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ol, reason, err := findGroupListener(pgid, port)
+		if err != nil || reason != "" {
+			t.Fatalf("not found: %v %q", err, reason)
+		}
+		probeBefore := probeBind(port, false)
+		rc, err := lc.(*net.TCPListener).SyscallConn()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var serr error
+		_ = rc.Control(func(fd uintptr) { serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, sockoptReusePort, 1) })
+		li, ierr := bindMode("v4", port, true)
+		recheckOK, why := recheck(ol, port)
+		var nc, ni atomic.Int64
+		countAccepts(lc, &nc)
+		if ierr == nil {
+			countAccepts(li, &ni)
+		}
+		for j := 0; j < 40; j++ {
+			c, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+			if err == nil {
+				_ = c.Close()
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		t.Logf("run %d: probe before=%v; setsockopt late=%v; impostor bind=%v; recheck ok=%v %q; %s; dials -> child %d, impostor %d; rows=%s",
+			i, errnoOf(probeBefore), serr, errnoOf(ierr), recheckOK, why, rv2ReuseFlag(ol), nc.Load(), ni.Load(), rvRows(port))
+		if li != nil {
+			_ = li.Close()
+		}
+		_ = lc.Close()
+	}
+}

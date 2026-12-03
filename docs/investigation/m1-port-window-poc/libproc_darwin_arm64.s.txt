@@ -1,0 +1,14 @@
+// TEMPORARY review PoC (not committed): trampolines into libSystem, the
+// pattern of golang.org/x/sys/unix (zsyscall_darwin_arm64.s).
+
+#include "textflag.h"
+
+TEXT libc_proc_pidfdinfo_trampoline<>(SB),NOSPLIT,$0-0
+	JMP	libc_proc_pidfdinfo(SB)
+GLOBL	·libc_proc_pidfdinfo_trampoline_addr(SB), RODATA, $8
+DATA	·libc_proc_pidfdinfo_trampoline_addr(SB)/8, $libc_proc_pidfdinfo_trampoline<>(SB)
+
+TEXT libc_proc_listpgrppids_trampoline<>(SB),NOSPLIT,$0-0
+	JMP	libc_proc_listpgrppids(SB)
+GLOBL	·libc_proc_listpgrppids_trampoline_addr(SB), RODATA, $8
+DATA	·libc_proc_listpgrppids_trampoline_addr(SB)/8, $libc_proc_listpgrppids_trampoline<>(SB)

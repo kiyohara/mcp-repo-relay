@@ -1,0 +1,354 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): a small hub around the real
+// upstream.StartExec (ready check, Done), with the dial gate of the hub
+// (internal/hub/server.go: no dial after Done) and the candidate checks.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
+)
+
+const dummyToken = "github_pat_dummy_poc"
+
+// ---- logger that hands out the pid of the child ----
+
+type pidCatcher struct {
+	ch   chan int
+	once *sync.Once
+}
+
+func newPIDCatcher() pidCatcher { return pidCatcher{ch: make(chan int, 1), once: &sync.Once{}} }
+
+func (h pidCatcher) Enabled(context.Context, slog.Level) bool { return true }
+func (h pidCatcher) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "upstream process started" {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "pid" {
+				pid := int(a.Value.Int64())
+				h.once.Do(func() { h.ch <- pid })
+			}
+			return true
+		})
+	}
+	return nil
+}
+func (h pidCatcher) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h pidCatcher) WithGroup(string) slog.Handler      { return h }
+
+// ---- output watcher for the "listening" line ----
+
+type lineWatcher struct {
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	seen chan struct{}
+	once sync.Once
+}
+
+func newLineWatcher() *lineWatcher { return &lineWatcher{seen: make(chan struct{})} }
+
+func (w *lineWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	if strings.Contains(w.buf.String(), "poc-child: listening on") {
+		w.once.Do(func() { close(w.seen) })
+	}
+	return len(p), nil
+}
+
+// ---- the other listener, inside this process ----
+
+type impostor struct {
+	leaks   atomic.Int64 // requests that carried the injected token
+	served  atomic.Int64
+	srv     *http.Server
+	boundAt time.Time
+}
+
+func serveImpostor(l net.Listener, status int) *impostor {
+	imp := &impostor{boundAt: time.Now()}
+	imp.srv = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			imp.served.Add(1)
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+dummyToken) {
+				imp.leaks.Add(1)
+			}
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, "impostor")
+		}),
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	go func() { _ = imp.srv.Serve(l) }()
+	return imp
+}
+
+func (imp *impostor) close() {
+	if imp != nil {
+		_ = imp.srv.Close()
+	}
+}
+
+// pollBind tries to listen on 127.0.0.1:port every interval until it can or
+// ctx ends. The result is sent once (nil if it never could).
+func pollBind(ctx context.Context, port int, every time.Duration, status int) <-chan *impostor {
+	out := make(chan *impostor, 1)
+	go func() {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		for {
+			if l, err := net.Listen("tcp4", addr); err == nil {
+				out <- serveImpostor(l, status)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				out <- nil
+				return
+			case <-time.After(every):
+			}
+		}
+	}()
+	return out
+}
+
+// ---- forwarder with the dial gate of the hub and an optional check ----
+
+var errExited = errors.New("upstream has exited")
+
+type forwarder struct {
+	done        <-chan struct{}
+	proxy       *httputil.ReverseProxy
+	refused     atomic.Int64
+	refusedPre  atomic.Int64
+	refusedPost atomic.Int64
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// newForwarder: check, if not nil, runs before and after every dial.
+func newForwarder(base *url.URL, done <-chan struct{}, check func() error, dial func(ctx context.Context) (net.Conn, error)) *forwarder {
+	f := &forwarder{done: done}
+	var d net.Dialer
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if isClosed(done) {
+				return nil, errExited
+			}
+			if check != nil {
+				if err := check(); err != nil {
+					f.refused.Add(1)
+					f.refusedPre.Add(1)
+					return nil, err
+				}
+			}
+			var conn net.Conn
+			var err error
+			if dial != nil {
+				conn, err = dial(ctx)
+			} else {
+				conn, err = d.DialContext(ctx, network, addr)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if check != nil {
+				if err := check(); err != nil {
+					_ = conn.Close()
+					f.refused.Add(1)
+					f.refusedPost.Add(1)
+					return nil, err
+				}
+			}
+			return conn, nil
+		},
+	}
+	f.proxy = &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(base)
+			pr.Out.URL.Path = "/mcp"
+			pr.Out.Header.Set("Authorization", "Bearer "+dummyToken)
+		},
+		Transport:    tr,
+		ErrorLog:     log.New(io.Discard, "", 0),
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) { w.WriteHeader(http.StatusBadGateway) },
+	}
+	return f
+}
+
+// send forwards one initialize request and returns the status and the body.
+func (f *forwarder) send(timeout time.Duration) (int, string) {
+	if isClosed(f.done) {
+		return http.StatusServiceUnavailable, ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	f.proxy.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+// ---- candidates ----
+
+type candidate string
+
+const (
+	candBase  candidate = "base"  // what main does
+	candReady candidate = "ready" // owner check once, after ready
+	candConn  candidate = "conn"  // owner check after ready and around every dial
+	candLine  candidate = "line"  // ready also needs the child's "listening" line
+)
+
+func execPath(t *testing.T) string {
+	p, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+type started struct {
+	up       upstream.Upstream
+	pid      int
+	port     int
+	fwd      *forwarder
+	startErr error
+	refusal  string // why a candidate check refused at ready
+}
+
+// start starts the child through upstream.StartExec and runs the
+// candidate's check at ready. hook runs after the port is picked and before
+// the child starts; onStarted runs once the child has been started.
+func start(t *testing.T, cand candidate, childArgs []string, anyStatus bool, hook func(port int), onStarted func(port, pid int)) started {
+	port, err := upstream.PickLoopbackPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hook != nil {
+		hook(port)
+	}
+	catcher := newPIDCatcher()
+	if onStarted != nil {
+		go func() {
+			select {
+			case pid := <-catcher.ch:
+				onStarted(port, pid)
+			case <-time.After(5 * time.Second):
+			}
+		}()
+	}
+	pidCh := make(chan int, 1)
+	logger := slog.New(teeHandler{catcher, pidCh})
+	watcher := newLineWatcher()
+	args := append([]string{"poc-child", "-port", strconv.Itoa(port)}, childArgs...)
+	spec := upstream.ExecSpec{Path: execPath(t), Args: args, Port: port}
+	opts := upstream.Options{ReadyPath: "/ready", ReadyAnyStatus: anyStatus, ReadyTimeout: 3 * time.Second, StopGrace: time.Second, Output: watcher, Logger: logger}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	up, err := upstream.StartExec(ctx, spec, opts)
+	s := started{port: port, startErr: err}
+	if err != nil {
+		return s
+	}
+	s.up = up
+	s.pid = <-pidCh
+	var check func() error
+	switch cand {
+	case candReady, candConn:
+		ol, reason, err := findGroupListener(s.pid, port)
+		if err != nil {
+			reason = "error: " + err.Error()
+		}
+		if reason != "" {
+			s.refusal = reason
+			return s
+		}
+		if cand == candConn {
+			check = func() error {
+				if ok, why := recheck(ol, port); !ok {
+					return errors.New(why)
+				}
+				return nil
+			}
+		}
+	case candLine:
+		select {
+		case <-watcher.seen:
+		case <-up.Done():
+			s.refusal = "exited before the listening line"
+			return s
+		case <-time.After(2 * time.Second):
+			s.refusal = "no listening line"
+			return s
+		}
+	}
+	s.fwd = newForwarder(up.URL(), up.Done(), check, nil)
+	return s
+}
+
+// teeHandler gives every record to the catcher and also keeps the pid.
+type teeHandler struct {
+	c     pidCatcher
+	pidCh chan int
+}
+
+func (h teeHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h teeHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == "upstream process started" {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "pid" {
+				select {
+				case h.pidCh <- int(a.Value.Int64()):
+				default:
+				}
+			}
+			return true
+		})
+	}
+	return h.c.Handle(ctx, r)
+}
+func (h teeHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h teeHandler) WithGroup(string) slog.Handler      { return h }
+
+func (s started) stop() {
+	if s.up != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.up.Stop(ctx)
+	}
+}
+
+func stageOf(err error) string {
+	var se *upstream.StartError
+	if errors.As(err, &se) {
+		return se.Stage.String()
+	}
+	return fmt.Sprintf("%T", err)
+}

@@ -1,0 +1,75 @@
+package hub
+
+// TEMPORARY: forced scene for the TestRunLeak/ok investigation. Not to be
+// committed.
+
+import (
+	"context"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
+)
+
+func TestZZImpostor(t *testing.T)     { impostor(t) }
+func TestZZImpostorLate(t *testing.T) { impostor(t) }
+
+func impostor(t *testing.T) {
+	c := strings.ReplaceAll(leakConfig, "SECRET", "env:HUB_TEST_TOKEN")
+	c = strings.ReplaceAll(c, `"ARGS"`, strconv.Quote(rawArg))
+	h := newRunEnv(t, c)
+	h.base = append(h.base, "HUB_TEST_TOKEN="+envToken)
+	h.hooks.startExec = func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Port)))
+		if err != nil {
+			t.Fatalf("impostor listen: %v", err)
+		}
+		srv := &http.Server{
+			Handler:  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }),
+			ErrorLog: log.New(io.Discard, "", 0),
+		}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return upstream.StartExec(ctx, s, o)
+	}
+	start := time.Now()
+	r := h.startReady()
+	readyAt := time.Since(start)
+	if strings.Contains(t.Name(), "Late") {
+		// The client comes a little later than OnReady (a busy machine).
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "hub-test", Version: "0"}, nil)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             "http://hub.test/mcp",
+		HTTPClient:           unixClient(t, h.opts.SocketPath, http.Header{}),
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}
+	_, sessErr := client.Connect(ctx, transport, nil)
+
+	r.cancel()
+	err := r.wait(t)
+	t.Logf("RESULT readyAt=%v sessErr=%v runErr=%v addrInUseInLog=%v",
+		readyAt, sessErr, err, strings.Contains(h.text.String(), "address already in use"))
+	var out []string
+	for _, rec := range h.logs.records(t) {
+		m, _ := rec["msg"].(string)
+		if line, ok := rec["line"].(string); ok {
+			m += ": " + line
+		}
+		out = append(out, m)
+	}
+	t.Logf("records: %q", out)
+}

@@ -1,0 +1,173 @@
+package hub
+
+// TEMPORARY diagnostic. Not to be committed.
+
+import (
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
+)
+
+// zzHolders lists the sockets of this process whose local or peer port is
+// port.
+func zzHolders(port int) string {
+	var out []string
+	for fd := 0; fd < 8192; fd++ {
+		sa, err := syscall.Getsockname(fd)
+		if err != nil {
+			continue
+		}
+		local, ok := sa.(*syscall.SockaddrInet4)
+		if !ok {
+			continue
+		}
+		peerPort := -1
+		if p, err := syscall.Getpeername(fd); err == nil {
+			if pi, ok := p.(*syscall.SockaddrInet4); ok {
+				peerPort = pi.Port
+			}
+		}
+		if local.Port != port && peerPort != port {
+			continue
+		}
+		acc, _ := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN)
+		typ, _ := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
+		out = append(out, fmt.Sprintf("fd=%d type=%d local=%v:%d peer=%d listening=%d", fd, typ, local.Addr, local.Port, peerPort, acc))
+	}
+	if len(out) == 0 {
+		return "none"
+	}
+	return strings.Join(out, "; ")
+}
+
+// zzExamine looks at a port that could not be bound: whether something
+// accepts a connection there, the sockets of the system on it (netstat),
+// and how long until it can be bound.
+func zzExamine(port int) string {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	start := time.Now()
+	dial := "refused"
+	if c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond); err == nil {
+		dial = "accepted"
+		_ = c.Close()
+	} else if !strings.Contains(err.Error(), "refused") {
+		dial = "error " + err.Error()
+	}
+	dialAt := time.Since(start)
+	out, _ := exec.Command("/usr/sbin/netstat", "-anv", "-p", "tcp").Output()
+	var rows []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "."+strconv.Itoa(port)+" ") {
+			rows = append(rows, strings.Join(strings.Fields(line), " "))
+		}
+	}
+	netstatAt := time.Since(start)
+	spins := 0
+	for {
+		spins++
+		if l, err := net.Listen("tcp", addr); err == nil {
+			_ = l.Close()
+			break
+		}
+		if time.Since(start) > 2*time.Second {
+			break
+		}
+	}
+	return fmt.Sprintf("port %d: dial %s (at %v); netstat (at %v): %q; bindable after %v (%d tries); holders in process now: %s",
+		port, dial, dialAt, netstatAt, rows, time.Since(start), spins, zzHolders(port))
+}
+
+var zzRound int
+
+// TestZZPickRebind picks a port and binds it again at once, many times,
+// with and without other network activity in the process.
+func TestZZPickRebind(t *testing.T) {
+	for _, busy := range []bool{false, true, true} {
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		var srv *httptest.Server
+		refused := srv == nil && busy && func() bool { zzRound++; return zzRound > 1 }()
+		if refused {
+			closed, _ := upstream.PickLoopbackPort()
+			for i := 0; i < 16; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for {
+						select {
+						case <-stop:
+							return
+						default:
+						}
+						if c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(closed))); err == nil {
+							_ = c.Close()
+						}
+					}
+				}()
+			}
+		} else if busy {
+			srv = httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			for i := 0; i < 16; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					c := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+					for {
+						select {
+						case <-stop:
+							return
+						default:
+						}
+						if resp, err := c.Get(srv.URL); err == nil {
+							_ = resp.Body.Close()
+						}
+					}
+				}()
+			}
+		}
+		fails, spins := 0, 0
+		var maxWait time.Duration
+		for i := 0; i < 3000; i++ {
+			port, err := upstream.PickLoopbackPort()
+			if err != nil {
+				t.Fatal(err)
+			}
+			l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if err == nil {
+				_ = l.Close()
+				continue
+			}
+			fails++
+			start := time.Now()
+			for {
+				spins++
+				if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+					_ = l.Close()
+					break
+				}
+				if time.Since(start) > time.Second {
+					break
+				}
+			}
+			if w := time.Since(start); w > maxWait {
+				maxWait = w
+			}
+		}
+		close(stop)
+		wg.Wait()
+		if srv != nil {
+			srv.Close()
+		}
+		t.Logf("ZZRESULT busy=%v refusedDials=%v rebind failures=%d/3000 maxFreeAfter=%v spins=%d", busy, refused, fails, maxWait, spins)
+	}
+}
