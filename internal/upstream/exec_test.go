@@ -710,6 +710,8 @@ func TestReadyStatus(t *testing.T) {
 		h := newHarness(t)
 		opts := h.opts()
 		opts.ReadyPath = "/missing"
+		// The timeout may cut an attempt short; the error still names the
+		// status of the last attempt that ended in time (waitReadyWith).
 		opts.ReadyTimeout = 700 * time.Millisecond
 		up, err := h.startExec(context.Background(), h.childSpec(true), opts)
 		if err == nil {
