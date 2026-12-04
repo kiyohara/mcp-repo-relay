@@ -101,8 +101,8 @@ README §7 の「docker 方式の port」の行と D52 は、次の前提に立�
 
 ### 決まり
 
-- **使う image は `golang:1.26.11` だけ**（合意済み。CLAUDE.md、README §5.2）。`--pull never` を付ける。コンテナの中で、下の小さな HTTP server（標準ライブラリだけ）を `go run` で動かす。
-- **github-mcp-server の image は使わない。token も送らない。** この節の項目は `-p`（port の公開）が要る。外向きの通信を止める方法（[test-doubles.md](test-doubles.md) の §2.3 の `--network none` と、`--internal` の network）では `-p` が効かないので、§2.3 の止め方と両立しない。代わりに、何も外へ送らない server だけを動かす。`go` が module や toolchain を取りに行かないよう、`GOPROXY=off` と `GOTOOLCHAIN=local` を渡す（module のない1ファイルで、標準ライブラリだけなので、取りに行くものはない）。コンテナの外向きの通信そのものは止まっていない。
+- **使う image は `golang:1.26.11` だけ**（合意済み。CLAUDE.md、README §5.2）。`--pull never` を付ける。下の小さな HTTP server（標準ライブラリだけ）を、最初に一度だけ `go build` で作り、各回はそれをコンテナの PID 1 として起動する（`go run` だと、コンテナを作るたびにコンパイルし直し、PID 1 が `go` になって止まり方も変わる）。
+- **github-mcp-server の image は使わない。token も送らない。** この節の項目は `-p`（port の公開）が要る。外向きの通信を止める方法（[test-doubles.md](test-doubles.md) の §2.3 の `--network none` と、`--internal` の network）では `-p` が効かないので、§2.3 の止め方と両立しない。代わりに、何も外へ送らない server だけを動かす。build のときは、`go` が module や toolchain を取りに行かないよう、`GOPROXY=off` と `GOTOOLCHAIN=local` を渡す（module のない1ファイルで、標準ライブラリだけなので、取りに行くものはない）。コンテナの外向きの通信そのものは止まっていない。外向きを止める決まり（§2.3）は、本物の image に何かを送るときのもので、この節は本物の image も token も使わないため、その対象に当たらない、と考えている。**この手順で進めてよいかは、M4 でユーザーが決める。**
 - 本物の `op` と、E2E リポジトリ（`mcp-repo-relay-e2e`）には触れない。hub も使わない（Docker の挙動だけを見る）。
 - 作ったコンテナは、終わったら消す（`docker rm -f mrr-port-check mrr-port-check2`）。作業用のフォルダも消す。
 - 時刻は、host の同じ時計（perl の `Time::HiRes::time`。秒、小数6桁）で取る。macOS の `date` は ms を出せない。macOS に入っている `/usr/bin/perl` を使う。
@@ -116,7 +116,7 @@ mkdir -p bin
 WORK=$(mktemp -d "$PWD/bin/m4-port.XXXXXX")
 ```
 
-`$WORK/server.go` に、次を書く（`:8080` で listen し、どの要求にも `ok` を返す。`EXIT_AFTER=<秒>` なら、listen してからその秒数の後に自分で終わる。`CLOSE_AFTER=<秒>` なら、listen してからその秒数の後に listener だけを閉じて、プロセスは生き続ける。秒数は、`go run` のコンパイルの後から数える）。
+`$WORK/server.go` に、次を書く（`:8080` で listen し、どの要求にも `ok` を返す。`LISTEN_AFTER=<秒>` なら、起動してからその秒数だけ待ってから listen する。`EXIT_AFTER=<秒>` なら、listen してからその秒数の後に自分で終わる。`CLOSE_AFTER=<秒>` なら、listen してからその秒数の後に listener だけを閉じて、プロセスは生き続ける）。
 
 ```go
 // A stand-in upstream for the M4 port checks. Standard library only.
@@ -136,6 +136,7 @@ func seconds(name string) time.Duration {
 }
 
 func main() {
+	time.Sleep(seconds("LISTEN_AFTER"))
 	l, err := net.Listen("tcp", ":8080")
 	if err != nil {
 		os.Exit(1)
@@ -156,13 +157,20 @@ func main() {
 }
 ```
 
-host の側の道具を、シェルの関数として定義する（どの端末でも使うので、端末ごとに貼る）。bind は、Go の既定と同じく `SO_REUSEADDR` を立てて、`127.0.0.1:<port>` に行う（調査メモの相手と同じ形）。
+server を一度だけ作る（`$WORK/server` ができる。コンテナは linux 向けの静的なバイナリを作る）:
 
 ```sh
-# bind once to 127.0.0.1:$1 and report the result (EADDRINUSE: "Address already in use")
-bind_once() { /usr/bin/perl -MSocket -e 'socket(my $s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n"; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n"; if (bind($s, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1")))) { print "bind: ok (the port was free)\n" } else { print "bind: $!\n" }' "$1"; }
-# try to bind 127.0.0.1:$1 every 1 ms for up to 60 s; print the time of the first success
-bind_poll() { /usr/bin/perl -MSocket -MTime::HiRes=time,sleep -e 'my ($p) = @ARGV; my $start = time; printf "poll-start=%.6f\n", $start; while (time - $start < 60) { socket(my $s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n"; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n"; if (bind($s, pack_sockaddr_in($p, inet_aton("127.0.0.1")))) { printf "bound=%.6f\n", time; exit 0 } close $s; sleep 0.001 } print "not bound within 60 s\n"; exit 1' "$1"; }
+docker run --rm --pull never -v "$WORK":/src -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
+  golang:1.26.11 go build -o /src/server /src/server.go
+```
+
+host の側の道具を、シェルの関数として定義する（どの端末でも使うので、端末ごとに貼る）。bind は、Go の既定と同じく `SO_REUSEADDR` を立てて、`127.0.0.1:<port>` に行う（調査メモの相手と同じ形）。2つ目の引数に `rp` を渡すと、`SO_REUSEPORT` も立てる。Docker の側の listener が `SO_REUSEPORT` を立てていれば、同じ uid の相手は、その隣に並んで bind できる（macOS では、後に bind した側が接続をすべて取った。調査メモ §5.1.2 の表）。そのときは「Docker が port を持っている」ことが、同じユーザーの相手への守りにならない。
+
+```sh
+# bind once to 127.0.0.1:$1 and report the result (EADDRINUSE: "Address already in use"); $2 = rp adds SO_REUSEPORT
+bind_once() { /usr/bin/perl -MSocket -e 'my ($p, $mode) = @ARGV; $mode = "" unless defined $mode; socket(my $s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n"; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n"; if ($mode eq "rp") { setsockopt($s, SOL_SOCKET, SO_REUSEPORT, 1) or die "setsockopt: $!\n" } if (bind($s, pack_sockaddr_in($p, inet_aton("127.0.0.1")))) { print "bind ($mode): ok (the port was free)\n" } else { print "bind ($mode): $!\n" }' "$@"; }
+# try to bind 127.0.0.1:$1 every 1 ms for up to 180 s; print the time of the first success; $2 = rp adds SO_REUSEPORT
+bind_poll() { /usr/bin/perl -MSocket -MTime::HiRes=time,sleep -e 'my ($p, $mode) = @ARGV; $mode = "" unless defined $mode; my $start = time; printf "poll-start=%.6f\n", $start; while (time - $start < 180) { socket(my $s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n"; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n"; if ($mode eq "rp") { setsockopt($s, SOL_SOCKET, SO_REUSEPORT, 1) or die "setsockopt: $!\n" } if (bind($s, pack_sockaddr_in($p, inet_aton("127.0.0.1")))) { printf "bound=%.6f\n", time; exit 0 } close $s; sleep 0.001 } print "not bound within 180 s\n"; exit 1' "$@"; }
 # listen on a free 127.0.0.1 port for 120 s and print it
 hold_port() { /usr/bin/perl -MSocket -e 'socket(my $s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n"; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n"; bind($s, pack_sockaddr_in(0, inet_aton("127.0.0.1"))) or die "bind: $!\n"; listen($s, 16) or die "listen: $!\n"; my ($port) = unpack_sockaddr_in(getsockname($s)); print "holding 127.0.0.1:$port\n"; sleep 120'; }
 # run a command and print its exit status and the time it ended
@@ -171,21 +179,20 @@ timed() { /usr/bin/perl -MTime::HiRes=time -e 'system(@ARGV); printf "exit=%d en
 stamped() { /usr/bin/perl -MTime::HiRes=time -e 'printf "sent=%.6f\n", time; exec @ARGV or die "exec: $!\n"' "$@"; }
 ```
 
-コンテナの起動の形（端末 A。attached で、hub と同じく `-p 127.0.0.1::<port>`。`<環境変数>` は、各手順で `-e EXIT_AFTER=10` などに置き換える。要らなければ消す）:
+コンテナの起動の形（端末 A。attached で、hub と同じく `--rm` と `-p 127.0.0.1::<port>`。server がコンテナの PID 1 になる。`<環境変数>` は、各手順で `-e EXIT_AFTER=20` などに置き換える。要らなければ消す）:
 
 ```sh
 timed docker run --rm --pull never --name mrr-port-check -p 127.0.0.1::8080 \
-  -v "$WORK":/src:ro -e GOPROXY=off -e GOTOOLCHAIN=local <環境変数> \
-  golang:1.26.11 go run /src/server.go
+  -v "$WORK":/src:ro <環境変数> golang:1.26.11 /src/server
 ```
 
-host の port を知る（端末 B。`docker port` が答えるまで繰り返し、答えた直後に、出力をそのまま記録する）:
+host の port を知る（端末 B。`docker port` が空でない port を答えるまで繰り返し、答えた直後に、手で打つ間を置かずに両方の形で bind を1回ずつ試し、`docker port` の出力をそのまま記録する）:
 
 ```sh
-until out=$(docker port mrr-port-check 8080/tcp 2>/dev/null); do :; done; echo "$out"; P=${out##*:}
+until out=$(docker port mrr-port-check 8080/tcp 2>/dev/null) && [ -n "${out##*:}" ]; do :; done; bind_once "${out##*:}"; bind_once "${out##*:}" rp; echo "$out"; P=${out##*:}
 ```
 
-`go run` がコンパイルを終えるまで、しばらくかかる（`net/http` を含むので、最初の回は数十秒かかりうる。測っていない）。server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`ok` が返る）で見る。
+server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`ok` が返る）で見る。
 
 記録の共通の欄: 日付、macOS の版、Docker Desktop の版と `docker version --format '{{.Server.Version}}'`、Linux の Docker Engine で行った場合は、その版と `userland-proxy` の設定。
 
@@ -193,27 +200,29 @@ until out=$(docker port mrr-port-check 8080/tcp 2>/dev/null); do :; done; echo "
 
 手順:
 
-1. 端末 A で、コンテナを起動する（環境変数なし）。
-2. 端末 B で、host の port を知り（上の `until` の行）、**すぐに** `bind_once "$P"` を実行する（server のコンパイルが終わる前。コンテナの中ではまだ誰も listen していない）。
-3. server が `ok` を返すようになってから、もう一度 `bind_once "$P"` を実行する。
+1. 端末 A で、コンテナを `-e LISTEN_AFTER=20` で起動する（server は、起動から 20 秒の間 listen しない）。
+2. 端末 B で、上の `until` の行を実行する。`docker port` が答えた直後に、`SO_REUSEADDR` だけの形と `rp` の形で、1回ずつ bind を試す（コンテナの中ではまだ誰も listen していない）。
+3. server が `ok` を返すようになってから、もう一度 `bind_once "$P"` と `bind_once "$P" rp` を実行する。
 4. port の持ち主を見る。`lsof -nP -iTCP:"$P" -sTCP:LISTEN` の COMMAND、PID、USER を記録する。その PID の process group と、`docker run` の CLI の process group を比べる（`ps -o pid,pgid,user,command -p <lsof の PID>`。CLI の行は `ps -axo pid,pgid,user,command` の中の、`docker run --rm --pull never --name mrr-port-check` で始まる行。`timed` の perl の行にも同じ文字列が出るが、そちらは `/usr/bin/perl` で始まる）。`lsof` が何も出さなければ、そのことを記録する（このセッションの sandbox で、他人のソケットが見えないことがある。調査メモ §5.1.7。そのときは、ふつうの Terminal.app で見直す）。
 5. 逆の向き: 端末 C で `hold_port` を実行し、出た port を `P2` とする。端末 B で `timed docker run --rm --pull never --name mrr-port-check2 -p 127.0.0.1:"$P2":8080 golang:1.26.11 true` を実行し、終了コードと stderr を記録する。
-6. 端末 A の CLI を Ctrl-C で止め、`docker rm -f mrr-port-check mrr-port-check2` で消す。
+6. `docker rm -f mrr-port-check mrr-port-check2` で消す（端末 A の CLI は、それで終わる）。
 
-想定（確かめていない。PR #32 のコメントの §3）: 2 と 3 は、どちらも `Address already in use`（Docker が port を持っている）。5 は `docker run` が失敗する（終了コード 125 の見込み）。持ち主は Docker Desktop の側のプロセス（`com.docker.backend` など）で、`docker run` の CLI とは別の process group の見込み。**2 で bind が通ったら、起動の窓がありうる。** README §7 の docker 方式を勧める文を見直す（D52）。
+想定（確かめていない。PR #32 のコメントの §3）: 2 と 3 は、どちらの形も `Address already in use`（Docker が port を持っている）。5 は `docker run` が失敗する（終了コード 125 の見込み）。持ち主は Docker Desktop の側のプロセス（`com.docker.backend` など）で、`docker run` の CLI とは別の process group の見込み。**`SO_REUSEADDR` だけの形で 2 の bind が通ったら、起動の窓がありうる。** README §7 の docker 方式を勧める文を見直す（D52）。**`rp` の形だけが通ったら、Docker の側の listener が `SO_REUSEPORT` を立てていて、同じ uid の相手が隣に並べる見込み**（4 の USER が自分なら、同じユーザーの相手への守りにならない。D53 は「hub の session の外の同じユーザー」も守る相手に入れている）。Linux で持ち主が root なら、uid が違うので並べない見込み（調査メモ §5.1.2）。
 
 | 見ること | Docker Desktop（macOS） | Linux の Docker Engine（`userland-proxy` の既定） | Linux の Docker Engine（`userland-proxy: false`） |
 |---|---|---|---|
 | `docker port` の出力（そのまま） | | | |
-| 2: コンパイルの前の `bind_once` | | | |
-| 3: server が答えるようになった後の `bind_once` | | | |
+| 2: listen の前の `bind_once`（`SO_REUSEADDR` だけ） | | | |
+| 2: listen の前の `bind_once`（`rp`） | | | |
+| 3: server が答えるようになった後の `bind_once`（`SO_REUSEADDR` だけ） | | | |
+| 3: server が答えるようになった後の `bind_once`（`rp`） | | | |
 | 4: 持ち主（COMMAND、PID、USER、PGID） | | | |
 | 4: 持ち主の PGID は、`docker run` の CLI の PGID と同じか | | | |
 | 5: 先に持った port を公開したときの `docker run` の終了コードと stderr | | | |
 
 ### 33. コンテナが終わる、または止まる途中に、host の port がいつ空くか
 
-`bind_poll` で、host の側から 1 ms おきに bind を試し、「bind が通った時刻」（`bound=`）と「`docker run` の CLI が終わった時刻」（`timed` の `end=`）を比べる。**`bound` が `end` より前なら窓があり、その差が長さ。** 60 秒の間に bind が通らなければ、port は CLI の終了の後も持たれたままか、すぐに再利用されたかで、`bind_once` で確かめ直す。
+`bind_poll` で、host の側から 1 ms おきに bind を試し、「bind が通った時刻」（`bound=`）と「`docker run` の CLI が終わった時刻」（`timed` の `end=`）を比べる。**`bound` が `end` より前なら窓があり、その差が長さ。** 180 秒の間に bind が通らなければ、port は CLI の終了の後も持たれたままか、すぐに再利用されたかで、`bind_once` で確かめ直す。
 
 場面ごとに、端末 A でコンテナを起動し、端末 B で port を知って server が答えるのを待ち、端末 B で `bind_poll "$P"` を始めてから、終わらせる操作をする。各場面 5 回。
 
@@ -222,19 +231,23 @@ until out=$(docker port mrr-port-check 8080/tcp 2>/dev/null); do :; done; echo "
 | a. コンテナを kill する | なし | `stamped docker kill mrr-port-check` |
 | b. upstream が自分で終わる（hub の運転中の終了に当たる形） | `-e EXIT_AFTER=20`（server が答えるようになったら、すぐ `bind_poll` を始める） | なし（listen してから 20 秒後に server が終わる） |
 | c. `docker stop`（hub が自分で止める形。hub は先に `Drain` するので、窓があっても当たらない。比べるために測る） | なし | `stamped docker stop -t 1 mrr-port-check` |
-| d. コンテナの中の server だけが listener を閉じ、コンテナは生き続ける | `-e CLOSE_AFTER=20` | なし。listen してから 20 秒の後、`curl -sv "http://127.0.0.1:$P/"` の結果（接続の失敗、reset、EOF のどれか）を記録し、30 秒たったら `docker kill mrr-port-check` |
+| d. コンテナの中の server だけが listener を閉じ、コンテナは生き続ける | `-e CLOSE_AFTER=20` | なし。listen してから 20 秒の後、`curl -sv "http://127.0.0.1:$P/"` の結果（接続の失敗、reset、EOF のどれか）を記録する。server が答えるようになってから 60 秒たったら、`stamped docker kill mrr-port-check`。d では、`bound` を `end` ではなく kill の `sent` と比べる（`bound` が `sent` より前なら、コンテナが生きているうちに port が空いた） |
 
-想定（確かめていない）: a〜c では、port が空くのは CLI の終了とほぼ同時か、その後。d では、コンテナが生きている間、bind は通らない（Docker が port を持ち続ける）。偽の `docker` では、`docker run` のプロセス自身が port を持つので、この比較はできない（PR #32 のコメントの §2）。
+想定: a〜c は分からない。差が負なら窓。`--rm` の attached の CLI は、コンテナの削除まで待ってから終わる見込みで、そうなら port が空いた後に CLI が終わり、差が負になりうる（PR #35 のレビュー役の推測。確かめていない。hub も `--rm` で起動する）。d では、コンテナが生きている間、bind は通らない（Docker が port を持ち続ける）見込み（確かめていない）。偽の `docker` では、`docker run` のプロセス自身が port を持つので、この比較はできない（PR #32 のコメントの §2）。
 
 | 場面 | Docker Desktop（macOS）: `bound` − `end`（ms。負なら窓）、5 回分 | Linux の Docker Engine（既定） | Linux の Docker Engine（`userland-proxy: false`） |
 |---|---|---|---|
 | a. kill | | | |
 | b. 自分で終わる | | | |
 | c. `docker stop -t 1` | | | |
-| d. server だけが閉じる（bind が通ったか。`curl` の結果） | | | |
+| d. server だけが閉じる（`bound` − kill の `sent`。`curl` の結果） | | | |
 | 窓があった場合: その間に `127.0.0.1:<P>` へ来た接続を、host の相手が受けられたか（`bind_poll` を listen する形に変えて測る。手順は、窓が見つかったときに足す） | | | |
 
-- **Linux の Docker Engine は、この Mac にはない。** 行うかどうか、どこで行うか（Linux の VM など）は、M4 でユーザーが決める。`userland-proxy: false` は、daemon の設定（`/etc/docker/daemon.json`）を変えて再起動する必要があり、ホストの設定の変更に当たる（ユーザーの確認が要る）。Linux では `lsof` の代わりに `ss -ltnp` が使える。
+- **Linux の Docker Engine は、この Mac にはない。** #32 と #33 の Linux の列をどう埋めるかは、M4 でユーザーが次から選ぶ（どれも試していない）。
+  - Linux の VM で行う。ホストへの導入になるので、ユーザーの確認が要る。`userland-proxy: false` は、daemon の設定（`/etc/docker/daemon.json`）を変えて再起動する。
+  - 手動で起動する GitHub Actions の workflow（ubuntu の runner には Docker Engine がある。使い捨てなので、`userland-proxy: false` に変えても残らない）で行う。CI の workflow の変更になるので、ユーザーの確認が要る。
+  - 行わずに、README §7 に「Linux は未確認」と書く。
+- Linux では `lsof` の代わりに `ss -ltnp` が使える。
 - 結果で窓が見つかったら、README §7 の「docker 方式の port」の行と D52 を直し、docker の窓への手を決める（D53 は、docker の窓への手を決めていない）。
 
 ### 調査メモ §10 の未確認のことのうち、M4 で確かめるもの
@@ -247,5 +260,5 @@ until out=$(docker port mrr-port-check 8080/tcp 2>/dev/null); do :; done; echo "
 | 35 | macOS で、他人のソケットが見えないのは、OS の制限か、Claude Code のセッションの sandbox か（A1c の可否。調査メモ §5.1.7） | ふつうの Terminal.app と、Claude Code のセッションのシェルの両方で、`netstat -an -p tcp` と `lsof -nP -iTCP -sTCP:LISTEN` を実行し、出る行の数を比べる（行の中身は記録しない）。#32 の 4 で `lsof` が Docker Desktop のプロセスを出せたかも、材料になる | |
 | 36 | macOS の amd64（Intel）と、ほかの版での `struct socket_fdinfo` の offset と、libproc の呼び出し | 手順は M2 の実装の後に書く（製品の確認とその自己試験を、その Mac で動かす）。PoC の libproc は arm64 だけ（[investigation/m1-port-window-poc/](investigation/m1-port-window-poc/) の README） | |
 | 37 | macOS の別のユーザーのプロセスが、upstream の `127.0.0.1:<port>` の隣に bind できるか、確認がそれを断れるか | 別のユーザーのアカウントが要る（ホストの設定の変更なので、ユーザーの確認が要る）。手順は M2 の実装の後に書く | |
-| 38 | 本物の github-mcp-server を exec で起動したときに、D53 の確認が通るか（`--listen-host 127.0.0.1` が要る見込み） | **README §10 の D13 で、github-mcp-server のバイナリはホストに入れないと決めているので、この形では確かめられない。** 確かめるかどうか、どう確かめるかは、M4 でユーザーが決める | |
+| 38 | 本物の github-mcp-server を exec で起動したときに、D53 の確認が通るか（`--listen-host 127.0.0.1` が要る見込み） | **README §10 の D13 で、github-mcp-server のバイナリはホストに入れないと決めているので、ホストの exec では確かめられない。** 確かめるかどうか、どう確かめるかは、M4 でユーザーが決める。選択肢の1つ（PR #35 のレビュー役の案。試していない）: github-mcp-server の image の中で、linux 向けにクロスビルドした hub（静的なバイナリ）を `-v` で渡して起動し、exec で `github-mcp-server http --listen-host 127.0.0.1 --port ${port}` を起動させる。`-p` が要らないので、`--network none` で外向きを止められる（[test-doubles.md](test-doubles.md) の §2.3 の形）。ホストにバイナリを入れないので D13 とぶつからないが、確かめられるのは Linux の確認だけで、macOS の確認は残る。image の中のバイナリのパスと、image の中で hub を動かせるか（distroless かどうか）は確かめていない | |
 | 39 | upstream を unix socket で待たせる手（A5）を docker で使うときの、socket の bind mount が Docker Desktop の host から繋がるか | A5 を採ると決めた場合だけ。手順は、そのときに書く | |
