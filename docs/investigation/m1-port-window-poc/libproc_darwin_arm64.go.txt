@@ -1,0 +1,38 @@
+//go:build darwin && arm64
+
+package portpoc
+
+// TEMPORARY review PoC (not committed): libproc from libSystem without cgo,
+// with the trampoline pattern of golang.org/x/sys/unix.
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+//go:linkname syscall_syscall6 syscall.syscall6
+func syscall_syscall6(fn, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err syscall.Errno)
+
+var libc_proc_pidfdinfo_trampoline_addr uintptr
+
+//go:cgo_import_dynamic libc_proc_pidfdinfo proc_pidfdinfo "/usr/lib/libSystem.B.dylib"
+
+var libc_proc_listpgrppids_trampoline_addr uintptr
+
+//go:cgo_import_dynamic libc_proc_listpgrppids proc_listpgrppids "/usr/lib/libSystem.B.dylib"
+
+func libprocPidfdinfo(pid, fd, flavor int, buf unsafe.Pointer, size int) (int, error) {
+	r, _, e := syscall_syscall6(libc_proc_pidfdinfo_trampoline_addr, uintptr(pid), uintptr(fd), uintptr(flavor), uintptr(buf), uintptr(size), 0)
+	if int32(r) <= 0 && e != 0 {
+		return int(int32(r)), e
+	}
+	return int(int32(r)), nil
+}
+
+func libprocListpgrppids(pgid int, buf unsafe.Pointer, size int) (int, error) {
+	r, _, e := syscall_syscall6(libc_proc_listpgrppids_trampoline_addr, uintptr(pgid), uintptr(buf), uintptr(size), 0, 0, 0)
+	if int32(r) <= 0 && e != 0 {
+		return int(int32(r)), e
+	}
+	return int(int32(r)), nil
+}

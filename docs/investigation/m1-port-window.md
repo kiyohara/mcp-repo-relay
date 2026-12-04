@@ -2,9 +2,10 @@
 
 hub から upstream への転送で、upstream の port をほかのプロセスに取られると、注入したヘッダ（token）つきの要求がそこに届く。その窓を閉じる手の候補を洗い出し、動くかを確かめ、比べた。調査日は 2026-12-01。場所はユーザーの Mac（macOS 27.2.1、arm64）と `dev` コンテナ（Linux、arm64、root）。
 
-- **製品のコードは変えていない。** PoC は worktree の中の一時フォルダで作った。写しは scratchpad の `m1-port-window-investigation/poc/` に置き、worktree からは消した。
+- 2026-12-04 改訂: PoC とレビュー、レビュー役のメモを指す先を、一時フォルダ（scratchpad）から、リポジトリの [m1-port-window-poc/](m1-port-window-poc/) と PR のコメントに替えた。中身（事実、数字、推奨、判断点）は変えていない。
+- **製品のコードは変えていない。** PoC は worktree の中の一時フォルダで作り、worktree からは消した。PoC の原本は [m1-port-window-poc/](m1-port-window-poc/) に置いた（build と lint の対象にならないよう、拡張子に `.txt` を足してある。動かし方はそのフォルダの README）。
 - **どの手を採るかは、ユーザーが決める。** §8 の推奨は調査者の意見。
-- このメモは、別の目のレビュー2回（scratchpad の `review-m1-port-window-investigation/review.md` と `review-2.md`）を受けて直した版。
+- このメモは、別の目のレビュー2回（PR #33 のコメントの1つ目と2つ目）を受けて直した版。
   - 1回目で分かった「同じユーザーの相手に A1b が破れる2つの形」は、調査者も自分で再現した（§5.1.3）。
   - 2回目で分かった G'（§5.1.3）は、レビュー役の実測だけ。
 - 根拠の印:
@@ -64,7 +65,7 @@ hub から upstream への転送で、upstream の port をほかのプロセス
 
 出どころ:
 - PR #31 のレビューのコメント（2つ）
-- そのレビュー役のメモ（scratchpad の `review-m1-hub-runleak-flake/second-window.md`）
+- そのレビュー役のメモ（PR #32 のコメントの「別の窓（upstream が port を手放してから、hub が気づくまで）の確認」）
 - `progress.md` の §1 の「M1 の残り」の行
 
 この調査でも、同じ場面を自分の PoC で作り直した（§4 の A0 の行）。
@@ -653,16 +654,16 @@ A1a（ready だけ）は勧めない。運転中の窓（R2 の約 500 ms、R3 �
 
 ## 付録: PoC
 
-- 写し: scratchpad の `m1-port-window-investigation/poc/`（`zz-portpoc` パッケージ）。テスト用バイナリの役は `poc-child` と `poc-crossuid`。
+- 原本: [m1-port-window-poc/](m1-port-window-poc/)（`portpoc` パッケージ）。調査者の PoC、レビュー役の PoC、下の再現の版、レビュー役の2回目の確認で使った版は、それぞれ前のものにテストと数えるもの、flag を足した形（既存の関数も少し変えたが、既定の値での動きは同じ）なので、いちばん後の版だけを置いた。版の関係は、そのフォルダの README。テスト用バイナリの役は `poc-child` と `poc-crossuid`。
 - 主なテスト:
   - `TestStartScenes`、`TestRuntimeScenes`: `upstream.StartExec` を使い、hub の dial の関門を真似た小さな転送役で場面を当てる。
   - `TestCoexist`、`TestPerf`、`TestFDPassing`、`TestUnixSocket`。
   - `TestCrossUID`: Linux、root で動かす。
   - `TestDiscoverProcInfo`: macOS の offset を求めた。
-- レビュー役の PoC（`review-m1-port-window-investigation/poc/`）:
+- レビュー役の PoC（同じフォルダの `rv_*`、`libproc_*`）:
   - `TestRVJoin`、`TestRVGap`、`TestRVReusePortRace`、`TestRVLibproc` などを足したもの。
-  - 再現のときは、これに `TestProbeReusePort`（bind だけの試し）を足して、worktree の一時フォルダで動かした。写しは scratchpad の `m1-port-window-investigation/poc-round2/`。
+  - 再現のときは、これに `TestProbeReusePort`（bind だけの試し。同じフォルダの `probe_test.go.txt`）を足して、worktree の一時フォルダで動かした。
 - 実行:
   - Linux: `scripts/dev.sh go test -v ./<フォルダ>/`。
   - macOS: `scripts/test-darwin.sh ./<フォルダ> -- -test.v`。stub の `op` を PATH の先頭に置いた。記録は空。
-- 結果の記録: 同じフォルダの `linux-scenes.log`、`darwin-scenes.log`、`notes-round2.md`。
+- 結果の記録: 一時フォルダの `linux-scenes.log`、`darwin-scenes.log`、`notes-round2.md` に残したが、リポジトリには置いていない（数字は、このメモの本文に写してある）。

@@ -1,0 +1,50 @@
+package portpoc
+
+// TEMPORARY review PoC (not committed): macOS-only parts.
+
+import (
+	"bytes"
+	"net"
+	"os"
+	"syscall"
+	"testing"
+	"unsafe"
+)
+
+func rvRows(int) string { return "n/a" }
+
+// TestRVLibproc: the same socket info through libproc (libSystem, without
+// cgo, the x/sys way) and through the raw SYS_PROC_INFO trap.
+func TestRVLibproc(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	me := os.Getpid()
+	fds, err := socketFDs(me)
+	if err != nil || len(fds) == 0 {
+		t.Fatalf("socketFDs: %v %v", fds, err)
+	}
+	fd := fds[len(fds)-1]
+	raw, err := socketInfo(me, fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, socketFDInfoBufBytes)
+	n, e := libprocPidfdinfo(me, fd, procPIDFDSocketInfo, unsafe.Pointer(&buf[0]), len(buf))
+	t.Logf("libproc proc_pidfdinfo(fd %d) = %d bytes, errno %v; raw trap = %d bytes; equal=%v", fd, n, e, len(raw), n > 0 && bytes.Equal(buf[:n], raw))
+
+	pgid, _ := syscall.Getpgid(0)
+	pbuf := make([]byte, 4*4096)
+	m, e := libprocListpgrppids(pgid, unsafe.Pointer(&pbuf[0]), len(pbuf))
+	trap, err := listPGRP(pgid)
+	t.Logf("libproc proc_listpgrppids(%d) = %d bytes, errno %v; raw trap pids %v (%v)", pgid, m, e, trap, err)
+
+	// Too small a buffer: what do the raw trap and libproc do?
+	small := make([]byte, 8)
+	r, err := procInfo(procInfoCallPIDInfo, me, procPIDListFDs, 0, small)
+	t.Logf("raw PROC_PIDLISTFDS with an 8-byte buffer: %d bytes, %v (process has %d socket fds)", r, err, len(fds))
+	r2, err := procInfo(procInfoCallPIDFDInfo, me, procPIDFDSocketInfo, uint64(fd), make([]byte, 100))
+	t.Logf("raw PROC_PIDFDSOCKETINFO with a 100-byte buffer: %d bytes, %v", r2, err)
+}

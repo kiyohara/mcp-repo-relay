@@ -1,0 +1,124 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): proc_info(2) without cgo on macOS.
+
+import (
+	"encoding/binary"
+	"encoding/hex"
+	"net"
+	"os"
+	"syscall"
+	"testing"
+	"unsafe"
+)
+
+const (
+	procInfoCallListPIDs  = 1
+	procInfoCallPIDInfo   = 2
+	procInfoCallPIDFDInfo = 3
+
+	procPGRPOnly = 2
+
+	procPIDListFDs       = 1
+	procPIDFDSocketInfo  = 3
+	proxFDTypeSocket     = 2
+	socketFDInfoBufBytes = 2048
+)
+
+func procInfo(call, pid int, flavor uint32, arg uint64, buf []byte) (int, error) {
+	var p unsafe.Pointer
+	if len(buf) > 0 {
+		p = unsafe.Pointer(&buf[0])
+	}
+	r, _, e := syscall.Syscall6(syscall.SYS_PROC_INFO, uintptr(call), uintptr(pid), uintptr(flavor), uintptr(arg), uintptr(p), uintptr(len(buf)))
+	if e != 0 {
+		return 0, e
+	}
+	return int(int32(r)), nil
+}
+
+// listPGRP returns the pids of the process group pgid.
+func listPGRP(pgid int) ([]int, error) {
+	buf := make([]byte, 4*4096)
+	n, err := procInfo(procInfoCallListPIDs, procPGRPOnly, uint32(pgid), 0, buf)
+	if err != nil {
+		return nil, err
+	}
+	var pids []int
+	for i := 0; i+4 <= n; i += 4 {
+		if p := int(int32(binary.LittleEndian.Uint32(buf[i:]))); p != 0 {
+			pids = append(pids, p)
+		}
+	}
+	return pids, nil
+}
+
+// socketFDs returns the socket fds of pid.
+func socketFDs(pid int) ([]int, error) {
+	buf := make([]byte, 8*4096)
+	n, err := procInfo(procInfoCallPIDInfo, pid, procPIDListFDs, 0, buf)
+	if err != nil {
+		return nil, err
+	}
+	var fds []int
+	for i := 0; i+8 <= n; i += 8 {
+		if binary.LittleEndian.Uint32(buf[i+4:]) == proxFDTypeSocket {
+			fds = append(fds, int(int32(binary.LittleEndian.Uint32(buf[i:]))))
+		}
+	}
+	return fds, nil
+}
+
+func socketInfo(pid, fd int) ([]byte, error) {
+	buf := make([]byte, socketFDInfoBufBytes)
+	n, err := procInfo(procInfoCallPIDFDInfo, pid, procPIDFDSocketInfo, uint64(fd), buf)
+	if err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+func TestDiscoverProcInfo(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	me := os.Getpid()
+	pgid, _ := syscall.Getpgid(me)
+	t.Logf("pid %d pgid %d port %d", me, pgid, port)
+	pids, err := listPGRP(pgid)
+	t.Logf("listPGRP(own) = %v, %v", pids, err)
+	fds, err := socketFDs(me)
+	t.Logf("socketFDs(self) = %v, %v", fds, err)
+	pbe := make([]byte, 2)
+	binary.BigEndian.PutUint16(pbe, uint16(port))
+	for _, fd := range fds {
+		info, err := socketInfo(me, fd)
+		if err != nil {
+			t.Logf("fd %d: %v", fd, err)
+			continue
+		}
+		for o := 0; o+2 <= len(info); o++ {
+			if info[o] == pbe[0] && info[o+1] == pbe[1] {
+				t.Logf("fd %d (%d bytes): port bytes at %d", fd, len(info), o)
+			}
+		}
+		for o := 0; o+4 <= len(info); o++ {
+			if info[o] == 127 && info[o+1] == 0 && info[o+2] == 0 && info[o+3] == 1 {
+				t.Logf("fd %d: 127.0.0.1 at %d", fd, o)
+			}
+		}
+		if len(info) > 0 {
+			t.Logf("fd %d dump\n%s", fd, hex.Dump(info))
+		}
+	}
+	// Another user's process: launchd (root).
+	g1, err := syscall.Getpgid(1)
+	t.Logf("getpgid(1) = %d, %v", g1, err)
+	_, err = socketFDs(1)
+	t.Logf("socketFDs(1) err = %v", err)
+	p1, err := listPGRP(1)
+	t.Logf("listPGRP(1) = %d pids, %v", len(p1), err)
+}

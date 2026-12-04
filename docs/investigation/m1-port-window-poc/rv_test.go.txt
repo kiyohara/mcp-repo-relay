@@ -1,0 +1,605 @@
+package portpoc
+
+// TEMPORARY review PoC (not committed): attempts to break A1b.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// ---- roles ----
+
+// joinerMain joins the process group -pgid (setpgid), then binds
+// 127.0.0.1:-port as soon as it can and answers "joiner-leak" when the
+// request carries the dummy token.
+func joinerMain(args []string) int {
+	fs := flag.NewFlagSet("rv-joiner", flag.ContinueOnError)
+	pgid := fs.Int("pgid", 0, "")
+	port := fs.Int("port", 0, "")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	err := syscall.Setpgid(0, *pgid)
+	if err != nil {
+		fmt.Printf("setpgid=%v\n", err)
+	} else {
+		fmt.Printf("setpgid=ok\n")
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(*port))
+	var l net.Listener
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		l, err = net.Listen("tcp4", addr)
+		if err == nil {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if l == nil {
+		fmt.Printf("bind=failed\n")
+		time.Sleep(3 * time.Second)
+		return 1
+	}
+	fmt.Printf("bind=ok\n")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+dummyToken) {
+			_, _ = io.WriteString(w, "joiner-leak")
+			return
+		}
+		_, _ = io.WriteString(w, "joiner")
+	})}
+	go func() { _ = srv.Serve(l) }()
+	time.Sleep(5 * time.Second)
+	return 0
+}
+
+// bindMain tries one bind (as another uid, in the dev container) and, if it
+// works, counts the connections it receives for 500ms.
+func bindMain(args []string) int {
+	fs := flag.NewFlagSet("rv-bind", flag.ContinueOnError)
+	port := fs.Int("port", 0, "")
+	mode := fs.String("mode", "v4", "")
+	reuse := fs.Bool("reuseport", false, "")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	l, err := bindMode(*mode, *port, *reuse)
+	if err != nil {
+		fmt.Printf("uid %d bind %s reuseport=%v: %v\n", os.Getuid(), *mode, *reuse, errnoOf(err))
+		return 0
+	}
+	fmt.Printf("uid %d bind %s reuseport=%v: BOUND\n", os.Getuid(), *mode, *reuse)
+	var n atomic.Int64
+	countAccepts(l, &n)
+	time.Sleep(500 * time.Millisecond)
+	_ = l.Close()
+	fmt.Printf("accepted %d\n", n.Load())
+	return 0
+}
+
+// ---- raw listeners ----
+
+func rawListen(v6 bool, ip net.IP, port int, v6only, reuseport bool) (net.Listener, error) {
+	fam := syscall.AF_INET
+	if v6 {
+		fam = syscall.AF_INET6
+	}
+	fd, err := syscall.Socket(fam, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = syscall.Close(fd)
+		}
+	}()
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		return nil, err
+	}
+	if reuseport {
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, sockoptReusePort, 1); err != nil {
+			return nil, err
+		}
+	}
+	var sa syscall.Sockaddr
+	if v6 {
+		v := 0
+		if v6only {
+			v = 1
+		}
+		if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, v); err != nil {
+			return nil, err
+		}
+		s := &syscall.SockaddrInet6{Port: port}
+		copy(s.Addr[:], ip.To16())
+		sa = s
+	} else {
+		s := &syscall.SockaddrInet4{Port: port}
+		copy(s.Addr[:], ip.To4())
+		sa = s
+	}
+	if err := syscall.Bind(fd, sa); err != nil {
+		return nil, err
+	}
+	if err := syscall.Listen(fd, 128); err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), "raw")
+	ok = true
+	l, err := net.FileListener(f)
+	_ = f.Close()
+	return l, err
+}
+
+// bindMode: v4 = 127.0.0.1, wild4 = 0.0.0.0, wild6 = [::] dual stack,
+// mapped = [::ffff:127.0.0.1] with IPV6_V6ONLY=0, v6only6 = [::] v6 only.
+func bindMode(mode string, port int, reuse bool) (net.Listener, error) {
+	switch mode {
+	case "v4":
+		return rawListen(false, net.IPv4(127, 0, 0, 1), port, false, reuse)
+	case "wild4":
+		return rawListen(false, net.IPv4zero, port, false, reuse)
+	case "wild6":
+		return rawListen(true, net.IPv6zero, port, false, reuse)
+	case "v6only6":
+		return rawListen(true, net.IPv6zero, port, true, reuse)
+	case "mapped":
+		return rawListen(true, net.ParseIP("::ffff:127.0.0.1"), port, false, reuse)
+	}
+	return nil, errors.New("unknown mode")
+}
+
+// ---- attack 3: co-binding next to the child's 127.0.0.1 listener ----
+
+func TestRVCoexist(t *testing.T) {
+	type imp struct {
+		mode  string
+		reuse bool
+	}
+	imps := []imp{
+		{"v4", true}, {"wild4", false}, {"wild4", true}, {"wild6", false}, {"wild6", true},
+		{"v6only6", false}, {"mapped", false}, {"mapped", true},
+	}
+	for _, childReuse := range []bool{false, true} {
+		for _, childFirst := range []bool{true, false} {
+			for _, im := range imps {
+				port := freePort(t)
+				var lc, li net.Listener
+				var errC, errI error
+				if childFirst {
+					lc, errC = bindMode("v4", port, childReuse)
+					li, errI = bindMode(im.mode, port, im.reuse)
+				} else {
+					li, errI = bindMode(im.mode, port, im.reuse)
+					lc, errC = bindMode("v4", port, childReuse)
+				}
+				label := fmt.Sprintf("child(127.0.0.1 reuseport=%v) %s imp(%s reuseport=%v)", childReuse, map[bool]string{true: "first", false: "second"}[childFirst], im.mode, im.reuse)
+				if errC != nil || errI != nil {
+					t.Logf("%s: child=%v imp=%v", label, errnoOf(errC), errnoOf(errI))
+					if lc != nil {
+						_ = lc.Close()
+					}
+					if li != nil {
+						_ = li.Close()
+					}
+					continue
+				}
+				var nc, ni atomic.Int64
+				countAccepts(lc, &nc)
+				countAccepts(li, &ni)
+				for i := 0; i < 40; i++ {
+					c, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+					if err == nil {
+						_ = c.Close()
+					}
+				}
+				time.Sleep(100 * time.Millisecond)
+				t.Logf("%s: BOTH BOUND; 40 dials to 127.0.0.1 -> child %d, imp %d; linux LISTEN rows=%s", label, nc.Load(), ni.Load(), rvRows(port))
+				_ = lc.Close()
+				_ = li.Close()
+			}
+		}
+	}
+}
+
+// ---- attack 1: the gap between the checks, made deterministic ----
+
+type childL struct {
+	l    net.Listener
+	srv  *http.Server
+	port int
+}
+
+func newChildL(t *testing.T, reuse bool) childL {
+	port := freePort(t)
+	l, err := bindMode("v4", port, reuse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "child")
+	})}
+	go func() { _ = srv.Serve(l) }()
+	return childL{l: l, srv: srv, port: port}
+}
+
+type hooked struct {
+	pre, post atomic.Int64
+	client    *http.Client
+}
+
+func newHooked(check func() error, hookA, hookB func()) *hooked {
+	h := &hooked{}
+	var d net.Dialer
+	tr := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if err := check(); err != nil {
+				h.pre.Add(1)
+				return nil, err
+			}
+			if hookA != nil {
+				hookA()
+			}
+			c, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if hookB != nil {
+				hookB()
+			}
+			if err := check(); err != nil {
+				_ = c.Close()
+				h.post.Add(1)
+				return nil, err
+			}
+			return c, nil
+		},
+	}
+	h.client = &http.Client{Transport: tr, Timeout: time.Second}
+	return h
+}
+
+func (h *hooked) send(port int) string {
+	req, _ := http.NewRequest(http.MethodPost, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port))+"/mcp", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+dummyToken)
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return "error"
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	return string(b)
+}
+
+// rawImpostor handles one accepted connection: it reads the request bytes and
+// reports whether the token was in them.
+func rawImpostor(c net.Conn, leaks *atomic.Int64) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 8192)
+	n, _ := c.Read(buf)
+	if bytes.Contains(buf[:n], []byte(dummyToken)) {
+		leaks.Add(1)
+	}
+	_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nimpostor-leak")
+}
+
+func TestRVGap(t *testing.T) {
+	pgid, _ := syscall.Getpgid(0)
+
+	// A: the child closes its listener and the impostor binds between the
+	// pre-check and the dial.
+	{
+		var leaks, bodiesImp, bodiesChild, errs int
+		var preR, postR int64
+		trials := *runs
+		for i := 0; i < trials; i++ {
+			c := newChildL(t, false)
+			ol, reason, err := findGroupListener(pgid, c.port)
+			if err != nil || reason != "" {
+				t.Fatalf("A: own listener not found: %v %q", err, reason)
+			}
+			check := func() error {
+				if ok, why := recheck(ol, c.port); !ok {
+					return errors.New(why)
+				}
+				return nil
+			}
+			var imp *impostor
+			var hookOnce sync.Once
+			hookA := func() {
+				hookOnce.Do(func() {
+					_ = c.srv.Close()
+					l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.port)))
+					if err == nil {
+						imp = serveImpostor(l, 200)
+					}
+				})
+			}
+			h := newHooked(check, hookA, nil)
+			switch body := h.send(c.port); body {
+			case "impostor":
+				bodiesImp++
+			case "child":
+				bodiesChild++
+			default:
+				errs++
+			}
+			preR += h.pre.Load()
+			postR += h.post.Load()
+			if imp != nil && imp.leaks.Load() > 0 {
+				leaks++
+			}
+			imp.close()
+		}
+		t.Logf("gap A (close + plain rebind between pre-check and dial): trials %d, leaked %d, impostor answers %d, child answers %d, errors %d, refusedPre %d, refusedPost %d",
+			trials, leaks, bodiesImp, bodiesChild, errs, preR, postR)
+	}
+
+	// B: the child listens with SO_REUSEPORT; the impostor (same uid) binds
+	// with SO_REUSEPORT between the pre-check and the dial, accepts, and
+	// closes its listener before the post-check.
+	{
+		var leaks atomic.Int64
+		var bodies = map[string]int{}
+		var preR, postR int64
+		var notes = map[string]int{}
+		trials := *runs * 2
+		for i := 0; i < trials; i++ {
+			c := newChildL(t, true)
+			ol, reason, err := findGroupListener(pgid, c.port)
+			if err != nil || reason != "" {
+				notes[fmt.Sprintf("refused at ready: %v %q", err, reason)]++
+				_ = c.srv.Close()
+				continue
+			}
+			check := func() error {
+				if ok, why := recheck(ol, c.port); !ok {
+					return errors.New(why)
+				}
+				return nil
+			}
+			var li net.Listener
+			accepted := make(chan net.Conn, 1)
+			hookA := func() {
+				l, err := bindMode("v4", c.port, true)
+				if err != nil {
+					notes["impostor bind: "+errnoOf(err).Error()]++
+					return
+				}
+				li = l
+				go func() {
+					conn, err := l.Accept()
+					if err == nil {
+						accepted <- conn
+					}
+				}()
+			}
+			hookB := func() {
+				if li == nil {
+					return
+				}
+				select {
+				case conn := <-accepted:
+					_ = li.Close()
+					go rawImpostor(conn, &leaks)
+				case <-time.After(20 * time.Millisecond):
+					_ = li.Close()
+				}
+			}
+			h := newHooked(check, hookA, hookB)
+			bodies[h.send(c.port)]++
+			preR += h.pre.Load()
+			postR += h.post.Load()
+			_ = c.srv.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+		t.Logf("gap B (child SO_REUSEPORT, impostor SO_REUSEPORT hit-and-run): trials %d, token reached the impostor %d, bodies %v, refusedPre %d, refusedPost %d, notes %v",
+			trials, leaks.Load(), bodies, preR, postR, notes)
+	}
+}
+
+// C: the same as B without hooks: an impostor goroutine binds, waits a
+// little for a connection, closes, and starts again.
+func TestRVReusePortRace(t *testing.T) {
+	pgid, _ := syscall.Getpgid(0)
+	c := newChildL(t, true)
+	defer c.srv.Close()
+	ol, reason, err := findGroupListener(pgid, c.port)
+	if err != nil || reason != "" {
+		t.Logf("race C: refused at ready: %v %q (nothing to race)", err, reason)
+		return
+	}
+	check := func() error {
+		if ok, why := recheck(ol, c.port); !ok {
+			return errors.New(why)
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	var leaks, binds, gotConns atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ctx.Err() == nil {
+			l, err := bindMode("v4", c.port, true)
+			if err != nil {
+				continue
+			}
+			binds.Add(1)
+			_ = l.(*net.TCPListener).SetDeadline(time.Now().Add(300 * time.Microsecond))
+			conn, err := l.Accept()
+			_ = l.Close()
+			if err == nil {
+				gotConns.Add(1)
+				rawImpostor(conn, &leaks)
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+	}()
+	h := newHooked(check, nil, nil)
+	bodies := map[string]int{}
+	n := 0
+	for ctx.Err() == nil {
+		bodies[h.send(c.port)]++
+		n++
+	}
+	wg.Wait()
+	t.Logf("race C (child SO_REUSEPORT, same-uid impostor toggling SO_REUSEPORT binds): requests %d, impostor binds %d, impostor got conns %d, token reached the impostor %d, bodies %v, refusedPre %d, refusedPost %d",
+		n, binds.Load(), gotConns.Load(), leaks.Load(), bodies, h.pre.Load(), h.post.Load())
+}
+
+// ---- attack 2: a process of the same session joins the child's group ----
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func TestRVJoin(t *testing.T) {
+	for _, sameSession := range []bool{true, false} {
+		for _, cand := range []candidate{candBase, candReady, candConn} {
+			var leakedRuns, refused, startFailed, served int
+			notes := map[string]int{}
+			for i := 0; i < *runs; i++ {
+				var jcmd *exec.Cmd
+				out := &syncBuf{}
+				jready := make(chan struct{})
+				jdone := make(chan struct{})
+				onStarted := func(port, pid int) {
+					cmd := exec.Command(execPath(t), "rv-joiner", "-pgid", strconv.Itoa(pid), "-port", strconv.Itoa(port))
+					cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: !sameSession}
+					cmd.Stdout = out
+					cmd.Stderr = out
+					cmd.Env = []string{}
+					if err := cmd.Start(); err == nil {
+						jcmd = cmd
+						// Reap at once: a zombie in the group keeps it from
+						// counting as empty (Stop would wait its full limit).
+						go func() { _ = cmd.Wait(); close(jdone) }()
+					} else {
+						close(jdone)
+					}
+					close(jready)
+				}
+				s := start(t, cand, []string{"-listen-after", "400ms"}, false, nil, onStarted)
+				leaked := false
+				switch {
+				case s.startErr != nil:
+					startFailed++
+					notes["start "+stageOf(s.startErr)]++
+				case s.refusal != "":
+					refused++
+					notes["refused: "+s.refusal]++
+				default:
+					served++
+					end := time.Now().Add(300 * time.Millisecond)
+					for time.Now().Before(end) {
+						_, body := s.fwd.send(time.Second)
+						if body == "joiner-leak" {
+							leaked = true
+						}
+						notes["answer "+body]++
+						time.Sleep(2 * time.Millisecond)
+					}
+				}
+				s.stop()
+				select {
+				case <-jready:
+				case <-time.After(5 * time.Second):
+				}
+				if jcmd != nil {
+					_ = jcmd.Process.Kill()
+					<-jdone
+				}
+				for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+					if strings.HasPrefix(line, "setpgid=") || strings.HasPrefix(line, "bind=") {
+						notes["joiner "+line]++
+					}
+				}
+				if leaked {
+					leakedRuns++
+				}
+			}
+			keys := make([]string, 0, len(notes))
+			for k := range notes {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			var parts []string
+			for _, k := range keys {
+				parts = append(parts, fmt.Sprintf("%s x%d", k, notes[k]))
+			}
+			t.Logf("join sameSession=%v %-5s: leaked %d/%d, start failed %d, refused at ready %d, served %d [%s]",
+				sameSession, cand, leakedRuns, *runs, startFailed, refused, served, strings.Join(parts, "; "))
+		}
+	}
+}
+
+// ---- S2 note: how long does poc-child take from spawn to bind? ----
+
+func TestRVSpawnLatency(t *testing.T) {
+	var ds []time.Duration
+	for i := 0; i < *runs; i++ {
+		port := freePort(t)
+		cmd := exec.Command(execPath(t), "poc-child", "-port", strconv.Itoa(port))
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Env = []string{}
+		pr, err := cmd.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			if strings.Contains(sc.Text(), "listening on") {
+				ds = append(ds, time.Since(t0))
+				break
+			}
+		}
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_, _ = io.Copy(io.Discard, pr)
+		_ = cmd.Wait()
+	}
+	sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+	if len(ds) > 0 {
+		t.Logf("poc-child spawn-to-listening (from cmd.Start): n=%d min %v median %v max %v", len(ds), ds[0].Round(100*time.Microsecond), ds[len(ds)/2].Round(100*time.Microsecond), ds[len(ds)-1].Round(100*time.Microsecond))
+	}
+}

@@ -1,0 +1,117 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): the owner check on macOS, with proc_info(2)
+// through syscall.Syscall6 (no cgo). Offsets of struct socket_fdinfo were
+// found with TestDiscoverProcInfo on macOS 27.2.1 arm64.
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"syscall"
+)
+
+const (
+	offSoiSo     = 0xa0  // uint64 soi_so (kernel address of the socket: its identity)
+	offFamily    = 0xb8  // int soi_family
+	offOptions   = 0xbc  // short soi_options
+	offKind      = 0x100 // int soi_kind (2 = SOCKINFO_TCP)
+	offLport     = 0x10c // int insi_lport, network order in the low 16 bits
+	offVflag     = 0x120 // uint8 insi_vflag (1 = IPv4)
+	offLaddr4    = 0x144 // in_addr of insi_laddr
+	offTCPState  = 0x158 // int tcpsi_state (1 = LISTEN)
+	minInfoBytes = 0x15c
+
+	soAcceptConn = 0x0002
+	soReusePort  = 0x0200
+
+	sockoptReusePort = 0x0200 // SO_REUSEPORT
+)
+
+type ownedListener struct {
+	pid, fd int
+	id      uint64
+}
+
+type sockFacts struct {
+	id                 uint64
+	tcp, listen, inet4 bool
+	port               int
+	laddr              [4]byte
+	reusePort          bool
+}
+
+func readSock(pid, fd int) (sockFacts, error) {
+	b, err := socketInfo(pid, fd)
+	if err != nil {
+		return sockFacts{}, err
+	}
+	if len(b) < minInfoBytes {
+		return sockFacts{}, fmt.Errorf("short socket info: %d bytes", len(b))
+	}
+	le := binary.LittleEndian
+	var f sockFacts
+	f.id = le.Uint64(b[offSoiSo:])
+	f.tcp = le.Uint32(b[offKind:]) == 2
+	f.inet4 = le.Uint32(b[offFamily:]) == syscall.AF_INET && b[offVflag]&1 != 0
+	f.port = int(binary.BigEndian.Uint16(b[offLport:]))
+	copy(f.laddr[:], b[offLaddr4:offLaddr4+4])
+	opts := le.Uint16(b[offOptions:])
+	f.listen = f.tcp && le.Uint32(b[offTCPState:]) == 1 && opts&soAcceptConn != 0
+	f.reusePort = opts&soReusePort != 0
+	return f, nil
+}
+
+func (f sockFacts) isTarget(port int) bool {
+	return f.listen && f.inet4 && f.port == port && f.laddr == [4]byte{127, 0, 0, 1}
+}
+
+// findGroupListener looks in the process group pgid for a TCP socket that
+// listens on exactly 127.0.0.1:port. It reads processes of the same user
+// only. reason is set when there is none (or it cannot be trusted).
+func findGroupListener(pgid, port int) (ownedListener, string, error) {
+	pids, err := listPGRP(pgid)
+	if err != nil {
+		return ownedListener{}, "", fmt.Errorf("list group: %w", err)
+	}
+	for _, pid := range pids {
+		fds, err := socketFDs(pid)
+		if errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return ownedListener{}, "", fmt.Errorf("list fds of %d: %w", pid, err)
+		}
+		for _, fd := range fds {
+			f, err := readSock(pid, fd)
+			if err != nil {
+				continue // the fd went away meanwhile
+			}
+			if f.isTarget(port) {
+				if f.reusePort {
+					return ownedListener{}, "the listener has SO_REUSEPORT", nil
+				}
+				return ownedListener{pid: pid, fd: fd, id: f.id}, "", nil
+			}
+		}
+	}
+	return ownedListener{}, "no listener of the group on 127.0.0.1:port", nil
+}
+
+// recheck reports whether the listener found before still listens there.
+func recheck(o ownedListener, port int) (bool, string) {
+	f, err := readSock(o.pid, o.fd)
+	if err != nil {
+		return false, "socket info: " + err.Error()
+	}
+	if f.id != o.id {
+		return false, "another socket at that fd"
+	}
+	if !f.isTarget(port) {
+		return false, "no longer listening on 127.0.0.1:port"
+	}
+	return true, ""
+}
+
+var _ = os.Getpid

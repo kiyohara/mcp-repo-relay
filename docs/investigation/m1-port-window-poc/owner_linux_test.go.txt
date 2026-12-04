@@ -1,0 +1,150 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): the owner check on Linux, with /proc.
+
+import (
+	"bytes"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const sockoptReusePort = 15 // SO_REUSEPORT
+
+type ownedListener struct {
+	pid, fd int
+	id      uint64 // socket inode
+}
+
+type tcpRow struct {
+	laddr net.IP
+	port  int
+	uid   int
+	inode uint64
+}
+
+// listenRows returns the LISTEN rows of /proc/net/tcp and /proc/net/tcp6
+// whose local port is port. Both files are readable by every user; the
+// uid column is the owner of the socket.
+func listenRows(port int) ([]tcpRow, error) {
+	var rows []tcpRow
+	for _, name := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			if os.IsNotExist(err) && strings.HasSuffix(name, "6") {
+				continue
+			}
+			return nil, err
+		}
+		lines := strings.Split(string(data), "\n")
+		for _, line := range lines[1:] {
+			f := strings.Fields(line)
+			if len(f) < 10 || f[3] != "0A" {
+				continue
+			}
+			addr, p, ok := strings.Cut(f[1], ":")
+			if !ok {
+				continue
+			}
+			pn, err := strconv.ParseUint(p, 16, 16)
+			if err != nil || int(pn) != port {
+				continue
+			}
+			raw, err := hex.DecodeString(addr)
+			if err != nil {
+				continue
+			}
+			// Each 32-bit word is in host (little-endian) order.
+			for i := 0; i+4 <= len(raw); i += 4 {
+				raw[i], raw[i+1], raw[i+2], raw[i+3] = raw[i+3], raw[i+2], raw[i+1], raw[i]
+			}
+			uid, _ := strconv.Atoi(f[7])
+			inode, _ := strconv.ParseUint(f[9], 10, 64)
+			rows = append(rows, tcpRow{laddr: net.IP(raw), port: port, uid: uid, inode: inode})
+		}
+	}
+	return rows, nil
+}
+
+// groupPIDs returns the processes whose process group is pgid.
+func groupPIDs(pgid int) ([]int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var pids []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		end := bytes.LastIndexByte(data, ')')
+		if end < 0 {
+			continue
+		}
+		f := bytes.Fields(data[end+1:])
+		if len(f) >= 3 && string(f[2]) == strconv.Itoa(pgid) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
+}
+
+// findGroupListener requires exactly one listening socket on port (in tcp and
+// tcp6 together), bound to 127.0.0.1, held by a process of the group pgid.
+func findGroupListener(pgid, port int) (ownedListener, string, error) {
+	rows, err := listenRows(port)
+	if err != nil {
+		return ownedListener{}, "", err
+	}
+	if len(rows) == 0 {
+		return ownedListener{}, "no listener on the port", nil
+	}
+	if len(rows) > 1 {
+		return ownedListener{}, fmt.Sprintf("%d listeners on the port", len(rows)), nil
+	}
+	if !rows[0].laddr.Equal(net.IPv4(127, 0, 0, 1)) {
+		return ownedListener{}, "the listener is not bound to 127.0.0.1", nil
+	}
+	want := "socket:[" + strconv.FormatUint(rows[0].inode, 10) + "]"
+	pids, err := groupPIDs(pgid)
+	if err != nil {
+		return ownedListener{}, "", err
+	}
+	for _, pid := range pids {
+		dir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
+		fds, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			target, err := os.Readlink(filepath.Join(dir, fd.Name()))
+			if err == nil && target == want {
+				n, _ := strconv.Atoi(fd.Name())
+				return ownedListener{pid: pid, fd: n, id: rows[0].inode}, "", nil
+			}
+		}
+	}
+	return ownedListener{}, fmt.Sprintf("the listener (uid %d) is not held by the group", rows[0].uid), nil
+}
+
+// recheck reports whether the listener found before is still the only one on
+// the port.
+func recheck(o ownedListener, port int) (bool, string) {
+	rows, err := listenRows(port)
+	if err != nil {
+		return false, err.Error()
+	}
+	if len(rows) != 1 || rows[0].inode != o.id {
+		return false, fmt.Sprintf("%d listeners on the port, not the one found before", len(rows))
+	}
+	return true, ""
+}

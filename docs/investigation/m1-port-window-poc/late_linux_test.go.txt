@@ -1,0 +1,3 @@
+package portpoc
+
+func rv2ReuseFlag(ownedListener) string { return "n/a" }

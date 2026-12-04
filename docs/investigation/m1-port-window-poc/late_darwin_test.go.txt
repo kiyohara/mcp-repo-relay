@@ -1,0 +1,11 @@
+package portpoc
+
+import "fmt"
+
+func rv2ReuseFlag(o ownedListener) string {
+	f, err := readSock(o.pid, o.fd)
+	if err != nil {
+		return "err " + err.Error()
+	}
+	return fmt.Sprintf("soi_options SO_REUSEPORT=%v", f.reusePort)
+}

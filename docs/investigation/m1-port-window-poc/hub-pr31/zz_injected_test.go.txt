@@ -1,0 +1,74 @@
+package hub
+
+// TEMPORARY: forced scene for the TestRunLeak/ok investigation. Not to be
+// committed. Measures whether the injected headers reach the other listener
+// when a client sends right after OnReady (no harness confirmation).
+
+import (
+	"context"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
+)
+
+func TestZZInjected(t *testing.T) {
+	c := strings.ReplaceAll(leakConfig, "SECRET", "env:HUB_TEST_TOKEN")
+	c = strings.ReplaceAll(c, `"ARGS"`, strconv.Quote(rawArg))
+	h := newRunEnv(t, c)
+	h.base = append(h.base, "HUB_TEST_TOKEN="+envToken)
+	var requests, injected, clientAuth atomic.Int64
+	h.hooks.startExec = func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Port)))
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		srv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Header.Get("Authorization") == "Bearer "+envToken && r.Header.Get("X-Raw") == rawHeader {
+					injected.Add(1)
+				}
+				if r.Header.Get("Authorization") == "Bearer "+clientToken {
+					clientAuth.Add(1)
+				}
+				w.WriteHeader(200)
+			}),
+			ErrorLog: log.New(io.Discard, "", 0),
+		}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		return upstream.StartExec(ctx, s, o)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	o := h.options()
+	o.OnReady = func() { close(ready) }
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, o, h.hooks) }()
+	<-ready
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "hub-test", Version: "0"}, nil)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             "http://hub.test/mcp",
+		HTTPClient:           unixClient(t, h.opts.SocketPath, http.Header{"Authorization": {"Bearer " + clientToken}}),
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}
+	cctx, ccancel := context.WithTimeout(context.Background(), testTimeout)
+	defer ccancel()
+	_, sessErr := client.Connect(cctx, transport, nil)
+	cancel()
+	err := <-done
+	t.Logf("RESULT requests=%d injectedAtOther=%d clientAuthAtOther=%d sessErrNil=%v runErr=%v",
+		requests.Load(), injected.Load(), clientAuth.Load(), sessErr == nil, err)
+}

@@ -1,0 +1,106 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): candidates that close the port window of the
+// exec upstream. Roles of the test binary, started again by the tests.
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "poc-child":
+			os.Exit(childMain(os.Args[2:]))
+		case "poc-crossuid":
+			os.Exit(crossUIDMain(os.Args[2:]))
+		case "rv-joiner":
+			os.Exit(joinerMain(os.Args[2:]))
+		case "rv-bind":
+			os.Exit(bindMain(os.Args[2:]))
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// childMain is the upstream: it listens (on -port, on fd 3 with -fd, or on a
+// unix socket with -unix), prints "poc-child: listening on <addr>" after the
+// bind, and answers every request with 200 "child".
+func childMain(args []string) int {
+	fs := flag.NewFlagSet("poc-child", flag.ContinueOnError)
+	port := fs.Int("port", 0, "")
+	useFD := fs.Bool("fd", false, "")
+	unixPath := fs.String("unix", "", "")
+	listenAfter := fs.Duration("listen-after", 0, "")
+	closeAfter := fs.Duration("close-after", 0, "")
+	linger := fs.Duration("linger", 0, "")
+	holdOutput := fs.Bool("hold-output", false, "")
+	lifetime := fs.Duration("lifetime", 30*time.Second, "")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	time.Sleep(*listenAfter)
+	var l net.Listener
+	var err error
+	switch {
+	case *useFD:
+		f := os.NewFile(3, "listener")
+		l, err = net.FileListener(f)
+		_ = f.Close()
+	case *unixPath != "":
+		l, err = net.Listen("unix", *unixPath)
+	default:
+		l, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "poc-child: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "poc-child: listening on %s\n", l.Addr())
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "child")
+		}),
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	go func() { _ = srv.Serve(l) }()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	var closeC <-chan time.Time
+	if *closeAfter > 0 {
+		closeC = time.After(*closeAfter)
+	}
+	select {
+	case <-ctx.Done():
+		_ = srv.Close()
+		return 0
+	case <-time.After(*lifetime):
+		return 3
+	case <-closeC:
+	}
+	// Close the listener (and the connections), as a graceful shutdown does.
+	_ = srv.Close()
+	if *holdOutput {
+		// A grandchild that keeps stdout and stderr open after we exit.
+		cmd := exec.Command("/bin/sleep", "2")
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		_ = cmd.Start()
+	}
+	time.Sleep(*linger)
+	return 0
+}

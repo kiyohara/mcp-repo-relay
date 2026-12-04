@@ -1,0 +1,193 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): the scenes of the PR #31 review
+// (S1-S4 at the start, R1-R3 while running), for each candidate.
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+var runs = flag.Int("poc.runs", 10, "runs per scene and candidate")
+
+var every = flag.Duration("poc.every", 200*time.Microsecond, "bind poll interval of the other listener in the R scenes")
+
+var rscenes = flag.String("poc.rscenes", "R1,R2,R3", "R scenes to run")
+
+type tally struct {
+	runs, leakedRuns, startFailed, refusedAtReady, refusedDials int
+	notes                                                       map[string]int
+}
+
+func (t *tally) note(s string) {
+	if t.notes == nil {
+		t.notes = map[string]int{}
+	}
+	t.notes[s]++
+}
+
+func (t tally) String() string {
+	keys := make([]string, 0, len(t.notes))
+	for k := range t.notes {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s x%d", k, t.notes[k]))
+	}
+	return fmt.Sprintf("leaked %d/%d, start failed %d, refused at ready %d, refused dials %d [%s]",
+		t.leakedRuns, t.runs, t.startFailed, t.refusedAtReady, t.refusedDials, strings.Join(parts, "; "))
+}
+
+func TestStartScenes(t *testing.T) {
+	type scene struct {
+		name      string
+		before    bool // the other listener binds before the child starts
+		poll      bool // it binds as soon as the child has started (1ms polls)
+		slowChild bool // the child binds 400ms after its start
+		status    int
+		anyStatus bool
+	}
+	scenes := []scene{
+		{name: "S1", before: true, status: 200},
+		{name: "S2", poll: true, status: 200},
+		{name: "S3", poll: true, slowChild: true, status: 200},
+		{name: "S4", before: true, status: 404, anyStatus: true},
+	}
+	for _, sc := range scenes {
+		for _, cand := range []candidate{candBase, candReady, candConn, candLine} {
+			var tl tally
+			for i := 0; i < *runs; i++ {
+				tl.runs++
+				var imp *impostor
+				var polled <-chan *impostor
+				pollCtx, pollCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				var childArgs []string
+				if sc.slowChild {
+					childArgs = append(childArgs, "-listen-after", "400ms")
+				}
+				hook := func(port int) {
+					if sc.before {
+						l, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+						if err != nil {
+							tl.note("could not pre-bind")
+							return
+						}
+						imp = serveImpostor(l, sc.status)
+					}
+				}
+				var onStarted func(int, int)
+				if sc.poll {
+					onStarted = func(port, _ int) { polled = pollBind(pollCtx, port, time.Millisecond, sc.status) }
+				}
+				s := start(t, cand, childArgs, sc.anyStatus, hook, onStarted)
+				switch {
+				case s.startErr != nil:
+					tl.startFailed++
+					tl.note("start " + stageOf(s.startErr))
+				case s.refusal != "":
+					tl.refusedAtReady++
+					tl.note("refused: " + s.refusal)
+				default:
+					// Like the M2 relay: initialize right after ready, then
+					// more requests for 300ms.
+					end := time.Now().Add(300 * time.Millisecond)
+					for time.Now().Before(end) {
+						_, body := s.fwd.send(time.Second)
+						if body != "" {
+							tl.note("answer " + body)
+						}
+						time.Sleep(2 * time.Millisecond)
+					}
+					tl.refusedDials += int(s.fwd.refused.Load())
+				}
+				s.stop()
+				pollCancel()
+				if polled != nil {
+					imp = <-polled
+				}
+				if imp != nil && imp.leaks.Load() > 0 {
+					tl.leakedRuns++
+				}
+				imp.close()
+			}
+			t.Logf("%s %-5s %s", sc.name, cand, tl)
+		}
+	}
+}
+
+func TestRuntimeScenes(t *testing.T) {
+	type scene struct {
+		name string
+		args []string
+	}
+	scenes := []scene{
+		{name: "R1", args: []string{"-close-after", "300ms"}},
+		{name: "R2", args: []string{"-close-after", "300ms", "-hold-output"}},
+		{name: "R3", args: []string{"-close-after", "300ms", "-linger", "1s"}},
+	}
+	for _, sc := range scenes {
+		if !strings.Contains(*rscenes, sc.name) {
+			continue
+		}
+		for _, cand := range []candidate{candBase, candConn} {
+			var tl tally
+			var windows []string
+			var pre, post int64
+			var boundRuns int
+			for i := 0; i < *runs; i++ {
+				tl.runs++
+				s := start(t, cand, sc.args, false, nil, nil)
+				if s.startErr != nil || s.refusal != "" {
+					tl.note(fmt.Sprintf("unexpected start result %v %q", s.startErr, s.refusal))
+					s.stop()
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				polled := pollBind(ctx, s.port, *every, 203)
+				deadline := time.Now().Add(3 * time.Second)
+				var doneAt time.Time
+				for time.Now().Before(deadline) {
+					if doneAt.IsZero() && isClosed(s.up.Done()) {
+						doneAt = time.Now()
+					}
+					if !doneAt.IsZero() && time.Since(doneAt) > 20*time.Millisecond {
+						break
+					}
+					_, body := s.fwd.send(500 * time.Millisecond)
+					if body == "impostor" {
+						tl.note("impostor answered")
+					}
+					time.Sleep(2 * time.Millisecond)
+				}
+				cancel()
+				imp := <-polled
+				if imp != nil {
+					if imp.leaks.Load() > 0 {
+						tl.leakedRuns++
+					}
+					if !doneAt.IsZero() && imp.boundAt.Before(doneAt) {
+						boundRuns++
+						if len(windows) < 12 {
+							windows = append(windows, doneAt.Sub(imp.boundAt).Round(100*time.Microsecond).String())
+						}
+					}
+				}
+				tl.refusedDials += int(s.fwd.refused.Load())
+				pre += s.fwd.refusedPre.Load()
+				post += s.fwd.refusedPost.Load()
+				imp.close()
+				s.stop()
+			}
+			t.Logf("%s %-5s every=%v %s refusedPre=%d refusedPost=%d impostorBoundBeforeDone=%d/%d windows(first 12)=%v", sc.name, cand, *every, tl, pre, post, boundRuns, tl.runs, windows)
+		}
+	}
+}

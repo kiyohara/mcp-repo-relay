@@ -1,0 +1,72 @@
+package portpoc
+
+// TEMPORARY review PoC (not committed): Linux-only parts.
+
+import (
+	"bufio"
+	"net"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func rvRows(port int) string {
+	rows, err := listenRows(port)
+	if err != nil {
+		return "err"
+	}
+	return strconv.Itoa(len(rows))
+}
+
+// TestRVCrossUIDBind: the child listens as root on 127.0.0.1 (with and
+// without SO_REUSEPORT); another uid (65534) tries every form of co-bind.
+func TestRVCrossUIDBind(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root (dev container)")
+	}
+	self := execPath(t)
+	for _, childReuse := range []bool{false, true} {
+		for _, mode := range []string{"v4", "wild4", "wild6", "v6only6", "mapped"} {
+			for _, reuse := range []bool{false, true} {
+				port := freePort(t)
+				lc, err := bindMode("v4", port, childReuse)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command(self, "rv-bind", "-port", strconv.Itoa(port), "-mode", mode, "-reuseport="+strconv.FormatBool(reuse))
+				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65534, Gid: 65534}}
+				cmd.Env = []string{}
+				out, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				sc := bufio.NewScanner(out)
+				var lines []string
+				if sc.Scan() {
+					lines = append(lines, sc.Text())
+				}
+				if len(lines) > 0 && strings.HasSuffix(lines[0], "BOUND") {
+					for i := 0; i < 40; i++ {
+						c, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+						if err == nil {
+							_ = c.Close()
+						}
+					}
+				}
+				for sc.Scan() {
+					lines = append(lines, sc.Text())
+				}
+				_ = cmd.Wait()
+				t.Logf("child(root, 127.0.0.1, reuseport=%v): %s", childReuse, strings.Join(lines, " | "))
+				_ = lc.Close()
+			}
+		}
+	}
+}
