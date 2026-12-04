@@ -654,7 +654,7 @@ A1a（ready だけ）は勧めない。運転中の窓（R2 の約 500 ms、R3 �
 
 ## 付録: PoC
 
-- 原本: [m1-port-window-poc/](m1-port-window-poc/)（`portpoc` パッケージ）。調査者の PoC、レビュー役の PoC、下の再現の版は、それぞれ前のものにテストを足した形なので、いちばん後の版（レビュー役の2回目の確認で使ったもの）だけを置いた。版の関係は、そのフォルダの README。テスト用バイナリの役は `poc-child` と `poc-crossuid`。
+- 原本: [m1-port-window-poc/](m1-port-window-poc/)（`portpoc` パッケージ）。調査者の PoC、レビュー役の PoC、下の再現の版、レビュー役の2回目の確認で使った版は、それぞれ前のものにテストと数えるもの、flag を足した形（既存の関数も少し変えたが、既定の値での動きは同じ）なので、いちばん後の版だけを置いた。版の関係は、そのフォルダの README。テスト用バイナリの役は `poc-child` と `poc-crossuid`。
 - 主なテスト:
   - `TestStartScenes`、`TestRuntimeScenes`: `upstream.StartExec` を使い、hub の dial の関門を真似た小さな転送役で場面を当てる。
   - `TestCoexist`、`TestPerf`、`TestFDPassing`、`TestUnixSocket`。

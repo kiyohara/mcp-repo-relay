@@ -3,18 +3,19 @@
 調査メモ [m1-port-window.md](../m1-port-window.md) の実測に使った PoC の原本。README §10 の D53 は、exec の port の窓を閉じる確認（A1b'）を M2 の最初の PR で実装し、**組んだ後に、調査メモの場面 J、G、G' を含めて当て直す**、としている。そのときに、場面の作り方をここから取る。
 
 - **製品のコードでもテストでもない。保守しない。** 2026-12-01 の調査のときの形のまま置いてある。main の変化に合わせて直すことはしない。
+- 各ファイルの先頭のコメント（`TEMPORARY PoC (not committed)` など）は、調査の時点のもの。リポジトリに置いた後も、原本のまま変えていない。
 - `go build ./...`、`go vet ./...`、`go test ./...`、`golangci-lint run` の対象にならないよう、拡張子に `.txt` を足してある（`*.go.txt`、`*.s.txt`）。動かすときは、下の手順で一時フォルダに `.txt` を外して写す。
 - 2026-12-04 の main（`552ec8b`）で、テスト用バイナリを作れることだけを確かめた（`go test -c`。Linux と darwin/arm64）。動かしてはいない。
 - token は、どれも `github_pat_dummy` で始まるダミー（`github_pat_dummy_poc`）。本物の `op`、本物の Docker、外向きの通信は使わない。
 
 ## 1. 版の関係と、置いたもの
 
-調査では、PoC が4つの版に分かれていた（どれも一時フォルダ。いまは消えうる）。後の版は、前の版にファイルを足し、数えるものと flag を足しただけなので、**いちばん後の版だけを置いた。**
+調査では、PoC が4つの版に分かれていた（どれも一時フォルダ。いまは消えうる）。後の版は、前の版にファイルを足し、数えるものと flag を足した（既存の関数も少し変えたが、既定の値での動きは同じ）ので、**いちばん後の版だけを置いた。**
 
 | 版 | 作った人 | 前の版との違い |
 |---|---|---|
 | 1. 調査者の PoC | 調査者 | — |
-| 2. レビュー役の PoC | 1回目のレビュー役 | `rv_*`、`libproc_*` を足した。`harness_test.go` に、断った回を張る前・張った後に分けて数えるものを足し、`main_test.go` に役（`rv-joiner`、`rv-bind`）を、`scenes_test.go` に flag（`-poc.every`、`-poc.rscenes`）を足した。既定の値では、1 と同じ動き |
+| 2. レビュー役の PoC | 1回目のレビュー役 | `rv_*`、`libproc_*` を足した。`harness_test.go` に、断った回を張る前・張った後に分けて数えるものを足し、`start` の `onStarted` に子の pid を渡すようにした。`main_test.go` に役（`rv-joiner`、`rv-bind`）を、`scenes_test.go` に flag（`-poc.every`、`-poc.rscenes`）を足し、R の場面のログの形を変えた。既定の値では、1 と同じ動き |
 | 3. 調査者の再現 | 調査者 | 2 に `probe_test.go` を足した |
 | 4. レビュー役の2回目 | 2回目のレビュー役 | 3 に `late_*` を足した（G'） |
 
@@ -54,7 +55,7 @@
 | 隙 A（§5.1.3） | `TestRVGap` の A | — |
 | 試しの bind（§5.1.4） | `TestProbeReusePort` | 各組 10 回で固定 |
 | bind の共存（§5.1.2 の表） | `TestCoexist`（`127.0.0.1`、`0.0.0.0`、`[::]`）、`TestRVCoexist`（v6only、v4-mapped を足したもの） | — |
-| 別のユーザー（§5.1.2。Linux） | `TestCrossUID`、`TestRVCrossUIDBind` | dev コンテナの root で動かす。root でなければ skip |
+| 別のユーザー（§5.1.2。Linux） | `TestCrossUID`、`TestRVCrossUIDBind` | dev コンテナの root で、`bin/` に作ったテスト用バイナリから動かす（`go test` の形では FAIL する。§3.2）。root でなければ skip |
 | libproc と、バッファの長さ（§5.1.5、§5.1.6） | `TestRVLibproc` | darwin/arm64 だけ |
 | `struct socket_fdinfo` の offset（§5.1.2） | `TestDiscoverProcInfo` | macOS だけ |
 | 費用（§5.1.2） | `TestPerf` | `-poc.procs=500`（眠るプロセスを足す。502 個の測定） |
@@ -85,7 +86,7 @@ scripts/dev.sh go test -v -run 'TestStartScenes|TestRuntimeScenes' ./zz-portpoc/
 scripts/dev.sh go test -v -run 'TestRVJoin|TestRVGap|TestRVReusePortRace|TestRV2LateReusePort' ./zz-portpoc/
 ```
 
-- テストの時間: `TestStartScenes` と `TestRuntimeScenes` は、既定の 10 回で数分かかる。全部を1度に流すときは `-timeout 30m` を足す。
+- テストの時間: `TestStartScenes` と `TestRuntimeScenes` は、既定の 10 回で数分かかる。
 - 調査メモ §2 の「`go test` から動かす場合と、テスト用バイナリを bind mount の上から実行する場合で、S2 が入れ替わる」を見るときは、バイナリを作ってから実行する（`bin/` は gitignore 済み）。
 
   ```sh
@@ -93,17 +94,28 @@ scripts/dev.sh go test -v -run 'TestRVJoin|TestRVGap|TestRVReusePortRace|TestRV2
   scripts/dev.sh bin/portpoc.test -test.v -test.run TestStartScenes -poc.runs=10
   ```
 
-- **別の uid の場面:** dev コンテナは root で動くので、`TestCrossUID` と `TestRVCrossUIDBind` は、テストの中で `SysProcAttr.Credential` を使い、相手を uid 65534、確認役を uid 1000 で起動する。何も用意は要らない。root でないコンテナでは skip する。子がふつうのユーザーで、相手が別のユーザーの組（調査メモ §10 の未確認）を作るには、テストを書き足す必要がある。
+- **別の uid の場面（`TestCrossUID`、`TestRVCrossUIDBind`）は、`go test` の形では動かない。** テストは、自分のバイナリを uid 65534（相手）と uid 1000（確認役）で起動し直す（`SysProcAttr.Credential`）。`go test` はバイナリを 0700 の `/tmp/go-build…` に置くので、その uid からは実行できず、`fork/exec …: permission denied` で FAIL する。上と同じく、`bin/` に作ってから実行する（dev コンテナは root で動く。root でなければ skip する）。
+
+  ```sh
+  scripts/dev.sh go test -c -o bin/portpoc.test ./zz-portpoc/
+  scripts/dev.sh bin/portpoc.test -test.v -test.run 'TestCrossUID|TestRVCrossUIDBind'
+  ```
+
+  2026-12-04 にこの形で動かし、2つとも PASS した。結果は調査メモ §5.1.2 と同じ形（確認役は「the listener (uid 65534) is not held by the group」と判定し、相手の `/proc/<pid>/fd` は Permission denied。uid 65534 が隣に bind できたのは v6only の `[::]` だけで、受けた接続は 0）。
+- 全部を1度に流すときも、同じ理由で `bin/` に作ったバイナリを使い、`-test.timeout=30m` を足す（`scripts/dev.sh bin/portpoc.test -test.v -test.timeout=30m`）。
+- 子がふつうのユーザーで、相手が別のユーザーの組（調査メモ §10 の未確認）を作るには、テストを書き足す必要がある。
 
 ### 3.3 macOS（`scripts/test-darwin.sh`）
 
 **先に、呼ばれたことを記録するだけの stub の `op` を PATH の先頭に置き、最後に記録が空であることを確かめる**（PoC は `op` を呼ばないが、このリポジトリの決まり）。
 
 ```sh
-scripts/test-darwin.sh ./zz-portpoc -- -test.v -test.run 'TestRVJoin|TestRVGap|TestRV2LateReusePort|TestRVLibproc|TestProbeReusePort'
+scripts/test-darwin.sh ./zz-portpoc -- -test.v -test.run 'TestRVJoin|TestRVGap|TestRV2LateReusePort|TestRVLibproc'
+scripts/test-darwin.sh ./zz-portpoc -- -test.v -test.run TestProbeReusePort
 scripts/test-darwin.sh ./zz-portpoc -- -test.v -test.run 'TestStartScenes|TestRuntimeScenes' -poc.runs=10
 ```
 
+- `TestProbeReusePort` は、macOS で約 7 分かかる（レビュー役の実測で 401 秒）。子が `SO_REUSEPORT` を立てている組では、試しの socket が bind している間の dial が、どれも 1 秒の期限まで待つため。`scripts/test-darwin.sh` は既定で `-test.timeout=10m` を付けるので、1つなら収まる。全部を1度に流すときは、`--` の後ろに `-test.timeout=30m` を足す。
 - PoC の flag（`-poc.runs` など）は、`--` の後ろに `-test.` を付けずに書く（`--` の後ろはそのままテスト用バイナリに渡る）。
 - `libproc_darwin_arm64` は arm64 だけなので、Intel の Mac（`test-darwin.sh` が amd64 で作る）では作れない。amd64 で動かすには、asm を書き足す。
 - 作ったバイナリは `bin/darwin-test/zz-portpoc.test` に残る。終わったら消す。
@@ -120,7 +132,7 @@ A1b' を組んだ後は、PoC の `findGroupListener` と `recheck` ではなく
 
 ## 4. `hub-pr31/`: PR #31 の作業中に使った一時テスト
 
-PR #31（ready の後に upstream の port を取られたときの `startReady` の再試行）の作業中に、起動の窓を `internal/hub` の中で作ったテストの写し。`package hub` で、`internal/hub` のテストの helper（`newRunEnv`、`leakConfig`、`rawArg`、`envToken`、`unixClient`、`h.hooks.startExec` など）に頼る。PR #31 の作業中（2026-12-01）のブランチに対して書いたもので、**いまの main で作れるかは確かめていない。** 動かすときも、`internal/hub` に置くのは、その場の一時フォルダの worktree だけにする。
+PR #31（ready の後に upstream の port を取られたときの `startReady` の再試行）の作業中に、起動の窓を `internal/hub` の中で作ったテストの写し。`package hub` で、`internal/hub` のテストの helper（`newRunEnv`、`leakConfig`、`rawArg`、`envToken`、`unixClient`、`h.hooks.startExec` など）に頼る。PR #31 の作業中（2026-12-01）のブランチに対して書いたもの。2026-12-04 に、PR #35 のレビュー役が3つを `internal/hub` に写し、linux 向けの `go vet ./internal/hub/` が通ることを確かめた（動かしてはいない。macOS 向けは確かめていない）。 動かすときも、`internal/hub` に置くのは、その場の一時フォルダの worktree だけにする。
 
 | ファイル | 中身 |
 |---|---|
