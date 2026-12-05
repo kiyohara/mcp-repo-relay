@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -54,16 +55,32 @@ func (s ExecSpec) validate() error {
 }
 
 // execHooks are the points where the tests replace the system: sending
-// signals, and how long a forced stop may take to be confirmed.
+// signals, how long a forced stop may take to be confirmed, the reads of the
+// owner check, and two points inside Dial.
 type execHooks struct {
 	kill     func(pid int, sig syscall.Signal) error
 	killWait time.Duration
+	owner    ownerHooks
+	// beforeDial, if not nil, runs in Dial after the check before the dial
+	// and before the dial; afterDial runs after the dial and before the
+	// check after it. They make the gaps between the steps deterministic.
+	beforeDial func()
+	afterDial  func()
 }
 
-var defaultExecHooks = execHooks{kill: syscall.Kill, killWait: cleanupMargin}
+var defaultExecHooks = execHooks{kill: syscall.Kill, killWait: cleanupMargin, owner: defaultOwnerHooks()}
 
-// StartExec starts the executable of s in its own process group and returns
-// once it is ready.
+// StartExec starts the executable of s in a session of its own (Setsid),
+// whose process group id is its pid, and returns once it is ready and the
+// listener on its port has been found in that group (the owner check).
+//
+// The owner check (docs/design/m2-owner-check.md §3): after the readiness
+// request, the listener on 127.0.0.1:<port> must be held by a process of the
+// group of the child, on exactly 127.0.0.1 over AF_INET, without
+// SO_REUSEPORT; on Linux, it must also be the only listener that can receive
+// connections to 127.0.0.1:<port>. If it is not, the start fails with
+// StageOwner (Err is an *OwnerError). The listener found here is the one
+// that Dial checks for every new connection.
 //
 // ctx limits only the start and the wait for readiness. After StartExec has
 // returned, ending ctx does nothing to the child, which lives until Stop is
@@ -103,9 +120,15 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 		// Never nil: os/exec passes the environment of this process on then.
 		Env: append([]string{}, s.Env...),
 		Dir: s.Dir,
-		// Its own process group: signals reach the whole group, and a Ctrl-C
-		// in the terminal of the hub does not reach the child directly.
-		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
+		// A session of its own, whose only process group has the id of the
+		// child: signals reach the whole group, a Ctrl-C in the terminal of
+		// the hub does not reach the child directly (the child is not in the
+		// foreground job, and has no controlling terminal), and no process
+		// outside the session can join the group (setpgid answers EPERM), so
+		// that the owner check sees only the child and its descendants.
+		// Setpgid must not be set as well: the child would call setpgid after
+		// setsid and fail to start with EPERM.
+		SysProcAttr: &syscall.SysProcAttr{Setsid: true},
 		WaitDelay:   waitDelay,
 	}
 	if o.Output != nil {
@@ -120,6 +143,7 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 
 	u := &execUpstream{
 		url:      *base,
+		port:     s.Port,
 		pid:      cmd.Process.Pid,
 		cmd:      cmd,
 		log:      log,
@@ -137,8 +161,21 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 	var startErr error
 	switch outcome {
 	case readyOK:
-		log.Info("upstream is ready", "pid", u.pid, "elapsed", time.Since(started))
-		return u, nil
+		alive := func() bool { return !u.group().reaped() }
+		id, reason := findListener(hooks.owner, u.pid, s.Port, alive)
+		switch {
+		case ctx.Err() != nil:
+			// ctx ended during the check: the start was canceled, whatever
+			// the check found.
+			startErr = startCanceled(ctx.Err())
+		case reason != "":
+			u.logOwnerFailure(reason, "ready")
+			startErr = &StartError{Stage: StageOwner, Err: &OwnerError{Reason: reason, Port: s.Port, atReady: true}}
+		default:
+			u.owner = id
+			log.Info("upstream is ready", "pid", u.pid, "elapsed", time.Since(started))
+			return u, nil
+		}
 	case readyExited:
 		// Stop has not been called yet, so Err is the *ExitError.
 		startErr = &StartError{Stage: StageExited, Err: u.Err()}
@@ -167,18 +204,29 @@ func startCanceled(err error) error {
 // execUpstream is the Upstream of StartExec.
 type execUpstream struct {
 	url   url.URL
+	port  int
 	pid   int // of the child; also the id of its process group
 	cmd   *exec.Cmd
 	log   *slog.Logger
 	grace time.Duration
 	hooks execHooks
+	// owner is the listener found at ready. Set before StartExec returns u;
+	// read only after.
+	owner listenerID
 
 	done chan struct{} // closed by wait
 
 	mu sync.Mutex
-	// stopFirst: Stop was called before done closed. Decided under mu,
-	// together with closing done, so that Err has one answer.
+	// stopFirst: Stop was called before done closed and before a failed
+	// owner check latched. Decided under mu, together with closing done and
+	// with ownerErr, so that Err has one answer.
 	stopFirst bool
+	// latched is the first failed owner check of Dial; from then on Dial
+	// fails at once with it.
+	latched *OwnerError
+	// ownerErr is latched if the latch came before done closed and before
+	// any call of Stop: then it is the value of Err.
+	ownerErr *OwnerError
 	// exitErr is the value of Err, set when done closes.
 	exitErr error
 	// groupEmptyAtExit: the process group had no member left when the child
@@ -221,7 +269,13 @@ func (u *execUpstream) wait() {
 	u.mu.Lock()
 	u.groupEmptyAtExit = groupEmpty
 	requested := u.stopFirst
-	if !requested {
+	switch {
+	case requested:
+	case u.ownerErr != nil:
+		// The cause decided first wins: the exit is most likely the result
+		// of the SIGTERM that the latch sent.
+		u.exitErr = u.ownerErr
+	default:
 		u.exitErr = exitErr
 	}
 	close(u.done)
@@ -241,16 +295,15 @@ func (u *execUpstream) wait() {
 }
 
 func (u *execUpstream) Stop(ctx context.Context) error {
-	u.stopOnce.Do(func() {
-		u.mu.Lock()
-		running := !isClosed(u.done)
-		u.stopFirst = running
-		u.mu.Unlock()
-		go func() {
-			u.stopErr = u.terminate(running)
-			close(u.stopDone)
-		}()
-	})
+	// Which came first, this Stop or a latch, is decided here under mu; the
+	// latch decides it the same way (latch). Who starts the termination
+	// does not matter for Err.
+	u.mu.Lock()
+	if !isClosed(u.done) && u.ownerErr == nil {
+		u.stopFirst = true
+	}
+	u.mu.Unlock()
+	u.startTerminate()
 	select {
 	case <-u.stopDone:
 	case <-ctx.Done():
@@ -262,8 +315,98 @@ func (u *execUpstream) Stop(ctx context.Context) error {
 	return u.stopErr
 }
 
+// startTerminate starts the one termination of the child, for Stop and for
+// the latch, unless it has started already.
+func (u *execUpstream) startTerminate() {
+	u.stopOnce.Do(func() {
+		running := !isClosed(u.done)
+		go func() {
+			u.stopErr = u.terminate(running)
+			close(u.stopDone)
+		}()
+	})
+}
+
+// Dial opens a new connection to the port of the child, checking the
+// listener before and after the dial (see Upstream.Dial). The steps:
+//
+//  1. a failed check latched before: fail without dialing;
+//  2. the check before the dial;
+//  3. the dial;
+//  4. the check after the dial, on the connection that is open now.
+//
+// A failure of step 2 or 4 latches (latch). Nothing is written to the
+// connection here.
+func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
+	u.mu.Lock()
+	latched := u.latched
+	u.mu.Unlock()
+	if latched != nil {
+		return nil, latched
+	}
+	if reason := recheckListener(u.hooks.owner, u.port, u.owner); reason != "" {
+		return nil, u.latch(reason, "before_dial")
+	}
+	if u.hooks.beforeDial != nil {
+		u.hooks.beforeDial()
+	}
+	dialer := net.Dialer{Timeout: dialTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp4", u.url.Host)
+	if err != nil {
+		return nil, err
+	}
+	if u.hooks.afterDial != nil {
+		u.hooks.afterDial()
+	}
+	if reason := recheckListener(u.hooks.owner, u.port, u.owner); reason != "" {
+		_ = conn.Close()
+		return nil, u.latch(reason, "after_dial")
+	}
+	// Another Dial may have latched in the meantime: from then on, no
+	// connection is handed out (README §10 D55).
+	u.mu.Lock()
+	latched = u.latched
+	u.mu.Unlock()
+	if latched != nil {
+		_ = conn.Close()
+		return nil, latched
+	}
+	return conn, nil
+}
+
+// latch records a failed check of Dial and returns the error of every later
+// Dial. The first failure also logs it and starts to stop the child: the
+// port can no longer be trusted, and the hub ends (README §10 D53). Under mu
+// it decides Err the way Stop does: the failure becomes Err only if done has
+// not closed and Stop has not been called.
+func (u *execUpstream) latch(reason OwnerReason, when string) error {
+	u.mu.Lock()
+	first := u.latched == nil
+	if first {
+		u.latched = &OwnerError{Reason: reason, Port: u.port}
+		if !isClosed(u.done) && !u.stopFirst {
+			u.ownerErr = u.latched
+		}
+	}
+	latched := u.latched
+	u.mu.Unlock()
+	if first {
+		u.logOwnerFailure(reason, when)
+		u.startTerminate()
+	}
+	return latched
+}
+
+// logOwnerFailure logs a failed owner check: the fixed reason, the port, the
+// pid of the child and when it happened (ready, before_dial, after_dial).
+func (u *execUpstream) logOwnerFailure(reason OwnerReason, when string) {
+	u.log.Error("the listener on the upstream's port could not be verified; stopping the upstream",
+		"reason", string(reason), "port", u.port, "pid", u.pid, "when", when)
+}
+
 // terminate stops the process group and confirms that it is empty. running
-// says whether the child was still running when Stop was called.
+// says whether the child was still running when the stop started (by Stop,
+// or by the latch of a failed owner check).
 func (u *execUpstream) terminate(running bool) error {
 	if running {
 		u.log.Info("stopping upstream process", "pid", u.pid)
@@ -331,8 +474,9 @@ func (u *execUpstream) signalGroup(sig syscall.Signal) { u.group().signal(sig) }
 func (u *execUpstream) probeGroup() (empty bool, answer string) { return u.group().probe() }
 
 // processGroup is a supervised process that was started in a process group
-// of its own (Setpgid), so that the id of the group is its pid: the child of
-// StartExec, and every docker command of StartDocker.
+// of its own (Setpgid: every docker command of StartDocker) or in a session
+// of its own (Setsid: the child of StartExec); either way the id of the
+// group is its pid.
 type processGroup struct {
 	pid     int
 	process *os.Process // started from the pid; tells whether it was reaped

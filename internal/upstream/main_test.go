@@ -33,6 +33,9 @@ import (
 //     never listen, exit on request, leave a grandchild behind).
 //   - upstream-test-linger: the grandchild that upstream-test-child leaves
 //     behind.
+//   - owner-test-*: the roles of the tests of the owner check, in
+//     owner_roles_test.go (Linux and macOS only), registered in
+//     extraTestRoles.
 //   - a docker that hangs: with testDockerHangEnv in its environment, the
 //     test binary is a docker command whose subcommands named there never
 //     finish (a daemon that does not answer), and which hands every other
@@ -79,9 +82,17 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// extraTestRoles are roles of the test binary that live in files with a
+// build tag (the roles of the owner check, owner_roles_test.go), so that this
+// file still builds for every system. They register themselves in init.
+var extraTestRoles = map[string]func(args []string) int{}
+
 func runIfTestChild() {
 	if len(os.Args) < 2 {
 		return
+	}
+	if role, ok := extraTestRoles[os.Args[1]]; ok {
+		os.Exit(role(os.Args[2:]))
 	}
 	switch os.Args[1] {
 	case testChildArg:

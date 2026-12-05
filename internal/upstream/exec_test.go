@@ -1259,7 +1259,7 @@ func TestStopBetweenReapAndDoneDoesNotSignalAnEmptyGroup(t *testing.T) {
 			h := newHarness(t)
 			var signals signalRecorder
 			spec := h.childSpec(true, "-linger", "-linger-setsid")
-			up, err := h.run(context.Background(), &spec, h.opts(), execHooks{kill: signals.kill, killWait: cleanupMargin})
+			up, err := h.run(context.Background(), &spec, h.opts(), execHooks{kill: signals.kill, killWait: cleanupMargin, owner: defaultOwnerHooks()})
 			if err != nil {
 				t.Fatalf("startExec: %v", err)
 			}
@@ -1318,7 +1318,7 @@ func TestStopAfterExitWithEmptyGroupSendsNothing(t *testing.T) {
 	h := newHarness(t)
 	var signals signalRecorder
 	spec := h.childSpec(true)
-	up, err := h.run(context.Background(), &spec, h.opts(), execHooks{kill: signals.kill, killWait: 300 * time.Millisecond})
+	up, err := h.run(context.Background(), &spec, h.opts(), execHooks{kill: signals.kill, killWait: 300 * time.Millisecond, owner: defaultOwnerHooks()})
 	if err != nil {
 		t.Fatalf("startExec: %v", err)
 	}
@@ -1353,6 +1353,7 @@ func TestLeftBehind(t *testing.T) {
 				return syscall.Kill(pid, sig)
 			},
 			killWait: 300 * time.Millisecond,
+			owner:    defaultOwnerHooks(),
 		}
 	}
 	requireLeftBehind := func(t *testing.T, err error, pid int) {

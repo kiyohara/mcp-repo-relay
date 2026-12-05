@@ -103,10 +103,28 @@ type Upstream interface {
 	Done() <-chan struct{}
 
 	// Err is nil until Done is closed. After that it is nil if Stop was
-	// called before Done closed, whatever the exit status, and otherwise an
-	// *ExitError, even for exit code 0: an exit nobody asked for is a
-	// failure. A Stop after Done does not change it.
+	// called before Done closed, whatever the exit status; an *OwnerError
+	// (wrapping ErrNotVerified) if a failed owner check latched before Done
+	// closed and before any call of Stop; and otherwise an *ExitError, even
+	// for exit code 0: an exit nobody asked for is a failure. The stop that
+	// the latch starts is not a call of Stop: a later Stop shares it (and
+	// returns its result) but does not change Err. A Stop after Done does
+	// not change it.
 	Err() error
+
+	// Dial opens a new connection to the upstream's port. For exec, it checks
+	// before and after the dial that the listener on 127.0.0.1:<port> is still
+	// the one that was found in the process group of the child when it became
+	// ready (and, on Linux, that no listener there has SO_REUSEPORT). If a
+	// check fails, it closes the connection, returns an error that wraps
+	// ErrNotVerified, and from then on fails every call without dialing; it
+	// also starts to stop the child, so that Done closes and Err wraps
+	// ErrNotVerified (see Err). No byte has been written to a connection that
+	// Dial returns, and none to a connection that Dial closed. The dial itself
+	// is limited by ctx and by a limit of its own (10s, the dial timeout of
+	// the M1 transport); the checks are not (they take milliseconds). For
+	// docker, Dial is a plain dial with the same limit (D53: no check).
+	Dial(ctx context.Context) (net.Conn, error)
 
 	// Stop stops the upstream gracefully, moves on to a forced stop after
 	// Options.StopGrace, and returns nil once it has confirmed that nothing
@@ -220,6 +238,10 @@ const (
 	// StageExited: the process exited before it was ready. StartError.Err is
 	// an *ExitError.
 	StageExited
+	// StageOwner: the listener on the port is not the upstream's (exec
+	// only). The child has been stopped. StartError.Err is an *OwnerError,
+	// which wraps ErrNotVerified.
+	StageOwner
 )
 
 // String returns a short name of the stage.
@@ -235,6 +257,8 @@ func (s Stage) String() string {
 		return "ready"
 	case StageExited:
 		return "exited"
+	case StageOwner:
+		return "owner"
 	}
 	return "stage(" + strconv.Itoa(int(s)) + ")"
 }
@@ -261,6 +285,8 @@ func (e *StartError) Error() string {
 		what = "upstream did not become ready"
 	case StageExited:
 		what = "upstream exited before it was ready"
+	case StageOwner:
+		what = "upstream port could not be verified"
 	default:
 		what = "upstream failed to start (" + e.Stage.String() + ")"
 	}
@@ -278,6 +304,84 @@ func (e *StartError) Unwrap() error { return e.Err }
 // is left. Test for it with errors.Is. The message of the wrapping error
 // names what may be left: the pid for exec, the container name for docker.
 var ErrLeftBehind = errors.New("upstream may be left running")
+
+// dialTimeout limits the dial of Upstream.Dial (the dial timeout of the M1
+// transport of the hub).
+const dialTimeout = 10 * time.Second
+
+// OwnerCheckBudget is the time that the self-test and the check at ready are
+// allowed in the start budget of the relay (hub.StartBudget) for an exec
+// upstream. It is an estimate with a wide margin (each takes a few
+// milliseconds; docs/design/m2-owner-check.md §3.7), not a limit: nothing
+// stops the check when it takes longer.
+const OwnerCheckBudget = time.Second
+
+// ErrNotVerified is wrapped by every failure of the owner check.
+var ErrNotVerified = errors.New("the listener on the upstream's port could not be verified as the upstream's")
+
+// OwnerReason is a fixed word for why the owner check failed.
+type OwnerReason string
+
+// The reasons of a failed owner check.
+const (
+	// OwnerNoListener: nothing of the group listens on exactly
+	// 127.0.0.1:<port>.
+	OwnerNoListener OwnerReason = "no_listener"
+	// OwnerOther: (Linux) another listener can receive connections to
+	// 127.0.0.1:<port>.
+	OwnerOther OwnerReason = "other_listener"
+	// OwnerReusePort: the listener has SO_REUSEPORT.
+	OwnerReusePort OwnerReason = "reuse_port"
+	// OwnerChanged: the listener is not the one found at ready.
+	OwnerChanged OwnerReason = "changed"
+	// OwnerUnreadable: the system did not tell (a read failed, an answer
+	// did not parse).
+	OwnerUnreadable OwnerReason = "unreadable"
+)
+
+// ownerHint is the fixed hint of a failed check at ready. It carries no
+// value of the configuration.
+const ownerHint = "the upstream must listen on exactly 127.0.0.1:${port}, without SO_REUSEPORT, " +
+	"from the process group the hub started (for github-mcp-server: --listen-host 127.0.0.1)"
+
+// OwnerError is a failed owner check. Reason is one of the fixed words
+// (OwnerReason). Port is the upstream's port. Its message carries the
+// reason, the port and, for a check at ready, a fixed hint, nothing else.
+type OwnerError struct {
+	Reason OwnerReason
+	Port   int
+
+	// atReady: the check at ready failed; the message adds the hint.
+	atReady bool
+}
+
+// Error describes the failed check.
+func (e *OwnerError) Error() string {
+	msg := "the listener on 127.0.0.1:" + strconv.Itoa(e.Port) + " is not the upstream's (" + string(e.Reason) + ")"
+	if e.atReady {
+		msg += "; " + ownerHint
+	}
+	return msg
+}
+
+// Unwrap returns ErrNotVerified.
+func (e *OwnerError) Unwrap() error { return ErrNotVerified }
+
+// CheckOwnerSupport is the self-test of the owner check. It runs nothing; it
+// opens and closes three listeners on 127.0.0.1 and looks for them in the
+// process group of this process. An error means that the owner check does
+// not work on this system. On a system other than Linux and macOS it always
+// fails (exec is not supported there).
+//
+// Call it while this process starts no other process. A process that was
+// just forked is in the same group and holds a copy of every fd (close-on-exec
+// or not) until it calls exec: a listener that the self-test closed is then
+// still open, and the self-test fails although the check works (on the safe
+// side, but exec cannot be used). The hub calls it in prepare, which runs
+// nothing (docs/design/m2-owner-check.md §3.5).
+func CheckOwnerSupport() error {
+	return checkOwnerSupport(defaultOwnerHooks())
+}
 
 // ExitError is an exit of the upstream that nobody asked for. Code is the
 // exit code. When a signal ended the process, Code is -1 and Signal is the
