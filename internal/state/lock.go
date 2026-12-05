@@ -1,12 +1,12 @@
 package state
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -15,9 +15,16 @@ import (
 const (
 	// startFailedName is the record of a failed start.
 	startFailedName = "start-failed"
-	// maxStartFailedRecord bounds what is read of that record.
+	// maxStartFailedRecord bounds what is read of that record. A record
+	// written by MarkStartFailed is about 45 bytes.
 	maxStartFailedRecord = 4 << 10
+	// maxExitCode is the largest exit code in a start failure.
+	maxExitCode = 255
 )
+
+// errStartFailure is returned for a start failure that is not one of the
+// recorded forms. It does not quote what was given.
+var errStartFailure = errors.New(`invalid start failure: want "exit <code>" (0 to 255), "timeout" or "signal"`)
 
 // Lock is the flock (LOCK_EX) on hub.lock. While some process holds it, a
 // hub of the key is alive: starting, running or stopping
@@ -34,13 +41,13 @@ func (d *Dir) TryLock() (l *Lock, ok bool, err error) {
 	// (exec.Cmd.ExtraFiles) reaches a child.
 	f, err := os.OpenFile(d.LockPath(), os.O_RDWR|os.O_CREATE, fileMode)
 	if err != nil {
-		return nil, false, fmt.Errorf("open the lock file: %w", err)
+		return nil, false, pathError("open the lock file", d.LockPath(), err)
 	}
 	locked, err := flockNB(f)
 	if err != nil || !locked {
 		_ = f.Close()
 		if err != nil {
-			return nil, false, fmt.Errorf("take the lock: %w", err)
+			return nil, false, pathError("take the lock", d.LockPath(), err)
 		}
 		return nil, false, nil
 	}
@@ -87,28 +94,55 @@ func (l *Lock) File() *os.File { return l.f }
 func (l *Lock) Close() error { return l.f.Close() }
 
 // MarkStartFailed writes the record of a failed start to <Path>/start-failed
-// (mode 0600, replaced with a rename): one line, made of the time in UTC
-// (RFC 3339 with nanoseconds), a space, and what, which tells how the hub
-// ended (its exit code, or "timeout"; the caller chooses the words). what
-// must be one line, not empty. Only a relay that holds the lock calls it
-// (docs/design/m2-relay.md §5.8).
+// (mode 0600, replaced with a rename). Only a relay that holds the lock
+// calls it (docs/design/m2-relay.md §5.7, §5.8).
 //
-// The time in the line is for people; [Dir.StartFailedSince] compares the
-// modification time of the file.
+// what tells how the hub ended, in one of three forms: "exit <code>", the
+// exit code of the hub in decimal (0 to 255, no leading zeros);
+// "timeout", the wait for the hub ran out; "signal", the hub ended on a
+// signal and has no exit code. Anything else is an error that does not
+// quote what.
+//
+// The record is one line: the time of the call in UTC (RFC 3339 with
+// nanoseconds), a space, and what. The file gets the same time as its
+// modification time, which [Dir.StartFailedSince] compares; it is set
+// explicitly because the file system may stamp a file from a coarser clock
+// than time.Now, a little before the time a waiting relay took as its t0.
 func (d *Dir) MarkStartFailed(what string) error {
-	if what == "" || strings.ContainsAny(what, "\r\n") {
-		return fmt.Errorf("invalid start failure %q: want one line", what)
+	if !validStartFailure(what) {
+		return errStartFailure
 	}
-	line := time.Now().UTC().Format(time.RFC3339Nano) + " " + what + "\n"
-	return d.writeFileAtomic(startFailedName, []byte(line))
+	now := time.Now()
+	line := now.UTC().Format(time.RFC3339Nano) + " " + what + "\n"
+	return d.writeFileAtomic(startFailedName, []byte(line), now)
+}
+
+// validStartFailure reports whether what is one of the forms of
+// [Dir.MarkStartFailed].
+func validStartFailure(what string) bool {
+	switch what {
+	case "timeout", "signal":
+		return true
+	}
+	code, ok := strings.CutPrefix(what, "exit ")
+	if !ok || code == "" || len(code) > 3 || (len(code) > 1 && code[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		if code[i] < '0' || code[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(code)
+	return err == nil && n <= maxExitCode
 }
 
 // ClearStartFailed removes the record of a failed start. A missing record is
 // not an error.
 func (d *Dir) ClearStartFailed() error {
-	err := os.Remove(filepath.Join(d.Path, startFailedName))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove %s: %w", startFailedName, err)
+	path := filepath.Join(d.Path, startFailedName)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return pathError("remove", path, err)
 	}
 	return nil
 }
@@ -116,7 +150,10 @@ func (d *Dir) ClearStartFailed() error {
 // StartFailedSince reports whether the record of a failed start was written
 // at t or later, by the modification time of the file, and returns its line
 // then (without the line break; "<time> <what>", as [Dir.MarkStartFailed]
-// wrote it). Without a record, or with an older one, it returns false and "".
+// wrote it, so that what is strings.Cut(line, " ")). Without a record, or
+// with an older one, it returns false and "". A record at t or later that
+// [Dir.MarkStartFailed] would not have written is an error, which does not
+// quote it.
 func (d *Dir) StartFailedSince(t time.Time) (bool, string, error) {
 	path := filepath.Join(d.Path, startFailedName)
 	info, err := os.Stat(path)
@@ -124,7 +161,7 @@ func (d *Dir) StartFailedSince(t time.Time) (bool, string, error) {
 		return false, "", nil
 	}
 	if err != nil {
-		return false, "", fmt.Errorf("check %s: %w", startFailedName, err)
+		return false, "", pathError("check", path, err)
 	}
 	if info.ModTime().Before(t) {
 		return false, "", nil
@@ -135,8 +172,15 @@ func (d *Dir) StartFailedSince(t time.Time) (bool, string, error) {
 		return false, "", nil
 	}
 	if err != nil {
-		return false, "", fmt.Errorf("read %s: %w", startFailedName, err)
+		return false, "", err
 	}
-	line, _, _ := bytes.Cut(data, []byte("\n"))
-	return true, string(line), nil
+	line, ok := strings.CutSuffix(string(data), "\n")
+	stamp, what, cut := strings.Cut(line, " ")
+	if !ok || !cut || strings.Contains(line, "\n") || !validStartFailure(what) {
+		return false, "", fmt.Errorf("the record %q is not one that a relay writes; remove it", path)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+		return false, "", fmt.Errorf("the record %q is not one that a relay writes; remove it", path)
+	}
+	return true, line, nil
 }

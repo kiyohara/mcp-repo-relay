@@ -196,3 +196,28 @@ func TestRespawnsErrors(t *testing.T) {
 		t.Error("RecordRespawn accepted a record over the limit")
 	}
 }
+
+func TestRecordRespawnKeepsTheRecordReadable(t *testing.T) {
+	// Many empty lines fit into the limit, but replaced by times they would
+	// not: RecordRespawn must not write a record that it cannot read back.
+	// It refuses and leaves the record as it was.
+	d := openTestDir(t)
+	writeRespawns(t, d, make([]string, 4000)...)
+	before, err := os.ReadFile(filepath.Join(d.Path, "respawns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCount(t, d, t0, 4000)
+
+	err = d.RecordRespawn(t0, window)
+	if got, readErr := d.RespawnsWithin(t0, window); readErr != nil || got < 4000 {
+		t.Fatalf("after RecordRespawn (error %v): RespawnsWithin = %d, %v; want at least 4000 and no error", err, got, readErr)
+	}
+	if err == nil {
+		t.Fatal("RecordRespawn wrote a record over the limit")
+	}
+	after, readErr := os.ReadFile(filepath.Join(d.Path, "respawns"))
+	if readErr != nil || string(after) != string(before) {
+		t.Errorf("the refused RecordRespawn changed the record (%v)", readErr)
+	}
+}

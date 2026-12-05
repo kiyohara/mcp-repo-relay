@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -35,6 +36,12 @@ type respawnLine struct {
 // exactly window before now, or older, is out. Without the file the count
 // is 0. Only a relay that holds the lock calls it (docs/design/m2-relay.md
 // §8).
+//
+// Beyond the memo, two cases are errors, which never loosen the limit: a
+// window that is not positive (the caller turns its default of 0 into 10
+// minutes first), and a record larger than 64 KiB, far more than
+// [Dir.RecordRespawn] writes. The caller treats any error as "do not start
+// the hub again", never as a count of 0.
 func (d *Dir) RespawnsWithin(now time.Time, window time.Duration) (int, error) {
 	lines, err := d.readRespawns(now, window)
 	if err != nil {
@@ -55,6 +62,11 @@ func (d *Dir) RespawnsWithin(now time.Time, window time.Duration) (int, error) {
 // takes its place, so that the count does not go down. A time after now is
 // kept as it is. Only a relay that holds the lock calls it
 // (docs/design/m2-relay.md §8).
+//
+// The errors of [Dir.RespawnsWithin] apply. In addition, when the new record
+// would be larger than 64 KiB (many unreadable lines, each turned into a
+// time), it is an error and the record is left as it was, so that it stays
+// readable.
 func (d *Dir) RecordRespawn(now time.Time, window time.Duration) error {
 	lines, err := d.readRespawns(now, window)
 	if err != nil {
@@ -71,7 +83,11 @@ func (d *Dir) RecordRespawn(now time.Time, window time.Duration) error {
 		}
 	}
 	out.WriteString(stamp + "\n")
-	return d.writeFileAtomic(respawnsName, []byte(out.String()))
+	if out.Len() > maxRespawnsRecord {
+		return fmt.Errorf("the respawn record would be larger than %d bytes; it was left as it is (remove %q to count again)",
+			maxRespawnsRecord, filepath.Join(d.Path, respawnsName))
+	}
+	return d.writeFileAtomic(respawnsName, []byte(out.String()), time.Time{})
 }
 
 // readRespawns reads the record and classifies its lines against now and
@@ -85,7 +101,7 @@ func (d *Dir) readRespawns(now time.Time, window time.Duration) ([]respawnLine, 
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the respawn record: %w", err)
+		return nil, err
 	}
 	var lines []respawnLine
 	for text := range strings.Lines(string(data)) {

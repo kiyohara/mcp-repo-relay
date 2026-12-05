@@ -395,3 +395,23 @@ func TestRemoveStaleSocket(t *testing.T) {
 		}
 	})
 }
+
+func TestChooseFallbackSocketUnusableTMPDIR(t *testing.T) {
+	// A TMPDIR with a line break is a valid directory name, but the record
+	// could not hold it: SocketPath would refuse what was written. It is
+	// refused before anything is created.
+	for _, name := range []string{"a\nb", "a\rb"} {
+		d, tmp := openDeepDir(t)
+		odd := filepath.Join(tmp, name)
+		mkdirMode(t, odd, 0o755)
+		if got, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + odd}, 1000); err == nil {
+			t.Errorf("TMPDIR %q: ChooseFallbackSocket = %q, want an error", odd, got)
+		}
+		if _, err := os.Lstat(filepath.Dir(fallbackPath(odd, d.Key))); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("TMPDIR %q: the socket directory was created: %v", odd, err)
+		}
+		if _, err := os.Lstat(filepath.Join(d.Path, "socket-path")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("TMPDIR %q: the record was written: %v", odd, err)
+		}
+	}
+}

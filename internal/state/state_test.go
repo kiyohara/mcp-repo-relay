@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakegit"
@@ -496,5 +497,131 @@ func requireOwnerIsMe(t testing.TB, path string) {
 	}
 	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || int(stat.Uid) != os.Geteuid() {
 		t.Errorf("%s does not belong to the current user", path)
+	}
+}
+
+func TestErrorsDoNotQuoteOutsideText(t *testing.T) {
+	// The errors are written to stderr by the relay. They hold no text that
+	// git or another package chose (docs/design/m2-relay.md §3.2): git's
+	// output is not shown at all, and an error of the operating system is
+	// given as a fixed class. The cause stays available to errors.Is.
+	ctx := context.Background()
+	base := realTempDir(t)
+	narrow := []string{"PATH=/usr/bin:/bin", "HOME=" + base}
+
+	notADir := filepath.Join(base, "MARKER_FROM_GIT_STDOUT")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, toplevel := range []string{notADir, filepath.Join(base, "MARKER_MISSING")} {
+		g := fakegit.New(t)
+		g.SetToplevel(toplevel)
+		env := g.Env(narrow)
+		g.RequireFirstInPath(t, pathOf(env))
+		_, err := RepoRoot(ctx, base, env)
+		if err == nil {
+			t.Fatalf("RepoRoot accepted %q", toplevel)
+		}
+		if strings.Contains(err.Error(), "MARKER") {
+			t.Errorf("the error shows what git printed: %v", err)
+		}
+		if !strings.Contains(err.Error(), "--root") {
+			t.Errorf("error %q does not point to --root", err)
+		}
+	}
+
+	missing := filepath.Join(base, "missing.toml")
+	_, err := ReadConfig(missing)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("error %v, want one that is fs.ErrNotExist", err)
+	}
+	if want := fmt.Sprintf("read the config file %q: does not exist", missing); err == nil || err.Error() != want {
+		t.Errorf("error %q, want %q", err, want)
+	}
+
+	if _, err := ResolveRoot(filepath.Join(base, "missing")); err == nil || strings.Contains(err.Error(), "no such file") {
+		t.Errorf("error %v, want one in fixed words", err)
+	}
+}
+
+func TestResolveRootDotDot(t *testing.T) {
+	// ".." after a symbolic link is the parent of the link's target, as for
+	// realpath(3) (README §6.1), not the directory that holds the link.
+	base := realTempDir(t)
+	mkdirMode(t, filepath.Join(base, "a"), 0o755)
+	mkdirMode(t, filepath.Join(base, "a", "b"), 0o755)
+	if err := os.Symlink(filepath.Join(base, "a", "b"), filepath.Join(base, "l")); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(base, "a")
+	for _, in := range []string{base + "/l/..", base + "/l/../", base + "/l/./.."} {
+		if got, err := ResolveRoot(in); err != nil || got != want {
+			t.Errorf("ResolveRoot(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestOpenRefusesReplaceableDirs(t *testing.T) {
+	const key = "0123456789abcdef"
+
+	t.Run("key_dir_symlink", func(t *testing.T) {
+		// Even a link to a private directory of the current user: the link
+		// could point elsewhere after the check.
+		home := realTempDir(t)
+		mkdirMode(t, filepath.Join(home, "mcp-repo-relay"), 0o700)
+		target := filepath.Join(home, "target")
+		mkdirMode(t, target, 0o700)
+		if err := os.Symlink(target, filepath.Join(home, "mcp-repo-relay", key)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(home, key); !errors.Is(err, ErrNotPrivate) {
+			t.Errorf("error %v, want ErrNotPrivate", err)
+		}
+	})
+
+	t.Run("app_dir_not_private", func(t *testing.T) {
+		// Whoever can write the directory above the key's can replace the
+		// key's directory after the check.
+		for _, mode := range []fs.FileMode{0o777, 0o770, 0o755} {
+			home := t.TempDir()
+			app := filepath.Join(home, "mcp-repo-relay")
+			mkdirMode(t, app, mode)
+			if _, err := Open(home, key); !errors.Is(err, ErrNotPrivate) {
+				t.Errorf("mcp-repo-relay with mode %04o: error %v, want ErrNotPrivate", mode, err)
+			}
+			requireMode(t, app, mode)
+		}
+	})
+}
+
+func TestReadConfigNotRegular(t *testing.T) {
+	dir := t.TempDir()
+
+	// A FIFO without a writer: opening it for reading would wait for one.
+	fifo := filepath.Join(dir, "fifo.toml")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReadConfig(fifo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("ReadConfig accepted a FIFO")
+		}
+	case <-time.After(10 * time.Second):
+		// Only a guard against a hang: let the blocked open finish.
+		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+		err := <-done
+		t.Fatalf("ReadConfig blocked on a FIFO without a writer (it returned %v after the writer came)", err)
+	}
+
+	if _, err := ReadConfig(dir); err == nil {
+		t.Error("ReadConfig accepted a directory")
 	}
 }

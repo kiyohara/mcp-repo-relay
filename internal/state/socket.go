@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 )
@@ -36,14 +37,19 @@ const (
 // recorded path with Lstat: it must be a directory, not a symbolic link,
 // owned by the current user, with no bits for the group or others
 // (otherwise the error wraps [ErrNotPrivate]). A record that does not start
-// with "/", is not clean, or does not fit into limit is an error. When that
-// directory does not exist (a temporary directory cleaned up since the
-// record was written), no hub can listen there: path is "" and ok is false,
-// as without a record, so that the relay that takes the lock chooses again.
+// with "/", is not clean, holds more than one line, or does not fit into
+// limit is an error.
+//
+// One exception to "anything wrong is an error" (docs/design/m2-relay.md
+// §3.1): when the directory of the recorded path does not exist (Lstat
+// reports ENOENT; a temporary directory cleaned up since the record was
+// written), path is "" and ok is false, as without a record, and there is
+// no error. No hub can listen there. ok=false does not tell that the hub is
+// gone: the caller keeps calling SocketPath on every round of its wait, and
+// only a relay that has taken the lock chooses a new path.
 //
 // The caller calls it again on every round of its wait for the hub, because
-// another relay may write the record meanwhile (docs/design/m2-relay.md
-// §4.4, §5.5).
+// another relay may write the record meanwhile (§4.4, §5.5).
 func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 	if own := filepath.Join(d.Path, socketName); len(own) <= limit {
 		return own, true, nil
@@ -53,11 +59,11 @@ func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read the socket path record: %w", err)
+		return "", false, err
 	}
 	recorded := string(bytes.TrimSuffix(data, []byte("\n")))
 	if err := checkRecordedSocket(recorded, limit); err != nil {
-		return "", false, fmt.Errorf("the socket path recorded in %s: %w", filepath.Join(d.Path, socketPathName), err)
+		return "", false, fmt.Errorf("the socket path recorded in %q: %w", filepath.Join(d.Path, socketPathName), err)
 	}
 	dir := filepath.Dir(recorded)
 	info, err := os.Lstat(dir)
@@ -65,7 +71,7 @@ func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("check the socket directory: %w", err)
+		return "", false, pathError("check the socket directory", dir, err)
 	}
 	if err := checkPrivateRealDir(dir, info); err != nil {
 		return "", false, err
@@ -73,13 +79,14 @@ func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 	return recorded, true, nil
 }
 
-// checkRecordedSocket checks the form of a recorded socket path.
+// checkRecordedSocket checks the form of a socket path that is, or is to
+// be, recorded. The errors do not quote the path.
 func checkRecordedSocket(p string, limit int) error {
 	switch {
 	case p == "" || p[0] != '/':
 		return errors.New("not an absolute path")
 	case strings.ContainsAny(p, "\x00\n\r"):
-		return errors.New("not a single path")
+		return errors.New("not a single line")
 	case filepath.Clean(p) != p || filepath.Dir(p) == p:
 		return errors.New("not a clean path of a file")
 	case len(p) > limit:
@@ -90,32 +97,38 @@ func checkRecordedSocket(p string, limit int) error {
 
 // ChooseFallbackSocket chooses the socket path for when <Path>/hub.sock is
 // too long: <TMPDIR or /tmp>/mcp-repo-relay-<uid>/<key>.sock. TMPDIR is
-// read from env, and only an absolute value counts. It creates that
-// directory with mode 0700 when it is missing, checks it with Lstat as
-// [Dir.SocketPath] does (an existing directory is checked the same way, and
-// a symbolic link is refused even when it points to a private directory),
-// and records the path in <Path>/socket-path (mode 0600, replaced with a
-// rename). A path that does not fit into limit is an error, and nothing is
-// created then.
+// read from env, and only an absolute value counts. The path must pass the
+// checks that [Dir.SocketPath] makes on a record (one clean line that fits
+// into limit); otherwise it is an error and nothing is created. It then
+// creates the directory with mode 0700 when it is missing, checks it with
+// Lstat as [Dir.SocketPath] does (an existing directory is checked the same
+// way, and a symbolic link is refused even when it points to a private
+// directory), and records the path in <Path>/socket-path (mode 0600,
+// replaced with a rename).
 //
-// Only a relay that holds the lock calls it.
+// Only a relay that holds the lock calls it. It overwrites the record: a
+// caller that has to clean up the socket of an earlier record reads that
+// record with [Dir.SocketPath] first.
 func (d *Dir) ChooseFallbackSocket(env []string, limit int) (string, error) {
 	dir := filepath.Join(fallbackSocketBase(env), fmt.Sprintf("%s-%d", appName, os.Geteuid()))
 	path := filepath.Join(dir, d.Key+".sock")
 	if len(path) > limit {
-		return "", fmt.Errorf("the socket path %s is %d bytes, over the limit of %d; use a shorter XDG_STATE_HOME or TMPDIR", path, len(path), limit)
+		return "", fmt.Errorf("the socket path %q is %d bytes, over the limit of %d; use a shorter XDG_STATE_HOME or TMPDIR", path, len(path), limit)
+	}
+	if err := checkRecordedSocket(path, limit); err != nil {
+		return "", fmt.Errorf("cannot use TMPDIR for the socket (%w); use another XDG_STATE_HOME or TMPDIR", err)
 	}
 	if err := os.Mkdir(dir, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", fmt.Errorf("create the socket directory: %w", err)
+		return "", pathError("create the socket directory", dir, err)
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
-		return "", fmt.Errorf("check the socket directory: %w", err)
+		return "", pathError("check the socket directory", dir, err)
 	}
 	if err := checkPrivateRealDir(dir, info); err != nil {
 		return "", err
 	}
-	if err := d.writeFileAtomic(socketPathName, []byte(path+"\n")); err != nil {
+	if err := d.writeFileAtomic(socketPathName, []byte(path+"\n"), time.Time{}); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -132,31 +145,27 @@ func fallbackSocketBase(env []string) string {
 	return defaultTempDir
 }
 
-// checkPrivateRealDir is checkPrivateDir for info from Lstat: a symbolic
-// link is refused, wherever it points.
-func checkPrivateRealDir(path string, info fs.FileInfo) error {
-	if info.Mode().Type() == fs.ModeSymlink {
-		return fmt.Errorf("%w: %s is a symbolic link", ErrNotPrivate, path)
-	}
-	return checkPrivateDir(path, info)
-}
-
 // RemoveStaleSocket removes path when it is a socket (looked at with
 // Lstat). A symbolic link, a regular file or anything else that is not a
 // socket is left in place and is an error. A missing path is not an error.
+//
+// The look and the removal are two steps. The caller holds the lock of the
+// key, and path is below a directory that only the current user can write
+// (the state directory, or the fallback directory checked by
+// [Dir.SocketPath]), so nobody else can put something there in between.
 func RemoveStaleSocket(path string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("check the stale socket: %w", err)
+		return pathError("check the stale socket", path, err)
 	}
 	if info.Mode().Type() != fs.ModeSocket {
-		return fmt.Errorf("%s is not a socket; it was left in place", path)
+		return fmt.Errorf("%q is not a socket; it was left in place", path)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove the stale socket: %w", err)
+		return pathError("remove the stale socket", path, err)
 	}
 	return nil
 }

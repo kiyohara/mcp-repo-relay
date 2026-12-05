@@ -215,3 +215,93 @@ func TestStartFailed(t *testing.T) {
 		t.Errorf("state directory holds %v, want nothing", entries)
 	}
 }
+
+func TestStartFailedMtimeIsTheRecordedTime(t *testing.T) {
+	// The writer sets the modification time to the time it took, from the
+	// same clock as the waiting relays' t0. The file system's own stamp can
+	// come from a coarser clock and land before a t0 taken just earlier.
+	d := openTestDir(t)
+	for range 20 {
+		before := time.Now()
+		if err := d.MarkStartFailed("exit 2"); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filepath.Join(d.Path, "start-failed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		failed, line, err := d.StartFailedSince(before)
+		if err != nil || !failed {
+			t.Fatalf("StartFailedSince(the time just before the write) = %v, %q, %v; want true", failed, line, err)
+		}
+		m := startFailedLine.FindStringSubmatch(line)
+		if m == nil {
+			t.Fatalf("line %q", line)
+		}
+		stamp, err := time.Parse(time.RFC3339Nano, m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(stamp) {
+			t.Fatalf("mtime %v, want the time in the record %v", info.ModTime(), stamp)
+		}
+	}
+}
+
+func TestStartFailedWhat(t *testing.T) {
+	// what is one of the values of docs/design/m2-relay.md §5.7 and §5.8:
+	// the exit code of the hub, "timeout", or "signal" for a hub that ended
+	// on a signal (no exit code; the §5.7 table puts it with the other
+	// failures).
+	d := openTestDir(t)
+	for _, what := range []string{"exit 0", "exit 1", "exit 2", "exit 255", "timeout", "signal"} {
+		if err := d.MarkStartFailed(what); err != nil {
+			t.Errorf("MarkStartFailed(%q): %v", what, err)
+			continue
+		}
+		if failed, line, err := d.StartFailedSince(time.Time{}); !failed || !strings.HasSuffix(line, " "+what) || err != nil {
+			t.Errorf("after MarkStartFailed(%q): %v, %q, %v", what, failed, line, err)
+		}
+	}
+	if err := d.ClearStartFailed(); err != nil {
+		t.Fatal(err)
+	}
+
+	const marker = "github_pat_dummy_marker"
+	for _, what := range []string{
+		"exit", "exit -1", "exit 256", "exit 01", "exit 1 ", " exit 1", "exit  1", "Timeout", "exit one",
+		marker, "exit 1 " + marker, "hub said: " + marker + "\nmore",
+	} {
+		err := d.MarkStartFailed(what)
+		if err == nil {
+			t.Errorf("MarkStartFailed(%q): no error", what)
+			continue
+		}
+		if strings.Contains(err.Error(), marker) {
+			t.Errorf("MarkStartFailed(%q): the error quotes it: %v", what, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(d.Path, "start-failed")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused failure was recorded: %v", err)
+	}
+
+	// A record that MarkStartFailed would not write is an error, which does
+	// not quote it.
+	for _, content := range []string{
+		"2026-12-05T12:00:00Z " + marker + "\n",
+		marker + "\n",
+		"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(d.Path, "start-failed"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		failed, line, err := d.StartFailedSince(time.Time{})
+		if err == nil {
+			t.Errorf("record %q: StartFailedSince = %v, %q; want an error", content, failed, line)
+			continue
+		}
+		if strings.Contains(err.Error(), marker) || strings.Contains(line, marker) {
+			t.Errorf("record %q: the error quotes it: %v, %q", content, err, line)
+		}
+	}
+}
