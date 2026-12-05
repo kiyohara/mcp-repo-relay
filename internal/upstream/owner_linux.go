@@ -98,10 +98,12 @@ func (r tcpRow) exactLoopback4() bool {
 
 // candidates reads both tables and returns the candidate rows for port, one
 // per inode. ok is false when a table cannot be read, a row does not parse,
-// or two candidate rows of one inode do not agree (a row that appears twice
-// as it is, because the table changed while it was read, counts once).
+// or a row with the inode of a candidate does not agree with it, candidate
+// or not (a row that appears twice as it is, because the table changed while
+// it was read, counts once).
 func candidates(h ownerHooks, port int) (rows []tcpRow, ok bool) {
 	seen := map[uint64]tcpRow{}
+	var others []tcpRow
 	for _, table := range []struct {
 		name string
 		v6   bool
@@ -119,6 +121,9 @@ func candidates(h ownerHooks, port int) (rows []tcpRow, ok bool) {
 		}
 		for _, row := range all {
 			if !row.candidate(port) {
+				if row.inode != 0 {
+					others = append(others, row)
+				}
 				continue
 			}
 			if before, dup := seen[row.inode]; dup {
@@ -129,6 +134,13 @@ func candidates(h ownerHooks, port int) (rows []tcpRow, ok bool) {
 			}
 			seen[row.inode] = row
 			rows = append(rows, row)
+		}
+	}
+	// A row that is not a candidate but has the inode of one (another port,
+	// address or state): the table contradicts itself.
+	for _, row := range others {
+		if _, dup := seen[row.inode]; dup {
+			return nil, false
 		}
 	}
 	return rows, true

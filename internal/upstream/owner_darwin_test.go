@@ -27,6 +27,16 @@ func cancelInFind(h ownerHooks, cancel func()) ownerHooks {
 	return h
 }
 
+// failInFind returns h with a hook that calls cancel and fails every read of
+// struct proc_bsdinfo, so that the check fails.
+func failInFind(h ownerHooks, cancel func()) ownerHooks {
+	h.bsdInfo = func(int, []byte) int {
+		cancel()
+		return 0
+	}
+	return h
+}
+
 // TestOwnerBuffers: libproc cuts a list to the buffer without saying so. With
 // a first buffer of 64 bytes, the check grows it until the list fits and
 // finds the listener among 300 others; with a limit that the list does not

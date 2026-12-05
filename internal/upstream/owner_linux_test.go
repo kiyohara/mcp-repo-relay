@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,6 +33,16 @@ func cancelInFind(h ownerHooks, cancel func()) ownerHooks {
 	h.readFile = func(name string) ([]byte, error) {
 		cancel()
 		return read(name)
+	}
+	return h
+}
+
+// failInFind returns h with a hook that calls cancel and fails the read of
+// the tables, so that the check fails as unreadable.
+func failInFind(h ownerHooks, cancel func()) ownerHooks {
+	h.readFile = func(string) ([]byte, error) {
+		cancel()
+		return nil, errors.New("the read fails in the test")
 	}
 	return h
 }
@@ -149,7 +160,17 @@ func TestOwnerRowsStrict(t *testing.T) {
 			return append(data, ("  99: 00000000:" + portHex(port) + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 " + strconv.FormatUint(id.inode, 10) + " 1 0\n")...)
 		},
 		"the inode of the listener with another uid": func(data []byte) []byte {
-			return append(data, ("  99: 0100007F:" + portHex(port) + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 65534        0 " + strconv.FormatUint(id.inode, 10) + " 1 0\n")...)
+			// The uid of the row of the listener is the effective uid (the
+			// find passed), so this one differs from it.
+			return append(data, ("  99: 0100007F:" + portHex(port) + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 " + strconv.Itoa(os.Geteuid()+1) + "        0 " + strconv.FormatUint(id.inode, 10) + " 1 0\n")...)
+		},
+		// The same inode in a row that is not a candidate: the table
+		// contradicts itself as well.
+		"the inode of the listener on another port": func(data []byte) []byte {
+			return append(data, ("  99: 0100007F:" + portHex(port^1) + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 " + strconv.Itoa(os.Geteuid()) + "        0 " + strconv.FormatUint(id.inode, 10) + " 1 0\n")...)
+		},
+		"the inode of the listener on 127.0.0.2": func(data []byte) []byte {
+			return append(data, ("  99: 0200007F:" + portHex(port) + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 " + strconv.Itoa(os.Geteuid()) + "        0 " + strconv.FormatUint(id.inode, 10) + " 1 0\n")...)
 		},
 	}
 	for name, replace := range broken {

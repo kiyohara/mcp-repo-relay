@@ -33,6 +33,29 @@ func TestOwnerCanceledDuringFind(t *testing.T) {
 	h.requireAnnouncedGone()
 }
 
+// TestOwnerCanceledFindFailed: ctx ends while the listener is being looked
+// for at ready, and the check fails too. The cancellation comes first: the
+// error wraps ctx.Err() (the contract of StartExec), and the child is
+// stopped.
+func TestOwnerCanceledFindFailed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hooks := defaultExecHooks
+	hooks.owner = failInFind(defaultOwnerHooks(), cancel)
+	spec := h.childSpec(true)
+	up, err := h.run(ctx, &spec, h.opts(), hooks)
+	if err == nil {
+		h.stopAtCleanup(up)
+		t.Fatal("StartExec returned the upstream although ctx ended and the owner check failed")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("StartExec = %v, want an error that wraps context.Canceled", err)
+	}
+	h.requireAnnouncedGone()
+}
+
 // TestOwnerLatchDuringDial: another Dial latches while this one dials (here,
 // a hook between the dial and the check after it stands in for it). This
 // Dial's own checks pass, but it must not return the connection: after the

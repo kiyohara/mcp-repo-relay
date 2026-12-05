@@ -164,12 +164,13 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 		alive := func() bool { return !u.group().reaped() }
 		id, reason := findListener(hooks.owner, u.pid, s.Port, alive)
 		switch {
+		case ctx.Err() != nil:
+			// ctx ended during the check: the start was canceled, whatever
+			// the check found.
+			startErr = startCanceled(ctx.Err())
 		case reason != "":
 			u.logOwnerFailure(reason, "ready")
 			startErr = &StartError{Stage: StageOwner, Err: &OwnerError{Reason: reason, Port: s.Port, atReady: true}}
-		case ctx.Err() != nil:
-			// ctx ended during the check: the start was canceled.
-			startErr = startCanceled(ctx.Err())
 		default:
 			u.owner = id
 			log.Info("upstream is ready", "pid", u.pid, "elapsed", time.Since(started))
