@@ -270,11 +270,30 @@ type Dir struct {
 // socket (README §10 D33); otherwise the error wraps [ErrNotPrivate]. It
 // does not chmod anything.
 //
-// Two checks go beyond D33, so that the checked directory cannot be
-// replaced by another user afterwards: the state directory must not be a
-// symbolic link (looked at with Lstat), and <home>/mcp-repo-relay, the
-// directory that holds it, must pass the same owner and mode check (a link
-// in its place is followed). The directories above are not looked at.
+// The other checks keep another user from replacing the checked directory
+// afterwards (the returned path is used again by TryLock and the records):
+//
+//   - The state directory must not be a symbolic link (looked at with
+//     Lstat).
+//   - <home>/mcp-repo-relay, the directory that holds it, must belong to the
+//     current user, and the group and others must not be able to write it
+//     (0700 and 0755 pass; 0775 and 0757 do not). A link in its place is
+//     followed.
+//   - No other user may be able to replace a name on the way to
+//     <home>/mcp-repo-relay: each directory in which a name is looked up,
+//     from "/" and through the targets of symbolic links, belongs to the
+//     current user or root, and either the group and others cannot write it,
+//     or it has the sticky bit (like /tmp) and the entry looked up belongs to
+//     the current user or root.
+//
+// So the usual ~/.local/state passes, as does an XDG_STATE_HOME of the
+// current user with mode 0700 or 0755, and a HOME or XDG_STATE_HOME reached
+// through a symbolic link (macOS's /var to /private/var, say), and a
+// directory of the current user in /tmp. A state home or a directory above
+// it that the group or others can write without the sticky bit is refused
+// (mode 0777, 0770, and also 0775, which a umask of 002 gives), and so is a
+// directory of another user on the way, or a link of another user in /tmp.
+// When the check fails before anything is created, nothing is created.
 func Open(home, key string) (*Dir, error) {
 	if !filepath.IsAbs(home) {
 		return nil, fmt.Errorf("the state home %q is not an absolute path", home)
@@ -283,14 +302,22 @@ func Open(home, key string) (*Dir, error) {
 		return nil, fmt.Errorf("invalid key %q", key)
 	}
 	app := filepath.Join(home, appName)
+	// Before anything is created, and again after (another user may have
+	// made a missing name first, in a directory with the sticky bit).
+	if err := checkNotReplaceable(app); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(app, dirMode); err != nil {
 		return nil, pathError("create the state directory", app, err)
+	}
+	if err := checkNotReplaceable(app); err != nil {
+		return nil, err
 	}
 	info, err := os.Stat(app)
 	if err != nil {
 		return nil, pathError("check the state directory", app, err)
 	}
-	if err := checkPrivateDir(app, info); err != nil {
+	if err := checkOwnedDir(app, info, 0o022); err != nil {
 		return nil, err
 	}
 
@@ -308,33 +335,153 @@ func Open(home, key string) (*Dir, error) {
 	return &Dir{Path: path, Key: key}, nil
 }
 
-// checkPrivateDir checks what the hub checks for the directory of its
-// socket: info is a directory, it belongs to the current user and its mode
-// has no bits for the group or others.
-func checkPrivateDir(path string, info fs.FileInfo) error {
-	if !info.IsDir() {
-		return fmt.Errorf("%q is not a directory", path)
+// maxLinks is the number of symbolic links that checkNotReplaceable follows
+// before it gives up (Linux's limit for one lookup).
+const maxLinks = 40
+
+// checkNotReplaceable checks that no other user can replace a name on the
+// way to path, an absolute path without "." or ".." (as filepath.Join gives).
+// It looks the path up one name at a time, following symbolic links as the
+// kernel does (an absolute target starts again at "/", a relative one goes
+// on from the directory that holds the link, ".." goes to the parent of the
+// real directory). Each directory in which a name is looked up must belong
+// to the current user or root, and either others and the group cannot write
+// it, or it has the sticky bit and the entry looked up belongs to the
+// current user or root (in such a directory only the owner of an entry can
+// rename or remove it). It stops without an error at the first name that
+// does not exist: Open creates the rest, with mode 0700, and checks again.
+//
+// Only a part of path is shown in its errors: the target of a link, which
+// whoever made the link chose, is not.
+func checkNotReplaceable(path string) error {
+	uid := os.Geteuid()
+	trusted := func(info fs.FileInfo) bool {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		return ok && (int(stat.Uid) == uid || stat.Uid == 0)
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fmt.Errorf("cannot tell the owner of %q", path)
+	// shown names the directory in an error: dir while no link has been
+	// followed (then it is a part of path), and path after that.
+	refuse := func(shown, why string) error {
+		if shown == path {
+			return fmt.Errorf("%w: %q is reached through a directory that %s", ErrNotPrivate, path, why)
+		}
+		return fmt.Errorf("%w: %q is below %q, which %s", ErrNotPrivate, path, shown, why)
 	}
-	if int(stat.Uid) != os.Geteuid() {
-		return fmt.Errorf("%w: %q is owned by another user", ErrNotPrivate, path)
-	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("%w: %q has mode %04o", ErrNotPrivate, path, perm)
+
+	dir := "/"
+	names := strings.Split(path, "/")
+	links := 0
+	for len(names) > 0 {
+		name := names[0]
+		names = names[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+
+		dirInfo, err := os.Lstat(dir)
+		if err != nil {
+			return pathError("check the state directory", path, err)
+		}
+		if !dirInfo.IsDir() {
+			return pathError("check the state directory", path, syscall.ENOTDIR)
+		}
+		shown := path
+		if links == 0 {
+			shown = dir
+		}
+		if !trusted(dirInfo) {
+			return refuse(shown, "is owned by another user")
+		}
+		next := filepath.Join(dir, name)
+		info, err := os.Lstat(next)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return pathError("check the state directory", path, err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm&0o022 != 0 {
+			if dirInfo.Mode()&fs.ModeSticky == 0 {
+				return refuse(shown, fmt.Sprintf("the group or others can write (mode %04o); remove their write permission from that directory (chmod g-w, or chmod go-w)", perm))
+			}
+			if info != nil && !trusted(info) {
+				return refuse(shown, "others can write, and the entry in it on the way belongs to another user")
+			}
+		}
+		if info == nil {
+			return nil
+		}
+
+		if info.Mode().Type() == fs.ModeSymlink {
+			links++
+			if links > maxLinks {
+				return pathError("check the state directory", path, syscall.ELOOP)
+			}
+			target, err := os.Readlink(next)
+			if err != nil {
+				return pathError("check the state directory", path, err)
+			}
+			if filepath.IsAbs(target) {
+				dir = "/"
+			}
+			names = append(strings.Split(target, "/"), names...)
+			continue
+		}
+		if !info.IsDir() {
+			return pathError("check the state directory", path, syscall.ENOTDIR)
+		}
+		dir = next
 	}
 	return nil
 }
 
-// checkPrivateRealDir is checkPrivateDir for info from Lstat: a symbolic
-// link is refused, wherever it points.
+// checkOwnedDir checks that info is a directory, that it belongs to the
+// current user, and that its mode has none of the bits of mask.
+func checkOwnedDir(path string, info fs.FileInfo, mask fs.FileMode) error {
+	return dirError(fmt.Sprintf("%q", path), info, mask)
+}
+
+// checkPrivateRealDir checks what the hub checks for the directory of its
+// socket (README §10 D33), with info from Lstat: info is a directory, not a
+// symbolic link (wherever it points), it belongs to the current user and
+// its mode has no bits for the group or others.
 func checkPrivateRealDir(path string, info fs.FileInfo) error {
+	return realDirError(fmt.Sprintf("%q", path), info)
+}
+
+// realDirError is dirError with mask 0077 for info from Lstat: a symbolic
+// link is refused, wherever it points.
+func realDirError(subject string, info fs.FileInfo) error {
 	if info.Mode().Type() == fs.ModeSymlink {
-		return fmt.Errorf("%w: %q is a symbolic link", ErrNotPrivate, path)
+		return fmt.Errorf("%w: %s is a symbolic link", ErrNotPrivate, subject)
 	}
-	return checkPrivateDir(path, info)
+	return dirError(subject, info, 0o077)
+}
+
+// dirError checks that info is a directory that belongs to the current user
+// and whose mode has none of the bits of mask. Its errors start with
+// subject, the words that name the directory (a quoted path, or words
+// for a path that may not be shown).
+func dirError(subject string, info fs.FileInfo, mask fs.FileMode) error {
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", subject)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot tell the owner of %s", subject)
+	}
+	if int(stat.Uid) != os.Geteuid() {
+		return fmt.Errorf("%w: %s is owned by another user", ErrNotPrivate, subject)
+	}
+	if perm := info.Mode().Perm(); perm&mask != 0 {
+		hint := "remove the permissions of the group and others from it (chmod go-rwx)"
+		if mask == 0o022 {
+			hint = "remove the write permission of the group and others from it (chmod g-w, or chmod go-w)"
+		}
+		return fmt.Errorf("%w: %s has mode %04o; %s", ErrNotPrivate, subject, perm, hint)
+	}
+	return nil
 }
 
 // LockPath returns <Path>/hub.lock.

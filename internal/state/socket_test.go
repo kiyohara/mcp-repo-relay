@@ -396,6 +396,46 @@ func TestRemoveStaleSocket(t *testing.T) {
 	})
 }
 
+func TestSocketPathErrorsDoNotQuoteTheRecord(t *testing.T) {
+	// What the record holds is not shown: only the record's own path, which
+	// is in the state directory, and a fixed reason. The cause stays
+	// available to errors.Is.
+	d, tmp := openDeepDir(t)
+	limit := len(filepath.Join(d.Path, "hub.sock")) - 1
+	target := filepath.Join(tmp, "target")
+	mkdirMode(t, target, 0o700)
+	link := filepath.Join(tmp, "MARKER_LINK")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	open := filepath.Join(tmp, "MARKER_OPEN")
+	mkdirMode(t, open, 0o755)
+	for _, tc := range []struct {
+		content    string
+		notPrivate bool
+	}{
+		{"/dev/null/MARKER/x.sock\n", false},
+		{link + "/x.sock\n", true},
+		{open + "/x.sock\n", true},
+	} {
+		writeRecord(t, d, tc.content)
+		path, ok, err := d.SocketPath(limit)
+		if err == nil {
+			t.Errorf("record %q: SocketPath = %q, %v; want an error", tc.content, path, ok)
+			continue
+		}
+		if strings.Contains(err.Error(), "MARKER") {
+			t.Errorf("record %q: the error quotes the record: %v", tc.content, err)
+		}
+		if !strings.Contains(err.Error(), filepath.Join(d.Path, "socket-path")) {
+			t.Errorf("record %q: the error %q does not name the record", tc.content, err)
+		}
+		if tc.notPrivate != errors.Is(err, ErrNotPrivate) {
+			t.Errorf("record %q: errors.Is(err, ErrNotPrivate) = %v, want %v", tc.content, !tc.notPrivate, tc.notPrivate)
+		}
+	}
+}
+
 func TestChooseFallbackSocketUnusableTMPDIR(t *testing.T) {
 	// A TMPDIR with a line break is a valid directory name, but the record
 	// could not hold it: SocketPath would refuse what was written. It is

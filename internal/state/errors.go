@@ -45,6 +45,8 @@ func errorClass(err error) string {
 		return "already exists"
 	case errors.Is(err, fs.ErrPermission):
 		return "permission denied"
+	case errors.Is(err, fs.ErrClosed):
+		return "already closed"
 	case errors.Is(err, syscall.ENOTDIR):
 		return "a part of the path is not a directory"
 	case errors.Is(err, syscall.EISDIR):

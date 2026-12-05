@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -561,37 +562,280 @@ func TestResolveRootDotDot(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesReplaceableDirs(t *testing.T) {
+// stickyShared creates a directory of the current user that everyone can
+// write, with the sticky bit (like /tmp), and checks that the bit is there.
+func stickyShared(t testing.TB, dir string) {
+	t.Helper()
+	mkdirMode(t, dir, fs.ModeSticky|0o777)
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&fs.ModeSticky == 0 || info.Mode().Perm() != 0o777 {
+		t.Fatalf("mode of %s is %v, want sticky and 0777", dir, info.Mode())
+	}
+}
+
+func symlink(t testing.TB, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tree lists what is below dir (links are not followed).
+func tree(t testing.TB, dir string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		names = append(names, path)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+func TestOpenPlaces(t *testing.T) {
+	// The line of Open (its doc comment): no other user can replace a name
+	// on the way to <home>/mcp-repo-relay, that directory belongs to the
+	// current user and others cannot write it, and the key's directory is a
+	// private directory that is not a symbolic link.
 	const key = "0123456789abcdef"
+	type place struct {
+		name string
+		ok   bool
+		// root marks a place that needs root to give a file to another
+		// user (the dev container runs the tests as root; the Mac and CI do
+		// not).
+		root bool
+		// setup makes the place below base, a directory of the current user
+		// with mode 0755 whose parents pass, and returns the state home.
+		setup func(t *testing.T, base string) string
+	}
+	places := []place{
+		// Places that pass.
+		{name: "home_0700", ok: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			return filepath.Join(base, "h")
+		}},
+		{name: "home_0755", ok: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o755)
+			return filepath.Join(base, "h")
+		}},
+		{name: "home_missing", ok: true, setup: func(_ *testing.T, base string) string {
+			return filepath.Join(base, "h", ".local", "state")
+		}},
+		{name: "app_0755", ok: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay"), 0o755)
+			return filepath.Join(base, "h")
+		}},
+		{name: "app_and_key_0755_and_0700", ok: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay"), 0o755)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay", key), 0o700)
+			return filepath.Join(base, "h")
+		}},
+		{name: "home_through_link", ok: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "real"), 0o700)
+			symlink(t, filepath.Join(base, "real"), filepath.Join(base, "link"))
+			return filepath.Join(base, "link")
+		}},
+		{name: "parent_through_relative_link_missing_tail", ok: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "a"), 0o755)
+			mkdirMode(t, filepath.Join(base, "a", "real"), 0o700)
+			mkdirMode(t, filepath.Join(base, "b"), 0o755)
+			symlink(t, "../a/real", filepath.Join(base, "b", "link"))
+			return filepath.Join(base, "b", "link", ".local", "state")
+		}},
+		{name: "app_through_link", ok: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "elsewhere"), 0o700)
+			symlink(t, "../elsewhere", filepath.Join(base, "h", "mcp-repo-relay"))
+			return filepath.Join(base, "h")
+		}},
+		{name: "own_dir_in_sticky_shared_dir", ok: true, setup: func(t *testing.T, base string) string {
+			stickyShared(t, filepath.Join(base, "shared"))
+			mkdirMode(t, filepath.Join(base, "shared", "h"), 0o700)
+			return filepath.Join(base, "shared", "h")
+		}},
+		{name: "missing_tail_in_sticky_shared_dir", ok: true, setup: func(t *testing.T, base string) string {
+			stickyShared(t, filepath.Join(base, "shared"))
+			return filepath.Join(base, "shared", "h", ".local", "state")
+		}},
 
-	t.Run("key_dir_symlink", func(t *testing.T) {
-		// Even a link to a private directory of the current user: the link
-		// could point elsewhere after the check.
-		home := realTempDir(t)
-		mkdirMode(t, filepath.Join(home, "mcp-repo-relay"), 0o700)
-		target := filepath.Join(home, "target")
-		mkdirMode(t, target, 0o700)
-		if err := os.Symlink(target, filepath.Join(home, "mcp-repo-relay", key)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Open(home, key); !errors.Is(err, ErrNotPrivate) {
-			t.Errorf("error %v, want ErrNotPrivate", err)
-		}
-	})
-
-	t.Run("app_dir_not_private", func(t *testing.T) {
-		// Whoever can write the directory above the key's can replace the
-		// key's directory after the check.
-		for _, mode := range []fs.FileMode{0o777, 0o770, 0o755} {
-			home := t.TempDir()
-			app := filepath.Join(home, "mcp-repo-relay")
-			mkdirMode(t, app, mode)
-			if _, err := Open(home, key); !errors.Is(err, ErrNotPrivate) {
-				t.Errorf("mcp-repo-relay with mode %04o: error %v, want ErrNotPrivate", mode, err)
+		// Places that are refused.
+		{name: "home_0777", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o777)
+			return filepath.Join(base, "h")
+		}},
+		{name: "home_0770", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o770)
+			return filepath.Join(base, "h")
+		}},
+		{name: "home_0775", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o775)
+			return filepath.Join(base, "h")
+		}},
+		{name: "app_0775", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay"), 0o775)
+			return filepath.Join(base, "h")
+		}},
+		{name: "app_0757", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay"), 0o757)
+			return filepath.Join(base, "h")
+		}},
+		{name: "key_0755", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay", key), 0o755)
+			return filepath.Join(base, "h")
+		}},
+		{name: "key_link", setup: func(t *testing.T, base string) string {
+			// Even a link to a private directory of the current user.
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay"), 0o700)
+			mkdirMode(t, filepath.Join(base, "target"), 0o700)
+			symlink(t, filepath.Join(base, "target"), filepath.Join(base, "h", "mcp-repo-relay", key))
+			return filepath.Join(base, "h")
+		}},
+		{name: "ancestor_0777", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "shared"), 0o777)
+			mkdirMode(t, filepath.Join(base, "shared", "h"), 0o700)
+			return filepath.Join(base, "shared", "h")
+		}},
+		{name: "missing_tail_in_shared_dir", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "shared"), 0o777)
+			return filepath.Join(base, "shared", "h", ".local", "state")
+		}},
+		{name: "link_into_shared_dir", setup: func(t *testing.T, base string) string {
+			// The name of the target is not shown (it is not a part of
+			// the path that Open was given).
+			mkdirMode(t, filepath.Join(base, "MARKER_SHARED"), 0o777)
+			mkdirMode(t, filepath.Join(base, "MARKER_SHARED", "h"), 0o700)
+			symlink(t, "MARKER_SHARED/h", filepath.Join(base, "link"))
+			return filepath.Join(base, "link")
+		}},
+		{name: "link_in_shared_dir", setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "real"), 0o700)
+			mkdirMode(t, filepath.Join(base, "shared"), 0o777)
+			symlink(t, "../real", filepath.Join(base, "shared", "link"))
+			return filepath.Join(base, "shared", "link")
+		}},
+		{name: "ancestor_of_another_user", root: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "other"), 0o755)
+			mkdirMode(t, filepath.Join(base, "other", "h"), 0o700)
+			if err := os.Chown(filepath.Join(base, "other"), 12345, -1); err != nil {
+				t.Fatal(err)
 			}
-			requireMode(t, app, mode)
+			return filepath.Join(base, "other", "h")
+		}},
+		{name: "app_of_another_user", root: true, setup: func(t *testing.T, base string) string {
+			mkdirMode(t, filepath.Join(base, "h"), 0o700)
+			mkdirMode(t, filepath.Join(base, "h", "mcp-repo-relay"), 0o700)
+			if err := os.Chown(filepath.Join(base, "h", "mcp-repo-relay"), 12345, -1); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(base, "h")
+		}},
+		{name: "link_of_another_user_in_sticky_shared_dir", root: true, setup: func(t *testing.T, base string) string {
+			// Its owner can replace it, even with the sticky bit.
+			mkdirMode(t, filepath.Join(base, "real"), 0o700)
+			stickyShared(t, filepath.Join(base, "shared"))
+			symlink(t, "../real", filepath.Join(base, "shared", "link"))
+			if err := os.Lchown(filepath.Join(base, "shared", "link"), 12345, -1); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(base, "shared", "link")
+		}},
+	}
+	for _, p := range places {
+		t.Run(p.name, func(t *testing.T) {
+			if p.root && os.Geteuid() != 0 {
+				t.Skip("needs root to give a file to another user (the dev container runs the tests as root; the Mac and CI do not)")
+			}
+			base := realTempDir(t)
+			home := p.setup(t, base)
+			before := tree(t, base)
+			d, err := Open(home, key)
+			if p.ok {
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				if want := filepath.Join(home, "mcp-repo-relay", key); d.Path != want {
+					t.Errorf("Path = %q, want %q", d.Path, want)
+				}
+				info, err := os.Lstat(d.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !info.IsDir() || info.Mode().Perm() != 0o700 {
+					t.Errorf("the state directory has mode %v, want a 0700 directory", info.Mode())
+				}
+				return
+			}
+			if !errors.Is(err, ErrNotPrivate) {
+				t.Fatalf("error %v, want ErrNotPrivate", err)
+			}
+			if strings.Contains(err.Error(), "MARKER") || strings.Contains(err.Error(), "\n") {
+				t.Errorf("the error shows the target of a link or is not one line: %q", err)
+			}
+			// Nothing was created.
+			if after := tree(t, base); !slices.Equal(before, after) {
+				t.Errorf("Open changed the tree:\nbefore %q\nafter  %q", before, after)
+			}
+		})
+	}
+}
+
+func TestOpenRefusalSaysHowToFix(t *testing.T) {
+	// A state home that the group can write (what a umask of 002 gives) is
+	// refused (the user's decision, 2026-12-06); the error tells how to fix
+	// it, in fixed words.
+	const key = "0123456789abcdef"
+	const hint = "(chmod g-w, or chmod go-w)"
+
+	base := realTempDir(t)
+	home := filepath.Join(base, "h")
+	mkdirMode(t, home, 0o775)
+	_, err := Open(home, key)
+	if !errors.Is(err, ErrNotPrivate) || !strings.Contains(err.Error(), hint) {
+		t.Errorf("state home 0775: error %v, want ErrNotPrivate with %q", err, hint)
+	}
+
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mkdirMode(t, filepath.Join(home, "mcp-repo-relay"), 0o775)
+	_, err = Open(home, key)
+	if !errors.Is(err, ErrNotPrivate) || !strings.Contains(err.Error(), hint) {
+		t.Errorf("mcp-repo-relay 0775: error %v, want ErrNotPrivate with %q", err, hint)
+	}
+}
+
+func TestOpenUsualPlaces(t *testing.T) {
+	// The usual places pass the check of Open on this system (macOS on the
+	// Mac, Linux in the dev container and CI). This reads the environment of
+	// the test: HOME (and XDG_STATE_HOME when it is set). Nothing is created.
+	var homes []string
+	if home := os.Getenv("HOME"); filepath.IsAbs(home) {
+		homes = append(homes, filepath.Join(home, ".local", "state"))
+	}
+	if dir := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+		homes = append(homes, dir)
+	}
+	if len(homes) == 0 {
+		t.Skip("neither HOME nor XDG_STATE_HOME is an absolute path")
+	}
+	for _, home := range homes {
+		if err := checkNotReplaceable(filepath.Join(home, "mcp-repo-relay")); err != nil {
+			t.Errorf("state home %s: %v", home, err)
 		}
-	})
+	}
 }
 
 func TestReadConfigNotRegular(t *testing.T) {

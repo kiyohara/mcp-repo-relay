@@ -138,33 +138,23 @@ func TestStartFailed(t *testing.T) {
 	}
 	// The time in the line is the time of the call (from the clock of this
 	// process, so it can be compared with time.Now).
-	if stamp, err := time.Parse(time.RFC3339Nano, m[1]); err != nil || stamp.Before(before.Truncate(time.Second)) || stamp.After(after) {
+	stamp, err := time.Parse(time.RFC3339Nano, m[1])
+	if err != nil || stamp.Before(before.Truncate(time.Second)) || stamp.After(after) {
 		t.Errorf("time in the record %q (%v), want between %v and %v", m[1], err, before, after)
 	}
 
-	// The comparison is with the modification time of the file, which the
-	// test sets: the clock of the file system can be coarser than time.Now.
-	mtime := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	if err := os.Chtimes(path, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.ModTime().Equal(mtime) {
-		t.Fatalf("mtime is %v after Chtimes, want %v", info.ModTime(), mtime)
-	}
+	// The comparison is with that time (TestStartFailedComparesTheRecordedTime
+	// has fixed times).
 	want := strings.TrimSuffix(string(data), "\n")
 	for _, tc := range []struct {
 		t      time.Time
 		failed bool
 	}{
-		{mtime.Add(-time.Hour), true},
-		{mtime.Add(-time.Nanosecond), true},
-		{mtime, true}, // "at t or later"
-		{mtime.Add(time.Nanosecond), false},
-		{mtime.Add(time.Hour), false},
+		{stamp.Add(-time.Hour), true},
+		{stamp.Add(-time.Nanosecond), true},
+		{stamp, true}, // "at t or later"
+		{stamp.Add(time.Nanosecond), false},
+		{stamp.Add(time.Hour), false},
 	} {
 		failed, line, err := d.StartFailedSince(tc.t)
 		wantLine := ""
@@ -172,7 +162,7 @@ func TestStartFailed(t *testing.T) {
 			wantLine = want
 		}
 		if failed != tc.failed || line != wantLine || err != nil {
-			t.Errorf("StartFailedSince(mtime%+v) = %v, %q, %v; want %v, %q, nil", tc.t.Sub(mtime), failed, line, err, tc.failed, wantLine)
+			t.Errorf("StartFailedSince(stamp%+v) = %v, %q, %v; want %v, %q, nil", tc.t.Sub(stamp), failed, line, err, tc.failed, wantLine)
 		}
 	}
 
@@ -216,35 +206,77 @@ func TestStartFailed(t *testing.T) {
 	}
 }
 
-func TestStartFailedMtimeIsTheRecordedTime(t *testing.T) {
-	// The writer sets the modification time to the time it took, from the
-	// same clock as the waiting relays' t0. The file system's own stamp can
-	// come from a coarser clock and land before a t0 taken just earlier.
+func TestStartFailedJustAfterT0(t *testing.T) {
+	// A failure recorded right after a waiting relay took its t0 is seen,
+	// whatever clock the file system stamps the file with.
 	d := openTestDir(t)
 	for range 20 {
 		before := time.Now()
 		if err := d.MarkStartFailed("exit 2"); err != nil {
 			t.Fatal(err)
 		}
-		info, err := os.Stat(filepath.Join(d.Path, "start-failed"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		failed, line, err := d.StartFailedSince(before)
-		if err != nil || !failed {
+		if failed, line, err := d.StartFailedSince(before); err != nil || !failed {
 			t.Fatalf("StartFailedSince(the time just before the write) = %v, %q, %v; want true", failed, line, err)
 		}
-		m := startFailedLine.FindStringSubmatch(line)
-		if m == nil {
-			t.Fatalf("line %q", line)
-		}
-		stamp, err := time.Parse(time.RFC3339Nano, m[1])
-		if err != nil {
+	}
+}
+
+func TestStartFailedComparesTheRecordedTime(t *testing.T) {
+	// The time in the record decides, not the modification time: a file
+	// system that keeps whole seconds (HFS+) turns 12:00:00.600 into
+	// 12:00:00, before a t0 of 12:00:00.400 (docs/design/m2-relay.md §5.8).
+	d := openTestDir(t)
+	path := filepath.Join(d.Path, "start-failed")
+	const record = "2026-12-05T12:00:00.6Z exit 2"
+	if err := os.WriteFile(path, []byte(record+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := func(sec, nsec int) time.Time { return time.Date(2026, 12, 5, 12, 0, sec, nsec, time.UTC) }
+	for _, mtime := range []time.Time{at(0, 0), at(30, 0)} {
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
 			t.Fatal(err)
 		}
-		if !info.ModTime().Equal(stamp) {
-			t.Fatalf("mtime %v, want the time in the record %v", info.ModTime(), stamp)
+		for _, tc := range []struct {
+			t      time.Time
+			failed bool
+		}{
+			{at(0, 0), true},
+			{at(0, 400_000_000), true},
+			{at(0, 600_000_000), true}, // "at t or later"
+			{at(0, 600_000_001), false},
+			{at(1, 0), false},
+		} {
+			failed, line, err := d.StartFailedSince(tc.t)
+			want := ""
+			if tc.failed {
+				want = record
+			}
+			if err != nil || failed != tc.failed || line != want {
+				t.Errorf("mtime %v: StartFailedSince(%v) = %v, %q, %v; want %v, %q, nil",
+					mtime.Format(time.StampMilli), tc.t.Format(time.StampNano), failed, line, err, tc.failed, want)
+			}
 		}
+	}
+}
+
+func TestLockCloseError(t *testing.T) {
+	// Closing twice fails with fs.ErrClosed, in one line: the path of the
+	// lock file is not put into the text as the os package would.
+	home := filepath.Join(realTempDir(t), "state\nhome")
+	d, err := Open(home, Key("/repo", "github", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := requireLock(t, d)
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = l.Close()
+	if !errors.Is(err, fs.ErrClosed) {
+		t.Fatalf("second Close: error %v, want one that is fs.ErrClosed", err)
+	}
+	if strings.ContainsAny(err.Error(), "\n\r") {
+		t.Errorf("the error is not one line: %q", err)
 	}
 }
 

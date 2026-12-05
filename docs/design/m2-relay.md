@@ -256,7 +256,8 @@ func (l *Lock) File() *os.File
 func (l *Lock) Close() error
 
 // MarkStartFailed は <Path>/start-failed に、起動の失敗を1行で書く（終了コードか "timeout" と時刻）。lock を持っている間だけ呼ぶ（B7 = F1。§5.8）。
-// ClearStartFailed は消す。StartFailedSince は、記録の時刻（ファイルの mtime）が t 以後なら true と、その1行を返す。
+// ClearStartFailed は消す。StartFailedSince は、記録の時刻（記録の1行に書いた時刻。ファイルの mtime ではない）が t 以後なら true と、その1行を返す。
+// 読めない記録と、形の違う記録はエラーで、呼ぶ側は「起動し直さない」として扱う（(A)。Q1 のレビューで分かった（2026-12-06）。オーケストレーターの許可。§5.8）。
 func (d *Dir) MarkStartFailed(what string) error
 func (d *Dir) ClearStartFailed() error
 func (d *Dir) StartFailedSince(t time.Time) (bool, string, error)
@@ -558,7 +559,7 @@ F1 の手順:
 - 失敗した hub を起動した relay は、lock を放す前に `start-failed` を書く（§5.7）。1行に、hub の終了コード（か `timeout`）と時刻。
 - 待っていた relay は、lock を取ったとき、`start-failed` の時刻が t0 以後なら、hub を起動せずに終わる（「別のセッションで起動した hub が失敗した。`hub.log` を見る」）。終了コードは、記録の終了コードが 1 なら 1、ほかは 2（§5.7 と同じ対応。§9.2）。t0 より前の記録なら、記録は古いので、起動し直す（利用者が直した後の、新しい relay）。
 - hub が ready になったら、起動した relay が `start-failed` を消す。
-- 時刻は同じマシンの時計（ファイルの mtime と `time.Now`）で比べる。
+- 時刻は同じマシンの時計（`start-failed` の1行に書いた `time.Now` と、待ち始めの `time.Now`）で比べる。ファイルの mtime では比べない。ファイルシステムが mtime を秒の精度でしか持たないと、待ち始めが `.400` 秒、記録が同じ秒の `.600` 秒のとき、mtime が `.000` 秒になり、失敗を見落とす。読めない記録と、形の違う記録はエラーで、待っていた relay は hub を起動し直さない（(A)。Q1 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - 理由: このツールの目的は承認ダイアログを減らすこと。起動の失敗の多くは、利用者の操作が要るもの（承認を断った、config の誤り、image がない、`op` がない）で、繰り返しても同じになる。fail-loud（README §15）の線にも合う。
 - B1 = L1 との組: hub を起動した relay は、結果が出るまで自分の fd を持つ（§5.1 の 3）ので、記録を書く者が決まる。
 - 抜け: hub を起動した relay が、hub より先に死ぬと（host が打ち切った）、その hub が失敗しても `start-failed` を書く者がいない。待っていた relay の1つが lock を取って、もう一度起動する（F1 でも承認は最大で2回）。hub 自身に書かせれば塞げるが、hub が relay の取り決めを知ることになるので、M2 では受け入れる（§16）。

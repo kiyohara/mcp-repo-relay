@@ -61,9 +61,12 @@ func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
+	// The errors name the record, not what it holds: whatever wrote the
+	// file chose that text.
+	record := filepath.Join(d.Path, socketPathName)
 	recorded := string(bytes.TrimSuffix(data, []byte("\n")))
 	if err := checkRecordedSocket(recorded, limit); err != nil {
-		return "", false, fmt.Errorf("the socket path recorded in %q: %w", filepath.Join(d.Path, socketPathName), err)
+		return "", false, fmt.Errorf("the socket path recorded in %q: %w", record, err)
 	}
 	dir := filepath.Dir(recorded)
 	info, err := os.Lstat(dir)
@@ -71,9 +74,9 @@ func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, pathError("check the socket directory", dir, err)
+		return "", false, &fsError{msg: fmt.Sprintf("check the directory of the socket path recorded in %q: %s", record, errorClass(err)), err: err}
 	}
-	if err := checkPrivateRealDir(dir, info); err != nil {
+	if err := realDirError(fmt.Sprintf("the directory of the socket path recorded in %q", record), info); err != nil {
 		return "", false, err
 	}
 	return recorded, true, nil

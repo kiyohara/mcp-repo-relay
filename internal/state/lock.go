@@ -90,8 +90,14 @@ func (l *Lock) File() *os.File { return l.f }
 // Close closes this process's descriptor of the lock file. It does not
 // unlock (no LOCK_UN, which would release the lock for the hub too): once
 // the file has been handed to a hub, the hub keeps holding the lock until
-// it exits. Without a hub, closing releases the lock.
-func (l *Lock) Close() error { return l.f.Close() }
+// it exits. Without a hub, closing releases the lock. Closing again gives
+// an error that is fs.ErrClosed.
+func (l *Lock) Close() error {
+	if err := l.f.Close(); err != nil {
+		return opError("close the lock file", err)
+	}
+	return nil
+}
 
 // MarkStartFailed writes the record of a failed start to <Path>/start-failed
 // (mode 0600, replaced with a rename). Only a relay that holds the lock
@@ -104,10 +110,10 @@ func (l *Lock) Close() error { return l.f.Close() }
 // quote what.
 //
 // The record is one line: the time of the call in UTC (RFC 3339 with
-// nanoseconds), a space, and what. The file gets the same time as its
-// modification time, which [Dir.StartFailedSince] compares; it is set
-// explicitly because the file system may stamp a file from a coarser clock
-// than time.Now, a little before the time a waiting relay took as its t0.
+// nanoseconds), a space, and what. [Dir.StartFailedSince] compares that
+// time, from the clock of this process. The file also gets it as its
+// modification time, which is not compared: a file system may keep it only
+// to the second.
 func (d *Dir) MarkStartFailed(what string) error {
 	if !validStartFailure(what) {
 		return errStartFailure
@@ -148,39 +154,36 @@ func (d *Dir) ClearStartFailed() error {
 }
 
 // StartFailedSince reports whether the record of a failed start was written
-// at t or later, by the modification time of the file, and returns its line
-// then (without the line break; "<time> <what>", as [Dir.MarkStartFailed]
-// wrote it, so that what is strings.Cut(line, " ")). Without a record, or
-// with an older one, it returns false and "". A record at t or later that
-// [Dir.MarkStartFailed] would not have written is an error, which does not
-// quote it.
+// at t or later, by the time in its line (not the modification time of the
+// file, which a file system may keep only to the second), and returns the
+// line then (without the line break; "<time> <what>", as
+// [Dir.MarkStartFailed] wrote it, so that what is strings.Cut(line, " ")).
+// Without a record, or with an older one, it returns false and "".
+//
+// A record that cannot be read, or that [Dir.MarkStartFailed] would not have
+// written, is an error, whatever its time; the error does not quote it. The
+// caller treats such an error as "do not start the hub again" and reports
+// it (docs/design/m2-relay.md §5.8).
 func (d *Dir) StartFailedSince(t time.Time) (bool, string, error) {
 	path := filepath.Join(d.Path, startFailedName)
-	info, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, "", nil
-	}
-	if err != nil {
-		return false, "", pathError("check", path, err)
-	}
-	if info.ModTime().Before(t) {
-		return false, "", nil
-	}
 	data, err := d.readSmallFile(startFailedName, maxStartFailedRecord)
 	if errors.Is(err, fs.ErrNotExist) {
-		// Removed between the two looks: the hub became ready meanwhile.
 		return false, "", nil
 	}
 	if err != nil {
 		return false, "", err
 	}
 	line, ok := strings.CutSuffix(string(data), "\n")
-	stamp, what, cut := strings.Cut(line, " ")
+	field, what, cut := strings.Cut(line, " ")
 	if !ok || !cut || strings.Contains(line, "\n") || !validStartFailure(what) {
 		return false, "", fmt.Errorf("the record %q is not one that a relay writes; remove it", path)
 	}
-	if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+	stamp, err := time.Parse(time.RFC3339Nano, field)
+	if err != nil || stamp.UTC().Format(time.RFC3339Nano) != field {
 		return false, "", fmt.Errorf("the record %q is not one that a relay writes; remove it", path)
+	}
+	if stamp.Before(t) {
+		return false, "", nil
 	}
 	return true, line, nil
 }
