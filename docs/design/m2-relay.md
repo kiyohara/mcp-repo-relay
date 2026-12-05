@@ -256,7 +256,8 @@ func (l *Lock) File() *os.File
 func (l *Lock) Close() error
 
 // MarkStartFailed は <Path>/start-failed に、起動の失敗を1行で書く（終了コードか "timeout" と時刻）。lock を持っている間だけ呼ぶ（B7 = F1。§5.8）。
-// ClearStartFailed は消す。StartFailedSince は、記録の時刻（ファイルの mtime）が t 以後なら true と、その1行を返す。
+// ClearStartFailed は消す。StartFailedSince は、記録の時刻（記録の1行に書いた時刻。ファイルの mtime ではない）が t 以後なら true と、その1行を返す。
+// 読めない記録と、形の違う記録はエラーで、呼ぶ側は「起動し直さない」として扱う（(A)。Q1 のレビューで分かった（2026-12-06）。オーケストレーターの許可。§5.8）。
 func (d *Dir) MarkStartFailed(what string) error
 func (d *Dir) ClearStartFailed() error
 func (d *Dir) StartFailedSince(t time.Time) (bool, string, error)
@@ -447,6 +448,7 @@ func SocketPathLimit() int
 - **選んだパスは `<state dir>/socket-path` に記録する**（hub を起動する relay が、lock を持っている間に書く）。ほかの relay は、`hub.sock` が収まらないときは、自分で `TMPDIR` から計算せず、この記録を読む。理由: host ごとに渡す環境が違いうる（GUI の host と端末で `TMPDIR` が違う、など）ので、各 relay が自分の環境から計算すると、lock は同じ（state dir は同じ）なのに socket のパスが違い、hub が生きているのに health が答えない状態になる。`hub.sock` が収まるかどうかは state dir のパスだけで決まるので、同じ state dir を使う relay の間で食い違わない。
 - 記録のパスが上限に収まらない、または `/` で始まらないときはエラー（終了コード 1）。記録が古い（hub がいない）ときは、lock を取った relay が選び直して書き直す。
 - `TMPDIR` の下でも収まらなければ、終了コード 1 と「`XDG_STATE_HOME` か `TMPDIR` を短くする」の案内。
+- `mcp-repo-relay-<uid>` より上のフォルダにも、state home とその上と同じ検査（ほかのユーザーが途中の名前を差し替えられる置き場所を断る。sticky の `/tmp` と macOS の `TMPDIR` は通る）をする。選ぶとき（作る前と後）と、記録を読むときの両方で、断るときは同じ固定の案内（`chmod g-w`、`chmod go-w`）を出し、記録の中身は引用しない（オーケストレーターの許可（2026-12-06）。PR #44 の Codex の確認の 2）。
 
 ## 5. 起動と再利用
 
@@ -558,7 +560,7 @@ F1 の手順:
 - 失敗した hub を起動した relay は、lock を放す前に `start-failed` を書く（§5.7）。1行に、hub の終了コード（か `timeout`）と時刻。
 - 待っていた relay は、lock を取ったとき、`start-failed` の時刻が t0 以後なら、hub を起動せずに終わる（「別のセッションで起動した hub が失敗した。`hub.log` を見る」）。終了コードは、記録の終了コードが 1 なら 1、ほかは 2（§5.7 と同じ対応。§9.2）。t0 より前の記録なら、記録は古いので、起動し直す（利用者が直した後の、新しい relay）。
 - hub が ready になったら、起動した relay が `start-failed` を消す。
-- 時刻は同じマシンの時計（ファイルの mtime と `time.Now`）で比べる。
+- 時刻は同じマシンの時計（`start-failed` の1行に書いた `time.Now` と、待ち始めの `time.Now`）で比べる。ファイルの mtime では比べない。ファイルシステムが mtime を秒の精度でしか持たないと、待ち始めが `.400` 秒、記録が同じ秒の `.600` 秒のとき、mtime が `.000` 秒になり、失敗を見落とす。読めない記録と、形の違う記録はエラーで、待っていた relay は hub を起動し直さない（(A)。Q1 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - 理由: このツールの目的は承認ダイアログを減らすこと。起動の失敗の多くは、利用者の操作が要るもの（承認を断った、config の誤り、image がない、`op` がない）で、繰り返しても同じになる。fail-loud（README §15）の線にも合う。
 - B1 = L1 との組: hub を起動した relay は、結果が出るまで自分の fd を持つ（§5.1 の 3）ので、記録を書く者が決まる。
 - 抜け: hub を起動した relay が、hub より先に死ぬと（host が打ち切った）、その hub が失敗しても `start-failed` を書く者がいない。待っていた relay の1つが lock を取って、もう一度起動する（F1 でも承認は最大で2回）。hub 自身に書かせれば塞げるが、hub が relay の取り決めを知ることになるので、M2 では受け入れる（§16）。
@@ -568,6 +570,7 @@ F1 の手順:
   - 害: 待っていた relay は、動いている hub につながるだけで、失敗した起動の回の誤り（承認を断った、など）を、利用者が見ないまま続けることになる。誤りが利用者の操作の要るものなら、新しい起動の回も同じように失敗するはずなので、この場合は起きにくい【推測】。
   - 直す案（採らない）: 待っていた起動の回の失敗を、次の成功の後も見分けられるようにする（たとえば `start-failed` を消さずに世代の番号を持たせる）。`start-failed` の形と §3.1 の宣言が変わるので、このメモでは入れない。
   - テスト: §12.3 の `relay`（起動）の行。
+- **分かっている場合: 記録の時刻と、時計の巻き戻し（(A)。オーケストレーターの許可（2026-12-06）。PR #44 の Codex の確認）。** `start-failed` の1行の時刻は、rename で記録を置く前に採る。その間に待ち始めた relay と、時計が巻き戻ったときの relay は、新しい記録を古いと読み、hub をもう一度起動する。帰結は、多くて1回の余分な起動（承認が1回増える）で、受け入れる。
 
 ## 6. stdio ⇔ Streamable HTTP の中継
 

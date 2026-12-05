@@ -1,4 +1,4 @@
-# テスト用の代役（op のモック、偽 upstream、偽の `docker` コマンド）
+# テスト用の代役（op のモック、偽 upstream、偽の `docker` コマンド、偽の `git`）
 
 M1（hub）と M2（relay）の自動テストで使う代役の使い方と、設計判断の記録。仕様の出どころは README §14.1（テストの書き方の制約）、§14.3（op のモック）と、調査メモ [m0-github-mcp-server.md](investigation/m0-github-mcp-server.md) の §3。
 
@@ -8,9 +8,10 @@ M1（hub）と M2（relay）の自動テストで使う代役の使い方と、�
 | 偽 upstream | `internal/testutil/fakeupstream` | Go の package。テストのプロセスの中でも、別プロセスでも動く |
 | 偽の `docker` コマンド | `internal/testutil/fakedocker/testdata/bin/docker` と、Go の package `internal/testutil/fakedocker` | bash の shim が、テスト用バイナリ自身を `fake-docker` の役で起動し直す（§6） |
 | race のもとでの子の扱い（代役ではなく helper） | `internal/testutil/raceexit` | Go の package。テストが起動する代役の子に `GORACE=atexit_sleep_ms=0` を渡す（`Entry`、`Env`。race つきのバイナリが終了コード 0 で終わるたびの約 1 秒の眠りを切る）。`RequireNoReport` は、harness が集めた子の出力に race の報告（`WARNING: DATA RACE`）があればテストを落とす。製品のコードを動かす役（hub の役、M2 の relay）には渡さない（README §10 の D42、§14.1） |
+| 偽の `git` | `internal/testutil/fakegit/testdata/bin/git` と、Go の helper `internal/testutil/fakegit` | POSIX の sh のスクリプト（`git rev-parse --show-toplevel` だけ。§7） |
 | `fake-op`（`internal/secret` 専用） | `internal/secret/testdata/bin/fake-op` | POSIX の sh の固定のスクリプト。op のモックにない動き（process group、任意の出力と終了コード、環境を返す）を試すためのもの。名前は `op` ではなく、絶対パスでだけ実行する（PATH に置かない）。op のモックの代わりではなく、ほかの package からは使わない |
 
-op のモック、偽 upstream、偽の `docker` コマンドは、どれも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
+op のモック、偽 upstream、偽の `docker` コマンド、偽の `git` は、どれも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
 
 `internal/testutil` を import してよいのは `_test.go` だけ（`testing` と MCP Go SDK が relay のバイナリに入らないように、`.golangci.yml` の depguard で検査している）。
 
@@ -434,3 +435,47 @@ helper の一覧（`_test.go` から使う）
 | T27 | `exit_early` と `FAKE_DOCKER_READY_DELAY` を重ねると、状態を書いてから、遅延の後に、接続を受け付けないまま終了コード 1 で終わる。`exit_early` だけなら、状態を書く前に終わる（同じ決定） | 「`docker port` は成功したが、ready の前に `docker run` が終わる」場面を、決まった形で作る。hub の ready の `GET` のループが、子の終了を見て `StageExited` にすること（設計メモ §2.4）を試せる。T25 で、`crash_after` ではこの場面を作れなくなったので、ここで作る |
 | T28 | image の後ろに `--port` がなければ、upstream は 8082 で listen するとみなし、`-p` のコンテナの port と比べる。違えば終了コード 2（同じ決定） | 本物は `--port` なしで 8082 で listen するので、`-p 127.0.0.1::9000` と `http` だけでは届かない。config の `port` と `args` の食い違いを、`--port` を書かないプリセットの形でも見つける |
 | T29 | `docker stop -t 0` は 64 にする。`-t` なしは受け付ける（同じ決定） | hub は、`StopGrace` を秒に切り上げて 1 以上にする（設計メモ §5）。0 は切り上げの誤り（`500ms` → `0` など）なので、`Calls()` を見なくても表に出す（T19 と同じ考え方）。`-t` なしは、設計メモ §5.3 の表（`docker stop [-t N] <n>`）のとおり |
+
+## 7. 偽の `git`
+
+relay が repo root を求める `git rev-parse --show-toplevel`（`state.RepoRoot`）を、本物の `git` なしで試すための代役。仕様の出どころは設計メモ [m2-relay.md](design/m2-relay.md) の §4.1。`internal/state` のテストと、M2 の cli のテスト（relay の入口）が使うので、package 専用にせず `internal/testutil` に置く。本物の `git` での確認（worktree、submodule、Command Line Tools のない Mac の `/usr/bin/git`）は、M4 の手動の確認に回す（設計メモ §16）。
+
+- **POSIX の sh のスクリプト**（`testdata/bin/git`）。開発用のコンテナでは dash、macOS では bash 3.2（sh として）で動く。op のモックと同じく、リポジトリの中のファイルをそのまま使う（`New` が cwd から上にたどって探す。cwd を変える前に呼ぶ）。mode 100755 でコミットしてある。
+- **受け付けるのは `rev-parse --show-toplevel` の2つの引数だけ。** ほかの引数（`-C`、`--git-dir`、引数の追加など）は、終了コード 64 と、`git mock:` で始まる stderr（偽物の使い方の誤り）。
+- テスト用バイナリを起動し直す形（偽の `docker`）にしないのは、出力が1行だけで、Go で書くほどの検査がないため。`TestMain` に hook は要らない。
+
+### 7.1 使い方
+
+```go
+g := fakegit.New(t)                          // スクリプトを探し、呼び出しの記録を t.TempDir() に作る
+g.SetToplevel(repo)                          // rev-parse --show-toplevel が出すパス
+g.SetExit(128, "fatal: ...")                 // 代わりに、この1行を stderr に出して 128 で終わる（任意。0 で解除）
+
+// 土台の環境変数は、必要なものだけにする。os.Environ() をそのまま渡さない
+env := g.Env([]string{"PATH=/usr/bin:/bin"}) // PATH の先頭にスクリプトのフォルダ、FAKE_GIT_* を設定
+g.RequireFirstInPath(t, pathOf(env))         // `git` の解決先が偽物であることを、実行の前に確かめる
+root, err := state.RepoRoot(ctx, dir, env)
+calls := g.Calls()                           // 実行ごとの cwd（pwd の出力）と引数。順番どおり
+```
+
+**本物の `git` に届かせないための決まり**（op のモックの §1.1、偽の `docker` の §6.1 と同じ考え）
+
+- 開発機の Mac にも、開発用のコンテナにも、CI にも、本物の `git` がある（`/usr/bin/git`）。偽物を PATH の先頭に置き、**`git` を名前で実行する前に、`g.RequireFirstInPath(t, pathList)` で解決先が偽物であることを確かめる**。`fakegit.Resolve(pathList)` は解決先を返すだけ。どちらも何も実行しない。
+- 「`git` が PATH にない」場合を試すテストは、PATH を空のフォルダ（と、`procenv.LookPath` が使わない相対の要素）だけにし、`fakegit.Resolve` の `ok` が false であることを確かめてから実行する。
+- 偽物を直接実行するときは `g.Path()`（絶対パス）を使う。`BinDir()` と `Path()` は絶対パスを返す（相対だと `procenv.LookPath` がその要素を使わず、本物に届く）。
+- `Env` が返す環境は、その時点の設定で作る。後の `SetToplevel` と `SetExit` は、作り直した `Env` にだけ効く。`base` にあった `FAKE_GIT_*` は捨てる。
+
+### 7.2 環境変数
+
+| 環境変数 | 内容 |
+|---|---|
+| `FAKE_GIT_TOPLEVEL` | `rev-parse --show-toplevel` が、この値と改行を出す。`FAKE_GIT_EXIT` がない（か 0 の）ときに必須。なければ 64 |
+| `FAKE_GIT_EXIT` | 0 でなければ、`FAKE_GIT_STDERR`（なければ本物に似せた `fatal: not a git repository ...`）を stderr に出し、この終了コードで終わる。数でなければ 64 |
+| `FAKE_GIT_STDERR` | `FAKE_GIT_EXIT` のときの stderr の1行。テストは、目印の文字列を入れて、エラーにその文字列が入らないこと（git の文言を出さない決まり。設計メモ §3.1）を確かめる |
+| `FAKE_GIT_CALL_LOG` | 呼び出しごとに1行を、引数を見る前に追記する（断った呼び出しも残る）。行は、`pwd` の出力と、引数をタブで区切ったもの。テストは、タブと改行を含む引数を渡さない（エスケープしない） |
+
+### 7.3 本物と違うところ
+
+- `rev-parse --show-toplevel` 以外は何もできない。`GIT_DIR`、`safe.directory`、worktree、submodule の扱いは、本物でしか確かめられない（M4 の手動の確認）。
+- 本物は、git の外で終了コード 128 と `fatal: not a git repository ...` を出す。Command Line Tools のない Mac の `/usr/bin/git` は、インストールの案内を出して 0 でない終了コードで終わる【推測。この文書では試していない】。偽物は、どちらも `SetExit` で作る。relay は終了コードだけを見て、文言で分岐しない。
+- 記録の cwd は `pwd` の出力なので、symlink を解いていないことがある。テストは `filepath.EvalSymlinks` を通して比べる。
