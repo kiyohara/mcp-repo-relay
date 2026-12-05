@@ -618,7 +618,7 @@ var ErrUpstreamNotVerified = errors.New("the upstream's listener could not be ve
 ### 8.5 macOS のコードを CI で見えるようにする（判断点 8 = (a)。PR は O0）
 
 - いまの CI と `scripts/dev.sh check` は、darwin のファイル（`_darwin.go`、`.s`）をコンパイルしない【読んだ: `.github/workflows/ci.yml`、`scripts/dev.sh`】。`scripts/test-darwin.sh` を回さない PR では、macOS のコードが壊れても気づけない。
-- 決定: CI の Linux のランナーと `check` に、darwin の静的検査を足す（実行はしない。ビルドと静的検査だけ）。足すコマンドは、`GOOS=darwin GOARCH=arm64 go vet ./...`、`GOOS=darwin GOARCH=amd64 go vet ./...`、`GOOS=darwin GOARCH=arm64 golangci-lint run`（コマンドの形はこのメモの (A)。見せた文面は「macOS 向けのコードの静的な検査を、Linux の CI に足す」）。【実測】いまの main（`5324d30`）に対して、この3つは `dev` コンテナで通った（vet は何も言わず、lint は `0 issues`。ネットワークも macOS の SDK も要らない）。試作の package では、darwin amd64 の vet と `go test -c` が通り、lint は試作の書き方（errcheck、gofmt、revive）だけを言い、libproc の部分（linkname、`cgo_import_dynamic`、asm）には何も言わなかった。
+- 決定: CI の Linux のランナーと `check` に、darwin の静的検査を足す（実行はしない。ビルドと静的検査だけ）。足すコマンドは、`GOOS=darwin GOARCH=arm64 go vet ./...`、`GOOS=darwin GOARCH=amd64 go vet ./...`、`GOOS=darwin golangci-lint run`（コマンドの形はこのメモの (A)。見せた文面は「macOS 向けのコードの静的な検査を、Linux の CI に足す」）。【実測】いまの main（`5324d30`）に対して、この3つ（lint は `GOARCH=arm64`）は `dev` コンテナで通った（vet は何も言わず、lint は `0 issues`。ネットワークも macOS の SDK も要らない）。試作の package では、darwin amd64 の vet と `go test -c` が通り、lint は試作の書き方（errcheck、gofmt、revive）だけを言い、libproc の部分（linkname、`cgo_import_dynamic`、asm）には何も言わなかった。
 - **CI の workflow の変更になる。** ほかの変更と分けて O0 に置く（§9）。PR の本文と報告で明示し、merge にはユーザーの確認が要る（CLAUDE.md）。macOS のランナーは足さない（relay のメモの B5。ユーザーの決定）。
 
 ## 9. PR の分け方
@@ -704,13 +704,16 @@ var ErrUpstreamNotVerified = errors.New("the upstream's listener could not be ve
 |---|---|---|---|
 | 14 | macOS 向けのコードの静的な検査を、Linux の CI に足すか | 足す（CI の workflow の変更）。8 で OS のライブラリを使うときだけ、意味があります | 8 の (a) |
 
-**relay の側の決定（参照。このメモの §6.2、§6.3、§9、§10.3.1 が引く。見せた文面のまま）**
+**relay の側の決定（参照。このメモの §2.4、§6.2、§6.3、§8.5、§9、§10.3、§10.3.1、§10.4 が引く。見せた文面のまま）**
 
 | 見せた番号 | 判断点 | 決定（見せた「推奨」の文面） | 対応 |
 |---|---|---|---|
 | 1段目の A | 実装を、MCP host の確認の前に始めるか | **確認に左右されない PR を先に進める（推奨）:** port の持ち主の確認、state dir と lock、hub に足す口、hub の起動、を先に進めます。stdio の中継の PR は、確認を待ちます。host が最初に何を送るかに左右されるためです。 | relay のメモの B6 の I2 |
 | 2段目の 4 | 運転中に hub や upstream が終わったら | D26 は変えない。relay が、次のリクエストで hub を起動し直す。回数の上限は server ごとに数える（10分に3回まで） | relay のメモの B2 の K1、上限は K1b |
+| 2段目の 5 | hub の起動の lock | hub に引き渡して、hub が終わるまで持たせる | relay のメモの B1 の L1 |
+| 2段目の 6 | hub の起動が失敗したとき、待っていたほかのセッション | 全部が失敗で終わる（承認は最大1回。まれに2回） | relay のメモの B7 の F1 |
 | 3段目の 12 | hub が入口で断る応答に `Connection: close` を付けるか | 本文のあるリクエストにだけ付ける。急がない。付けなくても、relay には実害がない | relay のメモの B8 の H1（入れる） |
+| 3段目の 13 | CI に macOS のランナーを足すか | 足さない。課金が増えるため | relay のメモの B5（足さない） |
 
 2段目の 4 について、ユーザーに見せた限定（そのまま）:
 
@@ -742,7 +745,7 @@ M1 のメモ §10.1 の形。「理由と、引き換え」は前の版の推奨
 
 - **README の「docker 方式を勧める」文の見直し**（README §7 の「docker 方式の port」の行は「D53 の確認が exec に入ったときに、この勧めを見直す」と書く）。O2 の PR を出すときに、オーケストレーターがユーザーに聞く。このメモは案を出さない（D53 は docker の窓への手を決めていない）。見直す材料: exec は、この確認で別のユーザーと session の外（(e) で、hub の session の中の upstream の子孫でないものも）を閉じる見込み。docker は、起動の窓は「Docker が host の port を持ち続ける」という前提のもとで、ない見込み（本物の Docker では確かめていない）。運転中の窓は M4 まで未確認。
 - **docker の窓への手:** D53 のとおり、決めていない（§5.5）。
-- **MCP host の確認（C1〜C8）の結果:** ユーザー本人がこれから行う。このメモの PR（O0〜O2）は、確認に左右されない（§10.1.1 の 1段目の A）。
+- **MCP host の確認（C1〜C8）の結果:** ユーザー本人がこれから行う。このメモの実装の PR（O0〜O2）は、確認に左右されない（§10.1.1 の 1段目の A）。
 
 ### 10.2 このメモが決めたこと（合意済みの方針の範囲内。(A)）
 
@@ -823,7 +826,7 @@ M1 のメモ §10.1 の形。「理由と、引き換え」は前の版の推奨
 **README §10 に足す判断の文案**（仮の名前 D-OC1〜D-OC7。番号は README を直す PR が振る。かぎ括弧の中が「判断」の欄、その後が「理由」の欄の案。括弧の日付は、ユーザーの決定の日）
 
 - **D-OC1（確認の形と手段）:** 「exec の upstream の listener の持ち主の確認（D53）は、ready のときに、upstream の子の process group から `127.0.0.1:<port>` で listen している listener を探し（Find）、新しい接続を張るたびに、張る前と張った後に、同じ listener のままかを確かめる（Recheck）。確認が一度断ったら、以後の転送を断る（latch）。Linux は `/proc/self/net/tcp{,6}` と `/proc/<pid>/fd` を読み（`127.0.0.1:<port>` への接続を受けうる行だけを数え、同じ inode の行は1つに数える）、`SO_REUSEPORT` を試しの bind で見つける。macOS は、公開されている libproc を cgo なしで呼び、`soi_options` を見る（2026-12-05。ユーザーの決定）。pid の使い回しには、fd を読んだ後に pgid と開始時刻を読み直し、子がまだ reap されていないことを見る。詳細は `docs/design/m2-owner-check.md` §3」。理由: 調査メモの A1b' の部品と、設計メモの試作の実測（G、G'、隙 A、DoS の行を、Linux と macOS で断った）。macOS の手段は、関数名と構造体が公開のヘッダにあり、番号の変わる非公開の trap を呼ばないため。採らなかった案: A1d（受けた側の socket を確かめる）。macOS で生の `SYS_PROC_INFO` を呼ぶ、cgo、macOS では確認しない。
-- **D-OC2（失敗の振る舞いと終了コード）:** 「起動のとき（ready）に確認が失敗したら、hub は止まるだけ（終了コード 2。hub の中で起動し直さない）。運転中に失敗したら、以後の転送を断り、upstream を止め、hub も止まる。そのときの終了コードは 3 で、3 の意味を『運転中に upstream を失った（終わった、または upstream の port の確認が失敗して hub が止めた）』に広げる（D30 の 3 の意味の変更）。確認の失敗で upstream が自分を止めることは、hub が `Stop` を呼んだことに数えず、終了コード 0 にしない（2026-12-05。ユーザーの決定。最後の文は設計メモが決めた）」。理由: fail-loud で、D26 と揃う。latch がないと、当て逃げを何度でも試せる。relay は自分が起動していない hub の終了コードを知らないので、番号を分ける益が小さい。引き換え: 止まるたびに、次の hub の起動で 1Password の承認がもう一度出る（運転中の分は、relay の起動し直しの上限と、`hub.log` の固定の行で止める。relay のメモ §8）。採らなかった案: hub の中で新しい port で起動し直す。その要求だけを失敗にする。hub を止めずに断り続ける。新しい番号 5 を足す。
+- **D-OC2（失敗の振る舞いと終了コード）:** 「起動のとき（ready）に確認が失敗したら、hub は止まるだけ（終了コード 2。hub の中で起動し直さない）。運転中に失敗したら、以後の転送を断り、upstream を止め、hub も止まる。そのときの終了コードは 3 で、3 の意味を『運転中に upstream を失った（終わった、または upstream の port の確認が失敗して hub が止めた）』に広げる（D30 の 3 の意味の変更）。確認の失敗で upstream が自分を止めることは、hub が `Stop` を呼んだことに数えず、終了コード 0 にしない（2026-12-05。ユーザーの決定は「止まるだけ」「hub も止まる」「3 の意味を広げる」の3つ。終了コード 2 と最後の文は設計メモが決めた）」。理由: fail-loud で、D26 と揃う。latch がないと、当て逃げを何度でも試せる。relay は自分が起動していない hub の終了コードを知らないので、番号を分ける益が小さい。引き換え: 止まるたびに、次の hub の起動で 1Password の承認がもう一度出る（運転中の分は、relay の起動し直しの上限と、`hub.log` の固定の行で止める。relay のメモ §8）。採らなかった案: hub の中で新しい port で起動し直す。その要求だけを失敗にする。hub を止めずに断り続ける。新しい番号 5 を足す。
 - **D-OC3（自己試験）:** 「exec のとき、hub は secret の解決の前に、確認の仕組みが働くかを、自分の listener で確かめる。失敗は終了コード 1（何も起動していない）。確認が働かない環境（MCP host の sandbox など）では、exec の hub は起動しない」。理由: 承認より前に直せる誤りを出す。その後の確認の失敗を、『確認が壊れた』でなく『子の listener でない』と読める。
 - **D-OC4（upstream の子の session。D53 の前提の置き換え）:** 「**D53 の前提（relay が hub を session leader として起動する）を、hub が exec の upstream の子を子だけの session で起動する（`Setsid`）形に置き換える。** 子の group に入れるのは子の session の中のプロセス（upstream の子孫）だけになり、hub の起動のされ方（relay から、前景のシェルから、テストから）に依らずに、hub の session のほかのプロセス（`op`、前景の hub の同じ端末のほかのプロセス）も守る相手に入る。守りの外は、upstream の子孫に縮む（D53 が『新しく得るものがない』とした相手）。前景で動かす hub でも守りが効き、専用のフラグは要らない。relay は、切り離しのために hub を `setsid` で起動する（M2）が、持ち主の確認の前提ではない（2026-12-05。ユーザーの決定）」。理由: 別の session からの `setpgid` は `EPERM` で、子を `Setsid` で起動すると、J（同じ session のプロセスが子の group に入る）は、hub が session leader かどうかによらず閉じた（Linux と macOS で 5/5。PR #36 のレビューと設計メモの改訂の実測）。hub が session leader かを確かめる仕組みと、前景の hub のフラグが要らなくなる。子の止め方（group への signal）は変わらず、いまのテストがこの形で通った。引き換え: 子は制御端末を持たない（relay から起動した hub の子は、もともと持たない）。端末まわりの振る舞いと、確認の仕組みと組んだ形は、実装の PR のテストで確かめる（設計メモ §7.4）。採らなかった案: 子は `Setpgid` のまま、hub が session leader でなければ exec を既定で断り、専用のフラグを付けたときだけ警告を出して続ける。あわせて、**D53 の行の末尾に参照を足す**（D53 の文面は変えない。D28 の「訂正した（D52）」と同じ形）: 「前提と守りの外は D-OC4 で置き換えた」。
 - **D-OC5（upstream に課す規則）:** 「exec の upstream は、`127.0.0.1` ちょうどで listen し、port の共有（`SO_REUSEPORT`）を許さない（ready の後に立てることも含む）。確かめは、接続のたびに行う（2026-12-05。ユーザーの決定）。hub が起動した process group の中で listen すること（D53）。守らない upstream は、起動のときか運転中に断られる。github-mcp-server は `--listen-host 127.0.0.1` が必須」。理由: OS で規則を揃える（macOS では wildcard の子の隣に、同じユーザーが `127.0.0.1` で並べる）。接続ごとの確かめの費用は小さい（Linux の試しの bind は約 2µs）。採らなかった案: Linux では wildcard を許す。Linux の試しの bind を ready のときだけにする。
