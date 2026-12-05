@@ -26,6 +26,11 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
+      # There is no macOS runner. The darwin code is type-checked and vetted
+      # here for both Mac architectures (nothing is run); the darwin tests run
+      # on the Mac with scripts/test-darwin.sh.
+      - run: GOOS=darwin GOARCH=arm64 go vet ./...
+      - run: GOOS=darwin GOARCH=amd64 go vet ./...
       - run: go test ./...
       # The race detector needs cgo on Linux. cgo is enabled for this step
       # only; the build, vet and plain test steps above stay cgo-free, like
@@ -44,3 +49,7 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+      # The darwin code, linted with the binary the step above installed and
+      # put on PATH. GOARCH is fixed so that this matches scripts/dev.sh check
+      # on any runner; the amd64 build is covered by the darwin vet above.
+      - run: GOOS=darwin GOARCH=arm64 golangci-lint run
