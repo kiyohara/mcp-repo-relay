@@ -11,10 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -44,7 +46,11 @@ const (
 	codeUpstreamUnreachable = "upstream_unreachable"
 	codeShuttingDown        = "shutting_down"
 	codeUpstreamExited      = "upstream_exited"
+	codeUpstreamNotVerified = "upstream_not_verified"
 )
+
+// notVerifiedMessage is the message of the 502 upstream_not_verified.
+const notVerifiedMessage = "the hub could not verify that the upstream's port is held by the upstream"
 
 // Values of [Health.Status].
 const (
@@ -85,6 +91,7 @@ const (
 // nothing the upstream can choose may get into what the hub writes itself.
 const (
 	reasonUpstreamExited     = "upstream_exited"        // UpstreamDone was closed; nothing was dialed
+	reasonNotVerified        = "upstream_not_verified"  // the owner check of the upstream's port failed; nothing was written
 	reasonShuttingDown       = "shutting_down"          // Drain canceled the request
 	reasonClientGone         = "client_gone"            // the client closed its connection
 	reasonConnectionRefused  = "connection_refused"     // nothing listens on the upstream's port
@@ -108,6 +115,12 @@ var (
 	// errUnexpectedUpgrade refuses a 101 response of the upstream.
 	errUnexpectedUpgrade = errors.New("upstream answered 101 to a request without an upgrade")
 )
+
+// ErrUpstreamNotVerified is wrapped by the error of the Dial that [Run] gives
+// the Server when the owner check of the upstream's port failed
+// (docs/design/m2-owner-check.md §5.1). The Server answers such a dial with
+// 502 upstream_not_verified, and from then on forwards nothing.
+var ErrUpstreamNotVerified = errors.New("the upstream's listener could not be verified")
 
 // ServerOptions configures a [Server].
 type ServerOptions struct {
@@ -135,6 +148,16 @@ type ServerOptions struct {
 	// the texts of errors from net/http are never logged. Nil discards the
 	// log; the Server does not fall back to slog.Default().
 	Logger *slog.Logger
+	// Dial opens a new connection to the upstream; the transport calls it
+	// after its own look at UpstreamDone. Nil dials Upstream's host plainly
+	// (the M1 behavior; for tests of the Server). An error that wraps
+	// ErrUpstreamNotVerified is answered with 502 upstream_not_verified. It
+	// also makes the Server close its idle connections to the upstream and
+	// refuse every later /mcp request on entry with the same 502, until
+	// UpstreamDone is closed (then 503 upstream_exited, as before): a request
+	// that would reuse a kept-alive connection does not dial, and the
+	// failed check stops all forwarding (README §10 D55, D56).
+	Dial func(ctx context.Context) (net.Conn, error)
 }
 
 // Health is the body of GET /_relay/health. It never contains a secret or a
@@ -192,6 +215,8 @@ type Server struct {
 
 	mu       sync.Mutex
 	draining bool                 // set by Drain and Shutdown, never cleared
+	failed   bool                 // a dial failed the owner check (ErrUpstreamNotVerified); never cleared
+	failedCh chan struct{}        // closed when failed is set
 	last     time.Time            // when the latest forwarded request arrived
 	flights  map[*flight]struct{} // the /mcp requests being forwarded
 
@@ -230,6 +255,7 @@ func NewServer(o ServerOptions) *Server {
 		userAgent: "mcp-repo-relay/" + version.String(),
 		maxBody:   maxRequestBody,
 		flights:   map[*flight]struct{}{},
+		failedCh:  make(chan struct{}),
 		stop:      make(chan struct{}),
 	}
 
@@ -247,7 +273,16 @@ func NewServer(o ServerOptions) *Server {
 			if s.upstreamExited() {
 				return nil, errUpstreamExited
 			}
-			return dialer.DialContext(ctx, network, addr)
+			if s.opts.Dial == nil {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			conn, err := s.opts.Dial(ctx)
+			if errors.Is(err, ErrUpstreamNotVerified) {
+				// Seen here also when the transport drops the error (a dial
+				// started for a request that an idle connection took over).
+				s.notVerified()
+			}
+			return conn, err
 		},
 		MaxIdleConns:        maxIdleConns,
 		MaxIdleConnsPerHost: maxIdleConns,
@@ -418,13 +453,39 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // or that turned out too large while it was read), in its 502, or in the 503
 // of a dial refused because the upstream had just exited, has counted. Health
 // requests and requests refused on entry (404, 405, 415, the 413 of a
-// Content-Length over the limit, and 503 while stopping or after the
-// upstream exited) do not count. The time is that of the arrival; the end of
+// Content-Length over the limit, 503 while stopping or after the upstream
+// exited, and 502 upstream_not_verified after a dial failed the owner check)
+// do not count. The time is that of the arrival; the end of
 // a long response does not move it.
 func (s *Server) Activity() (last time.Time, inFlight int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.last, len(s.flights)
+}
+
+// notVerified records that the owner check of the upstream's port failed:
+// from now on /mcp is refused on entry, and the connections kept alive are
+// closed, so that no request reuses one (README §10 D55).
+func (s *Server) notVerified() {
+	s.mu.Lock()
+	if !s.failed {
+		s.failed = true
+		close(s.failedCh)
+	}
+	s.mu.Unlock()
+	s.transport.CloseIdleConnections()
+}
+
+// checkFailed is closed once a dial has failed the owner check. Run waits on
+// it besides UpstreamDone: the stop that the failed check started may not
+// be able to end the upstream, and then UpstreamDone never closes.
+func (s *Server) checkFailed() <-chan struct{} { return s.failedCh }
+
+// unverified reports whether a dial failed the owner check.
+func (s *Server) unverified() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failed
 }
 
 func (s *Server) upstreamExited() bool {
@@ -483,8 +544,9 @@ func (s *Server) serveHealth(w http.ResponseWriter) {
 }
 
 // forward reads the body of a /mcp request and hands the request to the
-// reverse proxy, unless the hub is stopping, the upstream is gone, the body
-// is encoded, or its announced length is over the limit.
+// reverse proxy, unless the hub is stopping, the upstream is gone, a dial
+// failed the owner check, the body is encoded, or its announced length is
+// over the limit.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	// Dropping Content-Encoding silently (it is not on the allowlist) would
 	// deliver a compressed body as if it were plain.
@@ -492,6 +554,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
+	ctx = traceConns(ctx)
 	f := &flight{cancel: cancel, client: http.NewResponseController(w), done: make(chan struct{})}
 
 	// One critical section for "not stopping" and "now in flight": a request
@@ -505,6 +568,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	case s.upstreamExited():
 		// First look at UpstreamDone. The second one is in the dial.
 		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
+	case s.failed:
+		// A dial failed the owner check: nothing more is forwarded, not
+		// even on a connection kept alive. The upstream is being stopped;
+		// once it has exited, the case above answers.
+		status, code, message = http.StatusBadGateway, codeUpstreamNotVerified, notVerifiedMessage
 	case encoded:
 		status, code, message = http.StatusUnsupportedMediaType, codeUnsupportedEncoding, "requests with a Content-Encoding are not supported"
 	case r.ContentLength > s.maxBody:
@@ -529,9 +597,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		delete(s.flights, f)
 		s.mu.Unlock()
 		close(f.done)
-		if s.upstreamExited() {
+		if s.upstreamExited() || s.unverified() {
 			// The connection this request used may have gone back to the
-			// idle pool after the watcher emptied it.
+			// idle pool after the watcher (or notVerified) emptied it.
 			s.transport.CloseIdleConnections()
 		}
 	}()
@@ -543,6 +611,35 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.proxy.ServeHTTP(w, out)
+}
+
+// gotConnKey is the context key of the *atomic.Bool that traceConns sets.
+type gotConnKey struct{}
+
+// traceConns returns ctx with a trace that records whether the Transport got
+// a connection for the request, in any attempt. net/http's Transport sends a
+// request without a body once more, on a new connection, when the connection
+// it reused broke after (part of) the request was written (a GET, or any
+// method with an Idempotency-Key or X-Idempotency-Key header, which
+// [inject.headers] can set). If the dial of that second attempt fails the
+// owner check, the first attempt may have reached the upstream, maybe only a
+// part of its headers: see proxyError. The mark is set when a connection was
+// got, before anything is written, so that no such attempt is missed; a
+// request that got a connection and wrote nothing counts as "may have been
+// sent", which errs on the safe side.
+func traceConns(ctx context.Context) context.Context {
+	got := &atomic.Bool{}
+	ctx = context.WithValue(ctx, gotConnKey{}, got)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { got.Store(true) },
+	})
+}
+
+// gotConn reports whether the Transport got a connection for the request of
+// ctx in some attempt (see traceConns).
+func gotConn(ctx context.Context) bool {
+	got, ok := ctx.Value(gotConnKey{}).(*atomic.Bool)
+	return ok && got.Load()
 }
 
 // readBody reads the whole body of r, a copy of the client's request that
@@ -690,7 +787,17 @@ func (s *Server) proxyError(w http.ResponseWriter, r *http.Request, err error) {
 	level := slog.LevelWarn
 	status, code, message := http.StatusBadGateway, codeUpstreamUnreachable, "the upstream could not be reached"
 	reason := forwardFailure(r.Context(), err)
+	if reason == reasonNotVerified && gotConn(r.Context()) {
+		// The dial of a second attempt failed the check, but an earlier one
+		// had a connection that had passed the check, may have written (a
+		// part of) the request on it, and that connection broke before the
+		// response. upstream_not_verified would say that the request reached
+		// nobody (design notes §5.4).
+		reason = reasonClosedBeforeAnswer
+	}
 	switch reason {
+	case reasonNotVerified:
+		code, message = codeUpstreamNotVerified, notVerifiedMessage
 	case reasonUpstreamExited:
 		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
 	case reasonShuttingDown:
@@ -713,6 +820,8 @@ func forwardFailure(ctx context.Context, err error) string {
 	var netErr net.Error
 	var opErr *net.OpError
 	switch {
+	case errors.Is(err, ErrUpstreamNotVerified):
+		return reasonNotVerified
 	case errors.Is(err, errUpstreamExited):
 		return reasonUpstreamExited
 	case errors.Is(context.Cause(ctx), errDraining):

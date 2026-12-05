@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -66,7 +67,17 @@ const (
 	msgSecretFailed       = "reading a secret failed"
 	msgUpstreamOutput     = "upstream output"
 	msgReady              = "hub is ready"
+	// msgStoppedNotVerified is logged at level ERROR when the owner check
+	// of the upstream's port failed while the hub was running. Its level and
+	// text are a contract with the relay (docs/design/m2-owner-check.md
+	// §6.3, 4): change them only together with the relay.
+	msgStoppedNotVerified = "the upstream was stopped because its port could not be verified"
 )
+
+// errStoppedNotVerified is the cause of a Run whose upstream was stopped by a
+// failed owner check, when the stop could not confirm the end of the child
+// (Done did not close, and Err does not have the *upstream.OwnerError).
+var errStoppedNotVerified = fmt.Errorf("the owner check of the upstream's port failed: %w", upstream.ErrNotVerified)
 
 // RunOptions configures [Run].
 type RunOptions struct {
@@ -101,7 +112,8 @@ type RunOptions struct {
 //
 // In this order (docs/design/m1-hub.md §7) it reads the server definition,
 // checks everything that can be checked without running anything (secret
-// references, executables, the socket path) and reports all of those problems
+// references, executables, the socket path and, for exec, the self-test of
+// the owner check of the upstream's port) and reports all of those problems
 // at once, makes sure that the image of a docker upstream is present (the
 // only command run before the secrets), resolves the secrets, starts the
 // upstream, listens on the socket and serves. Executables are looked up only
@@ -110,6 +122,11 @@ type RunOptions struct {
 //
 // When ctx is done Run stops: it drains the requests in flight, stops the
 // upstream, closes the socket and returns nil. Every other end is an *Error.
+// For exec, every new connection to the upstream goes through the owner check
+// of its port (Upstream.Dial). A failed check at ready ends Run in
+// PhaseUpstream; one while serving stops the forwarding and the upstream, and
+// ends Run in PhaseRuntime with an error that wraps upstream.ErrNotVerified
+// (in PhaseCleanup if that stop cannot confirm the end of the upstream).
 // On every path where an upstream was started (also when it exited on its
 // own) Run calls Upstream.Stop before it returns, to confirm that no process
 // or container is left, and removes the socket. When that confirmation
@@ -129,20 +146,22 @@ func Run(ctx context.Context, o RunOptions) error {
 
 // runHooks are the points where the tests replace parts of Run: the start of
 // the upstream, the check of a docker image, and the making of the secret
-// resolver (to see the environment that op gets). Tests replace single fields
-// of defaultRunHooks.
+// resolver (to see the environment that op gets), and the self-test of the
+// owner check. Tests replace single fields of defaultRunHooks.
 type runHooks struct {
-	startExec        func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
-	startDocker      func(ctx context.Context, s upstream.DockerSpec, o upstream.Options) (upstream.Upstream, error)
-	checkDockerImage func(ctx context.Context, s upstream.DockerSpec) error
-	newResolver      func(env []string, opPath string) *secret.Resolver
+	startExec         func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
+	startDocker       func(ctx context.Context, s upstream.DockerSpec, o upstream.Options) (upstream.Upstream, error)
+	checkDockerImage  func(ctx context.Context, s upstream.DockerSpec) error
+	newResolver       func(env []string, opPath string) *secret.Resolver
+	checkOwnerSupport func() error
 }
 
 var defaultRunHooks = runHooks{
-	startExec:        upstream.StartExec,
-	startDocker:      upstream.StartDocker,
-	checkDockerImage: upstream.CheckDockerImage,
-	newResolver:      newResolver,
+	startExec:         upstream.StartExec,
+	startDocker:       upstream.StartDocker,
+	checkDockerImage:  upstream.CheckDockerImage,
+	newResolver:       newResolver,
+	checkOwnerSupport: upstream.CheckOwnerSupport,
 }
 
 // Phase says where [Run] failed.
@@ -155,7 +174,9 @@ const (
 	// secret reference has a wrong form, or the name is invalid.
 	PhaseConfig Phase = iota + 1
 	// PhasePrecondition: an executable is missing, an env: variable is not
-	// set, the socket path is unusable. Nothing has been started.
+	// set, the socket path is unusable, or (exec) the owner check of the
+	// upstream's port does not work on this system (its self-test failed).
+	// Nothing has been started.
 	PhasePrecondition
 	// PhaseSecrets: resolving a secret failed, or a value after expansion is
 	// not usable.
@@ -164,8 +185,11 @@ const (
 	PhaseUpstream
 	// PhaseListen: listening on the socket failed, or serving on it stopped.
 	PhaseListen
-	// PhaseRuntime: the upstream exited while the hub was running. Err holds
-	// the *upstream.ExitError.
+	// PhaseRuntime: the upstream was lost while the hub was running: it
+	// exited (Err holds the *upstream.ExitError), or the owner check of its
+	// port failed and the upstream stopped it (Err holds the
+	// *upstream.OwnerError, which wraps upstream.ErrNotVerified; the message
+	// then says that the upstream was stopped, not that it exited).
 	PhaseRuntime
 	// PhaseCleanup: the cleanup of the upstream could not confirm that
 	// nothing is left. It wins over every other end, including a stop by ctx.
@@ -229,10 +253,15 @@ type Error struct {
 // Other values of the definition, such as the image, the command, the paths
 // and the ports, may appear.
 func (e *Error) Error() string {
-	if e.Err == nil {
-		return e.Phase.describe()
+	describe := e.Phase.describe()
+	if e.Phase == PhaseRuntime && errors.Is(e.Err, upstream.ErrNotVerified) {
+		// It did not exit: the hub stopped it. The words of the fixed line.
+		describe = msgStoppedNotVerified
 	}
-	return e.Phase.describe() + ": " + e.Err.Error()
+	if e.Err == nil {
+		return describe
+	}
+	return describe + ": " + e.Err.Error()
 }
 
 // Unwrap returns the cause.
@@ -393,6 +422,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 			Upstream: HealthUpstream{Kind: string(p.cfg.Upstream.Kind)},
 		},
 		Logger: log,
+		Dial:   upstreamDial(up),
 	})
 	l, err := ListenUnix(o.SocketPath)
 	if err != nil {
@@ -413,19 +443,38 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		cause    error
 		serveErr error
 		serveEnd = served
+		stopErr  error
+		stopped  bool // stopErr is the result of the stop
 	)
+	checkFailed := false
 	select {
 	case <-ctx.Done():
 	case <-up.Done():
+	case <-srv.checkFailed():
+		checkFailed = true
 	case serveErr = <-served:
 		serveEnd = nil
 		if serveErr == nil {
 			serveErr = errors.New("the server stopped unexpectedly")
 		}
 	}
-	// Decided now: a cancellation during the cleanup below does not turn an
-	// exit of the upstream or a failure to serve into a stop.
-	canceled := ctx.Err() != nil
+	// Decided now, before anything waits: a cancellation during the cleanup
+	// below does not turn an exit of the upstream, a failed check or a
+	// failure to serve into a stop. A cancellation that select saw first
+	// is a stop (§5.1), even if the check failed at the same time.
+	canceled := ctx.Err() != nil && !checkFailed
+	if !canceled && isDone(srv.checkFailed()) {
+		// Woken up for something else (Serve ended, say) after the Server
+		// had already seen a failed check: that is the end.
+		checkFailed = true
+	}
+	if checkFailed {
+		// A dial failed the owner check: the upstream has latched and
+		// started to stop its child. Done closes when the child is gone, but
+		// not if that stop cannot end it; Stop shares the stop and returns
+		// its result in either case (docs/design/m2-owner-check.md §6.2).
+		stopErr, stopped = stop(up, output), true
+	}
 	upstreamGone := isDone(up.Done())
 	switch {
 	case canceled:
@@ -438,12 +487,26 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		// is the likelier cause of the two, and its exit status is what the
 		// user needs to see.
 		phase, cause = PhaseRuntime, up.Err()
-		log.Error("the upstream exited while the hub was running")
+		if errors.Is(cause, upstream.ErrNotVerified) {
+			// A fixed line that the relay looks for in hub.log before it
+			// starts a hub again (docs/design/m2-owner-check.md §6.3, 4):
+			// the level and the text are a contract; no attributes.
+			log.Error(msgStoppedNotVerified)
+		} else {
+			log.Error("the upstream exited while the hub was running")
+		}
 		if serveErr != nil {
 			// Not the result, but not lost either. The text of a net/http
 			// error is not logged.
 			log.Warn("serving on the socket stopped as well", "error_type", fmt.Sprintf("%T", serveErr))
 		}
+	case stopped:
+		// The stop that the failed check started has ended without Done:
+		// the child may be left (stopErr says so; finish makes it
+		// PhaseCleanup). The upstream was stopped because of the check all
+		// the same, and the relay reads that line.
+		phase, cause = PhaseRuntime, errStoppedNotVerified
+		log.Error(msgStoppedNotVerified)
 	default:
 		phase, cause = PhaseListen, fmt.Errorf("serving on the socket stopped: %w", serveErr)
 		log.Error("serving on the socket stopped", "error_type", fmt.Sprintf("%T", serveErr))
@@ -456,7 +519,9 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		srv.Drain(drainCtx)
 		cancel()
 	}
-	stopErr := stop(up, output)
+	if !stopped {
+		stopErr = stop(up, output)
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Warn("closing the socket failed", "error_type", fmt.Sprintf("%T", err))
@@ -502,6 +567,19 @@ func finish(log *slog.Logger, canceled bool, phase Phase, cause, cleanup error) 
 		return nil
 	}
 	return &Error{Phase: phase, Err: cause}
+}
+
+// upstreamDial is the Dial that Run gives the Server: Upstream.Dial, which
+// checks the owner of the port for exec (README §10 D55), with a failed check
+// wrapped in ErrUpstreamNotVerified (the Server does not import upstream).
+func upstreamDial(up upstream.Upstream) func(ctx context.Context) (net.Conn, error) {
+	return func(ctx context.Context) (net.Conn, error) {
+		conn, err := up.Dial(ctx)
+		if errors.Is(err, upstream.ErrNotVerified) {
+			return nil, fmt.Errorf("%w: %w", ErrUpstreamNotVerified, err)
+		}
+		return conn, err
+	}
 }
 
 // stopUpstream stops up, confirms that nothing is left, and then closes the
@@ -568,6 +646,13 @@ func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
 				preconditions = append(preconditions, fmt.Errorf("upstream.command was not found in PATH or is not an executable file: %w", err))
 			}
 			p.cmdPath = path
+			// The self-test of the owner check (README §10 D57): before the
+			// secrets, so that op is not run (and approved) for a hub that
+			// cannot verify its upstream. prepare runs nothing, which the
+			// self-test needs (see upstream.CheckOwnerSupport).
+			if err := hooks.checkOwnerSupport(); err != nil {
+				preconditions = append(preconditions, err)
+			}
 		}
 		if cfg.Upstream.Kind == config.KindDocker {
 			path, err := procenv.LookPath(dockerName, env)

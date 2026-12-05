@@ -106,6 +106,8 @@ func TestExitCode(t *testing.T) {
 		{"upstream", phaseErr(hub.PhaseUpstream, cause), ExitStartFailed},
 		{"listen", phaseErr(hub.PhaseListen, cause), ExitStartFailed},
 		{"runtime", phaseErr(hub.PhaseRuntime, exited), ExitUpstreamExited},
+		// The owner check failed while the hub served (README §10 D56).
+		{"runtime not verified", phaseErr(hub.PhaseRuntime, &upstream.OwnerError{Reason: upstream.OwnerChanged, Port: 1}), ExitUpstreamExited},
 		{"cleanup", phaseErr(hub.PhaseCleanup, errors.Join(exited, cause)), ExitCleanupFailed},
 		{"config joined", phaseErr(hub.PhaseConfig, errors.Join(cause, errors.New("other"))), ExitError},
 		{"wrapped", fmt.Errorf("wrapped: %w", phaseErr(hub.PhaseRuntime, exited)), ExitUpstreamExited},

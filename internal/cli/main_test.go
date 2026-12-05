@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 )
 
 // The test binary runs itself again in other roles, because tests must not
@@ -37,6 +39,9 @@ const (
 const upstreamReadyPath = "/ready"
 
 func TestMain(m *testing.M) {
+	// fake-upstream: the fake upstream of internal/testutil, an MCP server
+	// for the flow of the completion criterion (TestHubFlow).
+	fakeupstream.RunIfChild()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case hubRoleArg:
@@ -76,7 +81,10 @@ func TestMain(m *testing.M) {
 //     Transport in the hub quotes such bytes on the standard logger (D34).
 //
 // It writes nothing that it received to stderr. With -pidfile it writes its
-// process id there once it listens. It exits 1 at once with -exit, 1 when it
+// process id there once it listens. With -close-after FILE it closes its
+// listener once FILE exists, writes "cli-test-upstream: closed", and lives on
+// (the port is no longer its own; R3 of docs/design/m2-owner-check.md §8.3).
+// It exits 1 at once with -exit, 1 when it
 // cannot listen, 0 on SIGTERM or SIGINT (after -slowstop), and 3 when
 // -lifetime has passed.
 func upstreamMain(args []string) int {
@@ -88,6 +96,7 @@ func upstreamMain(args []string) int {
 	slowStop := flags.Duration("slowstop", 0, "wait this long after SIGTERM before exiting")
 	unsolicited := flags.Bool("unsolicited", false, "write unsolicited bytes after a response")
 	pidFile := flags.String("pidfile", "", "write the process id to this file once listening")
+	closeAfter := flags.String("close-after", "", "close the listener once this file exists, and live on")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, upstreamRoleArg+": invalid flags")
 		return 2
@@ -123,6 +132,15 @@ func upstreamMain(args []string) int {
 			go serveUpstreamConn(conn, *unsolicited)
 		}
 	}()
+	if *closeAfter != "" {
+		go func() {
+			if !waitForFile(*closeAfter, *lifetime) {
+				return
+			}
+			_ = listener.Close()
+			fmt.Fprintf(os.Stderr, "%s: closed\n", upstreamRoleArg)
+		}()
+	}
 
 	timer := time.NewTimer(*lifetime)
 	defer timer.Stop()
@@ -206,6 +224,20 @@ func hubClosed(conn net.Conn, reader *bufio.Reader) bool {
 		return false
 	}
 	return true
+}
+
+// waitForFile reports whether path exists within limit, looking every 10ms.
+func waitForFile(path string, limit time.Duration) bool {
+	deadline := time.Now().Add(limit)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // syncBuffer is a buffer that several goroutines may write to.
