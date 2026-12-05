@@ -798,7 +798,7 @@ func TestRunFlow(t *testing.T) {
 	}
 
 	var health Health
-	if status := getJSON(t, unixClient(t, h.opts.SocketPath, nil), healthPath, &health); status != http.StatusOK {
+	if status := getJSON(t, unixClient(t, h.opts.SocketPath, nil), HealthPath, &health); status != http.StatusOK {
 		t.Errorf("health: status %d", status)
 	}
 	want := Health{Status: "ok", Name: "srv", Version: version.String(), PID: os.Getpid(), Upstream: HealthUpstream{Kind: "exec"}}
@@ -920,7 +920,7 @@ func TestRunPath(t *testing.T) {
 			// What the upstream got: the cleaned PATH and only the base
 			// variables (J7).
 			var env []string
-			getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+			getJSON(t, unixClient(t, h.opts.SocketPath, nil), MCPPath, &env)
 			wantPath := h.op.BinDir() + ":/usr/bin"
 			if tc.removed == nil {
 				wantPath = h.op.BinDir() + ":" + tc.path
@@ -1551,7 +1551,7 @@ func TestRunChildEnv(t *testing.T) {
 		h.base = slices.Clone(base)
 		h.startReady()
 		var env []string
-		getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+		getJSON(t, unixClient(t, h.opts.SocketPath, nil), MCPPath, &env)
 		slices.Sort(env)
 		want := []string{
 			"EXTRA=1", "HOME=/from/config", "LANG=C", "PATH=" + h.op.BinDir() + ":/usr/bin:/bin", "TMPDIR=/hub/tmp", "USER=hubuser",
@@ -1568,7 +1568,7 @@ func TestRunChildEnv(t *testing.T) {
 		h.base = slices.Clone(base)
 		h.startReady()
 		var env []string
-		getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+		getJSON(t, unixClient(t, h.opts.SocketPath, nil), MCPPath, &env)
 		if got := pathOf(env); got != "/usr/bin" {
 			t.Errorf("PATH of the upstream is %q, want /usr/bin", got)
 		}
@@ -1602,7 +1602,7 @@ func TestRunChildEnv(t *testing.T) {
 			}
 			h.startReady()
 			var env []string
-			getJSON(t, unixClient(t, h.opts.SocketPath, nil), mcpPath, &env)
+			getJSON(t, unixClient(t, h.opts.SocketPath, nil), MCPPath, &env)
 			if got, ok := procenv.Get(env, "PATH"); !ok || got != "" {
 				t.Errorf("PATH of the upstream is %q (set: %v), want empty", got, ok)
 			}

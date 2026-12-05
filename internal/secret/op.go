@@ -13,18 +13,19 @@ import (
 )
 
 const (
-	// defaultKillGrace is the time between SIGTERM and SIGKILL when
-	// OpProvider.KillGrace is zero.
-	defaultKillGrace = 2 * time.Second
+	// DefaultKillGrace is the time between SIGTERM and SIGKILL when
+	// OpProvider.KillGrace is zero. hub.StartBudget uses it.
+	DefaultKillGrace = 2 * time.Second
 	// maxValueBytes is the largest stdout that is accepted as a value.
 	maxValueBytes = 64 << 10
 	// maxStderrBytes is how much of the end of stderr is kept for Detail.
 	maxStderrBytes = 4 << 10
 	// maxDetailRunes is the length Detail is cut to.
 	maxDetailRunes = 300
-	// pipeGrace is how much longer than the kill grace the output pipes may
+	// PipeGrace is how much longer than the kill grace the output pipes may
 	// stay open after `op` itself has exited (see OpProvider.read).
-	pipeGrace = time.Second
+	// hub.StartBudget uses it.
+	PipeGrace = time.Second
 )
 
 var (
@@ -124,7 +125,7 @@ func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
 	}
 	grace := p.KillGrace
 	if grace <= 0 {
-		grace = defaultKillGrace
+		grace = DefaultKillGrace
 	}
 
 	stdout := &headBuffer{limit: maxValueBytes}
@@ -144,7 +145,7 @@ func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {
 		// has exited. It is longer than the kill grace so that, after an
 		// interruption, a holder inside the group gets SIGKILL at the end of
 		// the grace and only a holder outside the group runs into this.
-		WaitDelay: grace + pipeGrace,
+		WaitDelay: grace + PipeGrace,
 	}
 	if err := cmd.Start(); err != nil {
 		return Value{}, &Error{Kind: KindUnavailable, Ref: ref, Err: err}

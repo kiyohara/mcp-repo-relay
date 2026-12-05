@@ -64,8 +64,16 @@ func TestHubArgs(t *testing.T) {
 		{"empty config", []string{"--config", "", "--socket", "s"}, ExitError, "--config is required"},
 		{"no socket", []string{"--config", "c.toml"}, ExitError, "--socket is required"},
 		{"extra", []string{"--config", "c.toml", "--socket", "s", "more"}, ExitError, "unexpected arguments"},
-		{"unknown flag", []string{"--config", "c.toml", "--socket", "s", "--key", "k"}, ExitError, "flag provided but not defined"},
+		{"unknown flag", []string{"--config", "c.toml", "--socket", "s", "--bogus", "k"}, ExitError, "flag provided but not defined"},
 		{"no value", []string{"--config"}, ExitError, "flag needs an argument"},
+		// The flags of the relay (docs/design/m2-relay.md §3.4).
+		{"stdin without digest", []string{"--config", "c.toml", "--socket", "s", "--config-stdin"}, ExitError, "--config-sha256 is required with --config-stdin"},
+		{"digest without stdin", []string{"--config", "c.toml", "--socket", "s", "--config-sha256", strings.Repeat("0", 64)}, ExitError, "--config-sha256 is used only with --config-stdin"},
+		{"digest too short", []string{"--config", "c.toml", "--socket", "s", "--config-stdin", "--config-sha256", strings.Repeat("0", 63)}, ExitError, "--config-sha256 must be 64 hexadecimal digits"},
+		{"digest too long", []string{"--config", "c.toml", "--socket", "s", "--config-stdin", "--config-sha256", strings.Repeat("0", 66)}, ExitError, "--config-sha256 must be 64 hexadecimal digits"},
+		{"digest not hex", []string{"--config", "c.toml", "--socket", "s", "--config-stdin", "--config-sha256", strings.Repeat("g", 64)}, ExitError, "--config-sha256 must be 64 hexadecimal digits"},
+		{"negative lock fd", []string{"--config", "c.toml", "--socket", "s", "--lock-fd", "-1"}, ExitError, "--lock-fd must be a descriptor number"},
+		{"lock fd not a number", []string{"--config", "c.toml", "--socket", "s", "--lock-fd", "x"}, ExitError, "invalid value"},
 		{"help", []string{"--help"}, ExitOK, "Usage:"},
 	}
 	for _, tt := range tests {
@@ -428,8 +436,10 @@ type hubSetup struct {
 	sock   string
 	token  string // the value of tokenEnv
 
-	hubArgs    []string // more arguments of the hub subcommand
-	stderrPipe bool     // the hub's stderr is a pipe (see hubProcess.closeStderr)
+	hubArgs    []string   // more arguments of the hub subcommand
+	stderrPipe bool       // the hub's stderr is a pipe (see hubProcess.closeStderr)
+	stdin      []byte     // what the hub reads on stdin; nil: /dev/null
+	extraFiles []*os.File // descriptors 3, 4, ... of the hub
 }
 
 // The server definition. The upstream is the cli-test-upstream role; the
@@ -513,6 +523,10 @@ func (s *hubSetup) start() *hubProcess {
 	cmd := exec.Command(s.exe, args...)
 	cmd.Env = s.env()
 	cmd.Dir = s.dir
+	if s.stdin != nil {
+		cmd.Stdin = bytes.NewReader(s.stdin)
+	}
+	cmd.ExtraFiles = s.extraFiles
 	p := &hubProcess{t: s.t, cmd: cmd, sock: s.sock, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})}
 	// Registered before the cleanups below, so it runs once the hub has
 	// ended and its stderr is complete. That stderr has the reports of the

@@ -44,7 +44,7 @@ const specNotVerifiedMessage = "the hub could not verify that the upstream's por
 func requireNotVerified(t testing.TB, what string, r reply) {
 	t.Helper()
 	if r.Status != http.StatusBadGateway || r.relayError(t) != "upstream_not_verified" {
-		t.Errorf("%s: status %d, X-Relay-Error %q; want 502 and %q", what, r.Status, r.Header.Get(relayErrorHeader), "upstream_not_verified")
+		t.Errorf("%s: status %d, X-Relay-Error %q; want 502 and %q", what, r.Status, r.Header.Get(RelayErrorHeader), "upstream_not_verified")
 	}
 	var body errorBody
 	if err := json.Unmarshal([]byte(r.Body), &body); err != nil || body.Error.Message != specNotVerifiedMessage {
@@ -70,7 +70,7 @@ func TestUpstreamNotVerifiedDial(t *testing.T) {
 	if n := injected.Load(); n != 1 {
 		t.Fatalf("Inject was called %d times, want 1: the request did not get to the dial", n)
 	}
-	requireFailureLogged(t, h, "WARN", codeUpstreamNotVerified, reasonNotVerified)
+	requireFailureLogged(t, h, "WARN", CodeUpstreamNotVerified, reasonNotVerified)
 	eventually(t, "the hub's handler to return", func() bool { _, inFlight := h.Server.Activity(); return inFlight == 0 })
 	last, _ := h.Server.Activity()
 	if last.IsZero() {
@@ -96,7 +96,7 @@ func TestUpstreamNotVerifiedDial(t *testing.T) {
 		t.Error("Activity() counted a request that was refused on entry")
 	}
 	// Health does not know the check (§6.3): ok until the upstream exits.
-	if status, health := h.health(t); status != http.StatusOK || health.Status != healthOK {
+	if status, health := h.health(t); status != http.StatusOK || health.Status != HealthOK {
 		t.Errorf("health: %d %q, want 200 ok", status, health.Status)
 	}
 }
@@ -173,17 +173,17 @@ func TestUpstreamNotVerifiedIdle(t *testing.T) {
 	if again, _ := h.Server.Activity(); !again.Equal(last) {
 		t.Error("Activity() counted a request that was refused on entry")
 	}
-	if status, health := h.health(t); status != http.StatusOK || health.Status != healthOK {
+	if status, health := h.health(t); status != http.StatusOK || health.Status != HealthOK {
 		t.Errorf("health before the upstream exited: %d %q, want 200 ok", status, health.Status)
 	}
 
 	// The upstream has exited: 503 upstream_exited, as before.
 	close(done)
 	r := h.post(t, callEchoBody)
-	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeUpstreamExited {
-		t.Errorf("after the exit: status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamExited)
+	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != CodeUpstreamExited {
+		t.Errorf("after the exit: status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamExited)
 	}
-	if status, health := h.health(t); status != http.StatusServiceUnavailable || health.Status != healthUpstreamExited {
+	if status, health := h.health(t); status != http.StatusServiceUnavailable || health.Status != HealthUpstreamExited {
 		t.Errorf("health after the exit: %d %q, want 503 upstream_exited", status, health.Status)
 	}
 }
@@ -266,10 +266,10 @@ func TestNotVerifiedRetry(t *testing.T) {
 			if n := d.calls.Load(); n != int64(posts)+1 {
 				t.Fatalf("Dial was called %d times, want %d: the Transport did not send the %s again", n, posts+1, tc.method)
 			}
-			if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
-				t.Errorf("the %s that reached the upstream: status %d, X-Relay-Error %q; want 502 and %q", tc.method, r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
+			if r.Status != http.StatusBadGateway || r.relayError(t) != CodeUpstreamUnreachable {
+				t.Errorf("the %s that reached the upstream: status %d, X-Relay-Error %q; want 502 and %q", tc.method, r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamUnreachable)
 			}
-			requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonClosedBeforeAnswer)
+			requireFailureLogged(t, h, "WARN", CodeUpstreamUnreachable, reasonClosedBeforeAnswer)
 
 			// The failed check stopped the forwarding.
 			requireNotVerified(t, "the request after the failed check", h.post(t, callEchoBody))
@@ -296,11 +296,11 @@ func TestUpstreamDialOther(t *testing.T) {
 	// The Server's Upstream listens; Dial is what the Server uses.
 	for i := 1; i <= 2; i++ {
 		r := h.post(t, callEchoBody)
-		if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
-			t.Errorf("request %d: status %d, X-Relay-Error %q; want 502 and %q", i, r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
+		if r.Status != http.StatusBadGateway || r.relayError(t) != CodeUpstreamUnreachable {
+			t.Errorf("request %d: status %d, X-Relay-Error %q; want 502 and %q", i, r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamUnreachable)
 		}
 	}
-	requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonConnectionRefused)
+	requireFailureLogged(t, h, "WARN", CodeUpstreamUnreachable, reasonConnectionRefused)
 	// Another failure does not stop the forwarding: both requests dialed.
 	if n := calls.Load(); n != 2 {
 		t.Errorf("Dial was called %d times, want 2", n)

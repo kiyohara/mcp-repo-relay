@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	// dockerCommandTimeout limits one `docker port`, `docker rm -f` and
+	// DockerCommandTimeout limits one `docker port`, `docker rm -f` and
 	// `docker image inspect`. `docker stop` gets StopGrace on top of it.
-	dockerCommandTimeout = 10 * time.Second
+	// hub.StartBudget uses it (the check of the image).
+	DockerCommandTimeout = 10 * time.Second
 
 	// dockerPortInterval is the pause between two `docker port` calls while
 	// the container does not exist yet.
@@ -40,14 +41,14 @@ const (
 	// port is published with -p 127.0.0.1::<port>.
 	dockerLoopback = "127.0.0.1"
 
-	// dockerCleanupMargin bounds a docker cleanup (Stop, and the cleanup
-	// after a failed start): it ends at most StopGrace + dockerCleanupMargin
+	// DockerCleanupMargin bounds a docker cleanup (Stop, and the cleanup
+	// after a failed start): it ends at most StopGrace + DockerCleanupMargin
 	// after it began. The exec upstream ends within StopGrace + cleanupMargin
 	// (+10s: the grace period for SIGTERM, then 10s for SIGKILL and the empty
 	// process group). Docker needs +30s, because every step is a command that
 	// a daemon may answer slowly:
 	//
-	//   - `docker stop -t <grace>`: StopGrace + 10s (dockerCommandTimeout)
+	//   - `docker stop -t <grace>`: StopGrace + 10s (DockerCommandTimeout)
 	//   - waiting for `docker run` to exit, repeating `docker rm -f`: 5s
 	//   - the `docker run` CLI after SIGKILL: 2s
 	//   - the final `docker rm -f`: 10s, reserved (dockerConfirmReserve)
@@ -60,12 +61,12 @@ const (
 	// CLI that is merely slow to be reaped is not reported as one that
 	// survived SIGKILL; the final `rm -f` then has at least 9.5s. When the
 	// deadline passes before `rm -f` has confirmed, the cleanup reports
-	// ErrLeftBehind.
-	dockerCleanupMargin = 30 * time.Second
+	// ErrLeftBehind. The hub uses it for its stop times (hub.StopBudget).
+	DockerCleanupMargin = 30 * time.Second
 
 	// dockerConfirmReserve is the part of the cleanup time kept for the final
-	// `docker rm -f`: one full dockerCommandTimeout.
-	dockerConfirmReserve = dockerCommandTimeout
+	// `docker rm -f`: one full DockerCommandTimeout.
+	dockerConfirmReserve = DockerCommandTimeout
 
 	// dockerKillWaitFloor is the least time the `docker run` CLI gets after
 	// SIGKILL (at most hooks.killWait), even when the steps before have used
@@ -78,7 +79,7 @@ const (
 type dockerHooks struct {
 	// kill sends a signal; a negative pid is a process group.
 	kill func(pid int, sig syscall.Signal) error
-	// cleanupMargin and confirmReserve are dockerCleanupMargin and
+	// cleanupMargin and confirmReserve are DockerCleanupMargin and
 	// dockerConfirmReserve.
 	cleanupMargin  time.Duration
 	confirmReserve time.Duration
@@ -96,7 +97,7 @@ type dockerHooks struct {
 
 var defaultDockerHooks = dockerHooks{
 	kill:           syscall.Kill,
-	cleanupMargin:  dockerCleanupMargin,
+	cleanupMargin:  DockerCleanupMargin,
 	confirmReserve: dockerConfirmReserve,
 	killWait:       2 * time.Second,
 	runExitWait:    5 * time.Second,
@@ -263,7 +264,7 @@ func CheckDockerImage(ctx context.Context, s DockerSpec) error {
 		return preflight(fmt.Errorf("docker image inspect was canceled: %w", err))
 	}
 	cli := dockerCLI{path: s.DockerPath, env: s.CLIEnv, kill: syscall.Kill, log: slog.New(slog.DiscardHandler)}
-	res := cli.run(ctx, dockerCommandTimeout, 0, "image", "inspect", s.Image)
+	res := cli.run(ctx, DockerCommandTimeout, 0, "image", "inspect", s.Image)
 	if err := ctx.Err(); err != nil {
 		return preflight(fmt.Errorf("docker image inspect was canceled: %w", err))
 	}
@@ -480,7 +481,7 @@ func (u *dockerUpstream) waitPort(ctx context.Context, deadline time.Time) (int,
 		if remaining <= 0 {
 			return 0, &StartError{Stage: StagePort, Err: errors.New("docker port did not report the published port before the ready timeout (last attempt: " + last + ")")}
 		}
-		res := u.cli.run(ctx, min(remaining, dockerCommandTimeout), dockerPortOutputLimit, "port", u.name, portArg)
+		res := u.cli.run(ctx, min(remaining, DockerCommandTimeout), dockerPortOutputLimit, "port", u.name, portArg)
 		if err := ctx.Err(); err != nil {
 			return 0, startCanceled(err)
 		}
@@ -566,7 +567,7 @@ func (u *dockerUpstream) Stop(ctx context.Context) error {
 // after a first `rm -f` found nothing); SIGKILL to the CLI if it still does
 // not exit; and on every path, a last `docker rm -f` whose exit code 0 is
 // the confirmation that no container of that name is left. All of it ends
-// within StopGrace + dockerCleanupMargin (see there).
+// within StopGrace + DockerCleanupMargin (see there).
 func (u *dockerUpstream) terminate(running bool) error {
 	deadline := time.Now().Add(u.grace + u.hooks.cleanupMargin)
 	// The steps before the confirmation end here, so that it keeps its time.
@@ -613,7 +614,7 @@ func dockerStopSeconds(grace time.Duration) int {
 // latest, and reports whether it exited with code 0. A caller of Stop that
 // runs out of time aborts it.
 func (u *dockerUpstream) dockerStop(until time.Time) bool {
-	limit := min(u.grace+dockerCommandTimeout, time.Until(until))
+	limit := min(u.grace+DockerCommandTimeout, time.Until(until))
 	if limit <= 0 {
 		return false
 	}
@@ -662,7 +663,7 @@ func (u *dockerUpstream) awaitRunExit(stopped bool, until time.Time) {
 		if remaining <= 0 {
 			return
 		}
-		res := u.cli.run(context.Background(), min(dockerCommandTimeout, remaining), 0, "rm", "-f", u.name)
+		res := u.cli.run(context.Background(), min(DockerCommandTimeout, remaining), 0, "rm", "-f", u.name)
 		u.log.Debug("attempted to remove the container while docker run is still running", "container", u.name, "result", res.failure("docker rm -f").Error())
 		pause.Reset(u.hooks.rmPause)
 		select {
@@ -692,7 +693,7 @@ func (u *dockerUpstream) confirmRemoved(deadline time.Time) error {
 		if remaining <= 0 {
 			break
 		}
-		res := u.cli.run(context.Background(), min(dockerCommandTimeout, remaining), 0, "rm", "-f", u.name)
+		res := u.cli.run(context.Background(), min(DockerCommandTimeout, remaining), 0, "rm", "-f", u.name)
 		if res.ok() {
 			u.log.Info("upstream container is gone", "container", u.name)
 			return nil
