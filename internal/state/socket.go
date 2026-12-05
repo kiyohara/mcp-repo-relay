@@ -35,8 +35,10 @@ const (
 //
 // Each call reads the record again, and checks the directory of the
 // recorded path with Lstat: it must be a directory, not a symbolic link,
-// owned by the current user, with no bits for the group or others
-// (otherwise the error wraps [ErrNotPrivate]). A record that does not start
+// owned by the current user, with no bits for the group or others, and no
+// other user may be able to replace a name on the way to it, by the rule of
+// [Open] for the directories above the state directory (otherwise the error
+// wraps [ErrNotPrivate]). A record that does not start
 // with "/", is not clean, holds more than one line, or does not fit into
 // limit is an error.
 //
@@ -76,7 +78,11 @@ func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 	if err != nil {
 		return "", false, &fsError{msg: fmt.Sprintf("check the directory of the socket path recorded in %q: %s", record, errorClass(err)), err: err}
 	}
-	if err := realDirError(fmt.Sprintf("the directory of the socket path recorded in %q", record), info); err != nil {
+	subject := fmt.Sprintf("the directory of the socket path recorded in %q", record)
+	if err := realDirError(subject, info); err != nil {
+		return "", false, err
+	}
+	if err := checkNotReplaceable(dir, placeCheck{what: "check", mustExist: true, subject: subject}); err != nil {
 		return "", false, err
 	}
 	return recorded, true, nil
@@ -107,7 +113,10 @@ func checkRecordedSocket(p string, limit int) error {
 // Lstat as [Dir.SocketPath] does (an existing directory is checked the same
 // way, and a symbolic link is refused even when it points to a private
 // directory), and records the path in <Path>/socket-path (mode 0600,
-// replaced with a rename).
+// replaced with a rename). The directories above it get the check of
+// [Open], before the directory is created (a TMPDIR that the group or
+// others can write without the sticky bit is refused, and nothing is
+// created) and again after.
 //
 // Only a relay that holds the lock calls it. It overwrites the record: a
 // caller that has to clean up the socket of an earlier record reads that
@@ -121,8 +130,16 @@ func (d *Dir) ChooseFallbackSocket(env []string, limit int) (string, error) {
 	if err := checkRecordedSocket(path, limit); err != nil {
 		return "", fmt.Errorf("cannot use TMPDIR for the socket (%w); use another XDG_STATE_HOME or TMPDIR", err)
 	}
+	// The directories above get the check of Open, before anything is
+	// created and again after.
+	if err := checkNotReplaceable(dir, placeCheck{what: "check the socket directory"}); err != nil {
+		return "", err
+	}
 	if err := os.Mkdir(dir, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 		return "", pathError("create the socket directory", dir, err)
+	}
+	if err := checkNotReplaceable(dir, placeCheck{what: "check the socket directory", mustExist: true}); err != nil {
+		return "", err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {

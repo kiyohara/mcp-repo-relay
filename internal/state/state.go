@@ -294,6 +294,8 @@ type Dir struct {
 // (mode 0777, 0770, and also 0775, which a umask of 002 gives), and so is a
 // directory of another user on the way, or a link of another user in /tmp.
 // When the check fails before anything is created, nothing is created.
+// After the creation it is made again, and then a name on the way that is
+// missing is an error too.
 func Open(home, key string) (*Dir, error) {
 	if !filepath.IsAbs(home) {
 		return nil, fmt.Errorf("the state home %q is not an absolute path", home)
@@ -303,15 +305,22 @@ func Open(home, key string) (*Dir, error) {
 	}
 	app := filepath.Join(home, appName)
 	// Before anything is created, and again after (another user may have
-	// made a missing name first, in a directory with the sticky bit).
-	if err := checkNotReplaceable(app); err != nil {
+	// made a missing name first, in a directory with the sticky bit); after,
+	// every name on the way must exist.
+	if err := checkNotReplaceable(app, placeCheck{what: "check the state directory"}); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(app, dirMode); err != nil {
 		return nil, pathError("create the state directory", app, err)
 	}
-	if err := checkNotReplaceable(app); err != nil {
+	if openHook != nil {
+		openHook("created")
+	}
+	if err := checkNotReplaceable(app, placeCheck{what: "check the state directory", mustExist: true}); err != nil {
 		return nil, err
+	}
+	if openHook != nil {
+		openHook("checked")
 	}
 	info, err := os.Stat(app)
 	if err != nil {
@@ -335,6 +344,12 @@ func Open(home, key string) (*Dir, error) {
 	return &Dir{Path: path, Key: key}, nil
 }
 
+// openHook is nil except in tests: a seam to change the tree while Open
+// runs. Open calls it with "created" after it has created the missing
+// directories of the state home, and with "checked" after it has checked
+// them again.
+var openHook func(step string)
+
 // maxLinks is the number of symbolic links that checkNotReplaceable follows
 // before it gives up (Linux's limit for one lookup).
 const maxLinks = 40
@@ -348,24 +363,35 @@ const maxLinks = 40
 // to the current user or root, and either others and the group cannot write
 // it, or it has the sticky bit and the entry looked up belongs to the
 // current user or root (in such a directory only the owner of an entry can
-// rename or remove it). It stops without an error at the first name that
-// does not exist: Open creates the rest, with mode 0700, and checks again.
+// rename or remove it). Before Open creates anything, it stops without an
+// error at the first name that does not exist (Open creates the rest, with
+// mode 0700); after, with c.mustExist, a missing name is an error that
+// wraps [ErrNotPrivate] (someone removed it meanwhile).
 //
 // Only a part of path is shown in its errors: the target of a link, which
-// whoever made the link chose, is not.
-func checkNotReplaceable(path string) error {
+// whoever made the link chose, is not. With c.subject, path is not shown
+// either (it came from a record).
+func checkNotReplaceable(path string, c placeCheck) error {
 	uid := os.Geteuid()
 	trusted := func(info fs.FileInfo) bool {
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		return ok && (int(stat.Uid) == uid || stat.Uid == 0)
 	}
+	subject := c.subject
+	if subject == "" {
+		subject = fmt.Sprintf("%q", path)
+	}
+	fail := func(err error) error {
+		return &fsError{msg: fmt.Sprintf("%s %s: %s", c.what, subject, errorClass(err)), err: err}
+	}
 	// shown names the directory in an error: dir while no link has been
-	// followed (then it is a part of path), and path after that.
+	// followed (then it is a part of path), and "" after that or with
+	// c.subject.
 	refuse := func(shown, why string) error {
-		if shown == path {
-			return fmt.Errorf("%w: %q is reached through a directory that %s", ErrNotPrivate, path, why)
+		if shown == "" {
+			return fmt.Errorf("%w: %s is reached through a directory that %s", ErrNotPrivate, subject, why)
 		}
-		return fmt.Errorf("%w: %q is below %q, which %s", ErrNotPrivate, path, shown, why)
+		return fmt.Errorf("%w: %s is below %q, which %s", ErrNotPrivate, subject, shown, why)
 	}
 
 	dir := "/"
@@ -384,13 +410,13 @@ func checkNotReplaceable(path string) error {
 
 		dirInfo, err := os.Lstat(dir)
 		if err != nil {
-			return pathError("check the state directory", path, err)
+			return fail(err)
 		}
 		if !dirInfo.IsDir() {
-			return pathError("check the state directory", path, syscall.ENOTDIR)
+			return fail(syscall.ENOTDIR)
 		}
-		shown := path
-		if links == 0 {
+		shown := ""
+		if links == 0 && c.subject == "" {
 			shown = dir
 		}
 		if !trusted(dirInfo) {
@@ -399,7 +425,7 @@ func checkNotReplaceable(path string) error {
 		next := filepath.Join(dir, name)
 		info, err := os.Lstat(next)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return pathError("check the state directory", path, err)
+			return fail(err)
 		}
 		if perm := dirInfo.Mode().Perm(); perm&0o022 != 0 {
 			if dirInfo.Mode()&fs.ModeSticky == 0 {
@@ -410,17 +436,20 @@ func checkNotReplaceable(path string) error {
 			}
 		}
 		if info == nil {
+			if c.mustExist {
+				return fmt.Errorf("%w: a directory on the way to %s went missing after it was created; something else is changing it", ErrNotPrivate, subject)
+			}
 			return nil
 		}
 
 		if info.Mode().Type() == fs.ModeSymlink {
 			links++
 			if links > maxLinks {
-				return pathError("check the state directory", path, syscall.ELOOP)
+				return fail(syscall.ELOOP)
 			}
 			target, err := os.Readlink(next)
 			if err != nil {
-				return pathError("check the state directory", path, err)
+				return fail(err)
 			}
 			if filepath.IsAbs(target) {
 				dir = "/"
@@ -429,11 +458,23 @@ func checkNotReplaceable(path string) error {
 			continue
 		}
 		if !info.IsDir() {
-			return pathError("check the state directory", path, syscall.ENOTDIR)
+			return fail(syscall.ENOTDIR)
 		}
 		dir = next
 	}
 	return nil
+}
+
+// placeCheck tells checkNotReplaceable how to check and how to report.
+type placeCheck struct {
+	// what is what is being done, for errors of the operating system
+	// ("check the state directory").
+	what string
+	// mustExist makes a missing name an error.
+	mustExist bool
+	// subject, when set, names the path in errors instead of the path
+	// itself, and no directory on the way is named.
+	subject string
 }
 
 // checkOwnedDir checks that info is a directory, that it belongs to the

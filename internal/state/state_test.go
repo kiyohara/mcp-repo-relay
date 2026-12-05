@@ -792,6 +792,35 @@ func TestOpenPlaces(t *testing.T) {
 	}
 }
 
+func TestOpenRecheckNeedsTheWholePath(t *testing.T) {
+	// After the creation, every name on the way must exist: a name that is
+	// missing while Open checks again (another user removed it, in a sticky
+	// directory, and may put something else there before Open goes on)
+	// would leave the rest of the way unchecked.
+	const key = "0123456789abcdef"
+	base := realTempDir(t)
+	home := filepath.Join(base, "h", ".local", "state")
+	middle := filepath.Join(base, "h", ".local")
+	away := filepath.Join(base, "away")
+	t.Cleanup(func() { openHook = nil })
+	openHook = func(step string) {
+		var err error
+		switch step {
+		case "created":
+			err = os.Rename(middle, away)
+		case "checked":
+			err = os.Rename(away, middle)
+		}
+		if err != nil {
+			t.Errorf("%s: %v", step, err)
+		}
+	}
+	d, err := Open(home, key)
+	if !errors.Is(err, ErrNotPrivate) {
+		t.Errorf("Open = %+v, %v; want an error that is ErrNotPrivate", d, err)
+	}
+}
+
 func TestOpenRefusalSaysHowToFix(t *testing.T) {
 	// A state home that the group can write (what a umask of 002 gives) is
 	// refused (the user's decision, 2026-12-06); the error tells how to fix
@@ -832,7 +861,7 @@ func TestOpenUsualPlaces(t *testing.T) {
 		t.Skip("neither HOME nor XDG_STATE_HOME is an absolute path")
 	}
 	for _, home := range homes {
-		if err := checkNotReplaceable(filepath.Join(home, "mcp-repo-relay")); err != nil {
+		if err := checkNotReplaceable(filepath.Join(home, "mcp-repo-relay"), placeCheck{what: "check the state directory"}); err != nil {
 			t.Errorf("state home %s: %v", home, err)
 		}
 	}

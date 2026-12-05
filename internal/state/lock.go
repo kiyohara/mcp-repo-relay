@@ -164,6 +164,18 @@ func (d *Dir) ClearStartFailed() error {
 // written, is an error, whatever its time; the error does not quote it. The
 // caller treats such an error as "do not start the hub again" and reports
 // it (docs/design/m2-relay.md §5.8).
+//
+// It assumes that only the current user can write in the state directory
+// ([Open] checks that it is owned by the current user and that the group
+// and others have no bits), and that only [Dir.MarkStartFailed] puts
+// start-failed there, as a regular file with a rename. So a missing file is
+// taken as "no record", and the file is opened without checking for a
+// symbolic link or a FIFO.
+//
+// The time in the line is taken before the rename, and the clock may be
+// set back: a relay that starts to wait in between can take a fresh record
+// for an old one. It then starts the hub once more (one more approval); this
+// is accepted (§5.8).
 func (d *Dir) StartFailedSince(t time.Time) (bool, string, error) {
 	path := filepath.Join(d.Path, startFailedName)
 	data, err := d.readSmallFile(startFailedName, maxStartFailedRecord)

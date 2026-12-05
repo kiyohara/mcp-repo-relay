@@ -436,6 +436,101 @@ func TestSocketPathErrorsDoNotQuoteTheRecord(t *testing.T) {
 	}
 }
 
+func TestFallbackSocketInAReplaceablePlace(t *testing.T) {
+	// The directories above the fallback directory get the check of Open:
+	// in a directory that the group can write without the sticky bit, the
+	// private fallback directory could be renamed and replaced after the
+	// check. Refused when choosing (nothing is created) and when reading a
+	// record (without quoting it).
+	const hint = "(chmod g-w, or chmod go-w)"
+
+	t.Run("choose", func(t *testing.T) {
+		d, tmp := openDeepDir(t)
+		shared := filepath.Join(tmp, "shared")
+		mkdirMode(t, shared, 0o775)
+		want := fallbackPath(shared, d.Key)
+		_, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + shared}, len(want))
+		if !errors.Is(err, ErrNotPrivate) || !strings.Contains(err.Error(), hint) {
+			t.Errorf("error %v, want ErrNotPrivate with %q", err, hint)
+		}
+		if entries, err := os.ReadDir(shared); err != nil || len(entries) != 0 {
+			t.Errorf("the shared directory holds %d entries (%v), want none", len(entries), err)
+		}
+		if _, err := os.Lstat(filepath.Join(d.Path, "socket-path")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("socket-path was written (%v)", err)
+		}
+	})
+
+	t.Run("read", func(t *testing.T) {
+		d, tmp := openDeepDir(t)
+		limit := len(filepath.Join(d.Path, "hub.sock")) - 1
+		shared := filepath.Join(tmp, "MARKER_SHARED")
+		mkdirMode(t, shared, 0o775)
+		recorded := fallbackPath(shared, d.Key)
+		mkdirMode(t, filepath.Dir(recorded), 0o700)
+		writeRecord(t, d, recorded+"\n")
+		path, ok, err := d.SocketPath(limit)
+		if !errors.Is(err, ErrNotPrivate) || !strings.Contains(err.Error(), hint) {
+			t.Fatalf("SocketPath = %q, %v, %v; want ErrNotPrivate with %q", path, ok, err, hint)
+		}
+		if strings.Contains(err.Error(), "MARKER") {
+			t.Errorf("the error quotes the record: %v", err)
+		}
+		if !strings.Contains(err.Error(), filepath.Join(d.Path, "socket-path")) {
+			t.Errorf("the error %q does not name the record", err)
+		}
+	})
+}
+
+// openDirWithLongSocket returns a state directory whose hub.sock is longer
+// than any fallback path of the test.
+func openDirWithLongSocket(t *testing.T) *Dir {
+	t.Helper()
+	d, err := Open(filepath.Join(realTempDir(t), strings.Repeat("s", 200)), Key("/repo", "github", []byte(t.Name())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestFallbackSocketUsualPlaces(t *testing.T) {
+	// The usual places of the fallback pass, as the dev container (root),
+	// CI (not root) and the Mac have them.
+	d := openDirWithLongSocket(t)
+	limit := len(filepath.Join(d.Path, "hub.sock")) - 1
+
+	mkdirTemp, err := os.MkdirTemp("", "state-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(mkdirTemp) })
+	// t.TempDir() is not resolved: on macOS it is below /var, a link to
+	// /private/var.
+	for _, base := range []string{t.TempDir(), mkdirTemp} {
+		path, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + base}, limit)
+		if err != nil {
+			t.Errorf("TMPDIR %s: ChooseFallbackSocket: %v", base, err)
+			continue
+		}
+		if got, ok, err := d.SocketPath(limit); got != path || !ok || err != nil {
+			t.Errorf("TMPDIR %s: SocketPath = %q, %v, %v; want %q, true, nil", base, got, ok, err, path)
+		}
+	}
+
+	// The real TMPDIR of the test and /tmp (on macOS a link to
+	// /private/tmp) are only checked: nothing is created there.
+	bases := []string{"/tmp"}
+	if dir := os.Getenv("TMPDIR"); filepath.IsAbs(dir) {
+		bases = append(bases, dir)
+	}
+	for _, base := range bases {
+		dir := filepath.Join(filepath.Clean(base), fmt.Sprintf("mcp-repo-relay-%d", os.Geteuid()))
+		if err := checkNotReplaceable(dir, placeCheck{what: "check the socket directory"}); err != nil {
+			t.Errorf("TMPDIR %s: %v", base, err)
+		}
+	}
+}
+
 func TestChooseFallbackSocketUnusableTMPDIR(t *testing.T) {
 	// A TMPDIR with a line break is a valid directory name, but the record
 	// could not hold it: SocketPath would refuse what was written. It is
