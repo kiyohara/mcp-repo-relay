@@ -19,6 +19,7 @@ import (
 //
 //	findListener(h ownerHooks, pgid, port int, alive func() bool) (listenerID, OwnerReason)
 //	recheckListener(h ownerHooks, port int, id listenerID) OwnerReason
+//	listenerIDsUsable(a, b listenerID) bool // for the self-test
 //
 // An empty OwnerReason means that the check passed. alive, if not nil, is
 // asked last: false means that the child has been reaped, after which its
@@ -44,9 +45,11 @@ func selfTestError(what string) error {
 
 // checkOwnerSupport is CheckOwnerSupport with the hooks passed in. In the
 // process group of this process, it checks that (a) a plain listener on
-// 127.0.0.1 is found and passes the recheck, (b) a listener with
-// SO_REUSEPORT is refused for that reason, and (c) the port of the plain
-// listener, once it is closed, is refused as having no listener.
+// 127.0.0.1 is found and passes the recheck, and that what the check
+// remembers of it tells it from a second plain listener (listenerIDsUsable),
+// (b) a listener with SO_REUSEPORT is refused for that reason, and (c) the
+// port of the plain listener, once it is closed, is refused as having no
+// listener.
 //
 // A listener that cannot be opened makes the self-test fail with the word of
 // its step: the check cannot be shown to work.
@@ -61,7 +64,22 @@ func checkOwnerSupport(h ownerHooks) error {
 		return selfTestError(selfTestOwnNotFound)
 	}
 	plainPort := listenerPort(plain)
-	if err := selfTestFound(h, pgid, plainPort); err != nil {
+	first, err := selfTestFound(h, pgid, plainPort)
+	if err != nil {
+		_ = plain.Close()
+		return err
+	}
+	second, err := net.Listen("tcp4", selfTestLoopbackListen)
+	if err != nil {
+		_ = plain.Close()
+		return selfTestError(selfTestOwnNotFound)
+	}
+	other, err := selfTestFound(h, pgid, listenerPort(second))
+	_ = second.Close()
+	if err == nil && !listenerIDsUsable(first, other) {
+		err = selfTestError(selfTestOwnNotFound)
+	}
+	if err != nil {
 		_ = plain.Close()
 		return err
 	}
@@ -90,16 +108,17 @@ func checkOwnerSupport(h ownerHooks) error {
 	return nil
 }
 
-// selfTestFound is step (a) of the self-test.
-func selfTestFound(h ownerHooks, pgid, port int) error {
+// selfTestFound is step (a) of the self-test for one listener: it is found,
+// and passes the recheck.
+func selfTestFound(h ownerHooks, pgid, port int) (listenerID, error) {
 	id, reason := findListener(h, pgid, port, nil)
 	if reason != "" {
-		return selfTestError(selfTestOwnNotFound)
+		return listenerID{}, selfTestError(selfTestOwnNotFound)
 	}
 	if recheckListener(h, port, id) != "" {
-		return selfTestError(selfTestOwnNotFound)
+		return listenerID{}, selfTestError(selfTestOwnNotFound)
 	}
-	return nil
+	return id, nil
 }
 
 // listenerPort returns the port of a TCP listener, or 0.

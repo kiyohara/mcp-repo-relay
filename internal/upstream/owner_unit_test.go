@@ -37,7 +37,14 @@ func rawListen(mode listenMode, port int, reusePort bool) (net.Listener, error) 
 	if v6 {
 		family = syscall.AF_INET6
 	}
+	// As the net package does on macOS: under ForkLock, so that no process
+	// started in between inherits the socket across exec.
+	syscall.ForkLock.RLock()
 	fd, err := syscall.Socket(family, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +54,6 @@ func rawListen(mode listenMode, port int, reusePort bool) (net.Listener, error) 
 			_ = syscall.Close(fd)
 		}
 	}()
-	syscall.CloseOnExec(fd)
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
 		return nil, err
 	}
@@ -124,6 +130,19 @@ func turnOnReusePort(listener net.Listener) error {
 	return optErr
 }
 
+// ownGroup is the process group of the test process, which the tests below
+// look in for their own listeners.
+//
+// A test that looks in it is not parallel. Parallel tests start
+// processes, and a process that was just forked is in this group and holds a
+// copy of every fd of the test process (close-on-exec or not) until it calls
+// exec or setsid. While it does, a listener that the test closed is still
+// open and listening, in this group: the check is right to accept it, but a
+// test that expects its listener to be gone would fail. The tests that are
+// not parallel run before the parallel ones start (and, with -test.count,
+// after those of the round before have ended), so no process is started
+// while they run. The self-test of the hub has the same need
+// (CheckOwnerSupport).
 func ownGroup() int { return syscall.Getpgrp() }
 
 func requireReason(t *testing.T, what string, got, want OwnerReason) {
@@ -133,8 +152,8 @@ func requireReason(t *testing.T, what string, got, want OwnerReason) {
 	}
 }
 
+// Not parallel: see ownGroup.
 func TestOwnerSelf(t *testing.T) {
-	t.Parallel()
 	if err := CheckOwnerSupport(); err != nil {
 		t.Fatalf("CheckOwnerSupport: %v", err)
 	}
@@ -169,8 +188,8 @@ func TestOwnerErrorWording(t *testing.T) {
 	}
 }
 
+// Not parallel: see ownGroup.
 func TestOwnerFindRules(t *testing.T) {
-	t.Parallel()
 	h := defaultOwnerHooks()
 	pgid := ownGroup()
 
@@ -207,8 +226,9 @@ func TestOwnerFindRules(t *testing.T) {
 // TestOwnerLateReusePort is G': the listener turns SO_REUSEPORT on after it
 // was found; another listener shares the port and closes again. The recheck
 // refuses, also after the other one has gone.
+//
+// Not parallel: see ownGroup.
 func TestOwnerLateReusePort(t *testing.T) {
-	t.Parallel()
 	h := defaultOwnerHooks()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
@@ -262,8 +282,9 @@ func timeWait(t *testing.T, client, server net.Conn) {
 // SO_REUSEPORT alone failed on it (and the recheck passed) on Linux, while
 // another listener of the same user, with SO_REUSEADDR as well, could share
 // the port (§3.2.4).
+//
+// Not parallel: see ownGroup.
 func TestOwnerLateReusePortWithAConnection(t *testing.T) {
-	t.Parallel()
 	h := defaultOwnerHooks()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
@@ -288,8 +309,9 @@ func TestOwnerLateReusePortWithAConnection(t *testing.T) {
 // recheck refuses (Linux: no_listener, from the rows; macOS: changed, as the
 // fd found at ready is no longer that listener), and the find gives
 // no_listener.
+//
+// Not parallel: see ownGroup.
 func TestOwnerConnectionsHeld(t *testing.T) {
-	t.Parallel()
 	h := defaultOwnerHooks()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
@@ -318,8 +340,9 @@ func TestOwnerConnectionsHeld(t *testing.T) {
 
 // TestOwnerGapA is gap A: the listener closes after it was found, and
 // another one takes the port.
+//
+// Not parallel: see ownGroup.
 func TestOwnerGapA(t *testing.T) {
-	t.Parallel()
 	h := defaultOwnerHooks()
 	child, err := rawListen(modeLoopback4, 0, false)
 	if err != nil {

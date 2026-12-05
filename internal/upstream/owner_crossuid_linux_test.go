@@ -49,7 +49,14 @@ func copyTestBinary(t *testing.T) (dir, exe string) {
 		t.Fatal(err)
 	}
 	exe = filepath.Join(dir, "upstream.test")
-	if err := os.WriteFile(exe, data, 0o755); err != nil {
+	// A process that another test forks holds a copy of every fd of this
+	// process until it execs, so a copy of the fd open for writing would make
+	// the start of the copy fail with ETXTBSY ("text file busy"). Forks wait
+	// while the lock is held.
+	syscall.ForkLock.RLock()
+	err = os.WriteFile(exe, data, 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return dir, exe
@@ -58,6 +65,14 @@ func copyTestBinary(t *testing.T) (dir, exe string) {
 // asUser starts the copy of the test binary as uid in dir and returns its
 // output. It is killed at the end of the test.
 func asUser(t *testing.T, dir, exe string, uid int, args ...string) *recorder {
+	t.Helper()
+	out, _ := asUserProc(t, dir, exe, uid, args...)
+	return out
+}
+
+// asUserProc is asUser that also returns the pid, which is the id of the
+// process group of the process.
+func asUserProc(t *testing.T, dir, exe string, uid int, args ...string) (*recorder, int) {
 	t.Helper()
 	out := &recorder{}
 	cmd := exec.Command(exe, args...)
@@ -76,7 +91,34 @@ func asUser(t *testing.T, dir, exe string, uid int, args ...string) *recorder {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 	})
-	return out
+	return out, cmd.Process.Pid
+}
+
+// TestOwnerOtherUIDListener: the check runs as root (here, the test
+// process) and finds, in the group, a listener whose socket belongs to
+// another user and has SO_REUSEPORT. A socket can share a port by
+// SO_REUSEPORT only with sockets of the same user, so the trial bind of root
+// fails on it as on a listener without SO_REUSEPORT, while another process of
+// that user can share the port. The check must not pass it.
+func TestOwnerOtherUIDListener(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() != 0 {
+		t.Skip("needs root (the dev container) to start processes as other users")
+	}
+	dir, exe := copyTestBinary(t)
+	port := pickPort(t)
+	impostorLine := "impostor uid=" + strconv.Itoa(otherUID) + " b"
+	listener, pid := asUserProc(t, dir, exe, otherUID, ownerImpostorArg, "-port", strconv.Itoa(port), "-reuseport=true")
+	if got := lineWith(t, listener, impostorLine); !strings.HasSuffix(got, "bound") {
+		t.Fatalf("the listener of the other user could not bind: %q", got)
+	}
+	_, reason := findListener(defaultOwnerHooks(), pid, port, nil)
+	trial := trialBind(port)
+	second := asUser(t, dir, exe, otherUID, ownerImpostorArg, "-port", strconv.Itoa(port), "-reuseport=true")
+	t.Logf("find: %q; trial bind as root: %q; a second listener of the other user: %s", reason, trial, lineWith(t, second, impostorLine))
+	if reason == "" {
+		t.Fatal("the check passed a listener of another user that has SO_REUSEPORT")
+	}
 }
 
 // lineWith waits until out has a line that starts with prefix and returns

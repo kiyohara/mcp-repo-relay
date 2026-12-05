@@ -163,13 +163,18 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 	case readyOK:
 		alive := func() bool { return !u.group().reaped() }
 		id, reason := findListener(hooks.owner, u.pid, s.Port, alive)
-		if reason == "" {
+		switch {
+		case reason != "":
+			u.logOwnerFailure(reason, "ready")
+			startErr = &StartError{Stage: StageOwner, Err: &OwnerError{Reason: reason, Port: s.Port, atReady: true}}
+		case ctx.Err() != nil:
+			// ctx ended during the check: the start was canceled.
+			startErr = startCanceled(ctx.Err())
+		default:
 			u.owner = id
 			log.Info("upstream is ready", "pid", u.pid, "elapsed", time.Since(started))
 			return u, nil
 		}
-		u.logOwnerFailure(reason, "ready")
-		startErr = &StartError{Stage: StageOwner, Err: &OwnerError{Reason: reason, Port: s.Port, atReady: true}}
 	case readyExited:
 		// Stop has not been called yet, so Err is the *ExitError.
 		startErr = &StartError{Stage: StageExited, Err: u.Err()}
@@ -355,6 +360,15 @@ func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
 	if reason := recheckListener(u.hooks.owner, u.port, u.owner); reason != "" {
 		_ = conn.Close()
 		return nil, u.latch(reason, "after_dial")
+	}
+	// Another Dial may have latched in the meantime: from then on, no
+	// connection is handed out (README §10 D55).
+	u.mu.Lock()
+	latched = u.latched
+	u.mu.Unlock()
+	if latched != nil {
+		_ = conn.Close()
+		return nil, latched
 	}
 	return conn, nil
 }

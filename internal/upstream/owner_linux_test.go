@@ -2,6 +2,7 @@ package upstream
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,12 +25,24 @@ func getsid() (int, error) {
 	return int(sid), nil
 }
 
+// cancelInFind returns h with a hook that calls cancel when the check reads
+// its first file (the owner check is running).
+func cancelInFind(h ownerHooks, cancel func()) ownerHooks {
+	read := h.readFile
+	h.readFile = func(name string) ([]byte, error) {
+		cancel()
+		return read(name)
+	}
+	return h
+}
+
 // TestOwnerTrialBindAfterClose: the listener closes between the rows and the
 // trial bind, and leaves a connection in TIME_WAIT on its port. The trial
 // bind (with SO_REUSEADDR) shares the port with it and works, which alone
 // would read as SO_REUSEPORT; the rows read again give no_listener (§3.2.4).
+//
+// Not parallel: see ownGroup.
 func TestOwnerTrialBindAfterClose(t *testing.T) {
-	t.Parallel()
 	h := defaultOwnerHooks()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
@@ -47,8 +60,9 @@ func TestOwnerTrialBindAfterClose(t *testing.T) {
 // 127.0.0.1 one adds a LISTEN row on the port, but cannot receive connections
 // to 127.0.0.1: it does not count, and the check still passes (the DoS of
 // §3.2.2).
+//
+// Not parallel: see ownGroup.
 func TestOwnerRowsNarrow(t *testing.T) {
-	t.Parallel()
 	h := defaultOwnerHooks()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
@@ -89,11 +103,16 @@ func overrideFile(name string, replace func([]byte) []byte) ownerHooks {
 	}}
 }
 
+// portHex is port as the tables print it.
+func portHex(port int) string { return fmt.Sprintf("%04X", port) }
+
 // TestOwnerRowsStrict: a row that does not parse makes the check fail as
-// unreadable, instead of being skipped; a row that appears twice (the table
-// changed while it was read) counts once.
+// unreadable, instead of being skipped, and so do two rows of one inode that
+// do not agree; a row that appears twice as it is (the table changed while it
+// was read) counts once.
+//
+// Not parallel: see ownGroup.
 func TestOwnerRowsStrict(t *testing.T) {
-	t.Parallel()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
 	id, reason := findListener(defaultOwnerHooks(), ownGroup(), port, nil)
@@ -114,6 +133,23 @@ func TestOwnerRowsStrict(t *testing.T) {
 		},
 		"a state that is not hex": func(data []byte) []byte {
 			return append(data, "  99: 0100007F:1F90 00000000:0000 ZZ 00000000:00000000 00:00000000 00000000     0        0 1 1 0\n"...)
+		},
+		"a row number that is not a number": func(data []byte) []byte {
+			return append(data, "  x9: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0\n"...)
+		},
+		"a remote address that does not parse": func(data []byte) []byte {
+			return append(data, "  99: 0100007F:1F90 0000000G:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0\n"...)
+		},
+		"a remote address without a port": func(data []byte) []byte {
+			return append(data, "  99: 0100007F:1F90 00000000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0\n"...)
+		},
+		// The row of the listener again, with the same inode and another
+		// address or uid: the table contradicts itself.
+		"the inode of the listener on another address": func(data []byte) []byte {
+			return append(data, ("  99: 00000000:" + portHex(port) + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 " + strconv.FormatUint(id.inode, 10) + " 1 0\n")...)
+		},
+		"the inode of the listener with another uid": func(data []byte) []byte {
+			return append(data, ("  99: 0100007F:" + portHex(port) + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 65534        0 " + strconv.FormatUint(id.inode, 10) + " 1 0\n")...)
 		},
 	}
 	for name, replace := range broken {
@@ -136,6 +172,38 @@ func TestOwnerRowsStrict(t *testing.T) {
 	found, reason := findListener(twice, ownGroup(), port, nil)
 	requireReason(t, "find with the row twice", reason, "")
 	requireReason(t, "recheck with the row twice", recheckListener(twice, port, found), "")
+}
+
+// TestOwnerRowOtherUID: the row of the listener says that its socket belongs
+// to another user than the one of the check. The trial bind cannot see
+// SO_REUSEPORT on such a socket (only sockets of the same user share a port
+// by SO_REUSEPORT; TestOwnerOtherUIDListener measures it as root), so the
+// check refuses, at ready and in the recheck. Here the table is rewritten:
+// the socket is the test's own.
+//
+// Not parallel: see ownGroup.
+func TestOwnerRowOtherUID(t *testing.T) {
+	child := mustListen(t, modeLoopback4, 0, false)
+	port := listenerPort(child)
+	id, reason := findListener(defaultOwnerHooks(), ownGroup(), port, nil)
+	requireReason(t, "find", reason, "")
+
+	inode := " " + strconv.FormatUint(id.inode, 10) + " "
+	other := overrideFile(procTCPv4, func(data []byte) []byte {
+		var out []byte
+		for line := range bytes.Lines(data) {
+			if bytes.Contains(line, []byte(inode)) {
+				fields := strings.Fields(string(line))
+				fields[7] = strconv.Itoa(os.Geteuid() + 1)
+				line = []byte(strings.Join(fields, " ") + "\n")
+			}
+			out = append(out, line...)
+		}
+		return out
+	})
+	_, reason = findListener(other, ownGroup(), port, nil)
+	requireReason(t, "find with the socket of another user", reason, OwnerUnreadable)
+	requireReason(t, "recheck with the socket of another user", recheckListener(other, port, id), OwnerUnreadable)
 }
 
 // TestParseTCPRow reads rows written the way the kernel writes them on a
@@ -200,8 +268,9 @@ func replaceStatField(data []byte, field int, value string) []byte {
 // shows another group or another start time does not count (its pid may
 // belong to somebody else by then), and the check fails. A child that has
 // been reaped fails it too.
+//
+// Not parallel: see ownGroup.
 func TestOwnerPidReuse(t *testing.T) {
-	t.Parallel()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
 	self := filepath.Join(procRootDir, strconv.Itoa(os.Getpid()), "stat")

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"net"
 	"syscall"
+	"time"
 )
 
 // The owner check on macOS (docs/design/m2-owner-check.md §3.3), with
@@ -97,12 +98,38 @@ type procStamp struct {
 	startSec, startUsec uint64
 }
 
+// before reports whether the process of s started before that of o.
+func (s procStamp) before(o procStamp) bool {
+	if s.startSec != o.startSec {
+		return s.startSec < o.startSec
+	}
+	return s.startUsec < o.startUsec
+}
+
 // listenerID is the listener that was found: the fd of a process, the
 // socket behind it, and the process.
 type listenerID struct {
 	pid, fd int
 	so      uint64
 	stamp   procStamp
+}
+
+// startTimeFloor is 2020-01-01 UTC: no process started before it.
+const startTimeFloor = 1577836800
+
+// listenerIDsUsable is the part of the self-test that reads what the check
+// remembers of two live listeners of this process: an offset that is wrong
+// but still inside the struct would read a field that is the same for every
+// listener (the recheck would then compare a value with itself), or one
+// that is not a start time. soi_so must be set and differ, and the start
+// times must be times of the past.
+func listenerIDsUsable(a, b listenerID) bool {
+	return a.so != 0 && b.so != 0 && a.so != b.so && plausibleStart(a.stamp) && plausibleStart(b.stamp)
+}
+
+func plausibleStart(s procStamp) bool {
+	now := uint64(time.Now().Unix())
+	return s.startSec >= startTimeFloor && s.startSec <= now+1 && s.startUsec < 1_000_000
 }
 
 // sockFacts are what the check reads from struct socket_fdinfo.
@@ -237,15 +264,21 @@ func findListener(h ownerHooks, pgid, port int, alive func() bool) (listenerID, 
 	if !ok {
 		return listenerID{}, OwnerUnreadable
 	}
+	// More than one process may hold the listener: a process that was just
+	// forked holds a copy of every fd of its parent until it calls exec (or
+	// setsid), and is gone soon after. The one that started first is
+	// remembered: the recheck reads that process again, and a copy that goes
+	// away would make it fail with changed.
 	found, reason := listenerID{}, OwnerNoListener
 	for _, pid := range pids {
 		id, r := findInProcess(h, pgid, pid, port)
-		if r == "" {
-			found, reason = id, ""
-			break
-		}
-		if r != OwnerNoListener {
+		switch {
+		case r == OwnerNoListener:
+			continue
+		case r != "":
 			return listenerID{}, r
+		case reason != "" || id.stamp.before(found.stamp):
+			found, reason = id, ""
 		}
 	}
 	if reason != "" {

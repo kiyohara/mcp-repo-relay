@@ -44,6 +44,13 @@ type listenerID struct {
 	inode uint64
 }
 
+// listenerIDsUsable is the part of the self-test that reads what the check
+// remembers of two live listeners of this process: their inodes are set and
+// differ.
+func listenerIDsUsable(a, b listenerID) bool {
+	return a.inode != 0 && b.inode != 0 && a.inode != b.inode
+}
+
 // tcpRow is a row of /proc/self/net/tcp or tcp6, as far as the check needs.
 type tcpRow struct {
 	v6    bool
@@ -90,10 +97,11 @@ func (r tcpRow) exactLoopback4() bool {
 }
 
 // candidates reads both tables and returns the candidate rows for port, one
-// per inode. ok is false when a table cannot be read or a row does not
-// parse.
+// per inode. ok is false when a table cannot be read, a row does not parse,
+// or two candidate rows of one inode do not agree (a row that appears twice
+// as it is, because the table changed while it was read, counts once).
 func candidates(h ownerHooks, port int) (rows []tcpRow, ok bool) {
-	seen := map[uint64]bool{}
+	seen := map[uint64]tcpRow{}
 	for _, table := range []struct {
 		name string
 		v6   bool
@@ -110,10 +118,16 @@ func candidates(h ownerHooks, port int) (rows []tcpRow, ok bool) {
 			return nil, false
 		}
 		for _, row := range all {
-			if !row.candidate(port) || seen[row.inode] {
+			if !row.candidate(port) {
 				continue
 			}
-			seen[row.inode] = true
+			if before, dup := seen[row.inode]; dup {
+				if before != row {
+					return nil, false
+				}
+				continue
+			}
+			seen[row.inode] = row
 			rows = append(rows, row)
 		}
 	}
@@ -156,32 +170,23 @@ func parseTCPTable(data []byte, v6 bool) ([]tcpRow, bool) {
 // The address is printed as 32-bit words in the byte order of the host.
 func parseTCPRow(line []byte, v6 bool) (tcpRow, bool) {
 	fields := bytes.Fields(line)
-	if len(fields) < 10 || !bytes.HasSuffix(fields[0], []byte(":")) {
+	if len(fields) < 10 {
 		return tcpRow{}, false
 	}
-	addrHex, portHex, ok := bytes.Cut(fields[1], []byte(":"))
-	if !ok || len(portHex) != 4 {
+	number, ok := bytes.CutSuffix(fields[0], []byte(":"))
+	if !ok {
 		return tcpRow{}, false
 	}
-	size := 4
-	if v6 {
-		size = 16
-	}
-	raw := make([]byte, size)
-	if len(addrHex) != 2*size {
-		return tcpRow{}, false
-	}
-	if _, err := hex.Decode(raw, addrHex); err != nil {
+	if _, err := strconv.ParseUint(string(number), 10, 64); err != nil {
 		return tcpRow{}, false
 	}
 	row := tcpRow{v6: v6}
-	for i := 0; i < size; i += 4 {
-		// The hex digits are the value of a native 32-bit word; writing that
-		// value back in the native order gives the bytes of the address.
-		binary.NativeEndian.PutUint32(row.addr[i:], binary.BigEndian.Uint32(raw[i:]))
+	row.addr, row.port, ok = parseTCPAddress(fields[1], v6)
+	if !ok {
+		return tcpRow{}, false
 	}
-	port, err := strconv.ParseUint(string(portHex), 16, 16)
-	if err != nil {
+	// The remote address is not used, but must parse like the local one.
+	if _, _, ok := parseTCPAddress(fields[2], v6); !ok {
 		return tcpRow{}, false
 	}
 	state, err := strconv.ParseUint(string(fields[3]), 16, 8)
@@ -196,14 +201,52 @@ func parseTCPRow(line []byte, v6 bool) (tcpRow, bool) {
 	if err != nil {
 		return tcpRow{}, false
 	}
-	row.port, row.state, row.uid, row.inode = int(port), int(state), int(uid), inode
+	row.state, row.uid, row.inode = int(state), int(uid), inode
 	return row, true
+}
+
+// parseTCPAddress parses an address of a row, "<hex address>:<hex port>".
+// The address is printed as 32-bit words in the byte order of the host.
+func parseTCPAddress(field []byte, v6 bool) (addr [16]byte, port int, ok bool) {
+	addrHex, portHex, found := bytes.Cut(field, []byte(":"))
+	if !found || len(portHex) != 4 {
+		return addr, 0, false
+	}
+	size := 4
+	if v6 {
+		size = 16
+	}
+	if len(addrHex) != 2*size {
+		return addr, 0, false
+	}
+	raw := make([]byte, size)
+	if _, err := hex.Decode(raw, addrHex); err != nil {
+		return addr, 0, false
+	}
+	for i := 0; i < size; i += 4 {
+		// The hex digits are the value of a native 32-bit word; writing that
+		// value back in the native order gives the bytes of the address.
+		binary.NativeEndian.PutUint32(addr[i:], binary.BigEndian.Uint32(raw[i:]))
+	}
+	p, err := strconv.ParseUint(string(portHex), 16, 16)
+	if err != nil {
+		return addr, 0, false
+	}
+	return addr, int(p), true
 }
 
 // findListener is the check at ready (and step (a) to (c) of the
 // self-test): exactly one candidate row, on exactly 127.0.0.1 in tcp, whose
-// inode is held by a process of the group pgid, and a trial bind that the
-// system refuses. Last, the child has not been reaped (§3.2.2).
+// socket belongs to the user of this process and whose inode is held by a
+// process of the group pgid, and a trial bind that the system refuses. Last,
+// the child has not been reaped (§3.2.2).
+//
+// The user of the socket must be that of this process because only sockets
+// of the same user share a port by SO_REUSEPORT: the trial bind of this
+// process cannot see SO_REUSEPORT on a socket of another user, while another
+// process of that user could share the port. (Without privileges, the fds of
+// another user cannot be read anyway; this matters when the check runs as
+// root.) A socket of another user is unreadable.
 func findListener(h ownerHooks, pgid, port int, alive func() bool) (listenerID, OwnerReason) {
 	rows, ok := candidates(h, port)
 	switch {
@@ -221,6 +264,9 @@ func findListener(h ownerHooks, pgid, port int, alive func() bool) (listenerID, 
 	id := listenerID{inode: rows[0].inode}
 	if reason := groupHolds(h, pgid, id.inode); reason != "" {
 		return listenerID{}, reason
+	}
+	if rows[0].uid != os.Geteuid() {
+		return listenerID{}, OwnerUnreadable
 	}
 	if reason := trialBindAfterRows(h, port, id); reason != "" {
 		return listenerID{}, reason
@@ -254,6 +300,8 @@ func rowsStill(h ownerHooks, port int, id listenerID) OwnerReason {
 		return OwnerOther
 	case rows[0].inode != id.inode:
 		return OwnerChanged
+	case rows[0].uid != os.Geteuid():
+		return OwnerUnreadable
 	}
 	return ""
 }

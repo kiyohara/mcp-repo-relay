@@ -413,30 +413,24 @@ func (h *runEnv) waitChildListening(r *runningHub) (ended bool, runErr error) {
 	return false, nil
 }
 
-// portTaken reports whether err is the end of a Run whose upstream could not
-// have its port because something else had it: the child exited before it
-// was ready (PhaseUpstream, StageExited), or another listener on that port
-// answered the readiness check and the owner check did not find the child's
-// listener there (PhaseUpstream, StageOwner, no_listener; the child may have
-// been stopped before its bind failed, so no "address already in use" is
-// needed), or, before the owner check, the child exited after that
+// portTaken reports whether err is the end of a Run whose upstream exited
+// because its port was taken: before it was ready (PhaseUpstream), or after
+// another listener on that port had answered the readiness check
 // (PhaseRuntime; see startReady).
 func portTaken(err error, logs string) bool {
+	if !strings.Contains(logs, "address already in use") {
+		return false
+	}
 	var hubErr *Error
 	if !errors.As(err, &hubErr) {
 		return false
 	}
 	var startErr *upstream.StartError
 	var exitErr *upstream.ExitError
-	var ownerErr *upstream.OwnerError
-	switch {
-	case hubErr.Phase == PhaseUpstream && errors.As(err, &startErr) && startErr.Stage == upstream.StageOwner:
-		return errors.As(err, &ownerErr) && ownerErr.Reason == upstream.OwnerNoListener
-	case !strings.Contains(logs, "address already in use"):
-		return false
-	case hubErr.Phase == PhaseUpstream:
+	switch hubErr.Phase {
+	case PhaseUpstream:
 		return errors.As(err, &startErr) && startErr.Stage == upstream.StageExited
-	case hubErr.Phase == PhaseRuntime:
+	case PhaseRuntime:
 		return errors.As(err, &exitErr)
 	default:
 		return false

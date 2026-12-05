@@ -11,6 +11,66 @@ import (
 	"time"
 )
 
+// TestOwnerCanceledDuringFind: ctx ends while the listener is being looked
+// for at ready. StartExec must not return the upstream: it stops the child,
+// and the error wraps ctx.Err() (the contract of StartExec).
+func TestOwnerCanceledDuringFind(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hooks := defaultExecHooks
+	hooks.owner = cancelInFind(defaultOwnerHooks(), cancel)
+	spec := h.childSpec(true)
+	up, err := h.run(ctx, &spec, h.opts(), hooks)
+	if err == nil {
+		h.stopAtCleanup(up)
+		t.Fatal("StartExec returned the upstream although ctx ended during the owner check")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("StartExec = %v, want an error that wraps context.Canceled", err)
+	}
+	h.requireAnnouncedGone()
+}
+
+// TestOwnerLatchDuringDial: another Dial latches while this one dials (here,
+// a hook between the dial and the check after it stands in for it). This
+// Dial's own checks pass, but it must not return the connection: after the
+// latch, no connection reaches the upstream (README §10 D55).
+func TestOwnerLatchDuringDial(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var u *execUpstream
+	hooks := defaultExecHooks
+	hooks.afterDial = func() { _ = u.latch(OwnerUnreadable, "before_dial") }
+	// The SIGTERM of the latch does not reach the child, so that its
+	// listener is still there for the check after the dial; the stop at the
+	// end of the test goes on to SIGKILL.
+	hooks.kill = func(pid int, sig syscall.Signal) error {
+		if sig == syscall.SIGTERM {
+			return nil
+		}
+		return syscall.Kill(pid, sig)
+	}
+	opts := h.opts()
+	opts.StopGrace = 100 * time.Millisecond
+	spec := h.childSpec(true)
+	up, err := h.run(context.Background(), &spec, opts, hooks)
+	if err != nil {
+		t.Fatalf("startExec: %v", err)
+	}
+	h.stopAtCleanup(up)
+	u = up.(*execUpstream)
+	conn, err := u.Dial(context.Background())
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("Dial returned a connection although the latch was set while it dialed")
+	}
+	if !errors.Is(err, ErrNotVerified) {
+		t.Fatalf("Dial = %v, want an error that wraps ErrNotVerified", err)
+	}
+}
+
 // TestOwnerLatchErr checks the contract of Err with the latch of a failed
 // owner check (docs/design/m2-owner-check.md §5.1): the stop that the latch
 // starts is not a call of Stop.

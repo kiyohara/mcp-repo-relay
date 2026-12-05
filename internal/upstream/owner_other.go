@@ -27,6 +27,8 @@ func findListener(ownerHooks, int, int, func() bool) (listenerID, OwnerReason) {
 
 func recheckListener(ownerHooks, int, listenerID) OwnerReason { return OwnerUnreadable }
 
+func listenerIDsUsable(listenerID, listenerID) bool { return false }
+
 func listenReusePort() (net.Listener, error) {
 	return nil, errors.New("SO_REUSEPORT is not supported here")
 }

@@ -309,9 +309,11 @@ var ErrLeftBehind = errors.New("upstream may be left running")
 // transport of the hub).
 const dialTimeout = 10 * time.Second
 
-// OwnerCheckBudget is an upper bound of the time that the self-test and the
-// check at ready add to the start of an exec upstream, for the start budget
-// of the relay (hub.StartBudget).
+// OwnerCheckBudget is the time that the self-test and the check at ready are
+// allowed in the start budget of the relay (hub.StartBudget) for an exec
+// upstream. It is an estimate with a wide margin (each takes a few
+// milliseconds; docs/design/m2-owner-check.md §3.7), not a limit: nothing
+// stops the check when it takes longer.
 const OwnerCheckBudget = time.Second
 
 // ErrNotVerified is wrapped by every failure of the owner check.
@@ -366,10 +368,17 @@ func (e *OwnerError) Error() string {
 func (e *OwnerError) Unwrap() error { return ErrNotVerified }
 
 // CheckOwnerSupport is the self-test of the owner check. It runs nothing; it
-// opens and closes two listeners on 127.0.0.1 and looks for them in the
+// opens and closes three listeners on 127.0.0.1 and looks for them in the
 // process group of this process. An error means that the owner check does
 // not work on this system. On a system other than Linux and macOS it always
 // fails (exec is not supported there).
+//
+// Call it while this process starts no other process. A process that was
+// just forked is in the same group and holds a copy of every fd (close-on-exec
+// or not) until it calls exec: a listener that the self-test closed is then
+// still open, and the self-test fails although the check works (on the safe
+// side, but exec cannot be used). The hub calls it in prepare, which runs
+// nothing (docs/design/m2-owner-check.md §3.5).
 func CheckOwnerSupport() error {
 	return checkOwnerSupport(defaultOwnerHooks())
 }

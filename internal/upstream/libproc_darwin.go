@@ -20,6 +20,14 @@ import (
 	"unsafe"
 )
 
+// syscallSyscall6 takes the buffers as uintptr. go:uintptrescapes makes the
+// compiler put every object whose address is converted to uintptr in a call
+// to it on the heap (where nothing moves) and keep it alive until the call
+// returns. Without it, such an object could be on the stack (the compiler
+// only assumes the uintptr keeps it alive), and a stack that moved before
+// the call would leave libproc with an old address.
+//
+//go:uintptrescapes
 //go:linkname syscallSyscall6 syscall.syscall6
 func syscallSyscall6(fn, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err syscall.Errno)
 

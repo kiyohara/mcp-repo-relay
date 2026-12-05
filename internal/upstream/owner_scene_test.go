@@ -431,6 +431,9 @@ func TestOwnerSceneGLateHook(t *testing.T) {
 // TestOwnerSceneGLateRace is G' without hooks: the child turns SO_REUSEPORT
 // on, and the impostor binds, accepts for a moment and closes, again and
 // again, while requests go through Dial. The number of requests ends it.
+// The first refused request latches, and the later ones are refused by the
+// latch without a check: what races is the first request (the hook form,
+// TestOwnerSceneGLateHook, makes each gap deterministic).
 func TestOwnerSceneGLateRace(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -440,6 +443,10 @@ func TestOwnerSceneGLateRace(t *testing.T) {
 
 	var tokens, binds atomic.Int64
 	stop := make(chan struct{})
+	// The requests start only once the other listener has shared the port:
+	// a run in which it never did would not have raced.
+	firstBind := make(chan struct{})
+	var once sync.Once
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -456,12 +463,20 @@ func TestOwnerSceneGLateRace(t *testing.T) {
 				continue
 			}
 			binds.Add(1)
+			once.Do(func() { close(firstBind) })
 			imp := serveAsImpostor(listener, http.StatusOK)
 			time.Sleep(300 * time.Microsecond)
 			imp.Close()
 			tokens.Add(imp.tokens.Load())
 		}
 	}()
+	select {
+	case <-firstBind:
+	case <-time.After(10 * time.Second):
+		close(stop)
+		wg.Wait()
+		t.Fatal("the other listener could not share the port: no race")
+	}
 	refused := 0
 	for range 50 {
 		if _, _, err := requestThrough(up); err != nil {

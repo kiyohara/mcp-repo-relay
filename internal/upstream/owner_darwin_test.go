@@ -1,7 +1,9 @@
 package upstream
 
 import (
+	"net"
 	"os"
+	"os/exec"
 	"sync"
 	"syscall"
 	"testing"
@@ -14,12 +16,24 @@ import (
 // getsid returns the session id of this process.
 func getsid() (int, error) { return syscall.Getsid(0) }
 
+// cancelInFind returns h with a hook that calls cancel when the check reads
+// the first struct proc_bsdinfo (the owner check is running).
+func cancelInFind(h ownerHooks, cancel func()) ownerHooks {
+	read := h.bsdInfo
+	h.bsdInfo = func(pid int, buf []byte) int {
+		cancel()
+		return read(pid, buf)
+	}
+	return h
+}
+
 // TestOwnerBuffers: libproc cuts a list to the buffer without saying so. With
 // a first buffer of 64 bytes, the check grows it until the list fits and
 // finds the listener among 300 others; with a limit that the list does not
 // fit into, it fails as unreadable.
+//
+// Not parallel: see ownGroup.
 func TestOwnerBuffers(t *testing.T) {
-	t.Parallel()
 	for range 300 {
 		mustListen(t, modeLoopback4, 0, false)
 	}
@@ -41,8 +55,9 @@ func TestOwnerBuffers(t *testing.T) {
 // TestOwnerOffsetsBroken: with an offset of the structs that is wrong (the
 // layout changed in another version of macOS), the self-test fails instead
 // of the check taking the wrong reading for "somebody else holds the port".
+//
+// Not parallel: see ownGroup.
 func TestOwnerOffsetsBroken(t *testing.T) {
-	t.Parallel()
 	if err := checkOwnerSupport(defaultOwnerHooks()); err != nil {
 		t.Fatalf("self-test with the right offsets: %v", err)
 	}
@@ -58,6 +73,11 @@ func TestOwnerOffsetsBroken(t *testing.T) {
 		"pbi_pgid":         func(h *ownerHooks) { h.bsd.pgid += 4 },
 		"pbi_start_tvsec":  func(h *ownerHooks) { h.bsd.startSec = 0x1000 },
 		"pbi_start_tvusec": func(h *ownerHooks) { h.bsd.startUsec = -1 },
+		// Offsets inside the struct that read a field which is the same for
+		// every listener (soi_family and what follows it), or not a time at
+		// all (pbi_pgid and what follows it).
+		"soi_so in range":          func(h *ownerHooks) { h.sock.so = h.sock.family },
+		"pbi_start_tvsec in range": func(h *ownerHooks) { h.bsd.startSec = h.bsd.pgid },
 	} {
 		h := defaultOwnerHooks()
 		breakIt(&h)
@@ -67,12 +87,51 @@ func TestOwnerOffsetsBroken(t *testing.T) {
 	}
 }
 
+// TestOwnerOldestHolder: when more than one process of the group holds the
+// listener, the find remembers the one that started first. A process that
+// was forked a moment ago holds a copy of every fd of its parent until it
+// calls exec (or setsid), and is gone soon after: remembering it would make
+// the next recheck fail with changed. Here a process started with the
+// listener as an extra file stands in for it; it starts after this process,
+// in the same group, and lives until the test ends.
+//
+// Not parallel: see ownGroup.
+func TestOwnerOldestHolder(t *testing.T) {
+	child := mustListen(t, modeLoopback4, 0, false)
+	port := listenerPort(child)
+	file, err := child.(*net.TCPListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	holder := exec.Command("/bin/sleep", "60")
+	holder.ExtraFiles = []*os.File{file}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	})
+	_ = file.Close()
+
+	h := defaultOwnerHooks()
+	for range 20 {
+		id, reason := findListener(h, ownGroup(), port, nil)
+		requireReason(t, "find", reason, "")
+		if id.pid != os.Getpid() {
+			t.Fatalf("the find remembered pid %d, want this process (%d), which started first", id.pid, os.Getpid())
+		}
+	}
+}
+
 // TestOwnerPidReuse: a process whose struct proc_bsdinfo, read again after
 // its fds, shows another start time or another group does not count (its
 // pid may belong to somebody else by then), and the check fails. A child
 // that has been reaped fails it too.
+//
+// Not parallel: see ownGroup.
 func TestOwnerPidReuse(t *testing.T) {
-	t.Parallel()
 	child := mustListen(t, modeLoopback4, 0, false)
 	port := listenerPort(child)
 	self := os.Getpid()
