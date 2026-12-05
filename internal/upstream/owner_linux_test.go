@@ -24,6 +24,25 @@ func getsid() (int, error) {
 	return int(sid), nil
 }
 
+// TestOwnerTrialBindAfterClose: the listener closes between the rows and the
+// trial bind, and leaves a connection in TIME_WAIT on its port. The trial
+// bind (with SO_REUSEADDR) shares the port with it and works, which alone
+// would read as SO_REUSEPORT; the rows read again give no_listener (§3.2.4).
+func TestOwnerTrialBindAfterClose(t *testing.T) {
+	t.Parallel()
+	h := defaultOwnerHooks()
+	child := mustListen(t, modeLoopback4, 0, false)
+	port := listenerPort(child)
+	id, reason := findListener(h, ownGroup(), port, nil)
+	requireReason(t, "find", reason, "")
+	client, server := acceptOne(t, child, port)
+	timeWait(t, client, server)
+	_ = child.Close()
+
+	requireReason(t, "trial bind alone", trialBind(port), OwnerReusePort)
+	requireReason(t, "trial bind after the rows", trialBindAfterRows(h, port, id), OwnerNoListener)
+}
+
 // TestOwnerRowsNarrow: a v6only [::] listener of the same user next to the
 // 127.0.0.1 one adds a LISTEN row on the port, but cannot receive connections
 // to 127.0.0.1: it does not count, and the check still passes (the DoS of

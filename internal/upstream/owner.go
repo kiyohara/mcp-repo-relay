@@ -81,9 +81,10 @@ func checkOwnerSupport(h ownerHooks) error {
 	if err := plain.Close(); err != nil {
 		return selfTestError(selfTestFreeAccepted)
 	}
-	// Only a pass is wrong here. Another refusal (somebody took the port in
-	// the meantime) is on the safe side and says nothing against the check.
-	if _, reason := findListener(h, pgid, plainPort, nil); reason == "" {
+	// The reason must be no_listener (§3.5): another one would mean that the
+	// check cannot tell a closed port from a listener that is not ours. The
+	// fixed word of this step covers both (§5.4).
+	if _, reason := findListener(h, pgid, plainPort, nil); reason != OwnerNoListener {
 		return selfTestError(selfTestFreeAccepted)
 	}
 	return nil

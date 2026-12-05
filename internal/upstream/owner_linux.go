@@ -18,8 +18,8 @@ import (
 // TCP tables of the network namespace of this process (/proc/self/net/tcp and
 // tcp6), the stat files of the processes, and the fd links of the processes
 // of the group. It never reads comm, cmdline or environ. On top of the rows,
-// a trial bind with SO_REUSEPORT tells whether the listener has
-// SO_REUSEPORT, which /proc does not show.
+// a trial bind with SO_REUSEADDR and SO_REUSEPORT tells whether the listener
+// has SO_REUSEPORT, which /proc does not show.
 
 // ownerCheckSupported: the owner check works on this system.
 const ownerCheckSupported = true
@@ -203,7 +203,7 @@ func parseTCPRow(line []byte, v6 bool) (tcpRow, bool) {
 // findListener is the check at ready (and step (a) to (c) of the
 // self-test): exactly one candidate row, on exactly 127.0.0.1 in tcp, whose
 // inode is held by a process of the group pgid, and a trial bind that the
-// system refuses.
+// system refuses. Last, the child has not been reaped (§3.2.2).
 func findListener(h ownerHooks, pgid, port int, alive func() bool) (listenerID, OwnerReason) {
 	rows, ok := candidates(h, port)
 	switch {
@@ -222,11 +222,11 @@ func findListener(h ownerHooks, pgid, port int, alive func() bool) (listenerID, 
 	if reason := groupHolds(h, pgid, id.inode); reason != "" {
 		return listenerID{}, reason
 	}
+	if reason := trialBindAfterRows(h, port, id); reason != "" {
+		return listenerID{}, reason
+	}
 	if alive != nil && !alive() {
 		return listenerID{}, OwnerNoListener
-	}
-	if reason := trialBind(port); reason != "" {
-		return listenerID{}, reason
 	}
 	return id, ""
 }
@@ -235,6 +235,15 @@ func findListener(h ownerHooks, pgid, port int, alive func() bool) (listenerID, 
 // candidate row, with the inode found at ready, and a trial bind that the
 // system refuses.
 func recheckListener(h ownerHooks, port int, id listenerID) OwnerReason {
+	if reason := rowsStill(h, port, id); reason != "" {
+		return reason
+	}
+	return trialBindAfterRows(h, port, id)
+}
+
+// rowsStill reports whether the candidate rows are exactly one, with the
+// inode of id.
+func rowsStill(h ownerHooks, port int, id listenerID) OwnerReason {
 	rows, ok := candidates(h, port)
 	switch {
 	case !ok:
@@ -246,7 +255,23 @@ func recheckListener(h ownerHooks, port int, id listenerID) OwnerReason {
 	case rows[0].inode != id.inode:
 		return OwnerChanged
 	}
-	return trialBind(port)
+	return ""
+}
+
+// trialBindAfterRows is the trial bind, made after the rows showed the
+// listener id. A bind that works says SO_REUSEPORT only while that listener
+// is still there: if it closed in between (and left connections in
+// TIME_WAIT, which the trial bind may share the port with), the rows read
+// again give the reason instead (§3.2.4).
+func trialBindAfterRows(h ownerHooks, port int, id listenerID) OwnerReason {
+	reason := trialBind(port)
+	if reason != OwnerReusePort {
+		return reason
+	}
+	if again := rowsStill(h, port, id); again != "" {
+		return again
+	}
+	return OwnerReusePort
 }
 
 // groupHolds reports whether a process of the group pgid has a fd on the
@@ -341,17 +366,28 @@ func holdsSocket(dir, want string) bool {
 	return false
 }
 
-// trialBind binds (and never listens) an AF_INET socket with SO_REUSEPORT
-// to 127.0.0.1:port and closes it. The system refuses the bind (EADDRINUSE)
-// when the listener there does not have SO_REUSEPORT; a bind that works means
-// that it has, or that nothing listens. It is done after the rows: only then
-// does a bind that works say SO_REUSEPORT (§3.2.4).
+// trialBind binds (and never listens) an AF_INET socket with SO_REUSEADDR
+// and SO_REUSEPORT to 127.0.0.1:port and closes it. The system refuses the
+// bind (EADDRINUSE) when the listener there does not have SO_REUSEPORT; a
+// bind that works means that it has, or that nothing listens. It is done
+// after the rows: only then does a bind that works say SO_REUSEPORT
+// (§3.2.4).
+//
+// The socket has the options that another process of the same user would
+// set to share the port. With SO_REUSEPORT alone, a connection that the
+// child accepted before it turned SO_REUSEPORT on (it has the port too, and
+// no SO_REUSEPORT) makes the trial bind fail, while a socket that also has
+// SO_REUSEADDR can share the port (it does not conflict with a socket that
+// does not listen).
 func trialBind(port int) OwnerReason {
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return OwnerUnreadable
 	}
 	defer func() { _ = syscall.Close(fd) }()
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		return OwnerUnreadable
+	}
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, soReusePort, 1); err != nil {
 		return OwnerUnreadable
 	}

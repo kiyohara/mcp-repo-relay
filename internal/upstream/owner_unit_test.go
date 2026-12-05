@@ -4,8 +4,11 @@ package upstream
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -222,6 +225,95 @@ func TestOwnerLateReusePort(t *testing.T) {
 	}
 	_ = other.Close()
 	requireReason(t, "recheck after the other one closed", recheckListener(h, port, id), OwnerReusePort)
+}
+
+// acceptOne connects to the listener on port and accepts the connection. Both
+// ends are closed at the end of the test.
+func acceptOne(t *testing.T, listener net.Listener, port int) (client, server net.Conn) {
+	t.Helper()
+	client, err := net.Dial("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	server, err = listener.Accept()
+	if err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	return client, server
+}
+
+// timeWait closes a connection from the server's side first, so that the
+// server's end (on the listener's port) is left in TIME_WAIT.
+func timeWait(t *testing.T, client, server net.Conn) {
+	t.Helper()
+	_ = server.Close()
+	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the client did not see the close: %v", err)
+	}
+	_ = client.Close()
+}
+
+// TestOwnerLateReusePortWithAConnection is G' while the child holds a
+// connection that it accepted before it turned SO_REUSEPORT on. The accepted
+// connection has the port too, without SO_REUSEPORT; a trial bind with
+// SO_REUSEPORT alone failed on it (and the recheck passed) on Linux, while
+// another listener of the same user, with SO_REUSEADDR as well, could share
+// the port (§3.2.4).
+func TestOwnerLateReusePortWithAConnection(t *testing.T) {
+	t.Parallel()
+	h := defaultOwnerHooks()
+	child := mustListen(t, modeLoopback4, 0, false)
+	port := listenerPort(child)
+	id, reason := findListener(h, ownGroup(), port, nil)
+	requireReason(t, "find", reason, "")
+	acceptOne(t, child, port)
+
+	setReusePort(t, child)
+	requireReason(t, "recheck", recheckListener(h, port, id), OwnerReusePort)
+	other, err := rawListen(modeLoopback4, port, true)
+	if err != nil {
+		t.Fatalf("the other listener could not share the port: %v", err)
+	}
+	_ = other.Close()
+	requireReason(t, "recheck after the other one closed", recheckListener(h, port, id), OwnerReusePort)
+}
+
+// TestOwnerConnectionsHeld is the usual run: the child listens without
+// SO_REUSEPORT and holds connections, some of them already closed (in
+// TIME_WAIT on its port). The trial bind (with SO_REUSEADDR) is still
+// refused, and the find and the recheck pass. Then the listener closes: the
+// recheck refuses (Linux: no_listener, from the rows; macOS: changed, as the
+// fd found at ready is no longer that listener), and the find gives
+// no_listener.
+func TestOwnerConnectionsHeld(t *testing.T) {
+	t.Parallel()
+	h := defaultOwnerHooks()
+	child := mustListen(t, modeLoopback4, 0, false)
+	port := listenerPort(child)
+	id, reason := findListener(h, ownGroup(), port, nil)
+	requireReason(t, "find", reason, "")
+	for range 3 {
+		acceptOne(t, child, port)
+	}
+	for range 2 {
+		client, server := acceptOne(t, child, port)
+		timeWait(t, client, server)
+	}
+	requireReason(t, "recheck", recheckListener(h, port, id), "")
+	_, reason = findListener(h, ownGroup(), port, nil)
+	requireReason(t, "find again", reason, "")
+
+	_ = child.Close()
+	afterClose := OwnerNoListener
+	if runtime.GOOS == "darwin" {
+		afterClose = OwnerChanged
+	}
+	requireReason(t, "recheck after the close", recheckListener(h, port, id), afterClose)
+	_, reason = findListener(h, ownGroup(), port, nil)
+	requireReason(t, "find after the close", reason, OwnerNoListener)
 }
 
 // TestOwnerGapA is gap A: the listener closes after it was found, and
