@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -237,6 +238,137 @@ func TestRunNotVerified(t *testing.T) {
 	requireGone(t, "the upstream", pid)
 	requireNoSocket(t, h.opts.SocketPath)
 	h.requireNoLeak(err, rawHeader)
+}
+
+// stuckLatch is a real upstream (for a child to stop) that plays a latch
+// whose stop cannot confirm the end: Dial fails the check, Done never closes
+// (the child does not go, even after SIGKILL), and Stop, which the latch's
+// stop shares, returns an error that wraps upstream.ErrLeftBehind. The real
+// Stop still stops the real child.
+type stuckLatch struct {
+	upstream.Upstream
+	open chan struct{} // never closed
+}
+
+func (u stuckLatch) Done() <-chan struct{} { return u.open }
+
+func (u stuckLatch) Err() error { return nil }
+
+func (u stuckLatch) Dial(context.Context) (net.Conn, error) {
+	port, _ := strconv.Atoi(u.URL().Port())
+	return nil, &upstream.OwnerError{Reason: upstream.OwnerChanged, Port: port}
+}
+
+func (u stuckLatch) Stop(ctx context.Context) error {
+	if err := u.Upstream.Stop(ctx); err != nil {
+		return err
+	}
+	return fmt.Errorf("upstream process (pid 0): the process did not exit after SIGKILL: %w", upstream.ErrLeftBehind)
+}
+
+// TestRunNotVerifiedLeftBehind: the check fails while the hub serves, and the
+// stop that the latch started cannot confirm that the child is gone, so Done
+// never closes. Run must not wait for Done: once the Server has seen the
+// failed check, Run collects the result of that stop and ends in
+// PhaseCleanup (exit code 4 in the CLI), with the socket removed and the
+// fixed line of the stop for the relay.
+func TestRunNotVerifiedLeftBehind(t *testing.T) {
+	t.Parallel()
+	h := newRunEnv(t, ownerConfig(filepath.Join(t.TempDir(), "close")))
+	h.withoutOp()
+	h.hooks.startExec = func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+		up, err := upstream.StartExec(ctx, s, o)
+		if err != nil {
+			return nil, err
+		}
+		return stuckLatch{Upstream: up, open: make(chan struct{})}, nil
+	}
+	r := h.startReady()
+	pid := h.upstreamPID()
+
+	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != codeUpstreamNotVerified {
+		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, codeUpstreamNotVerified)
+	}
+	err := r.wait(t)
+	requirePhase(t, err, PhaseCleanup)
+	if !errors.Is(err, upstream.ErrLeftBehind) || !errors.Is(err, upstream.ErrNotVerified) {
+		t.Errorf("Run returned %s, want an error that wraps ErrLeftBehind and ErrNotVerified", runResult(err))
+	}
+	if left, ok := h.record(msgLeftBehind); !ok || left["level"] != "ERROR" {
+		t.Errorf("the log has no ERROR record %q: %v", msgLeftBehind, left)
+	}
+	if stopped, ok := h.record(msgStoppedNotVerified); !ok || stopped["level"] != "ERROR" {
+		t.Errorf("the log has no ERROR record %q: %v", msgStoppedNotVerified, stopped)
+	}
+	requireGone(t, "the upstream", pid)
+	requireNoSocket(t, h.opts.SocketPath)
+	h.requireNoLeak(err, rawHeader)
+}
+
+// cancelInStop is a real upstream (for a child to stop) that plays a latch
+// whose stop is still running when the hub is asked to stop: Dial fails the
+// check, Stop cancels Run's context before it stops the child (a signal that
+// arrives while Run waits for the stop the latch started), and Err, once the
+// child is gone, is the failed check, as the latch decides it.
+type cancelInStop struct {
+	upstream.Upstream
+	cancel func()
+}
+
+func (u cancelInStop) ownerErr() error {
+	port, _ := strconv.Atoi(u.URL().Port())
+	return &upstream.OwnerError{Reason: upstream.OwnerChanged, Port: port}
+}
+
+func (u cancelInStop) Dial(context.Context) (net.Conn, error) { return nil, u.ownerErr() }
+
+func (u cancelInStop) Err() error {
+	if isDone(u.Done()) {
+		return u.ownerErr()
+	}
+	return nil
+}
+
+func (u cancelInStop) Stop(ctx context.Context) error {
+	u.cancel()
+	return u.Upstream.Stop(ctx)
+}
+
+// TestRunNotVerifiedThenCanceled: Run wakes up on the failed check, and a
+// stop by the caller (a signal) arrives while it waits for the stop that the
+// latch started. The end was decided when Run woke up: PhaseRuntime (exit
+// code 3) with the fixed line for the relay, not the nil of a stop by the
+// caller. (A cancellation that Run sees first still ends with nil: §5.1.)
+func TestRunNotVerifiedThenCanceled(t *testing.T) {
+	t.Parallel()
+	h := newRunEnv(t, ownerConfig(filepath.Join(t.TempDir(), "close")))
+	h.withoutOp()
+	h.hooks.startExec = func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error) {
+		up, err := upstream.StartExec(ctx, s, o)
+		if err != nil {
+			return nil, err
+		}
+		return cancelInStop{Upstream: up, cancel: func() { h.cancelRun() }}, nil
+	}
+	r := h.startReady()
+	pid := h.upstreamPID()
+
+	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != codeUpstreamNotVerified {
+		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, codeUpstreamNotVerified)
+	}
+	err := r.wait(t)
+	requirePhase(t, err, PhaseRuntime)
+	if !errors.Is(err, upstream.ErrNotVerified) {
+		t.Errorf("Run returned %s, want the failed owner check", runResult(err))
+	}
+	if stopped, ok := h.record(msgStoppedNotVerified); !ok || stopped["level"] != "ERROR" {
+		t.Errorf("the log has no ERROR record %q: %v", msgStoppedNotVerified, stopped)
+	}
+	if n := strings.Count(h.text.String(), msgStoppedNotVerified); n != 1 {
+		t.Errorf("the text log has %q %d times, want once", msgStoppedNotVerified, n)
+	}
+	requireGone(t, "the upstream", pid)
+	requireNoSocket(t, h.opts.SocketPath)
 }
 
 // dialFirst is a real upstream whose Dial runs before() once, before the

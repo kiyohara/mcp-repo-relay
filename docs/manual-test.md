@@ -207,7 +207,7 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 5. 逆の向き: 端末 C で `hold_port` を実行し、出た port を `P2` とする。端末 B で `timed docker run --rm --pull never --name mrr-port-check2 -p 127.0.0.1:"$P2":8080 golang:1.26.11 true` を実行し、終了コードと stderr を記録する。
 6. `docker rm -f mrr-port-check mrr-port-check2` で消す（端末 A の CLI は、それで終わる）。
 
-想定（確かめていない。PR #32 のコメントの §3）: 2 と 3 は、どちらの形も `Address already in use`（Docker が port を持っている）。5 は `docker run` が失敗する（終了コード 125 の見込み）。持ち主は Docker Desktop の側のプロセス（`com.docker.backend` など）で、`docker run` の CLI とは別の process group の見込み。**`SO_REUSEADDR` だけの形で 2 の bind が通ったら、起動の窓がありうる。** README §7 の docker 方式を勧める文を見直す（D52）。**`rp` の形だけが通ったら、Docker の側の listener が `SO_REUSEPORT` を立てていて、同じ uid の相手が隣に並べる見込み**（4 の USER が自分なら、同じユーザーの相手への守りにならない。D53 は「hub の session の外の同じユーザー」も守る相手に入れている）。Linux で持ち主が root なら、uid が違うので並べない見込み（調査メモ §5.1.2）。
+想定（確かめていない。PR #32 のコメントの §3）: 2 と 3 は、どちらの形も `Address already in use`（Docker が port を持っている）。5 は `docker run` が失敗する（終了コード 125 の見込み）。持ち主は Docker Desktop の側のプロセス（`com.docker.backend` など）で、`docker run` の CLI とは別の process group の見込み。**`SO_REUSEADDR` だけの形で 2 の bind が通ったら、起動の窓がありうる。** その結果も材料にして、token を注入する upstream に exec 方式と docker 方式のどちらを勧めるかを決める（README §7 の「docker 方式の port」の行。D74）。**`rp` の形だけが通ったら、Docker の側の listener が `SO_REUSEPORT` を立てていて、同じ uid の相手が隣に並べる見込み**（4 の USER が自分なら、同じユーザーの相手への守りにならない。D53 は「hub の session の外の同じユーザー」も守る相手に入れている）。Linux で持ち主が root なら、uid が違うので並べない見込み（調査メモ §5.1.2）。
 
 | 見ること | Docker Desktop（macOS） | Linux の Docker Engine（`userland-proxy` の既定） | Linux の Docker Engine（`userland-proxy: false`） |
 |---|---|---|---|
@@ -326,10 +326,18 @@ post_hub() { curl -s -o /dev/null -D - --unix-socket "$D/s/h.sock" -X POST -H 'C
 期待する結果:
 
 - 2: 子の行は、TT が `??`（制御端末がない）、PGID が子の pid、STAT に `s`（session leader）がある。hub の行は、TT が端末 A の名前（`s003` など）、STAT に `+`（前景）がある。
-- 3: hub の stderr に、`stopping the hub`、`stopping upstream process`、`upstream process exited ... signal=terminated requested=true group_empty=true` が出て、`echo $?` が `0`。
+- 3: hub の stderr に、次の4行が出て、`echo $?` が `0`。下は実測の例（`time=` は略）。`stopping the hub` と `stopping on a signal` は別の goroutine が書くので、この2行の前後は入れ替わってよい。`stopping upstream process` と子の終わりの行は、この順。子の `code=0 signal=""` は、子の役が hub の SIGTERM を捕まえて自分で終わった形（子の役は SIGTERM で 0 を返す）。
+  ```
+  level=INFO msg="stopping the hub"
+  level=INFO msg="stopping on a signal" signal=interrupt
+  level=INFO msg="stopping upstream process" pid=<子の pid>
+  level=INFO msg="upstream process exited" pid=<子の pid> code=0 signal="" requested=true group_empty=true
+  ```
 - 4: `ps` は見出しの行だけ（子も hub も残っていない）。`ls` は何も出さない（socket が消えた）。
 
-失敗の見え方: 2 で子の TT が端末の名前か、PGID が hub と同じ（子が端末の session にいる）。3 で、子の終わりの行が `requested=false` か、`stopping upstream process` より前に出る（Ctrl-C の SIGINT が、hub を通らずに子に届いた）。`echo $?` が `0` でない。4 で子が残っている（PPID が 1 になっている）、または socket が残っている。
+失敗の見え方: 2 で子の TT が端末の名前か、PGID が hub と同じ（子が端末の session にいる）。3 で、`signal=interrupt` の行がない、子の終わりの行が `requested=false` か `level=WARN`、または `stopping upstream process` より前に出る（Ctrl-C の SIGINT が、hub を通らずに子に届いた。子の役は SIGINT でも自分で終わる）。`echo $?` が `0` でない。4 で子が残っている（PPID が 1 になっている）、または socket が残っている。
+
+（3 と 4 の行と結果は、2026-12-06 に、O2 の作業で、端末を使わずに hub を起動し、`kill -INT <hub の pid>` を送って確かめた値。本物の端末の Ctrl-C と、2 の hub の行の TT と STAT は、確かめていない。）
 
 ### 41. 前景の hub の端末を閉じる
 
@@ -338,9 +346,18 @@ post_hub() { curl -s -o /dev/null -D - --unix-socket "$D/s/h.sock" -X POST -H 'C
 3. 端末 A のウィンドウを閉じる（「プロセスを終了しますか」と聞かれたら、終了を選ぶ）。
 4. 数秒待ってから、端末 B で `ps -o pid,ppid,pgid,tt,stat,command -p <子の pid>,<hub の pid>`、`ls "$D/s"`、`cat "$D/hub.log"` を実行する。
 
-期待する結果: 4 の `ps` は見出しの行だけ。`ls` は何も出さない。`hub.log` の最後に、`stopping the hub`、`stopping upstream process`、`upstream process exited ... signal=terminated requested=true group_empty=true` がある（端末を閉じたときの SIGHUP で、hub が子を止めた）。
+期待する結果: 4 の `ps` は見出しの行だけ。`ls` は何も出さない。`hub.log` の最後に、次の4行がある（端末を閉じたときの SIGHUP で、hub が子を止めた）。下は実測の例（`time=` は略）。`stopping the hub` と `stopping on a signal` の2行の前後は入れ替わってよい（#40 と同じ）。
 
-失敗の見え方: 子か hub が残っている。socket が残っている。`hub.log` に `stopping the hub` がない（hub が後始末の前に終わった）。子の終わりの行が `signal=hangup` か `requested=false`（SIGHUP が、hub を通らずに子に届いた）。
+```
+level=INFO msg="stopping the hub"
+level=INFO msg="stopping on a signal" signal=hangup
+level=INFO msg="stopping upstream process" pid=<子の pid>
+level=INFO msg="upstream process exited" pid=<子の pid> code=0 signal="" requested=true group_empty=true
+```
+
+失敗の見え方: 子か hub が残っている。socket が残っている。`hub.log` に `stopping the hub` がない（hub が後始末の前に終わった）。`signal=hangup` の行がない（hub が SIGHUP 以外の理由で止まった）。子の終わりの行が `signal=hangup`、`requested=false` か `level=WARN`（SIGHUP が、hub を通らずに子に届いた。子の役は SIGHUP を捕まえないので、届けば `signal=hangup` で終わる）。
+
+（4 の行と結果は、2026-12-06 に、O2 の作業で、端末を使わずに hub を起動し、`kill -HUP <hub の pid>` を送って確かめた値。本物の端末を閉じる操作は、確かめていない。端末を閉じたときに、SIGHUP の後で Terminal.app がさらに何かを送るかも、確かめていない。）
 
 ### 別のユーザーの準備（#42〜#44）
 
@@ -404,11 +421,12 @@ while (accept(my $c, $s)) {
 
 ### 42. 子が listen している間に、別のユーザーが並べるか
 
-1. 端末 A で `mkconf -close-after "$D/close"`、`run_hub`。`port=` を `<port>` とする。
+hub は、upstream への接続を keep-alive で使い回す。使い回した接続は、張り直さないので確かめ直さない。そのため、相手が並べた後の確かめを見るには、相手の bind の後に、新しい hub の最初の要求を送る。モード（`any` と `v6only`）ごとに、hub を新しく起動する。
+
+1. 端末 A で `mkconf -close-after "$D/close"`、`run_hub`。`port=` を `<port>` とする。**ここでは `post_hub` を送らない。**
 2. 端末 C で、`perl /Users/Shared/mrr-other.pl <port> plain` と `perl /Users/Shared/mrr-other.pl <port> rp` を、1回ずつ実行する。
-3. 端末 C で `perl /Users/Shared/mrr-other.pl <port> any serve` を実行したまま、端末 B で `post_hub` を3回。端末 C を Ctrl-C で止める。
-4. 3 を `v6only` で繰り返す。
-5. 端末 A で Ctrl-C。
+3. 端末 C で `perl /Users/Shared/mrr-other.pl <port> any serve` を実行したまま（`bind (any): ok` か、断られたかを見る）、端末 B で `post_hub` を3回（最初の1回が、この hub の最初の要求）。端末 C を Ctrl-C で止める。端末 A で Ctrl-C。
+4. 端末 A で、もう一度 `run_hub`（新しい hub。`<port>` は新しい値になる）。`post_hub` は送らずに、端末 C で `perl /Users/Shared/mrr-other.pl <port> v6only serve` を実行したまま、端末 B で `post_hub` を3回。端末 C を Ctrl-C で止める。端末 A で Ctrl-C。
 
 期待する結果（設計メモ §8.4）:
 
@@ -444,7 +462,7 @@ while (accept(my $c, $s)) {
 
 - 4: `HTTP/1.1 502 Bad Gateway` と `X-Relay-Error: upstream_not_verified`。
 - 端末 C: `connection` の行が出ない（相手が受けた接続は 0。hub は接続を張る前の確かめで断る）。
-- 端末 A: `level=ERROR msg="the listener on the upstream's port could not be verified; stopping the upstream" reason=changed`（か `no_listener`）`... when=before_dial` の後、`level=ERROR msg="the upstream was stopped because its port could not be verified"` が出て、`echo $?` が `3`。子と socket は残らない。
+- 端末 A: `level=ERROR msg="the listener on the upstream's port could not be verified; stopping the upstream" reason=changed`（か `no_listener`）`... when=before_dial` の後、`level=ERROR msg="the upstream was stopped because its port could not be verified"` が出て、最後の行が `mcp-repo-relay: the upstream was stopped because its port could not be verified: the listener on 127.0.0.1:<port> is not the upstream's (changed)`（か `(no_listener)`）。`echo $?` が `3`。子と socket は残らない。
 
 失敗の見え方: 4 が `200` か、`502` でも `X-Relay-Error` が `upstream_unreachable`（確認を通らずに接続した）。端末 C に `connection` の行が出た。hub が終わらない、または `3` 以外で終わる。
 
@@ -457,7 +475,7 @@ rm /Users/Shared/mrr-other.pl
 
 ### 記録
 
-この手順の #43 と #44 の流れ（終了コード、ログ、相手の受けた接続）は、2026-12-06 に、この Mac で、相手を同じユーザーにして確かめた（O2 の作業）。別のユーザーと、#40、#41（端末の操作が要る）は、確かめていない。
+この手順の #43 と #44 の流れ（終了コード、ログ、相手の受けた接続）は、2026-12-06 に、この Mac で、相手を同じユーザーにして確かめた（O2 の作業）。#40 と #41 は、端末の操作の代わりに hub へ `kill -INT` と `kill -HUP` を送って、ログと後始末を確かめた（各節の注）。別のユーザーと、本物の端末の操作（Ctrl-C、端末を閉じる）は、確かめていない。
 
 | # | 結果（日付、macOS の版、`<other>` の uid は自分と違うか） |
 |---|---|

@@ -232,7 +232,7 @@ func (h *runEnv) runOnce(ctx context.Context) error {
 			h.opBase = len(h.op.ReadCalls())
 		}
 		err := run(ctx, h.options(), h.hooks)
-		if attempt < bindAttempts && portTaken(err, h.logs.String()[h.logBase:]) {
+		if attempt < bindAttempts && portTaken(err, h.logs.recordsFrom(h.t, h.logBase)) {
 			h.t.Logf("the port of the upstream was taken; starting Run again")
 			continue
 		}
@@ -299,7 +299,7 @@ func (h *runEnv) startReady() *runningHub {
 		select {
 		case <-ready:
 			if ended, err := h.waitChildListening(r); ended {
-				if attempt < bindAttempts && portTaken(err, h.logs.String()[h.logBase:]) {
+				if attempt < bindAttempts && portTaken(err, h.logs.recordsFrom(h.t, h.logBase)) {
 					cancel()
 					h.t.Logf("the port of the upstream was taken after it was ready; starting Run again")
 					continue
@@ -321,7 +321,7 @@ func (h *runEnv) startReady() *runningHub {
 			return r
 		case err := <-r.done:
 			cancel()
-			if attempt < bindAttempts && portTaken(err, h.logs.String()[h.logBase:]) {
+			if attempt < bindAttempts && portTaken(err, h.logs.recordsFrom(h.t, h.logBase)) {
 				h.t.Logf("the port of the upstream was taken; starting Run again")
 				continue
 			}
@@ -423,9 +423,20 @@ func (h *runEnv) waitChildListening(r *runningHub) (ended bool, runErr error) {
 // portTaken reports whether err is the end of a Run whose upstream exited
 // because its port was taken: before it was ready (PhaseUpstream), or after
 // another listener on that port had answered the readiness check
-// (PhaseRuntime; see startReady).
-func portTaken(err error, logs string) bool {
-	if !strings.Contains(logs, "address already in use") {
+// (PhaseRuntime; see startReady). records is the log of that attempt: the
+// child must have written its failed bind ("address already in use") as an
+// upstream output line. The text elsewhere in the log (a path, say) does not
+// count.
+func portTaken(err error, records []map[string]any) bool {
+	bindFailed := false
+	for _, record := range records {
+		line, _ := record["line"].(string)
+		if record["msg"] == msgUpstreamOutput && strings.Contains(line, "address already in use") {
+			bindFailed = true
+			break
+		}
+	}
+	if !bindFailed {
 		return false
 	}
 	var hubErr *Error

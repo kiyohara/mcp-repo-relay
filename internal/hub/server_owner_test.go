@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
@@ -33,15 +35,20 @@ func (d *checkedDial) dial(ctx context.Context) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "tcp", d.addr)
 }
 
+// specNotVerifiedMessage is the message of the 502 upstream_not_verified as
+// docs/design/m2-owner-check.md §5.4 fixes it. Written out here, not taken
+// from the product's constant, so that a change of that constant fails.
+const specNotVerifiedMessage = "the hub could not verify that the upstream's port is held by the upstream"
+
 // requireNotVerified fails unless r is the hub's 502 upstream_not_verified.
 func requireNotVerified(t testing.TB, what string, r reply) {
 	t.Helper()
-	if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamNotVerified {
-		t.Errorf("%s: status %d, X-Relay-Error %q; want 502 and %q", what, r.Status, r.Header.Get(relayErrorHeader), codeUpstreamNotVerified)
+	if r.Status != http.StatusBadGateway || r.relayError(t) != "upstream_not_verified" {
+		t.Errorf("%s: status %d, X-Relay-Error %q; want 502 and %q", what, r.Status, r.Header.Get(relayErrorHeader), "upstream_not_verified")
 	}
 	var body errorBody
-	if err := json.Unmarshal([]byte(r.Body), &body); err != nil || body.Error.Message != notVerifiedMessage {
-		t.Errorf("%s: the body has the message %q (error %v), want %q", what, body.Error.Message, err, notVerifiedMessage)
+	if err := json.Unmarshal([]byte(r.Body), &body); err != nil || body.Error.Message != specNotVerifiedMessage {
+		t.Errorf("%s: the body has the message %q (error %v), want %q", what, body.Error.Message, err, specNotVerifiedMessage)
 	}
 }
 
@@ -181,18 +188,110 @@ func TestUpstreamNotVerifiedIdle(t *testing.T) {
 	}
 }
 
-// TestUpstreamDialOther: an error of Dial that is not the failed check is
-// sorted as before (here: nothing listens), and does not stop the Server.
-func TestUpstreamDialOther(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+// TestNotVerifiedRetry: net/http's Transport sends a request without
+// a body once more, on a new connection, when the connection it reused broke
+// after the request was written: a GET, and any method with an
+// Idempotency-Key header, which [inject.headers] can set. When the dial of
+// that second attempt fails the check, the first attempt has already
+// reached the upstream (on a connection that passed the check). The answer
+// must then not be 502 upstream_not_verified, which says that the request
+// reached nobody (docs/design/m2-owner-check.md §5.4), but 502
+// upstream_unreachable, as for a connection that broke before the response.
+// The failed check still stops the forwarding: the next request is refused
+// on entry.
+//
+// The names are short: the socket is in t.TempDir(), which contains them, and
+// macOS allows 103 bytes for its path.
+func TestNotVerifiedRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, method string
+		inject       string // a header to inject besides defaultInject's
+	}{
+		{name: "idem", method: http.MethodDelete, inject: "Idempotency-Key"},
+		{name: "xidem", method: http.MethodDelete, inject: "X-Idempotency-Key"},
+		{name: "get", method: http.MethodGet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &checkedDial{}
+			up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":3,"result":{}}`)
+					return
+				}
+				// The request has arrived. From now on the check fails, and
+				// the connection breaks before the response.
+				d.fail.Store(true)
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}))
+			d.addr = up.URL.Host // before the hub starts: nothing dials yet
+			trace := &idleTrace{}
+			h := startHubWith(t, up.URL, func(o *ServerOptions) {
+				o.Dial = d.dial
+				o.Inject = func(h http.Header) {
+					defaultInject(h)
+					if tc.inject != "" {
+						h.Set(tc.inject, "key-1")
+					}
+				}
+			}, traceIdle(trace))
+
+			posts := 0
+			for {
+				posts++
+				if r := h.post(t, callEchoBody); r.Status != http.StatusOK {
+					t.Fatalf("post %d: status %d, want 200", posts, r.Status)
+				}
+				eventually(t, "the hub's handler to return", func() bool { _, inFlight := h.Server.Activity(); return inFlight == 0 })
+				calls := trace.calls()
+				if len(calls) == 1 && calls[0] == nil {
+					break
+				}
+				if len(calls) != 0 {
+					t.Fatalf("PutIdleConn reported %v, want one call with nil", calls)
+				}
+				if posts == idleAttempts {
+					t.Fatalf("net/http's Transport did not keep the connection to the upstream after any of %d requests", posts)
+				}
+			}
+
+			r := h.raw(t, rawRequest(tc.method, "/mcp", "", "Mcp-Session-Id: session-1"))
+			got := up.requests()
+			if n := len(got); n != posts+1 || got[n-1].Method != tc.method {
+				t.Fatalf("the upstream got %d requests, want %d with the %s last", n, posts+1, tc.method)
+			}
+			if n := d.calls.Load(); n != int64(posts)+1 {
+				t.Fatalf("Dial was called %d times, want %d: the Transport did not send the %s again", n, posts+1, tc.method)
+			}
+			if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
+				t.Errorf("the %s that reached the upstream: status %d, X-Relay-Error %q; want 502 and %q", tc.method, r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
+			}
+			requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonClosedBeforeAnswer)
+
+			// The failed check stopped the forwarding.
+			requireNotVerified(t, "the request after the failed check", h.post(t, callEchoBody))
+			if n := d.calls.Load(); n != int64(posts)+1 {
+				t.Errorf("Dial was called %d times, want %d: the request after the failed check was not refused on entry", n, posts+1)
+			}
+		})
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
+}
+
+// TestUpstreamDialOther: an error of Dial that is not the failed check is
+// sorted as before (here: the connection was refused), and does not stop the
+// Server. The fake Dial returns the error itself, so that no port has to
+// stay free.
+func TestUpstreamDialOther(t *testing.T) {
 	up := startUpstream(t, nil)
-	d := &checkedDial{addr: addr}
-	h := startHub(t, up.URL, func(o *ServerOptions) { o.Dial = d.dial })
+	var calls atomic.Int64
+	refused := func(context.Context) (net.Conn, error) {
+		calls.Add(1)
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	}
+	h := startHub(t, up.URL, func(o *ServerOptions) { o.Dial = refused })
 
 	// The Server's Upstream listens; Dial is what the Server uses.
 	for i := 1; i <= 2; i++ {
@@ -203,7 +302,7 @@ func TestUpstreamDialOther(t *testing.T) {
 	}
 	requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonConnectionRefused)
 	// Another failure does not stop the forwarding: both requests dialed.
-	if n := d.calls.Load(); n != 2 {
+	if n := calls.Load(); n != 2 {
 		t.Errorf("Dial was called %d times, want 2", n)
 	}
 	if n := up.acceptsAfterProbe(t); n != 0 {

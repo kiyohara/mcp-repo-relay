@@ -11,10 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -214,6 +216,7 @@ type Server struct {
 	mu       sync.Mutex
 	draining bool                 // set by Drain and Shutdown, never cleared
 	failed   bool                 // a dial failed the owner check (ErrUpstreamNotVerified); never cleared
+	failedCh chan struct{}        // closed when failed is set
 	last     time.Time            // when the latest forwarded request arrived
 	flights  map[*flight]struct{} // the /mcp requests being forwarded
 
@@ -252,6 +255,7 @@ func NewServer(o ServerOptions) *Server {
 		userAgent: "mcp-repo-relay/" + version.String(),
 		maxBody:   maxRequestBody,
 		flights:   map[*flight]struct{}{},
+		failedCh:  make(chan struct{}),
 		stop:      make(chan struct{}),
 	}
 
@@ -464,10 +468,18 @@ func (s *Server) Activity() (last time.Time, inFlight int) {
 // closed, so that no request reuses one (README §10 D55).
 func (s *Server) notVerified() {
 	s.mu.Lock()
-	s.failed = true
+	if !s.failed {
+		s.failed = true
+		close(s.failedCh)
+	}
 	s.mu.Unlock()
 	s.transport.CloseIdleConnections()
 }
+
+// checkFailed is closed once a dial has failed the owner check. Run waits on
+// it besides UpstreamDone: the stop that the failed check started may not
+// be able to end the upstream, and then UpstreamDone never closes.
+func (s *Server) checkFailed() <-chan struct{} { return s.failedCh }
 
 // unverified reports whether a dial failed the owner check.
 func (s *Server) unverified() bool {
@@ -542,6 +554,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
+	ctx = traceConns(ctx)
 	f := &flight{cancel: cancel, client: http.NewResponseController(w), done: make(chan struct{})}
 
 	// One critical section for "not stopping" and "now in flight": a request
@@ -598,6 +611,35 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.proxy.ServeHTTP(w, out)
+}
+
+// gotConnKey is the context key of the *atomic.Bool that traceConns sets.
+type gotConnKey struct{}
+
+// traceConns returns ctx with a trace that records whether the Transport got
+// a connection for the request, in any attempt. net/http's Transport sends a
+// request without a body once more, on a new connection, when the connection
+// it reused broke after (part of) the request was written (a GET, or any
+// method with an Idempotency-Key or X-Idempotency-Key header, which
+// [inject.headers] can set). If the dial of that second attempt fails the
+// owner check, the first attempt may have reached the upstream, maybe only a
+// part of its headers: see proxyError. The mark is set when a connection was
+// got, before anything is written, so that no such attempt is missed; a
+// request that got a connection and wrote nothing counts as "may have been
+// sent", which errs on the safe side.
+func traceConns(ctx context.Context) context.Context {
+	got := &atomic.Bool{}
+	ctx = context.WithValue(ctx, gotConnKey{}, got)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { got.Store(true) },
+	})
+}
+
+// gotConn reports whether the Transport got a connection for the request of
+// ctx in some attempt (see traceConns).
+func gotConn(ctx context.Context) bool {
+	got, ok := ctx.Value(gotConnKey{}).(*atomic.Bool)
+	return ok && got.Load()
 }
 
 // readBody reads the whole body of r, a copy of the client's request that
@@ -745,6 +787,14 @@ func (s *Server) proxyError(w http.ResponseWriter, r *http.Request, err error) {
 	level := slog.LevelWarn
 	status, code, message := http.StatusBadGateway, codeUpstreamUnreachable, "the upstream could not be reached"
 	reason := forwardFailure(r.Context(), err)
+	if reason == reasonNotVerified && gotConn(r.Context()) {
+		// The dial of a second attempt failed the check, but an earlier one
+		// had a connection that had passed the check, may have written (a
+		// part of) the request on it, and that connection broke before the
+		// response. upstream_not_verified would say that the request reached
+		// nobody (design notes §5.4).
+		reason = reasonClosedBeforeAnswer
+	}
 	switch reason {
 	case reasonNotVerified:
 		code, message = codeUpstreamNotVerified, notVerifiedMessage

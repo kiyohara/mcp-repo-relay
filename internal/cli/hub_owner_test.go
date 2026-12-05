@@ -65,8 +65,20 @@ func TestHubNotVerified(t *testing.T) {
 	if !strings.Contains(p.stderr.String(), msgStoppedNotVerified) {
 		t.Errorf("stderr has no line ending in %q; stderr:\n%s", msgStoppedNotVerified, p.stderr.String())
 	}
+	// The last line says why the hub ended: the upstream was stopped, not
+	// that it exited (the words of the fixed line, then the failed check).
+	if !strings.Contains(p.stderr.String(), "\n"+lastLineStoppedNotVerified) {
+		t.Errorf("stderr has no line starting with %q; stderr:\n%s", lastLineStoppedNotVerified, p.stderr.String())
+	}
+	if strings.Contains(p.stderr.String(), "the upstream exited while the hub was running") {
+		t.Errorf("stderr says that the upstream exited; stderr:\n%s", p.stderr.String())
+	}
 	requireNoSocket(t, s.sock)
 }
+
+// lastLineStoppedNotVerified is the start of the hub's last line (its error)
+// after a check failed while it served.
+const lastLineStoppedNotVerified = "mcp-repo-relay: the upstream was stopped because its port could not be verified: the listener on 127.0.0.1:"
 
 // flowConfig is an exec upstream that is the fake upstream (an MCP server),
 // with the token from an env: reference.
