@@ -52,7 +52,7 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 |---|---|---|---|
 | M1 | 持ち主の確認（M2 の最初の PR。hub を session leader として起動する前提） | もう1本のメモ | PR の順は §13（W0）。「session leader として起動する前提」は、もう1本の判断点 7 が (e) に決まったので、なくなった（§5.3） |
 | M2 | repo root と key の計算、state dir、flock、hub の spawn と ready 待ち、stale の掃除 | (A)、ただし lock の持ち方は決定（B1 = L1） | →§4、§5 |
-| M3 | macOS 固有の挙動を `scripts/test-darwin.sh` で確かめる。CI に macOS のランナーを足すか（D16） | (A) と決定（B5 = 足さない） | テストは §12.5。ランナーは足さない。もう1本の判断点 8（darwin の vet と lint を Linux の CI に）は別の決定で、足す（もう1本の O2。§14.1） |
+| M3 | macOS 固有の挙動を `scripts/test-darwin.sh` で確かめる。CI に macOS のランナーを足すか（D16） | (A) と決定（B5 = 足さない） | テストは §12.5。ランナーは足さない。もう1本の判断点 8（darwin の vet と lint を Linux の CI に）は別の決定で、足す（もう1本の O0。§14.1） |
 | M4 | stdio ⇔ Streamable HTTP の中継（`Mcp-Session-Id`、SSE の応答と通知の書き出し） | (A) | →§6 |
 | M5 | 完了条件: 並列に N 個の relay で hub は1つ、全セッションで tool 呼び出しが成功。別の repo root で別の hub。config を変えると別の key。自動テストにする | (A) | →§12.1 |
 
@@ -483,7 +483,7 @@ L1 の引き換え:
 
 - コマンドは `HubCommand`（既定は `[os.Executable(), "hub"]`）に §5.2 の引数を足したもの。cwd は repo root（exec の upstream の cwd もここになる。M1 のメモ §2.1 の「M2 以降は repo root」）。環境は `Options.Env` そのまま（cli は `os.Environ()`。hub は M1 のとおり `CleanPath` に通す）。
 - `SysProcAttr{Setsid: true}`: hub は新しい session の leader になり、制御端末を持たない【実測: 子の sid と pgid が自分の pid になる。Linux と macOS】。**理由は切り離しだけ**（README §6.2 の「`setsid` で detach」）: host の端末や process group への signal は hub に届かない（D43 の SIGHUP は、端末からは来ない）。relay が終わっても hub は動き続ける。
-  - 持ち主の確認（D53）の前提ではない。もう1本の判断点 7 が (e)（hub が upstream の子を `Setsid`（子だけの session）で起動する）に決まり、守りの境界は upstream の子の session になった。hub が session leader であることは、確認の前提でなくなった（hub の `getsid` の確認、`--allow-shared-session`、ready の行の `session_leader` は、採られない。もう1本の §7）。
+  - 持ち主の確認（D53）の前提ではない。もう1本の判断点 7 が (e)（hub が upstream の子を `Setsid`（子だけの session）で起動する）に決まり、守りの境界は upstream の子の session になった。hub が session leader であることは、確認の前提でなくなった（もう1本の §1.2、§7。前提にする形（(a)〜(c)）に伴うものは、採らなかった案。§14.4）。
 - stdin は §5.2 の pipe、stdout と stderr は `hub.log`（`O_WRONLY|O_APPEND|O_CREATE`、0600）の `*os.File`。`*os.File` なので Go は pipe を作らずに fd を直接渡す。relay が終わっても、hub のログは失われず、読まれずに詰まることもない（M1 のメモ §8 の申し送り）。
 - relay の stdin と stdout（host との pipe）は hub に継がれない（Go は `ExtraFiles` 以外の fd を継がせない）。relay が終われば、hub が生きていても host は relay の stdout の EOF を見る【実測: 切り離した子を残して親が終わると、host の役は約 200ms（親の寿命）で EOF を読んだ。Linux と macOS】。
 - relay は、自分が起動した hub を goroutine で `Wait` し、終了コードを受け取る（relay が生きている間だけ。setsid した子の終了コードも親が受け取れる【実測】）。relay が先に終われば、hub は init（launchd）の子になり、そちらが回収する。二重 fork はしない。
@@ -721,7 +721,7 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 
 運転中に終わった hub を起動し直し続けると、そのたびに承認ダイアログが出る。落ち続ける upstream、ready の後に決まって持ち主の確認を落とす upstream、port に居座る相手（もう1本の判断点 2 = (a) で、運転中の確認の失敗で hub は止まる）では、起動し直しが続く（**起動し直しの連鎖**）。決定（B2 の上限 = K1b）は、これを key ごとに数える。
 
-- **数え方:** key ごと。state dir に起動し直しの記録（`respawns`。時刻を1行ずつ。§3.1 の `RespawnsWithin`、`RecordRespawn`）を置き、運転中の起動し直しの前に、lock を持ったまま読む。直近 10 分に 3 回あれば起動し直さない。起動し直すときは時刻を書き足す。最初の起動は数えない（細部は下）。見せた文面の「server ごと」は、この「key ごと」に当たる（§14.1）。
+- **数え方:** key ごと。state dir に起動し直しの記録（`respawns`。時刻を1行ずつ。§3.1 の `RespawnsWithin`、`RecordRespawn`）を置き、運転中の起動し直しの前に、lock を持ったまま読む。直近 10 分に 3 回あれば起動し直さない。起動し直すときは時刻を書き足す。最初の起動は数えない（細部は下）。見せた文面の「server ごと」の server は、この key（hub の単位）のこと（§14.1 のオーケストレーターの注）。
 - **承認ダイアログの回数（運転中の分）:** **上限が効く場合**（約 3.3 分より短い間隔で落ちる）は、開いているセッションの数によらず、key ごとに 10 分に 3 回で止まる。**上限が効かない場合**（ユーザーに見せた限定。§14.1）: (1) 約 3.3 分より長い間隔で落ち続ける upstream は止めない（使っている間、落ちるたびに承認。1時間なら最大で約 18 回）。(2) 上限に当たって relay が終わった後に、host が server を自動で起動し直すなら（C8）、そのたびに最初の起動として承認が1回足される（最初の起動は数えないため）。
 - **引き換え:** state dir のファイルが1つ増える（M3 の掃除と `doctor` が知る）。上限に当たると、開いている全部のセッションが、次の要求で失敗して終わる（利用者は host で server を起動し直す。そのときの最初の起動は数えない）。
 
@@ -827,12 +827,12 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 
 ### 11.1 このメモが決めて、もう1本が前提にしてよいこと
 
-- relay は hub を `Setsid` で起動する（新しい session の leader。制御端末なし。§5.3）。これは切り離しのため。もう1本の判断点 7 が (e) に決まったので、持ち主の確認の前提ではない: upstream の子は hub が `Setsid` で起動して自分の session に移り（`op` と docker の CLI は hub の session のまま）、確認は hub の起動のされ方に依らない。relay の側で落としたのは、`session_leader` の行を確かめるテスト（§12.1）だけ。
+- relay は hub を `Setsid` で起動する（新しい session の leader。制御端末なし。§5.3）。これは切り離しのため。もう1本の判断点 7 が (e) に決まったので、持ち主の確認の前提ではない: upstream の子は hub が `Setsid` で起動して自分の session に移り（`op` と docker の CLI は hub の session のまま）、確認は hub の起動のされ方に依らない。relay の側で落としたのは、hub の ready の行を確かめるテスト（§14.4）だけ。
 - hub の stdin は config の pipe（読み終えたら使わない）、stdout と stderr は `hub.log`。cwd は repo root。環境は relay の環境。
 - relay が hub に渡すもの: `--config <path> --config-stdin --config-sha256 <hex> --name <name> --key <key> --socket <path> --lock-fd 3`（§3.4、§5.2。`--lock-fd` は B1 = L1）。socket は state dir（0700）の下か、§4.4 の 0700 のフォルダの下。
 - relay は、hub が ready の前に終わったら、どの終了コードでも、この relay では起動し直さず、待っていたほかの relay も失敗で終わる（B7 = F1。§5.8）。relay の終了コードは、hub の 1 なら 1、ほかは 2（§5.7）。運転中は、`X-Relay-Error` の知らない code を「hub の失敗。送り直さない」として扱う（§7.1）。`upstream_not_verified` も送り直さない（§7.1 の名指しの行）。接続が切れたら、その要求の失敗（§7.3）。hub がいなくなったら、次の要求で起動し直す（B2 = K1。口 (iii) と上限 K1b つき。§8）。
 - `hub.StartBudget(cfg)` は関数なので、もう1本が足す時間（自己試験、ready のときの確認。`upstream.OwnerCheckBudget`）を、relay の側を変えずに受けられる（relay は関数の値に余裕 5 秒を足すだけ。§5.5）。もう1本の判断点 1 = (a)（hub の中で起動し直さない）なので、`ready_timeout` は1回分。式の部品が増えたら、Q2 の「部品の定数から計算した値と一致」のテスト（§12.3）を直す。
-- macOS の CI: このメモの B5（CI に macOS のランナーを足すか。**足さない**）と、もう1本の判断点 8（darwin の `go vet` と lint を Linux のランナーの CI と `check` に足す。**足す**）は別のもの。判断点 8 は、macOS のコードがコンパイルと静的検査を通るかを見るだけで、macOS での実行（flock、setsid、socket のパスの長さ）は見ない。実行は、各 PR の `scripts/test-darwin.sh` で見る（§12.5）。判断点 8 の CI の変更は、もう1本の O2 が入れる。
+- macOS の CI: このメモの B5（CI に macOS のランナーを足すか。**足さない**）と、もう1本の判断点 8（darwin の `go vet` と lint を Linux のランナーの CI と `check` に足す。**足す**）は別のもの。判断点 8 は、macOS のコードがコンパイルと静的検査を通るかを見るだけで、macOS での実行（flock、setsid、socket のパスの長さ）は見ない。実行は、各 PR の `scripts/test-darwin.sh` で見る（§12.5）。判断点 8 の CI の変更は、もう1本の O0 が入れる。
 - relay は、hub が ready になった直後に、待たせていた最初の要求（ふつうは `initialize`）を送る（遅らせない）。
 
 ### 11.2 owner check のメモへの要求
@@ -846,7 +846,7 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 5. **触るファイルが重なる:** 両方のメモが `internal/hub/run.go`（`RunOptions`）、`internal/cli/hub.go`（フラグ）、`Health` を変えうる。このメモが足す名前は `RunOptions.ConfigData`、`RunOptions.Key`、`Health.Key`、フラグ `--config-stdin`、`--config-sha256`、`--key`、`--lock-fd`、公開する定数と関数（§3.4）。同じ名前を別の意味で使わないでほしい。PR の順は §13（持ち主の確認が先、このメモの Q2 が後）。
 6. **hub が「relay から起動された」ことを知る必要があるなら**（前景の hub と分けるため）、`--lock-fd` の有無で代用せず、もう1本のメモで明示の印（フラグなど）を決めてほしい。（もう1本の答え: 印は使わない。判断点 7 = (e) では、hub は起動のされ方を見ない。もう1本の §10.3.1 の (6)。`--lock-fd` は B1 = L1 で残るが、印には使わない。）
 7. **health の JSON の形**は変えないでほしい（足すのはよい）。relay は `status` と `key` だけを読む。
-8. relay の側で、もう1本の決め方で変わった箇所: §5.5 の待つ時間（4。`OwnerCheckBudget` だけ）、§7.1 の表（`upstream_not_verified` の名指しの行。終了コードは足さない（判断点 3 = (a)）ので、§5.7 の案内の文は変わらない）、§8 の起動し直しの止め方（3。口 (iii) と K1b）、§12.1 のテストの組（exec の完了条件のテストが、持ち主の確認を通ること。`session_leader` の確かめはない）。
+8. relay の側で、もう1本の決め方で変わった箇所: §5.5 の待つ時間（4。`OwnerCheckBudget` だけ）、§7.1 の表（`upstream_not_verified` の名指しの行。終了コードは足さない（判断点 3 = (a)）ので、§5.7 の案内の文は変わらない）、§8 の起動し直しの止め方（3。口 (iii) と K1b）、§12.1 のテストの組（exec の完了条件のテストが、持ち主の確認を通ること）。
 9. **口 (iii)（採った。§8、§14.2）:** もう1本の §6.3 の 4 の固定の文（`the upstream was stopped because its port could not be verified`）を、hub が `level=ERROR` で、属性を付けずに出すことを、もう1本のメモに契約として書いてほしい（level と文の両方。どちらかを変えるときは relay の側も同時に直す）。もう1本の 2026-12-04 の直しの版（`939fe55`）の §6.3 の 4 には、同じ level と文が書かれている。
 
 ### 11.3 もう1本のメモ（下書き。PR #36）からの要求への返事
@@ -855,12 +855,12 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 
 | # | もう1本の要求（§10.3） | 返事 | このメモの箇所 |
 |---|---|---|---|
-| 1 | hub は `SysProcAttr{Setsid: true}` で起動する。シェルを挟まない。`--allow-shared-session` を付けない | **受ける（判断点 7 = (e) で、持ち主の確認のための要求ではなくなった）。** relay は `HubCommand`（既定は `[os.Executable(), "hub"]`）を直接 exec し、`Setsid` はコマンドによらず必ず立てる（テストで差し替えた役にも）。`Setsid` は切り離しのため（§5.3）。`--allow-shared-session` は (e) では作られないので、渡すことはない（もう1本の §10.3 の 1 も「(e) なら持ち主の確認のための要求はない」） | §5.3 |
+| 1 | hub は `SysProcAttr{Setsid: true}` で起動する。シェルを挟まない。`--allow-shared-session` を付けない | **要求がなくなった**（もう1本の §10.3 の 1 は、判断点 7 = (e) で「要求なし」になった。番号は残っている）。relay は、切り離しのために、`HubCommand`（既定は `[os.Executable(), "hub"]`）を直接 exec し、`Setsid` をコマンドによらず必ず立てる（テストで差し替えた役にも。§5.3）。前の要求の (a)〜(c) に伴う部分は、採らなかった案（§14.4） | §5.3 |
 | 2 | ready の前の終了コード 1（自己試験の失敗、session leader でない、を含む）は前提の誤りで、起動し直しを繰り返さない | **受ける。** relay は、ready の前のどの終了でも、この relay では起動し直さない（§8）。待っていたほかの relay も、`start-failed` で止まる（B7 = F1。§5.8）。hub の 1 は relay の 1（設定や前提の誤り）にする（§5.7、§9.2）。案内の文は「hub は起動しなかった」。（判断点 7 = (e) なので、「session leader でない」の 1 は起きない） | §5.7、§5.8、§8 |
 | 3 | 終了コード 2 に、起動のときの確認の失敗も入る（もう1本の判断点 1 = (a)）。起動し直すなら回数に上限 | **受ける。** ready の前の失敗では、この relay は1回も起動し直さない（上限 0）。新しい relay（host が server を起動し直した）は、もう一度起動する（承認は、利用者の操作1回につき1回） | §5.7、§8 |
-| 4 | 終了コード 3 に、運転中の確認の失敗も入る（もう1本の判断点 3 = (a)）。起動し直しの回数に上限 | **条件つきで受ける。** relay は、自分が起動していない hub の終了コードを知らない（lock が空くことで、いなくなったと分かるだけ）ので、終了コードでは分けない。§8 の K1 に、**運転中に終わった hub の起動し直しの上限**を置く（B2 = K1b: key ごとに 10 分に 3 回）。確認の失敗は、終了コードではなく口 (iii)（`hub.log` の固定の行）で知る（§8） | §8 |
+| 4 | 終了コード 3 に、運転中の確認の失敗も入る（もう1本の判断点 3 = (a)）。起動し直しの回数に上限 | **条件つきで受ける（条件: relay は終了コード 3 を見て分けない。上限は置く）。** relay は、自分が起動していない hub の終了コードを知らない（lock が空くことで、いなくなったと分かるだけ）ので、終了コードでは分けない。§8 の K1 に、**運転中に終わった hub の起動し直しの上限**を置く（B2 = K1b: key ごとに 10 分に 3 回）。確認の失敗は、終了コードではなく口 (iii)（`hub.log` の固定の行）で知る（§8） | §8 |
 | 5 | `X-Relay-Error: upstream_not_verified`（502）は、同じ hub に送り直さない | **受ける。** §7.1 に名指しの行を置く（同じ hub にも、新しく起動した hub にも、自動では送り直さない）。hub がその後に終われば、次の要求は §8 に入る（口 (iii) で止まるか、上限つきで起動し直す） | §7.1 |
-| 6 | hub は ready の行に `session_leader` を出す。relay のテストは `hub.log` で確かめる | **判断点 7 = (e) で、要求そのものがなくなった**（hub はこの属性を出さない。もう1本の §5.4）。§12.1 のテストの確かめも外した。relay の製品のコードは、もともとこの行を読まない | §12.1 |
+| 6 | hub は ready の行に `session_leader` を出す。relay のテストは `hub.log` で確かめる | **要求がなくなった**（もう1本の §10.3 の 6 は、判断点 7 = (e) で「要求なし」になった。番号は残っている）。この行を確かめるテストは、採らなかった案（§14.4）に移した。relay の製品のコードは、もともとこの行を読まない | §12.1 |
 | 7 | hub の stderr を `hub.log` に向ける | **受ける**（もともとの設計。stdout も同じファイル） | §5.3 |
 
 受けられないものはない。
@@ -871,8 +871,8 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 - **latch から `Done` までの health（もう1本の §6.3）:** その間の health は `ok` を返すので、relay は hub を使いうるが、要求は 502 `upstream_not_verified`、続いて 503 `upstream_exited` で断られる。relay は前者を送り直さず、後者で hub を確かめ直す（§7.1、§8）。受け入れる。
 - **PR #36 のレビュー（2026-12-04）で出た、もう1本の判断点 7 の新しい選択肢 (e)（upstream の子を `Setsid` で起動する）:** 2026-12-05 にユーザーが (e) に決めた。このメモの §5.3、§11.1、§11.2 の 1、上の表の 1 と 6、§12.1 を (e) の形に確定した。
 - **直した版のもう1本（2026-12-04。コミットの前の版を読んだ）の relay への要求の 8:** `hub.StartBudget` に、exec のときに `upstream.OwnerCheckBudget`（1 秒。もう1本の O1 が公開する）を足す。**受ける**（§3.4、§5.5）。
-- **PR の順:** もう1本は、持ち主の確認を2本（O1 `m2-owner-check-upstream`、O2 `m2-owner-check-hub`）に分け、どちらも relay より前とする。§13 の W0 は、この2本を指す。O2 は `internal/hub/run.go`、`server.go`、`internal/cli/hub.go`、`README.md` を触るので、このメモの Q2（同じファイル）と Q6（README）は O2 の後。README の M2 の節をどちらが書き換えるかは、オーケストレーターが決める（もう1本の §9 と同じ）。このメモの決定を README §10 に足すのは、オーケストレーターが出す R（§13.1、§15）。
-- **名前の重なり:** もう1本が足す名前（`ServerOptions.Dial`、`ErrUpstreamNotVerified`、`upstream.Upstream.Dial` など。`RunOptions.AllowSharedSession` は判断点 7 = (e) で作られない）と、このメモの名前（§3.4）は重ならない。
+- **PR の順:** もう1本は、持ち主の確認を2本（O1 `m2-owner-check-upstream`、O2 `m2-owner-check-hub`）に分け、どちらも relay より前とする。2026-12-05 の決定の後の版（`589d6cd`）は、CI の検査（判断点 8）を O0 `m2-ci-darwin-vet` に分けた。§13 の W0 は、この3本を指す。O2 は `internal/hub/run.go`、`server.go`、`README.md` を触る（判断点 7 = (e) で、`internal/cli/hub.go` のフラグは触らない）ので、このメモの Q2（同じファイル）と Q6（README）は O2 の後。README の M2 の節をどちらが書き換えるかは、オーケストレーターが決める（もう1本の §9 と同じ）。このメモの決定を README §10 に足すのは、オーケストレーターが出す R（§13.1、§15）。
+- **名前の重なり:** もう1本が足す名前（`ServerOptions.Dial`、`ErrUpstreamNotVerified`、`upstream.Upstream.Dial`、`OwnerCheckBudget`、`CheckOwnerSupport` など。もう1本は `RunOptions` と cli のフラグを足さない）と、このメモの名前（§3.4）は重ならない。
 
 ## 12. テスト
 
@@ -882,7 +882,7 @@ README §12 の M2 の完了条件を、relay のプロセスを相手に自動�
 
 | テスト | 確かめること |
 |---|---|
-| 並列の N 個 | 同じ root と server 名の relay を N 個（8）同時に起動し、それぞれで MCP Go SDK の client（`mcp.CommandTransport` で relay を子として起動する。host の役）から `initialize` → `tools/list` → `tools/call echo_headers`。全部が成功し、`authorization.matches_expected` が true。hub は1つ: op のモックの `op read` の呼び出しが1回、upstream の起動が1回（exec は `hub.log` の `hub is ready` の行が1つ、docker は偽の `docker` の `RunCalls()` の `run` が1回）、health の `pid` が全部の relay で同じ（`session_leader` の確かめは、もう1本の判断点 7 = (e) でなくなった。§11.3 の 6） |
+| 並列の N 個 | 同じ root と server 名の relay を N 個（8）同時に起動し、それぞれで MCP Go SDK の client（`mcp.CommandTransport` で relay を子として起動する。host の役）から `initialize` → `tools/list` → `tools/call echo_headers`。全部が成功し、`authorization.matches_expected` が true。hub は1つ: op のモックの `op read` の呼び出しが1回、upstream の起動が1回（exec は `hub.log` の `hub is ready` の行が1つ、docker は偽の `docker` の `RunCalls()` の `run` が1回）、health の `pid` が全部の relay で同じ |
 | 別の repo root | root を2つ（`--root` か偽の `git`）にすると、key と state dir が2つ、hub が2つ（`op read` が2回） |
 | config を変える | 1つ目の relay の後で config の内容を変えると（空白でもよい）、次の relay は別の key で別の hub を起動する。前の hub は動いたまま（テストの後片づけで止める） |
 | 承認を待つ間 | op のモックに遅延（`SetDelay`）を付け、その間に2つ目の relay を起動すると、2つ目は hub を起動せずに待ち、両方が成功する（`op read` は1回） |
@@ -926,7 +926,7 @@ M1 のメモ §8 の注意を全部引き継ぐ（`readLoop` の 50ms、idle へ
 
 - `scripts/test-darwin.sh ./internal/state ./internal/relay ./internal/cli ./internal/hub` を、各 PR で通す。socket、lock、プロセスの切り離しを扱うので、**`--race` も**（CLAUDE.md の「プロセスを扱う変更の PR」）。プロセスを扱うテストを足した PR は、作者も `--race` を `-test.count` で繰り返す（`progress.md` の教訓）。
 - macOS で確かめる点: socket の代わりの置き場所（§12.2）、flock の引き渡しと SIGKILL での解放（§17 で一度【実測】）、`Setsid`、`hub.log` への書き込み、`TMPDIR` の下のフォルダの mode。
-- **CI に macOS のランナーは足さない（B5。2026-12-05 の決定。課金が増えるため）。** macOS での実行は、上の各 PR の `scripts/test-darwin.sh` で担保する。macOS のコードのコンパイルと静的検査（darwin の `go vet` と lint）は、もう1本の判断点 8 = (a) で、Linux の CI と `check` に足される（もう1本の O2）。
+- **CI に macOS のランナーは足さない（B5。2026-12-05 の決定。課金が増えるため）。** macOS での実行は、上の各 PR の `scripts/test-darwin.sh` で担保する。macOS のコードのコンパイルと静的検査（darwin の `go vet` と lint）は、もう1本の判断点 8 = (a) で、Linux の CI と `check` に足される（もう1本の O0）。
 
 ### 12.6 `.golangci.yml`（P2）
 
@@ -941,11 +941,11 @@ B6 = I2（2026-12-05 の決定）の形。最初の PR は、もう1本のメモ
 
 | PR | ブランチ | 触るファイル | 依存 | host の確認 | 完了条件 |
 |---|---|---|---|---|---|
-| W0 | もう1本のメモの O1 `m2-owner-check-upstream` と O2 `m2-owner-check-hub`（続けて入れる2本） | もう1本の §9（`internal/upstream`、`internal/hub`、`internal/cli`、`README.md`、`docs/manual-test.md`、CI の workflow と `scripts/dev.sh`（判断点 8 = (a)）など） | - | **先に進める**（左右されない） | もう1本のメモ |
+| W0 | もう1本のメモの O0 `m2-ci-darwin-vet`、O1 `m2-owner-check-upstream`、O2 `m2-owner-check-hub`（O1 と O2 は続けて入れる。O0 は O1 の前を勧める。順番はオーケストレーターが決める） | もう1本の §9.1（O0: `.github/workflows/ci.yml`、`scripts/dev.sh`、README §14.2 の `check` の行。O1: `internal/upstream`。O2: `internal/hub`、`internal/cli` のテストと doc comment（フラグは触らない）、README の実装の後に正しくなる文、`docs/manual-test.md`） | - | **先に進める**（左右されない） | もう1本のメモ |
 | R | `m2-readme-decisions`（案。オーケストレーターが出す） | `README.md` だけ（§15.1 の行と、§15.4 の判断） | このメモの merge の後。実装の第1波と並行 | **先に進める**（§15.1、§15.4 は左右されない） | §15.1 と §15.4 の全部 |
 | Q1 | `m2-state` | `internal/state/`（`doc.go` を置き換え、`state.go`、`lock.go`、`socket.go`、`respawns.go`）、`internal/testutil/fakegit/`（新規）、`docs/test-doubles.md`（偽の `git` の節） | なし。**W0 と並行してよい** | **先に進める**（作りは左右されない。ただし state dir の置き場所の決め方は、C6 しだいで小さく直すことがありうる。§4.3。B6 に添えた但し書き） | §3.1 の宣言、§4、§12.3 の `state` の行 |
 | Q2 | `m2-hub-relay-hooks` | `internal/hub/`（`run.go`、`run_docker.go`、`server.go`、`socket.go`、`budget.go`（新規））、`internal/cli/hub.go`。B8 = H1 の `Connection: close` もこの PR | **O2 の merge の後**（同じファイル） | **先に進める**（左右されない） | §3.4、§12.3 の `hub` と `cli`（hub のフラグ）の行、B8 のテスト |
-| Q3 | `m2-relay-proxy` | `internal/relay/`（`doc.go`、`proxy.go`、`message.go`、`sse.go`、`errors.go`、`main_test.go`、`proxy_test.go`） | Q2（定数）と、**host の確認（C1、C2）の結果** | **待つ**（`server/discover` に返す code（§10.2）と、§6.1 の読む範囲が、最初に送るものに左右される。場合 4（§10.3）なら Q7 が増える） | §6、§7、§10.2、§12.3 の `relay`（中継）の行 |
+| Q3 | `m2-relay-proxy` | `internal/relay/`（`doc.go`、`proxy.go`、`message.go`、`sse.go`、`errors.go`、`main_test.go`、`proxy_test.go`） | Q2（定数）と、**host の確認の結果**（Q3 の中身を左右するのは C1、C2） | **待つ**（`server/discover` に返す code（§10.2）と、§6.1 の読む範囲が、host が最初に送るものに左右される。場合 4（§10.3）なら Q7 が増える） | §6、§7、§10.2、§12.3 の `relay`（中継）の行 |
 | Q4 | `m2-relay-start` | `internal/relay/`（`start.go`、`start_test.go`、package 専用の hub の役） | Q1、Q2。Q3 と並行してよい | **先に進める**（C3 で作りは変わらない） | §5、§12.3 の `relay`（起動）の行 |
 | Q5a | `m2-relay-cli` | `internal/cli/`（`cli.go`、`relay.go`（新規）、`main_test.go`、`relay_test.go`）、`cmd/mcp-repo-relay/main.go`、`internal/relay/relay.go` | Q3、Q4 | **待つ**（中身は左右されないが、Q3 に依る） | §3.3、§3.5、§9、§12.1（「運転中に hub が終わる」は終了コード 3 で終わることだけを見る。「起動し直しの上限と口 (iii)」は Q5b）、§12.2。**M2 の完了条件のテストが Linux と macOS（`--race`）で通る** |
 | Q5b | `m2-relay-respawn` | `internal/relay/relay.go`（と、そのテスト）、`internal/cli/relay_test.go` | Q5a | **待つ**（中身は C8 に左右されないが、Q3 に依る） | §8、§12.1 の「運転中に hub が終わる」と「起動し直しの上限と口 (iii)」の行 |
@@ -957,13 +957,13 @@ B6 = I2（2026-12-05 の決定）の形。最初の PR は、もう1本のメモ
 
 B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第3波の Q4 まで。
 
-- **第1波（並行）:** W0（O1 → O2）、Q1、R。
+- **第1波（並行）:** W0（O0、O1 → O2。O0 は O1 の前を勧める）、Q1、R。
 - **第2波:** Q2（O2 の merge の後）。
-- **第3波:** Q4（Q1、Q2 の後）。Q3 は、Q2 の後で、host の確認（C1、C2）の結果が出てから（確認が早く済めば、Q4 と並行）。
+- **第3波:** Q4（Q1、Q2 の後）。Q3 は、Q2 の後で、host の確認の結果が出てから（Q3 の中身を左右するのは C1、C2。確認が早く済めば、Q4 と並行）。
 - **第4波:** Q5a（Q3、Q4 の後）。M2 の区切りとして、`scripts/test-darwin.sh --race` の全 package を通す。
 - **第5波:** Q5b（Q5a の後）。もう一度 `--race` の全 package。
-- **最後:** Q6（Q5b の後）。host ごとの行（§15.3）は、host の確認の結果の後（確認が Q5b より遅れたら、host ごとの行だけを後の小さな PR に分けてよい）。
-- `go.mod` は変えない（新しい依存はない。flock、setsid は `syscall`）。このメモの PR は、`.golangci.yml` と CI の workflow を変えない（B5 = 足さない。darwin の vet と lint は、もう1本の O2 が CI に足す）。
+- **最後:** Q6（Q5b の後）。host ごとの行（§15.3）は、その行の確認の項目の結果の後（結果が出そろう前に Q6 を出すときは、host ごとの行だけを後の小さな PR に分けてよい）。
+- `go.mod` は変えない（新しい依存はない。flock、setsid は `syscall`）。このメモの PR は、`.golangci.yml` と CI の workflow を変えない（B5 = 足さない。darwin の vet と lint は、もう1本の O0 が CI と `check` に足す）。
 - 1つの PR が大きすぎないように、中継（Q3）と起動（Q4）を分け、cli の入口と完了条件のテスト（Q5a）と、運転中の起動し直し（Q5b）を分けた。Q3 は、テストの量が一番多い見込み。Q3 を待つ間に Q1、Q2、Q4 が進むので、確認がその間に済めば、待ちは生じない。
 
 ### 13.3 PR ごとの決まりと、任せる点
@@ -975,12 +975,12 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 - 決まったこと（§14.1。B1 = L1、B2 = K1 と K1b、B3 = N1、B4 = P1、B5 = 足さない、B6 = I2、B7 = F1、B8 = H1、もう1本の判断点 1 = (a)、2 = (a)、3 = (a)、7 = (e)、8 = (a)）と、口 (iii)＋(iv)（§14.2）は、実装の PR では変えない。採らなかった案（§14.4）を実装しない。
 - エラーの文言、コメント、スクリプトの出力は英語。relay が書くもの（stderr、`relay.Error` の文言、relay が作る JSON-RPC の error）に、本文、ヘッダの値、hub か upstream が決められるバイト列、外の package のエラーの文言、config の値（`[inject.*]` の値、`args`）を入れない（§3.2）。公開する名前には doc comment を書く。
 - テスト: 本物の `op`、`docker`、`git` に届かないこと（名前で実行する前に、解決先が代役であることを確かめる。CLAUDE.md、§12.2）。ダミーの token は `github_pat_dummy` で始める。socket と lock は `t.TempDir()` の下（§12.2 の短いフォルダの例外を含む）。時間に頼らない（§12.4）。
-- `scripts/dev.sh check` を通す。`scripts/test-darwin.sh` も通す（§12.5）。socket、lock、プロセスの起動と停止、signal を扱う PR（Q1、Q2、Q4、Q5a、Q5b）は `--race` も。作者とは別のワーカーがレビューする。
+- `scripts/dev.sh check` を通す。`scripts/test-darwin.sh` を、§12.5 のとおり `--race` も付けて通す（M2 の PR は、どれも socket、lock、プロセスのどれかを扱う）。作者とは別のワーカーがレビューする。
 - 下の「任せる」は、担当者が決めてよい点。決めた内容は、PR の本文に1行ずつ書く。
 
-**W0（もう1本のメモの O1、O2）**
-- 中身はもう1本のメモの §9 が正本（判断点 7 = (e) で、O1 の `exec.go` が子を `Setsid` で起動し、O2 から hub の session の確認（`session_*.go`、`--allow-shared-session`）が消える。判断点 8 = (a) で、O2 が CI の workflow と `scripts/dev.sh` に darwin の vet と lint を足す）。
-- このメモに関わる点: O1 が `upstream.OwnerCheckBudget`（1 秒）を公開する（Q2 の `StartBudget` が使う）。O2 が `X-Relay-Error: upstream_not_verified`（502）を足し、運転中の確認の失敗で hub が止まるときに、`level=ERROR` の固定の行（`the upstream was stopped because its port could not be verified`。属性なし）を出す（口 (iii) の契約。§8）。O2 は `internal/hub/run.go`、`server.go`、`internal/cli/hub.go`、`README.md` を触るので、Q2 は O2 の後。
+**W0（もう1本のメモの O0、O1、O2）**
+- 中身はもう1本のメモの §9 が正本。O0 は CI の workflow の変更（darwin の vet と lint を Linux の CI と `check` に足す。判断点 8 = (a)）。O1 は `internal/upstream`（判断点 7 = (e) で、`exec.go` が子を `Setsid` で起動する）。O2 は `internal/hub`、`internal/cli` のテストと doc comment、README の実装の後に正しくなる文、`docs/manual-test.md`。O2 は cli のフラグを触らない（判断点 7 = (e) で、足すフラグがない）。
+- このメモに関わる点: O1 が `upstream.OwnerCheckBudget`（1 秒）を公開する（Q2 の `StartBudget` が使う）。O2 が `X-Relay-Error: upstream_not_verified`（502）を足し、運転中の確認の失敗で hub が止まるときに、`level=ERROR` の固定の行（`the upstream was stopped because its port could not be verified`。属性なし）を出す（口 (iii) の契約。§8。もう1本の §6.3 の 4）。O2 と Q2 は `internal/hub/run.go`、`server.go`、README を両方が触るので、Q2 は O2 の後。B8 は Q2 に入れ、O2 には入れない。O0 は、このメモの PR とファイルが重ならない。
 
 **R（`m2-readme-decisions`。オーケストレーターが出す）**
 - 触るファイル: `README.md` だけ。依存: このメモの merge の後。実装の第1波と並行。
@@ -1005,7 +1005,7 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 
 **Q3（`m2-relay-proxy`）**
 - 触るファイル: `internal/relay/`（`doc.go`、`proxy.go`、`message.go`、`sse.go`、`errors.go`、`main_test.go`、`proxy_test.go`）。
-- 依存: Q2（定数）と、**host の確認（C1、C2）の結果**（B6 = I2）。
+- 依存: Q2（定数）と、**host の確認の結果**（B6 = I2。Q3 の中身を左右するのは C1、C2）。
 - 完了条件: §6、§7、§10.2、§12.3 の `relay`（中継）の行。hub は起動しない（テストの中の `hub.Server`）。
 - 決まり: §6、§7（本文を書き換えない、読む範囲は §6.1 の表だけ）、§10.2（`server/discover` の code と message は relay の定数1か所。値は確認の結果（§10.3 の場合 1〜3）で決める。場合 4 なら、Q3 の前にユーザーの判断を待つ）。stdout は1つの writer。stderr とエラーに出さないもの（§3.2）。keep-alive を切らず、応答を待たずに本文を送り切る（§6.3）。送り直しは §7.5 だけ（`upstream_unreachable` と `upstream_not_verified` は送り直さない。B4 = P1）。
 - 任せる: 要求ごとの goroutine と、待っている `id` の持ち方。SSE の読みの内部（`bufio` の使い方）。error の `message` の文言。
@@ -1035,7 +1035,7 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 - 触るファイル: `README.md`、`docs/manual-test.md`（§16 の M4 の項目）。
 - 依存: Q5b の後（実装の後の記述）。§15.3 の行は、host の確認の結果の後。
 - 完了条件: §15.2 と §15.3 の全部。冒頭の Status と §12 の M2 の状態は、M2 の実装がすべて merge された後に直す（Q6 を最後に merge する）。
-- 決まり: R（§15.1）が入れた判断と食い違わない。実装と食い違えば、main のコードに合わせ、食い違いを報告に書く。
+- 決まり: R（§15.1、§15.4）が入れた判断と食い違わない。実装と食い違えば、main のコードに合わせ、食い違いを報告に書く。
 - 任せる: 文の細部、`docs/manual-test.md` の項目の番号。
 
 ## 14. ユーザーの決定（2026-12-05）
@@ -1044,7 +1044,11 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 
 ユーザーは 2026-12-05 に、オーケストレーターが2本のメモ（このメモと `m2-owner-check.md`）から出した 16 の判断点に、「推奨どおり」と答えた。下の引用は、ユーザーに見せた文面のうち、このメモに関わる部分で、そのまま写した（写しの元はオーケストレーターの記録。一時フォルダにあり残らないので、この節を写しとして残す）。
 
-**決定の範囲は、見せた文面を超えて広げない。** 見せた文面にない細部（予約名の一覧、K1b の記録の形、`--lock-fd` の検査、`start-failed` の書き方など）は、このメモが合意済みの方針の範囲内で決めたもの（(A)）で、決定とは分けて扱う。(A) はレビューを経ていて、ユーザーは、このメモの PR の merge のときに、まとめて確かめる。
+**決定の範囲は、見せた文面を超えて広げない。** 見せた文面にない細部（予約名の一覧、K1b の記録の形、`--lock-fd` の検査、`start-failed` の書き方など）は、このメモが合意済みの方針の範囲内で決めたもの（(A)）で、決定とは分けて扱う。(A) は、2026-12-05 の直しで足した細部（§3 の `RespawnWindow`、`RespawnsWithin`、`RecordRespawn`、`respawns` を Q1 が作ること、口 (iii) を上限より先に見る順番、§13 の R と Q6 の置き方など）を除き、レビューを経ている。ユーザーは、このメモの PR の merge のときに、まとめて確かめる。
+
+もう1本のメモの §10.1（10.1.1〜10.1.4）と同じ並びにした: 14.1.1 見せた文面、14.1.2 判断点ごとの決定、§14.2 オーケストレーターが決めたこと、§14.3 決まっていないこと。
+
+#### 14.1.1 見せた文面（写し）
 
 **冒頭の文（見せた文面）:**
 
@@ -1072,7 +1076,7 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 
 > 上限は、すべての場合には効きません。数分より長い間隔で落ち続ける upstream は、止めません。落ちるたびに承認が出ます。host が、終わった server を自動で起動し直すなら、そのたびに承認が1回足されます。host がそうするかは、MCP host の確認待ちの項目です。窓の長さと回数は目安です。M4 で、本物の upstream の落ち方を見て直します。server ごとに数える案の細かい決まりは、レビュー役の最後の確認の後に足されたものです。
 
-- 見せた文面の「server ごと」は、このメモの「key ごと」（§4.2。repo root、server 名、config の内容から決まる。同じ repo root と同じ config では、server ごとと同じ）に当たる。
+- **オーケストレーターの注:** ここで言う server は、hub の単位（key = repo root、server 名、config の内容。§4.2）のこと。数えるのは key ごと（§8 の K1b）。key は、ユーザーに見せた「server ごと」を、メモの言葉で正確に言ったもので、決定を広げない。オーケストレーターが、次の報告でユーザーに伝える。
 
 **3段目（見せた表の文面。このメモに関わる行）:**
 
@@ -1083,7 +1087,9 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 | 12 | hub が入口で断る応答に `Connection: close` を付けるか | 本文のあるリクエストにだけ付ける。急がない。付けなくても、relay には実害がない | B8 の H1（入れる） |
 | 13 | CI に macOS のランナーを足すか | 足さない。課金が増えるため | B5（足さない） |
 
-**判断点ごとの決定**（M1 のメモ §10.1 の形。選ばなかった選択肢の中身と理由は §14.4）:
+#### 14.1.2 判断点ごとの決定
+
+M1 のメモ §10.1 の形。選ばなかった選択肢の中身と理由は §14.4。
 
 | # | 決定 | 選ばなかった選択肢 | 理由と、引き換え | このメモの箇所 |
 |---|---|---|---|---|
@@ -1100,11 +1106,11 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 
 | もう1本の判断点 | 決定（見せた文面） | このメモへの影響 |
 |---|---|---|
-| 7（1段目の B） | 独立した session で起動する（(e)） | upstream の子が自分の session に入る。持ち主の確認のために「relay が hub を session leader として起動する」ことは要らなくなった。relay が hub を `Setsid` で起動するのは切り離しのため（README §6.2）で、そのまま残る。hub の `getsid` の確認、`--allow-shared-session`、ready の行の `session_leader` は、採られない（§5.3、§11.1、§11.3、§12.1） |
+| 7（1段目の B） | 独立した session で起動する（(e)） | upstream の子が自分の session に入る。持ち主の確認のために「relay が hub を session leader として起動する」ことは要らなくなった。relay が hub を `Setsid` で起動するのは切り離しのため（README §6.2）で、そのまま残る。前提にする形に伴うものは、採らなかった案（§14.4）。§5.3、§11.1、§11.3 |
 | 1（2段目の 7） | 止まるだけ（(a)） | 起動のときの確認の失敗で、hub は終わる（終了コード 2）。hub の中で起動し直さない。`hub.StartBudget` に足すのは `upstream.OwnerCheckBudget` だけ（§3.4、§5.5） |
 | 2（2段目の 2） | 以後の転送を断り、upstream を止め、hub も止まる（(a)） | 運転中の確認の失敗の後、relay は K1 の起動し直しの経路に入り、上限（K1b）と口 (iii)（§14.2）がそれを止める（§7.1、§8） |
 | 3（2段目の 3） | 3 の意味を広げる（(a)） | relay の動きは変わらない（relay は、自分が起動していない hub の終了コードを知らない） |
-| 8（3段目の 14） | 足す（CI の workflow の変更）（(a)） | darwin の `go vet` と lint を、Linux の CI と `check` に足す。入れるのは、もう1本の O2（もう1本の §9）。このメモの PR は CI を変えない |
+| 8（3段目の 14） | 足す（CI の workflow の変更）（(a)） | darwin の `go vet` と lint を、Linux の CI と `check` に足す。入れるのは、もう1本の O0（もう1本の §9。CI の workflow の変更）。このメモの PR は CI を変えない |
 
 ### 14.2 オーケストレーターが決めたこと（合意済みの方針の範囲内）
 
@@ -1137,6 +1143,7 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 | P3 | B4 | hub の `idleConnTimeout`（90 秒）を短くする | upstream の idle timeout が分からないので、値を決められない |
 | P4 | B4 | relay が 502 をいつも送り直す | `tools/call` が二重に実行されうるので採れない |
 | H2 | B8 | 入れない（いまのまま。M1 のメモの「応答そのものが届かない」の文に、条件（止まったクライアントだけ）を足すだけ） | 本文の途中で止まったクライアントに、印つきの応答が届かないまま残る。413 の close と一貫しない |
+| hub が session leader であることを前提にする形に伴うもの | もう1本の判断点 7（(a)〜(c)） | relay が `--allow-shared-session` を付けない決まり（もう1本の前の要求 1）。hub が ready の行に `session_leader` を出し、relay の完了条件のテスト（§12.1 の並列の N 個）が `hub.log` でそれを確かめること（前の要求 6）。もう1本の `RunOptions.AllowSharedSession`、hub の `getsid` の確認 | もう1本の判断点 7 が (e) に決まり、確認は hub の起動のされ方に依らなくなったので、要らない（もう1本の §10.3 の 1、6 は「要求なし」。もう1本の §10.5.7） |
 | macOS のランナーを足す | B5 | CI に macOS のランナーを足し、macOS だけで起きる失敗（flock、setsid、socket のパスの長さ、`TMPDIR`）を PR ごとに見る | 課金が増える（見せた文面の理由）。CI の workflow の変更になる |
 
 ### 14.5 経緯
@@ -1163,7 +1170,7 @@ README は、この PR では変えない。入れる PR は、時期で3つに�
 | §10 の D26 | 「M2 で relay の動きを決めるときに見直す」 | 末尾に「見直した（D-relay-respawn）。D26 は変えない」の参照を足す（D26 の文面は変えない） |
 | §12 の M2「着手の前に」のほかの行 | （各項目） | 決まったものに「→ 設計メモ `docs/design/m2-relay.md` の §n」を添える（行は消さない）。D26 の行は「決まった（D-relay-respawn）」 |
 | §12 の M2（relay が hub の応答を読むときの決まり） | （keep-alive の決まりがない）。idle の接続の 502 は「M2 の設計で決める」 | 「relay は、hub への接続で keep-alive を切らない（`DisableKeepAlives` や `req.Close` を使わない）。切ると、64 MiB 以下の本文でも、hub の 503 と 413 が書き込みのエラーに化けうる」を足す。502 の行は「M2 では送り直さない。M4 で、実際に起きるかを見る（B4 = P1）」に |
-| §11 | 6（socket のパス）、10（macOS のランナー） | 6 は「M2 で決めた（D-relay-socket。設計メモ §4.4）」。10 は「足さない（2026-12-05 のユーザーの決定。課金が増えるため）。macOS での実行は、手元の `scripts/test-darwin.sh` で担保する」（darwin の vet と lint を Linux の CI に足すこと（もう1本の判断点 8 = (a)）は、もう1本の §10.4 の D-OC7） |
+| §11 | 6（socket のパス）、10（macOS のランナー） | 6 は「M2 で決めた（D-relay-socket。設計メモ §4.4）」。10 は「足さない（2026-12-05 のユーザーの決定。課金が増えるため）。macOS での実行は、手元の `scripts/test-darwin.sh` で担保する」（darwin の vet と lint を Linux の CI に足すこと（もう1本の判断点 8 = (a)。O0）は、もう1本の §10.4 の D-OC7） |
 
 ### 15.2 実装の後に入れるもの（Q6）
 
