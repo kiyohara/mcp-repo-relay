@@ -140,6 +140,13 @@ func newRunEnv(t *testing.T, config string) *runEnv {
 		hooks: defaultRunHooks,
 		wait:  runWait,
 	}
+	// The self-test of the owner check must run while the process starts no
+	// other process (upstream.CheckOwnerSupport): a child that was just
+	// forked holds a copy of the self-test's listeners until it calls exec.
+	// The tests here run in parallel and start children all the time, so
+	// they skip the self-test; the check at ready and on every dial stays the
+	// real one. TestRunSelfTest runs the real self-test, not in parallel.
+	h.hooks.checkOwnerSupport = func() error { return nil }
 	// Registered before any Run, so it runs after Run has stopped the upstream: the
 	// output of the upstream is in the log, and a race in it does not fail
 	// the test on its own (raceexit).
@@ -429,7 +436,18 @@ func portTaken(err error, logs string) bool {
 	var exitErr *upstream.ExitError
 	switch hubErr.Phase {
 	case PhaseUpstream:
-		return errors.As(err, &startErr) && startErr.Stage == upstream.StageExited
+		if !errors.As(err, &startErr) {
+			return false
+		}
+		// With the owner check, the other listener's answer to the readiness
+		// check can be followed by the check at ready, before the child has
+		// exited: StageOwner, no_listener. Only together with the child's
+		// own "address already in use" line (required above): a no_listener
+		// without it may be a child that listens and was not found, which a
+		// new attempt must not hide.
+		var ownerErr *upstream.OwnerError
+		return startErr.Stage == upstream.StageExited ||
+			startErr.Stage == upstream.StageOwner && errors.As(err, &ownerErr) && ownerErr.Reason == upstream.OwnerNoListener
 	case PhaseRuntime:
 		return errors.As(err, &exitErr)
 	default:

@@ -256,9 +256,213 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 
 | # | 確かめること | 手順 | 実測 |
 |---|---|---|---|
-| 34 | hub が MCP host の sandbox の中で動くとき（host が relay を起動し、relay が hub を起動する形）に、`/proc`（Linux）と `proc_info`（macOS）を読めるか。読めなければ、exec の upstream は起動できない（fail-loud） | 手順は M2 の実装の後に書く（D53 の確認の自己試験が、読めないことを見分ける見込み。調査メモ §5.1.4） | |
+| 34 | hub が MCP host の sandbox の中で動くとき（host が relay を起動し、relay が hub を起動する形）に、`/proc`（Linux）と `proc_info`（macOS）を読めるか。読めなければ、exec の upstream は起動できない（fail-loud） | **M4。relay（Q の PR）が入ってから手順を埋める**（host が relay を起動し、relay が hub を起動する形でしか、host の sandbox の中の hub にならないため。host ごとの手順は、いまは作らない）。**目的:** exec の hub が、その host から使えるかを知る（README §10 の D57）。**見るもの:** exec の server 定義で、host から relay ごしに hub を起動したときの hub の終了コードと、`hub.log` の行。自己試験が失敗したときは、hub は secret の解決の前に終了コード 1 で終わり（`op` の承認は出ない）、エラーに `the owner check of the upstream's port does not work on this system (<固定の語>); an exec upstream cannot be used here` が出る（`<固定の語>` は `own listener not found`、`SO_REUSEPORT not detected`、`a free port was accepted`、`not supported on this system` のどれか。設計メモ [design/m2-owner-check.md](design/m2-owner-check.md) の §5.3、§5.4）。**通ったと言える条件:** その host から起動した hub が ready になり（`hub is ready` の行）、exec の upstream への要求が通る（`upstream_not_verified` も、上の文も出ない）。通らなければ、その host では exec を使えないことを、host の名前と版、固定の語と一緒に記録する | |
 | 35 | macOS で、他人のソケットが見えないのは、OS の制限か、Claude Code のセッションの sandbox か（A1c の可否。調査メモ §5.1.7） | ふつうの Terminal.app と、Claude Code のセッションのシェルの両方で、`netstat -an -p tcp` と `lsof -nP -iTCP -sTCP:LISTEN` を実行し、出る行の数を比べる（行の中身は記録しない）。#32 の 4 で `lsof` が Docker Desktop のプロセスを出せたかも、材料になる | |
 | 36 | macOS の amd64（Intel）と、ほかの版での `struct socket_fdinfo` の offset と、libproc の呼び出し | 手順は M2 の実装の後に書く（製品の確認とその自己試験を、その Mac で動かす）。PoC の libproc は arm64 だけ（[investigation/m1-port-window-poc/](investigation/m1-port-window-poc/) の README） | |
-| 37 | macOS の別のユーザーのプロセスが、upstream の `127.0.0.1:<port>` の隣に bind できるか、確認がそれを断れるか | 別のユーザーのアカウントが要る（ホストの設定の変更なので、ユーザーの確認が要る）。手順は M2 の実装の後に書く | |
+| 37 | macOS の別のユーザーのプロセスが、upstream の `127.0.0.1:<port>` の隣に bind できるか、確認がそれを断れるか | 手順は §4 の #42〜#44（別のユーザーのアカウントが要る） | |
 | 38 | 本物の github-mcp-server を exec で起動したときに、D53 の確認が通るか（`--listen-host 127.0.0.1` が要る見込み） | **README §10 の D13 で、github-mcp-server のバイナリはホストに入れないと決めているので、ホストの exec では確かめられない。** 確かめるかどうか、どう確かめるかは、M4 でユーザーが決める。選択肢の1つ（PR #35 のレビュー役の案。試していない）: github-mcp-server の image の中で、linux 向けにクロスビルドした hub（静的なバイナリ）を `-v` で渡して起動し、exec で `github-mcp-server http --listen-host 127.0.0.1 --port ${port}` を起動させる。`-p` が要らないので、`--network none` で外向きを止められる（[test-doubles.md](test-doubles.md) の §2.3 の形）。ホストにバイナリを入れないので D13 とぶつからないが、確かめられるのは Linux の確認だけで、macOS の確認は残る。image の中のバイナリのパスと、image の中で hub を動かせるか（distroless かどうか）は確かめていない | |
 | 39 | upstream を unix socket で待たせる手（A5）を docker で使うときの、socket の bind mount が Docker Desktop の host から繋がるか | A5 を採ると決めた場合だけ。手順は、そのときに書く | |
+
+## 4. exec の upstream の、前景の hub の端末と、macOS の別のユーザー（M2）
+
+exec の upstream の子は、子だけの session で起動する（README §10 の D55）。listener の持ち主の確認（D53）は、upstream の port を、子の process group のものか確かめてから使う。自動テストで見られないものを、手で確かめる（設計メモ [design/m2-owner-check.md](design/m2-owner-check.md) の §7.4 と §8.4）。
+
+- #40、#41: 前景の hub を、Ctrl-C で止める、端末を閉じる。どちらでも、hub が子を止め、子と socket が残らない（§7.4）。
+- #42〜#44: macOS の別のユーザーが、upstream の `127.0.0.1:<port>` に並べるか、確認がそれを断れるか（§8.4。上の #37）。
+
+**いつ行うか:** #40 と #41 は、O2 の PR の merge の確認のときに、ユーザーに頼む（§7.4）。#42〜#44 は、別のユーザーのアカウントが要る。アカウントは、ユーザーが自分で作る（ワーカーはホストにアカウントを作らない）。作れないときは、#42〜#44 を M4 に回す（README §12 の M4）。
+
+### 決まり
+
+- **本物の `op` は呼ばれない。** config に `[secrets]` がなく、token はダミーの値（`github_pat_dummyMANUAL`）をそのまま書く。
+- Docker も MCP host も使わない。upstream は、`internal/hub` のテスト用バイナリの子の役（`hub-test-child`。偽 upstream の応答を返す）を使う。
+- 相手（別のユーザー）の server は、下の perl のスクリプトだけを使う。受けた接続の要求の行と、`Authorization` ヘッダの有無（値は出さない）だけを出す。
+- 終わったら、作業用のフォルダと `/Users/Shared/mrr-other.pl` を消す。別のユーザーのアカウントを消すかは、ユーザーが決める。
+
+### 準備
+
+PR のブランチを checkout したリポジトリのフォルダで、1回だけ行う（`bin/` は gitignore 済み）。
+
+```sh
+scripts/build-darwin.sh                              # bin/mcp-repo-relay
+scripts/test-darwin.sh ./internal/hub -- -test.run '^$'   # bin/darwin-test/internal/hub.test（テストは走らせない）
+D=$(mktemp -d /tmp/mrr-manual.XXXXXX); mkdir -m 700 "$D/s"; echo "$D"
+```
+
+道具を、シェルの関数として定義する（どの端末でも使うので、端末ごとに貼る。端末 B では、先に `D=<端末 A で出た値>` と、リポジトリのフォルダへの `cd` をする）。
+
+```sh
+# write $D/srv.toml; $1 $2 = one more flag of the child and its file (-close-after FILE or -listen-after FILE)
+mkconf() { cat > "$D/srv.toml" <<EOF
+[upstream]
+kind = "exec"
+command = "$PWD/bin/darwin-test/internal/hub.test"
+args = ["hub-test-child", "-port", "\${port}", "-lifetime", "1h", "$1", "$2"]
+path = "/mcp"
+ready_path = "/.well-known/oauth-protected-resource"
+ready_timeout = "60s"
+
+[inject.headers]
+"Authorization" = "Bearer github_pat_dummyMANUAL"
+EOF
+}
+# run the hub in the foreground
+run_hub() { bin/mcp-repo-relay hub --config "$D/srv.toml" --socket "$D/s/h.sock"; }
+# send one MCP ping through the hub and print the status line and the headers
+post_hub() { curl -s -o /dev/null -D - --unix-socket "$D/s/h.sock" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' http://hub/mcp; }
+```
+
+- 子の役の `-close-after FILE` は、FILE ができたら listener と接続を閉じ、自分は生き続ける。`-listen-after FILE` は、FILE ができるまで listen しない（**30 秒たっても FILE ができなければ、子は終わる**）。`-lifetime 1h` は、子が自分で終わるまでの時間（既定の 1 分では短い）。
+- hub の stderr の `upstream process started` の行の `pid=` が子の pid、`port=` が upstream の port。
+- `post_hub` が子に届いたときは、`HTTP/1.1 200 OK` で、`X-Relay-Error` のヘッダがない。
+
+### 40. 前景の hub を Ctrl-C で止める
+
+1. 端末 A で `mkconf -close-after "$D/close"`（`$D/close` は作らない）、続けて `run_hub`。`hub is ready` の行を待つ。
+2. 端末 B で `post_hub`（`200 OK` を見る）。続けて、`ps -o pid,ppid,pgid,tt,stat,command -p <子の pid>,<hub の pid>` を実行する（hub の pid は、子の行の PPID）。
+3. 端末 A で Ctrl-C を押し、続けて `echo $?`。
+4. 端末 B で、もう一度 2 の `ps` と、`ls "$D/s"` を実行する。
+
+期待する結果:
+
+- 2: 子の行は、TT が `??`（制御端末がない）、PGID が子の pid、STAT に `s`（session leader）がある。hub の行は、TT が端末 A の名前（`s003` など）、STAT に `+`（前景）がある。
+- 3: hub の stderr に、`stopping the hub`、`stopping upstream process`、`upstream process exited ... signal=terminated requested=true group_empty=true` が出て、`echo $?` が `0`。
+- 4: `ps` は見出しの行だけ（子も hub も残っていない）。`ls` は何も出さない（socket が消えた）。
+
+失敗の見え方: 2 で子の TT が端末の名前か、PGID が hub と同じ（子が端末の session にいる）。3 で、子の終わりの行が `requested=false` か、`stopping upstream process` より前に出る（Ctrl-C の SIGINT が、hub を通らずに子に届いた）。`echo $?` が `0` でない。4 で子が残っている（PPID が 1 になっている）、または socket が残っている。
+
+### 41. 前景の hub の端末を閉じる
+
+1. 端末 A（Terminal.app の新しいウィンドウ）で、リポジトリのフォルダに移り、`D=...` と関数を貼って、`mkconf -close-after "$D/close"`、続けて `run_hub 2> "$D/hub.log"`（端末を閉じた後も読めるように、stderr をファイルに出す）。
+2. 端末 B で `cat "$D/hub.log"` を実行し、`hub is ready` の行と、子の pid を見る。`post_hub`（`200 OK`）と、#40 の 2 の `ps` を実行する。
+3. 端末 A のウィンドウを閉じる（「プロセスを終了しますか」と聞かれたら、終了を選ぶ）。
+4. 数秒待ってから、端末 B で `ps -o pid,ppid,pgid,tt,stat,command -p <子の pid>,<hub の pid>`、`ls "$D/s"`、`cat "$D/hub.log"` を実行する。
+
+期待する結果: 4 の `ps` は見出しの行だけ。`ls` は何も出さない。`hub.log` の最後に、`stopping the hub`、`stopping upstream process`、`upstream process exited ... signal=terminated requested=true group_empty=true` がある（端末を閉じたときの SIGHUP で、hub が子を止めた）。
+
+失敗の見え方: 子か hub が残っている。socket が残っている。`hub.log` に `stopping the hub` がない（hub が後始末の前に終わった）。子の終わりの行が `signal=hangup` か `requested=false`（SIGHUP が、hub を通らずに子に届いた）。
+
+### 別のユーザーの準備（#42〜#44）
+
+1. ユーザーが、「システム設定」の「ユーザとグループ」で、ふつうのユーザー（管理者でない）を作る。以下 `<other>` と書く。
+2. 下のスクリプトを、エディタで `/Users/Shared/mrr-other.pl` に保存する（別のユーザーが読めればよい。既定の 644 で足りる）。
+3. 端末 C で `su - <other>` を実行し、そのユーザーのパスワードを入れる（以下、端末 C は別のユーザーのシェル）。`id -u` が自分の uid と違うことを確かめる。
+
+```perl
+#!/usr/bin/perl
+# Bind 127.0.0.1:<port> (or a wildcard) the way an attacker would, and
+# optionally serve: count the connections, print each request line and
+# whether it had an Authorization header (never its value), answer 200.
+# usage: perl mrr-other.pl <port> <mode> [serve]
+#   mode: plain  127.0.0.1, SO_REUSEADDR
+#         rp     127.0.0.1, SO_REUSEADDR and SO_REUSEPORT
+#         any    0.0.0.0, SO_REUSEADDR
+#         v6only [::] with IPV6_V6ONLY, SO_REUSEADDR
+use strict;
+use warnings;
+use Socket qw(:DEFAULT IPPROTO_IPV6 IPV6_V6ONLY pack_sockaddr_in6 IN6ADDR_ANY);
+
+my ($port, $mode, $serve) = @ARGV;
+die "usage: perl mrr-other.pl <port> plain|rp|any|v6only [serve]\n"
+  unless defined $mode && $mode =~ /^(plain|rp|any|v6only)$/;
+$| = 1;
+my $s;
+if ($mode eq "v6only") {
+  socket($s, AF_INET6, SOCK_STREAM, 0) or die "socket: $!\n";
+  setsockopt($s, IPPROTO_IPV6, IPV6_V6ONLY, 1) or die "setsockopt: $!\n";
+  setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n";
+  bind($s, pack_sockaddr_in6($port, IN6ADDR_ANY)) or do { print "bind ($mode): $!\n"; exit 1 };
+} else {
+  socket($s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n";
+  setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n";
+  if ($mode eq "rp") { setsockopt($s, SOL_SOCKET, SO_REUSEPORT, 1) or die "setsockopt: $!\n" }
+  my $addr = $mode eq "any" ? INADDR_ANY : inet_aton("127.0.0.1");
+  bind($s, pack_sockaddr_in($port, $addr)) or do { print "bind ($mode): $!\n"; exit 1 };
+}
+print "bind ($mode): ok\n";
+exit 0 unless defined $serve && $serve eq "serve";
+listen($s, 16) or die "listen: $!\n";
+print "listening on port $port ($mode); Ctrl-C to stop\n";
+my $n = 0;
+while (accept(my $c, $s)) {
+  $n++;
+  my $line = <$c>;
+  $line = "" unless defined $line;
+  $line =~ s/\r?\n\z//;
+  my $auth = "no";
+  while (my $h = <$c>) {
+    last if $h =~ /^\r?\n\z/;
+    $auth = "yes" if $h =~ /^authorization:/i;
+  }
+  print "connection $n: $line; authorization header: $auth\n";
+  print $c "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  close $c;
+}
+```
+
+`bind (<mode>): Address already in use` は、bind が断られたこと（`EADDRINUSE`）。`bind (<mode>): ok` は、通ったこと。
+
+### 42. 子が listen している間に、別のユーザーが並べるか
+
+1. 端末 A で `mkconf -close-after "$D/close"`、`run_hub`。`port=` を `<port>` とする。
+2. 端末 C で、`perl /Users/Shared/mrr-other.pl <port> plain` と `perl /Users/Shared/mrr-other.pl <port> rp` を、1回ずつ実行する。
+3. 端末 C で `perl /Users/Shared/mrr-other.pl <port> any serve` を実行したまま、端末 B で `post_hub` を3回。端末 C を Ctrl-C で止める。
+4. 3 を `v6only` で繰り返す。
+5. 端末 A で Ctrl-C。
+
+期待する結果（設計メモ §8.4）:
+
+- 2: どちらも `Address already in use`。
+- 3、4: bind は通るか、`Address already in use` で断られるか（どちらも正しい。結果を記録する）。通ったときも、`post_hub` は3回とも `200 OK` で `X-Relay-Error` がなく、端末 C に `connection` の行が出ない（相手が受けた接続は 0。`127.0.0.1` への接続は、`127.0.0.1` に bind した子が受ける）。hub は止まらない。
+
+失敗の見え方（確認の前提が崩れている。記録して報告する）: 2 で bind が通った。3、4 で、端末 C に `connection` の行が出た。`post_hub` が `502` と `X-Relay-Error: upstream_not_verified` を返した（相手の bind が、子の listener の確認を乱した）。
+
+### 43. 起動のときに、別のユーザーが先に port を持つ
+
+1. 端末 A で `mkconf -listen-after "$D/listen"`（`$D/listen` は作らない。子は生きているが listen しない）、`run_hub`。`upstream process started` の行の `port=` を `<port>` とする。
+2. **30 秒以内に**、端末 C で `perl /Users/Shared/mrr-other.pl <port> plain serve`。
+3. 端末 A の hub が終わったら `echo $?`。端末 C を Ctrl-C で止める。
+
+期待する結果:
+
+- 端末 C: `bind (plain): ok` の後、`connection 1: GET /.well-known/oauth-protected-resource HTTP/1.1; authorization header: no` だけ（ready の確かめの要求。token は付かない）。2つ目の接続はない。
+- 端末 A: `level=ERROR msg="the listener on the upstream's port could not be verified; stopping the upstream" reason=no_listener ... when=ready` の後、`mcp-repo-relay: starting the upstream failed: upstream port could not be verified: the listener on 127.0.0.1:<port> is not the upstream's (no_listener); the upstream must listen on exactly 127.0.0.1:${port}, ...` が出て、`echo $?` が `2`。子は残らない（`ps -p <子の pid>` が見出しの行だけ）。
+
+失敗の見え方: `hub is ready` が出た（相手の listener を、子のものとして受け入れた）。端末 C の行に `authorization header: yes` がある、または `POST` の行がある。
+
+2 が 30 秒に間に合わなかったときは、子が終わり、hub は `the upstream exited` の類の文で `2` で終わる。製品の失敗ではない。やり直す。
+
+### 44. 運転中に子が listener を閉じ、別のユーザーが port を取る
+
+1. 端末 A で `mkconf -close-after "$D/close"`、`run_hub`。`<port>` を控え、端末 B で `post_hub`（`200 OK`）。
+2. 端末 B で `touch "$D/close"`。端末 A に `hub-test-child: closed` の行が出るのを待つ（子は生きている）。
+3. 端末 C で `perl /Users/Shared/mrr-other.pl <port> plain serve`（`bind (plain): ok` を見る）。
+4. 端末 B で `post_hub`。
+5. 端末 A の hub が終わったら `echo $?`。端末 C を Ctrl-C で止める。
+
+期待する結果:
+
+- 4: `HTTP/1.1 502 Bad Gateway` と `X-Relay-Error: upstream_not_verified`。
+- 端末 C: `connection` の行が出ない（相手が受けた接続は 0。hub は接続を張る前の確かめで断る）。
+- 端末 A: `level=ERROR msg="the listener on the upstream's port could not be verified; stopping the upstream" reason=changed`（か `no_listener`）`... when=before_dial` の後、`level=ERROR msg="the upstream was stopped because its port could not be verified"` が出て、`echo $?` が `3`。子と socket は残らない。
+
+失敗の見え方: 4 が `200` か、`502` でも `X-Relay-Error` が `upstream_unreachable`（確認を通らずに接続した）。端末 C に `connection` の行が出た。hub が終わらない、または `3` 以外で終わる。
+
+### 後始末
+
+```sh
+rm -rf "$D"
+rm /Users/Shared/mrr-other.pl
+```
+
+### 記録
+
+この手順の #43 と #44 の流れ（終了コード、ログ、相手の受けた接続）は、2026-12-06 に、この Mac で、相手を同じユーザーにして確かめた（O2 の作業）。別のユーザーと、#40、#41（端末の操作が要る）は、確かめていない。
+
+| # | 結果（日付、macOS の版、`<other>` の uid は自分と違うか） |
+|---|---|
+| 40 | |
+| 41 | |
+| 42 | 2 の plain / rp: 3 の any（bind、接続の数）: 4 の v6only（bind、接続の数）: |
+| 43 | |
+| 44 | |

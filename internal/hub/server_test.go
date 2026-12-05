@@ -1190,6 +1190,10 @@ func TestForwardFailure(t *testing.T) {
 		// connection as well.
 		{"closed_by_client_gone", canceled, bodyWriteOnClosed, reasonClientGone},
 		{"closed_by_drain", draining, bodyWriteOnClosed, reasonShuttingDown},
+		// The failed owner check comes first: nothing was written, whatever
+		// else happened to the request (docs/design/m2-owner-check.md §5.1).
+		{"not_verified", context.Background(), fmt.Errorf("%w: check", ErrUpstreamNotVerified), reasonNotVerified},
+		{"not_verified_draining", draining, fmt.Errorf("%w: check", ErrUpstreamNotVerified), reasonNotVerified},
 		{"refused", context.Background(), opError("dial", os.NewSyscallError("connect", syscall.ECONNREFUSED)), reasonConnectionRefused},
 		{"dial", context.Background(), opError("dial", errors.New("no route")), reasonConnectFailed},
 		{"malformed", context.Background(), errors.New("malformed HTTP response"), reasonBadResponse},

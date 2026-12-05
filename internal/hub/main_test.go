@@ -64,7 +64,11 @@ func TestMain(m *testing.M) {
 // SIGTERM, 1 when it cannot listen or -exit is given (before listening), and
 // 3 when -lifetime has passed. -listen-after FILE waits until FILE exists
 // before listening (the child is alive but does not hold its port yet), and
-// exits 1 when it does not appear in time. -echo-env NAME prints the
+// exits 1 when it does not appear in time. -close-after FILE closes the
+// listener and every connection once FILE exists, writes "hub-test-child:
+// closed" on stderr, and lives on until SIGTERM (R3 of
+// docs/design/m2-owner-check.md §8.3: the port is no longer the child's,
+// the child is still there). -echo-env NAME prints the
 // value of NAME on stderr, at the start and at the end (see the code for the
 // exact form).
 //
@@ -78,6 +82,7 @@ func testChildMain(args []string, stderr io.Writer) int {
 	exit := flags.Bool("exit", false, "exit with code 1 at once, without listening")
 	listenAfter := flags.String("listen-after", "", "wait until this file exists before listening")
 	echoEnv := flags.String("echo-env", "", "print the value of this variable on stderr")
+	closeAfter := flags.String("close-after", "", "close the listener and the connections once this file exists, and live on")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(stderr, "hub-test-child: invalid flags")
 		return 2
@@ -129,6 +134,16 @@ func testChildMain(args []string, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if *closeAfter != "" {
+		go func() {
+			if !waitForFile(*closeAfter, *lifetime) {
+				return
+			}
+			// Close closes the listener and every connection, idle or not.
+			_ = server.Close()
+			fmt.Fprintln(stderr, "hub-test-child: closed")
+		}()
+	}
 	timer := time.NewTimer(*lifetime)
 	defer timer.Stop()
 	select {

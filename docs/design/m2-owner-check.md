@@ -128,7 +128,7 @@ hub.Server の transport の DialContext:
 ```
 
 - **トークンが書かれるのは、④を通った後だけ。** `http.Transport` は `DialContext` が返した接続に要求を書く（TLS はない）。④で断った接続は、相手が `accept` していても、何も書かずに閉じる【読んだ: go1.26.11 の `net/http/transport.go`。PoC の `newForwarder` が同じ形で場面を当てた。調査メモ §5.1.1】。
-- **keep-alive の接続は、確認しない。** 確認を通って張った接続の相手は、張った時点で子の listener だった（④）。使い回すのは同じ相手で、新しい相手には届かない。子が接続を閉じれば、次の要求は新しく dial し、確認を通る【調査メモ §2、PR #32 のコメント。読んだ】。
+- **keep-alive の接続は、確認しない。** 確認を通って張った接続の相手は、張った時点で子の listener だった（④）。使い回すのは同じ相手で、新しい相手には届かない。子が接続を閉じれば、次の要求は新しく dial し、確認を通る【調査メモ §2、PR #32 のコメント。読んだ】。**ただし、latch の後は使い回さない**【(A)。O2 の実装で分かった（2026-12-06）。オーケストレーターの許可】: idle の接続を使う要求は `Dial` を呼ばないので、latch だけでは断られない。`hub.Server` は、自分の `DialContext` で `ErrUpstreamNotVerified` を見たら、idle の接続を閉じ、それ以後の `/mcp` の要求を入口で断る（§6.3 の 2）。
 - **latch を確認の中に置く理由:** `http.Transport` は、要求のために始めた dial が終わる前に idle の接続が空くと、要求をそちらに回し、終わった dial の**エラーを捨てる**（`dialConnFor` の `tryDeliver` が渡せなかったとき）【読んだ: go1.26.11 の `transport.go` の 1639 行から】。確認の失敗を `proxyError`（要求の失敗）で拾う作りでは、背景の dial の失敗が見えないことがある。確認の関数そのものが latch を立て、upstream を止め始めれば、どの dial で断っても確実に効く。
 
 ### 3.2 Linux
@@ -491,7 +491,7 @@ var ErrUpstreamNotVerified = errors.New("the upstream's listener could not be ve
 ### 6.3 hub が返すものの順番（運転中に断ったとき）
 
 1. 断った要求: 502 `upstream_not_verified`（`proxyError`。背景の dial なら誰にも返らない）。
-2. latch の後、`Done` が閉じるまでの要求: 入口の確認は通り、`Dial` が即座に断るので、502 `upstream_not_verified`。
+2. latch の後、`Done` が閉じるまでの要求: 502 `upstream_not_verified`。`hub.Server` は、`Dial` が `ErrUpstreamNotVerified` で断ったのを見た時点で idle の接続を閉じ、それ以後の要求を入口で断る（dial しない。idle の接続も使わない。`Activity` には数えない）【(A)。O2 の実装で分かった（2026-12-06）。オーケストレーターの許可。前の版は「入口の確認は通り、`Dial` が即座に断る」で、idle の接続を使う要求が `Dial` を呼ばないことを見ていなかった】。`Server` がそれを見る前に入口を通った要求は、前の版のとおり `Dial` が断る（確認を通って張った接続を使えば、子に届く）。
 3. `Done` の後: 503 `upstream_exited`（いまのまま）。health は `upstream_exited`。
 4. hub の終了: 終了コード 3（判断点 3 = (a)）。ログに §5.4 の error の行と、**level ERROR**（slog の text の行で `level=ERROR`）の行 `msg="the upstream was stopped because its port could not be verified"` を出す（§5.1。いまの `the upstream exited while the hub was running`（同じく ERROR）の代わり）。この行には属性を付けない（理由や port、pid は §5.4 の error の行に出す）。
    - **relay との契約（口 (iii)。オーケストレーターの決め、2026-12-05。§10.1.3、§10.3.1）:** relay は、起動し直す前に `hub.log` の前の hub の分から、この行を読む（relay のメモ §8。行頭の2つ目の欄がちょうど `level=ERROR` で、`msg` が上の文と一致する行）。そのため、**level（ERROR）と文（上の固定の文字列）の両方が、2本のメモの間の契約になる。** どちらかを変えるときは、relay のメモと同時に変える。
@@ -768,7 +768,7 @@ M1 のメモ §10.1 の形。「理由と、引き換え」は前の版の推奨
 
 #### 10.1.4 決まっていないこと
 
-- **README の「docker 方式を勧める」文の見直し**（README §7 の「docker 方式の port」の行は「D53 の確認が exec に入ったときに、この勧めを見直す」と書く）。O2 の PR を出すときに、オーケストレーターがユーザーに聞く。このメモは案を出さない（D53 は docker の窓への手を決めていない）。見直す材料: exec は、この確認で別のユーザーと session の外（(e) で、hub の session の中の upstream の子孫でないものも）を閉じる見込み。docker は、起動の窓は「Docker が host の port を持ち続ける」という前提のもとで、ない見込み（本物の Docker では確かめていない）。運転中の窓は M4 まで未確認。
+- **README の「docker 方式を勧める」文の見直し: 決定（2026-12-06。中立にする）**【(A)。O2 の実装の間に、ユーザーが決めた（2026-12-06）。オーケストレーターの許可】。README §7 の「docker 方式の port」の行を、「token を注入する upstream に、どちらの方式を勧めるかは、M4 で本物の Docker を確かめるまで決めない」に置き換えた（O2）。以下は、決める前の記録（README §7 の「docker 方式の port」の行は「D53 の確認が exec に入ったときに、この勧めを見直す」と書いていた）。O2 の PR を出すときに、オーケストレーターがユーザーに聞く。このメモは案を出さない（D53 は docker の窓への手を決めていない）。見直す材料: exec は、この確認で別のユーザーと session の外（(e) で、hub の session の中の upstream の子孫でないものも）を閉じる見込み。docker は、起動の窓は「Docker が host の port を持ち続ける」という前提のもとで、ない見込み（本物の Docker では確かめていない）。運転中の窓は M4 まで未確認。
 - **docker の窓への手:** D53 のとおり、決めていない（§5.5）。
 - **MCP host の確認（C1〜C8）の結果:** ユーザー本人がこれから行う。このメモの実装の PR（O0〜O2）は、確認に左右されない（§10.1.1 の 1段目の A）。
 
@@ -839,7 +839,7 @@ M1 のメモ §10.1 の形。「理由と、引き換え」は前の版の推奨
 | §5.2 の exec の例と箇条書き | 「github-mcp-server なら `args = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]` になる（`--listen-host` を省くと全インターフェイスに bind する）」 | 「`--listen-host 127.0.0.1` は必須」に。exec の upstream の規則（`127.0.0.1` ちょうど、`SO_REUSEPORT` なし（ready の後も）、hub が起動した process group の中で listen。確かめは接続のたび。守らないと起動か運転中に断られる）を1つの箇条で足す | O2 |
 | §6.2 | 「`setsid` で detach」 | 変えない（`setsid` は切り離しのため。持ち主の確認は hub の起動のされ方に依らない。判断点 7 = (e)） | — |
 | §7「exec 方式の port」 | 窓の記述と「閉じる手として、listener の持ち主の確認を M2 で入れると決めた（守る相手は、別のユーザーと、hub の session の外の同じユーザー。…D53）。それまでは、この危険を受け入れている（D28、D52）」 | 実装の後の形: 確認の形（ready のときと、接続を張るたびの前と後）。守る相手（別のユーザー、hub の session の外の同じユーザー、hub の session の中で upstream の子孫でないもの（`op`、前景の hub の同じ端末のほかのプロセス））。守りの外（upstream の子孫。同じユーザーのほかの手と root は範囲の外）。確認が働かない環境（sandbox など）では exec の hub が起動しないこと。「それまでは、この危険を受け入れている（D28、D52）」を、実装が入ったことに合わせて直す | O2 |
-| §7「docker 方式の port」 | 「…D53 の確認が exec に入ったときに、この勧めを見直す」 | **未決**（§10.1.4。O2 を出すときに、オーケストレーターがユーザーに聞く） | O2（答えの後） |
+| §7「docker 方式の port」 | 「…D53 の確認が exec に入ったときに、この勧めを見直す」 | **決定（2026-12-06。中立にする）**【(A)。O2 の実装の間に、ユーザーが決めた。オーケストレーターの許可】: どちらの方式を勧めるかは、M4 で本物の Docker を確かめるまで決めない（§10.1.4） | O2 |
 | §8 の `hub` の行と終了コードの表 | `hub --config <file> --socket <path> [--name <n>]`。3 = 運転中に upstream が終わった | `hub` の行は変えない（フラグを足さない）。3 の意味を「運転中に upstream を失った（終わった、または upstream の port の確認が失敗して hub が止めた）。後始末は済んだ」に広げる。1 の例に自己試験の失敗（確認が働かない環境）を足す | O2 |
 | §10 | D53 まで | 下の D-OC1〜D-OC7 の文案（番号は R が、その時の最後の番号の次から振る）と、D53 の末尾の参照 | R |
 | §11 | 10（CI の macOS のランナー） | darwin の vet と lint を、Linux の CI と `check` で回すことにした（判断点 8。D-OC7。O0）。macOS のランナーは、M2 では足さない（relay のメモの B5）。項は閉じず、M5 の前にもう一度考える（オーケストレーターの扱い。§10.1.3）。relay のメモの §15.1 の表の「§11」の行（10 の文案）と、1つの項にまとめる | R |

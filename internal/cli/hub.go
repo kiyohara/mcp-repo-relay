@@ -24,8 +24,9 @@ const (
 	// ExitStartFailed: resolving the secrets, starting the upstream or
 	// listening on the socket failed.
 	ExitStartFailed = 2
-	// ExitUpstreamExited: the upstream exited while the hub was running. The
-	// cleanup is done.
+	// ExitUpstreamExited: the upstream was lost while the hub was running:
+	// it exited, or the owner check of its port failed and the hub stopped
+	// it (README §10 D56). The cleanup is done.
 	ExitUpstreamExited = 3
 	// ExitCleanupFailed: the cleanup of the upstream could not confirm that
 	// nothing is left; a process or a container may still be running. It
