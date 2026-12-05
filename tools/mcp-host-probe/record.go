@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,27 @@ const (
 	eventRecv  = "recv"  // one line arrived on stdin; carries messageInfo
 	eventSend  = "send"  // one reply was written to stdout; carries replyInfo
 	eventExit  = "exit"  // the process is about to exit; carries exitInfo
+	// eventSelfExit is written when the probe has decided to end on its own
+	// (--exit-after, --exit-on-tool-call), before it answers or exits. It is
+	// what --exit-max counts, so a host that kills the probe right after the
+	// decision still adds to the count. Carries selfExitRecord.
+	eventSelfExit = "self_exit"
+	// eventStop is written when the host stops a probe that lingers
+	// (--linger): stdin ended or the first signal arrived. Carries exitInfo in
+	// Stop. The exit record follows when the linger time is over.
+	eventStop = "stop"
+	// eventHeartbeat is written every heartbeatInterval while the probe
+	// lingers, so that the time of a SIGKILL, which leaves no record, lies
+	// between the last heartbeat and the next one. Carries afterStopInfo.
+	eventHeartbeat = "heartbeat"
+	// eventAfterStop is a signal or the end of stdin that arrives while the
+	// probe lingers. Carries afterStopInfo.
+	eventAfterStop = "after_stop"
+	// eventDelayHeartbeat is written every delayHeartbeatInterval while the
+	// reply to "initialize" is held back (--initialize-delay), so that the
+	// time of a SIGKILL lies between the last record and the next heartbeat.
+	// Carries delayHeartbeatInfo.
+	eventDelayHeartbeat = "delay_heartbeat"
 )
 
 // event is one line of the log (JSON Lines).
@@ -26,15 +48,19 @@ type event struct {
 	Time string `json:"time"` // UTC, RFC 3339 with nanoseconds
 	// Run identifies one probe process: "<pid>@<start time>". A host may start
 	// the probe several times, and several probes may share one log.
-	Run     string       `json:"run"`
-	PID     int          `json:"pid"`
-	Label   string       `json:"label,omitempty"`
-	Seq     int          `json:"seq"` // 1, 2, 3, ... within the run
-	Event   string       `json:"event"`
-	Start   *startInfo   `json:"start,omitempty"`
-	Message *messageInfo `json:"message,omitempty"`
-	Reply   *replyInfo   `json:"reply,omitempty"`
-	Exit    *exitInfo    `json:"exit,omitempty"`
+	Run       string              `json:"run"`
+	PID       int                 `json:"pid"`
+	Label     string              `json:"label,omitempty"`
+	Seq       int                 `json:"seq"` // 1, 2, 3, ... within the run
+	Event     string              `json:"event"`
+	Start     *startInfo          `json:"start,omitempty"`
+	Message   *messageInfo        `json:"message,omitempty"`
+	Reply     *replyInfo          `json:"reply,omitempty"`
+	SelfExit  *selfExitRecord     `json:"self_exit,omitempty"`
+	Stop      *exitInfo           `json:"stop,omitempty"`
+	AfterStop *afterStopInfo      `json:"after_stop,omitempty"`
+	Delay     *delayHeartbeatInfo `json:"delay,omitempty"`
+	Exit      *exitInfo           `json:"exit,omitempty"`
 }
 
 // startInfo describes how the host started the process.
@@ -61,6 +87,51 @@ type startInfo struct {
 	// "socket", "other" or "unknown".
 	Stdio   map[string]string `json:"stdio"`
 	Options optionsInfo       `json:"options"`
+	// SelfExit tells whether this run may end on its own. Present only when
+	// --exit-after or --exit-on-tool-call is given.
+	SelfExit *selfExitState `json:"self_exit,omitempty"`
+}
+
+// selfExitState is the decision, at start, whether the run may end on its
+// own (--exit-max).
+type selfExitState struct {
+	// Armed is true when the run may end on its own.
+	Armed bool `json:"armed"`
+	// Before is the number of self_exit records with the same label that the
+	// log held when this run started.
+	Before int `json:"before"`
+	Max    int `json:"max"`
+	// Problem says why the log could not be counted. The run is then not
+	// armed: without a count, the chain of restarts would have no bound.
+	Problem string `json:"problem,omitempty"`
+}
+
+// selfExitRecord is the decision to end on its own.
+type selfExitRecord struct {
+	// Trigger is "exit-after" or "exit-on-tool-call".
+	Trigger  string `json:"trigger"`
+	ExitCode int    `json:"exit_code"`
+}
+
+// delayHeartbeatInfo is a heartbeat written while the reply to "initialize"
+// is held back.
+type delayHeartbeatInfo struct {
+	// N numbers the heartbeats of the run: 1, 2, 3, ...
+	N int `json:"n"`
+	// SinceRequestMS is the time since the "initialize" request.
+	SinceRequestMS int64 `json:"since_request_ms"`
+}
+
+// afterStopInfo describes a heartbeat, or a signal or the end of stdin that
+// arrived while the probe lingered after the host stopped it.
+type afterStopInfo struct {
+	// What is "signal: <name>", "stdin_eof" or "stdin_error"; empty for a
+	// heartbeat.
+	What string `json:"what,omitempty"`
+	// N numbers the heartbeats of the run: 1, 2, 3, ...
+	N int `json:"n,omitempty"`
+	// AfterStopMS is the time since the stop record.
+	AfterStopMS int64 `json:"after_stop_ms"`
 }
 
 // lookupInfo is the result of resolving one command name.
@@ -81,6 +152,16 @@ type optionsInfo struct {
 	DiscoverErrorData    json.RawMessage `json:"discover_error_data,omitempty"`
 	InitializeVersion    string          `json:"initialize_version,omitempty"`
 	RecordEnv            []string        `json:"record_env,omitempty"`
+	InitializeDelayMS    int64           `json:"initialize_delay_ms,omitempty"`
+	ExitAfterMS          int64           `json:"exit_after_ms,omitempty"`
+	ExitOnToolCall       bool            `json:"exit_on_tool_call,omitempty"`
+	// ExitCode and ExitMax are recorded only when the run may end on its own.
+	ExitCode            *int  `json:"exit_code,omitempty"`
+	ExitMax             int   `json:"exit_max,omitempty"`
+	LingerMS            int64 `json:"linger_ms,omitempty"`
+	HeartbeatIntervalMS int64 `json:"heartbeat_interval_ms,omitempty"`
+	// DelayHeartbeatIntervalMS is recorded with --initialize-delay.
+	DelayHeartbeatIntervalMS int64 `json:"delay_heartbeat_interval_ms,omitempty"`
 }
 
 // messageInfo describes one line received on stdin. It holds names and
@@ -119,13 +200,32 @@ type replyInfo struct {
 	ProtocolVersion string `json:"protocol_version,omitempty"`
 	ErrorCode       *int   `json:"error_code,omitempty"`
 	ErrorMessage    string `json:"error_message,omitempty"`
+	// HeldMS is how long the request waited for its reply because of
+	// --initialize-delay. Absent for a reply written at once.
+	HeldMS *int64 `json:"held_ms,omitempty"`
 }
 
-// exitInfo describes why the process ends.
+// exitInfo describes why the process ends (the exit record), or why the
+// host stopped a lingering probe (the stop record).
 type exitInfo struct {
-	// Reason is "stdin_eof", "signal: <name>" or "error: <text>".
+	// Reason is "stdin_eof", "signal: <name>", "error: <text>", or, when the
+	// probe ends on its own, selfExitPrefix and the trigger
+	// ("self: exit-after", "self: exit-on-tool-call").
 	Reason   string `json:"reason"`
 	UptimeMS int64  `json:"uptime_ms"`
+	// ExitCode is the exit status the process is about to return. Only on the
+	// exit record.
+	ExitCode *int `json:"exit_code,omitempty"`
+	// InitializePendingMS is set when the host stopped the probe while the
+	// reply to "initialize" was held back (--initialize-delay): how long the
+	// request had waited.
+	InitializePendingMS *int64 `json:"initialize_pending_ms,omitempty"`
+	// HeldUnanswered counts the messages, "initialize" included, that were
+	// held back and never answered.
+	HeldUnanswered int `json:"held_unanswered,omitempty"`
+	// LingeredMS is the time from the stop record to the exit (--linger).
+	// Only on the exit record.
+	LingeredMS *int64 `json:"lingered_ms,omitempty"`
 }
 
 // envValueAllowlist names the variables whose values are recorded. They are
@@ -148,6 +248,14 @@ var envValueAllowlist = []string{
 	"XDG_RUNTIME_DIR",
 	"CLAUDE_PROJECT_DIR",
 }
+
+// summaryEnvNames are the variables whose values the summary prints: the
+// ones that decide where the relay puts its state directory and its socket
+// (C6 of the M2 relay design), and the project directory Claude Code
+// passes. Every name must be in envValueAllowlist (a test checks it). The
+// summary looks values up by these names only, so a value recorded through
+// --record-env never reaches it.
+var summaryEnvNames = []string{"HOME", "TMPDIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "CLAUDE_PROJECT_DIR"}
 
 // --record-env is guarded twice, because a value that reaches the log cannot
 // be taken back: the name must not look like a credential (looksSecret), and
@@ -337,7 +445,22 @@ func collectStart(p *process, opts *serveOptions) *startInfo {
 			DiscoverErrorData:    opts.discoverData,
 			InitializeVersion:    opts.initializeVersion,
 			RecordEnv:            opts.recordEnv,
+			InitializeDelayMS:    opts.initializeDelay.Milliseconds(),
+			ExitAfterMS:          opts.exitAfter.Milliseconds(),
+			ExitOnToolCall:       opts.exitOnToolCall,
+			LingerMS:             opts.linger.Milliseconds(),
 		},
+	}
+	if opts.selfExitRequested() {
+		code := opts.exitCode
+		info.Options.ExitCode = &code
+		info.Options.ExitMax = opts.exitMax
+	}
+	if opts.linger > 0 {
+		info.Options.HeartbeatIntervalMS = heartbeatInterval.Milliseconds()
+	}
+	if opts.initializeDelay > 0 {
+		info.Options.DelayHeartbeatIntervalMS = delayHeartbeatInterval.Milliseconds()
 	}
 	if exe, err := os.Executable(); err == nil {
 		info.Executable = exe
@@ -468,6 +591,37 @@ func findInPath(pathList, name string) string {
 		return candidate
 	}
 	return ""
+}
+
+// countSelfExits counts the self_exit records with the given label in the
+// log at path. Lines that are not records are skipped: they cannot be self
+// exits of a probe, and every probe adds its own record whole.
+func countSelfExits(path, label string) (int, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = file.Close() }()
+	reader := bufio.NewReader(file)
+	count := 0
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			var e struct {
+				Event string `json:"event"`
+				Label string `json:"label"`
+			}
+			if json.Unmarshal(line, &e) == nil && e.Event == eventSelfExit && e.Label == label {
+				count++
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return count, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
 }
 
 // readEvents decodes a log. It fails on the first line that is not a record.

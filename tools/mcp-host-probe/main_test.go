@@ -47,6 +47,12 @@ type sessionConfig struct {
 	environ []string
 	cwd     string
 	flags   []string
+	// logPath is the log to use; a fresh one when empty.
+	logPath string
+	// clock replaces the real clock and timers when it is not nil.
+	clock *fakeClock
+	// signals is the signal channel of the probe; nil for none.
+	signals chan os.Signal
 }
 
 func startSession(t *testing.T, flags ...string) *session {
@@ -56,7 +62,10 @@ func startSession(t *testing.T, flags ...string) *session {
 
 func startSessionWith(t *testing.T, cfg sessionConfig) *session {
 	t.Helper()
-	logPath := filepath.Join(t.TempDir(), "probe.jsonl")
+	logPath := cfg.logPath
+	if logPath == "" {
+		logPath = filepath.Join(t.TempDir(), "probe.jsonl")
+	}
 	if cfg.cwd == "" {
 		cfg.cwd = t.TempDir()
 	}
@@ -81,6 +90,12 @@ func startSessionWith(t *testing.T, cfg sessionConfig) *session {
 		stdout:  stdoutW,
 		stderr:  s.stderr,
 		now:     time.Now,
+	}
+	if cfg.clock != nil {
+		p.now, p.after = cfg.clock.Now, cfg.clock.After
+	}
+	if cfg.signals != nil {
+		p.signals = cfg.signals
 	}
 	go func() {
 		code := run(p)
@@ -150,11 +165,17 @@ func (s *session) call(method, params string) map[string]any {
 func (s *session) close() int {
 	s.t.Helper()
 	_ = s.stdin.Close()
+	return s.wait()
+}
+
+// wait returns the exit code of the probe once it has ended.
+func (s *session) wait() int {
+	s.t.Helper()
 	select {
 	case code := <-s.exited:
 		return code
 	case <-time.After(30 * time.Second):
-		s.t.Fatal("the probe did not exit after stdin was closed")
+		s.t.Fatal("the probe did not exit")
 		return -1
 	}
 }
@@ -689,6 +710,19 @@ func TestUsageErrors(t *testing.T) {
 		{"--record-env with a personal access token name", []string{"serve", "--log", logPath, "--record-env", "GH_PAT"}, "looks like a credential"},
 		{"--record-env with a URL name", []string{"serve", "--log", logPath, "--record-env", "DATABASE_URL"}, "looks like a credential"},
 		{"summary without a file", []string{"summary"}, "summary takes exactly one log file"},
+		{"--linger above its bound", []string{"serve", "--log", logPath, "--linger", "61s"}, "--linger must be between 0 and 1m0s"},
+		{"negative --linger", []string{"serve", "--log", logPath, "--linger", "-1s"}, "--linger must be between"},
+		{"--initialize-delay above its bound", []string{"serve", "--log", logPath, "--initialize-delay", "11m"}, "--initialize-delay must be between"},
+		{"--exit-after above its bound", []string{"serve", "--log", logPath, "--exit-after", "2h"}, "--exit-after must be between"},
+		{"--initialize-delay is not a duration", []string{"serve", "--log", logPath, "--initialize-delay", "150"}, "invalid value"},
+		{"--exit-code out of range", []string{"serve", "--log", logPath, "--exit-on-tool-call", "--exit-code", "126"}, "--exit-code must be between 0 and 125"},
+		{"negative --exit-code", []string{"serve", "--log", logPath, "--exit-on-tool-call", "--exit-code", "-1"}, "--exit-code must be between 0 and 125"},
+		{"negative --initialize-delay", []string{"serve", "--log", logPath, "--initialize-delay", "-1s"}, "--initialize-delay must be between"},
+		{"negative --exit-after", []string{"serve", "--log", logPath, "--exit-after", "-1s"}, "--exit-after must be between"},
+		{"--exit-max of zero", []string{"serve", "--log", logPath, "--exit-on-tool-call", "--exit-max", "0"}, "--exit-max must be between 1 and 20"},
+		{"--exit-max above its bound", []string{"serve", "--log", logPath, "--exit-after", "1s", "--exit-max", "21"}, "--exit-max must be between 1 and 20"},
+		{"--exit-code without a trigger", []string{"serve", "--log", logPath, "--exit-code", "3"}, "need --exit-after or --exit-on-tool-call"},
+		{"--exit-max without a trigger", []string{"serve", "--log", logPath, "--exit-max", "2"}, "need --exit-after or --exit-on-tool-call"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -706,6 +740,26 @@ func TestUsageErrors(t *testing.T) {
 	}
 	if _, err := os.Stat(logPath); err == nil {
 		t.Error("a usage error created the log file")
+	}
+}
+
+// TestTimingFlagBoundsAccepted: the bounds themselves are accepted. The
+// probe runs on an empty stdin, so it ends at once and no timer runs.
+// (--linger 60s, which would wait, is covered by the linger tests.)
+func TestTimingFlagBoundsAccepted(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "probe.jsonl")
+	code, stdout, stderr := runOnce(t, "serve", "--log", logPath,
+		"--initialize-delay", "10m", "--exit-after", "1h", "--exit-code", "125", "--exit-max", "20")
+	if code != exitOK || stdout != "" {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	opts := readLog(t, logPath)[0].Start.Options
+	if opts.InitializeDelayMS != 600000 || opts.ExitAfterMS != 3600000 || opts.ExitCode == nil || *opts.ExitCode != 125 || opts.ExitMax != 20 {
+		t.Errorf("options = %+v", opts)
+	}
+	code, _, stderr = runOnce(t, "serve", "--log", logPath, "--exit-on-tool-call", "--exit-code", "0", "--exit-max", "1")
+	if code != exitOK {
+		t.Errorf("lower bounds: code = %d, stderr = %q", code, stderr)
 	}
 }
 

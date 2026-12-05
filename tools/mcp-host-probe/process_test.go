@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -25,15 +26,64 @@ import (
 // The environment is never inherited from the test process (README §14.1).
 func childCommand(t *testing.T, dir string, env []string, flags ...string) (*exec.Cmd, string) {
 	t.Helper()
+	logPath := filepath.Join(t.TempDir(), "probe.jsonl")
+	return childCommandWithLog(t, dir, env, logPath, flags...), logPath
+}
+
+// childCommandWithLog is childCommand with a given log, so that several
+// children can share one.
+func childCommandWithLog(t *testing.T, dir string, env []string, logPath string, flags ...string) *exec.Cmd {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	logPath := filepath.Join(t.TempDir(), "probe.jsonl")
 	cmd := exec.Command(exe, append([]string{childArg, "serve", "--log", logPath}, flags...)...)
 	cmd.Dir = dir
 	cmd.Env = env
-	return cmd, logPath
+	return cmd
+}
+
+// syncBuffer collects the stderr of a child. The test may read it while the
+// child runs, and wait for a text to appear, without sleeping.
+type syncBuffer struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	changed chan struct{}
+}
+
+func newSyncBuffer() *syncBuffer {
+	return &syncBuffer{changed: make(chan struct{}, 1)}
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	n, err := b.buf.Write(p)
+	b.mu.Unlock()
+	select {
+	case b.changed <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// waitFor returns once the buffer contains text.
+func (b *syncBuffer) waitFor(t *testing.T, text string) {
+	t.Helper()
+	deadline := time.After(30 * time.Second)
+	for !strings.Contains(b.String(), text) {
+		select {
+		case <-b.changed:
+		case <-deadline:
+			t.Fatalf("stderr of the probe process never contained %q: %s", text, b)
+		}
+	}
 }
 
 // child is a probe process driven through its stdio.
@@ -45,13 +95,19 @@ type child struct {
 	// stdoutPipe is the read end behind stdout; closing it makes the next
 	// write of the probe fail.
 	stdoutPipe io.Closer
-	stderr     *bytes.Buffer
+	stderr     *syncBuffer
 	logPath    string
 }
 
 func startChild(t *testing.T, dir string, env []string, flags ...string) *child {
 	t.Helper()
-	cmd, logPath := childCommand(t, dir, env, flags...)
+	logPath := filepath.Join(t.TempDir(), "probe.jsonl")
+	return startChildWithLog(t, dir, env, logPath, flags...)
+}
+
+func startChildWithLog(t *testing.T, dir string, env []string, logPath string, flags ...string) *child {
+	t.Helper()
+	cmd := childCommandWithLog(t, dir, env, logPath, flags...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +116,7 @@ func startChild(t *testing.T, dir string, env []string, flags ...string) *child 
 	if err != nil {
 		t.Fatal(err)
 	}
-	stderr := &bytes.Buffer{}
+	stderr := newSyncBuffer()
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
