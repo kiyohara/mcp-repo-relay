@@ -150,15 +150,15 @@ func TestStageString(t *testing.T) {
 	t.Parallel()
 	// The numbers are part of the contract (docs/design/m1-hub.md §2.2).
 	want := map[Stage]string{
-		1: "preflight", 2: "spawn", 3: "port", 4: "ready", 5: "exited",
-		0: "stage(0)", 6: "stage(6)",
+		1: "preflight", 2: "spawn", 3: "port", 4: "ready", 5: "exited", 6: "owner",
+		0: "stage(0)", 7: "stage(7)",
 	}
 	for stage, name := range want {
 		if got := stage.String(); got != name {
 			t.Errorf("Stage(%d).String() = %q, want %q", int(stage), got, name)
 		}
 	}
-	if StagePreflight != 1 || StageSpawn != 2 || StagePort != 3 || StageReady != 4 || StageExited != 5 {
+	if StagePreflight != 1 || StageSpawn != 2 || StagePort != 3 || StageReady != 4 || StageExited != 5 || StageOwner != 6 {
 		t.Error("the Stage constants do not have the values of the contract")
 	}
 }
@@ -188,7 +188,7 @@ func TestStartError(t *testing.T) {
 		t.Errorf("errors.Is does not find ErrLeftBehind in %v", joined)
 	}
 
-	for stage := StagePreflight; stage <= StageExited; stage++ {
+	for stage := StagePreflight; stage <= StageOwner; stage++ {
 		message := (&StartError{Stage: stage, Err: errors.New("cause")}).Error()
 		if !strings.HasPrefix(message, "upstream ") || !strings.HasSuffix(message, ": cause") {
 			t.Errorf("Error() of %v = %q", stage, message)

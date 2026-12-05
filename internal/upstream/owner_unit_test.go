@@ -1,0 +1,249 @@
+//go:build linux || darwin
+
+package upstream
+
+import (
+	"errors"
+	"net"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The unit tests of the owner check (docs/design/m2-owner-check.md §8.2):
+// listeners of the test process, looked for in the process group of the
+// test process.
+
+// listenMode is how a test listener binds.
+type listenMode string
+
+const (
+	modeLoopback4 listenMode = "127.0.0.1"
+	modeWild4     listenMode = "0.0.0.0"
+	modeWild6     listenMode = "[::]"        // dual stack
+	modeV6Only    listenMode = "[::] v6only" // IPV6_V6ONLY
+)
+
+// rawListen listens on port in the mode, with SO_REUSEADDR (as Go and most
+// servers do) and, if reusePort is set, SO_REUSEPORT. Port 0 picks one.
+func rawListen(mode listenMode, port int, reusePort bool) (net.Listener, error) {
+	v6 := mode == modeWild6 || mode == modeV6Only
+	family := syscall.AF_INET
+	if v6 {
+		family = syscall.AF_INET6
+	}
+	fd, err := syscall.Socket(family, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		return nil, err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = syscall.Close(fd)
+		}
+	}()
+	syscall.CloseOnExec(fd)
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		return nil, err
+	}
+	if reusePort {
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, soReusePort, 1); err != nil {
+			return nil, err
+		}
+	}
+	var sa syscall.Sockaddr
+	switch mode {
+	case modeLoopback4:
+		sa = &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}
+	case modeWild4:
+		sa = &syscall.SockaddrInet4{Port: port}
+	default:
+		only := 0
+		if mode == modeV6Only {
+			only = 1
+		}
+		if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, only); err != nil {
+			return nil, err
+		}
+		sa = &syscall.SockaddrInet6{Port: port}
+	}
+	if err := syscall.Bind(fd, sa); err != nil {
+		return nil, err
+	}
+	if err := syscall.Listen(fd, 128); err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "listener")
+	keep = true
+	listener, err := net.FileListener(file)
+	_ = file.Close()
+	return listener, err
+}
+
+// mustListen is rawListen that fails the test on an error and closes the
+// listener at the end of the test.
+func mustListen(t *testing.T, mode listenMode, port int, reusePort bool) net.Listener {
+	t.Helper()
+	listener, err := rawListen(mode, port, reusePort)
+	if err != nil {
+		t.Fatalf("listen %s port %d reuseport=%v: %v", mode, port, reusePort, err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener
+}
+
+// setReusePort turns SO_REUSEPORT on for a listener that is already
+// listening (G').
+func setReusePort(t *testing.T, listener net.Listener) {
+	t.Helper()
+	if err := turnOnReusePort(listener); err != nil {
+		t.Fatalf("set SO_REUSEPORT: %v", err)
+	}
+}
+
+func turnOnReusePort(listener net.Listener) error {
+	conn, ok := listener.(syscall.Conn)
+	if !ok {
+		return errors.New("the listener has no raw connection")
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var optErr error
+	if err := raw.Control(func(fd uintptr) {
+		optErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, soReusePort, 1)
+	}); err != nil {
+		return err
+	}
+	return optErr
+}
+
+func ownGroup() int { return syscall.Getpgrp() }
+
+func requireReason(t *testing.T, what string, got, want OwnerReason) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%s: reason = %q, want %q", what, got, want)
+	}
+}
+
+func TestOwnerSelf(t *testing.T) {
+	t.Parallel()
+	if err := CheckOwnerSupport(); err != nil {
+		t.Fatalf("CheckOwnerSupport: %v", err)
+	}
+}
+
+func TestOwnerSelfErrorWording(t *testing.T) {
+	t.Parallel()
+	err := selfTestError(selfTestReuseNotSeen)
+	want := "the owner check of the upstream's port does not work on this system (SO_REUSEPORT not detected); an exec upstream cannot be used here"
+	if err.Error() != want {
+		t.Fatalf("message = %q, want %q", err.Error(), want)
+	}
+}
+
+func TestOwnerErrorWording(t *testing.T) {
+	t.Parallel()
+	err := &OwnerError{Reason: OwnerChanged, Port: 4242}
+	if got, want := err.Error(), "the listener on 127.0.0.1:4242 is not the upstream's (changed)"; got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+	if !errors.Is(err, ErrNotVerified) {
+		t.Fatal("OwnerError does not wrap ErrNotVerified")
+	}
+	atReady := &OwnerError{Reason: OwnerNoListener, Port: 4242, atReady: true}
+	if got := atReady.Error(); !strings.HasPrefix(got, "the listener on 127.0.0.1:4242 is not the upstream's (no_listener); ") ||
+		!strings.Contains(got, "exactly 127.0.0.1:${port}, without SO_REUSEPORT") || !strings.Contains(got, "--listen-host 127.0.0.1") {
+		t.Fatalf("message at ready = %q", got)
+	}
+	start := &StartError{Stage: StageOwner, Err: atReady}
+	if !strings.HasPrefix(start.Error(), "upstream port could not be verified: the listener on 127.0.0.1:4242") {
+		t.Fatalf("StartError = %q", start.Error())
+	}
+}
+
+func TestOwnerFindRules(t *testing.T) {
+	t.Parallel()
+	h := defaultOwnerHooks()
+	pgid := ownGroup()
+
+	plain := mustListen(t, modeLoopback4, 0, false)
+	port := listenerPort(plain)
+	id, reason := findListener(h, pgid, port, nil)
+	requireReason(t, "plain 127.0.0.1", reason, "")
+	requireReason(t, "recheck of plain 127.0.0.1", recheckListener(h, port, id), "")
+	// The child must not be reaped.
+	_, reason = findListener(h, pgid, port, func() bool { return false })
+	requireReason(t, "plain 127.0.0.1 of a reaped child", reason, OwnerNoListener)
+
+	reuse := mustListen(t, modeLoopback4, 0, true)
+	_, reason = findListener(h, pgid, listenerPort(reuse), nil)
+	requireReason(t, "127.0.0.1 with SO_REUSEPORT", reason, OwnerReusePort)
+
+	wild4 := mustListen(t, modeWild4, 0, false)
+	_, reason = findListener(h, pgid, listenerPort(wild4), nil)
+	requireReason(t, "0.0.0.0", reason, OwnerNoListener)
+
+	wild6 := mustListen(t, modeWild6, 0, false)
+	_, reason = findListener(h, pgid, listenerPort(wild6), nil)
+	requireReason(t, "[::]", reason, OwnerNoListener)
+
+	free := pickPort(t)
+	_, reason = findListener(h, pgid, free, nil)
+	requireReason(t, "a free port", reason, OwnerNoListener)
+
+	// Another group (the id of a group that cannot be ours) does not hold it.
+	_, reason = findListener(h, pgid+1_000_000, port, nil)
+	requireReason(t, "another group", reason, OwnerNoListener)
+}
+
+// TestOwnerLateReusePort is G': the listener turns SO_REUSEPORT on after it
+// was found; another listener shares the port and closes again. The recheck
+// refuses, also after the other one has gone.
+func TestOwnerLateReusePort(t *testing.T) {
+	t.Parallel()
+	h := defaultOwnerHooks()
+	child := mustListen(t, modeLoopback4, 0, false)
+	port := listenerPort(child)
+	id, reason := findListener(h, ownGroup(), port, nil)
+	requireReason(t, "find", reason, "")
+
+	setReusePort(t, child)
+	other, err := rawListen(modeLoopback4, port, true)
+	if err != nil {
+		t.Fatalf("the other listener could not share the port: %v", err)
+	}
+	if reason := recheckListener(h, port, id); reason == "" {
+		t.Fatal("recheck passed while another listener shares the port")
+	}
+	_ = other.Close()
+	requireReason(t, "recheck after the other one closed", recheckListener(h, port, id), OwnerReusePort)
+}
+
+// TestOwnerGapA is gap A: the listener closes after it was found, and
+// another one takes the port.
+func TestOwnerGapA(t *testing.T) {
+	t.Parallel()
+	h := defaultOwnerHooks()
+	child, err := rawListen(modeLoopback4, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listenerPort(child)
+	id, reason := findListener(h, ownGroup(), port, nil)
+	requireReason(t, "find", reason, "")
+	_ = child.Close()
+	// On macOS the port is now and then busy for a moment after the close
+	// (the tests of internal/hub saw the same; see TestRunTakenAfterReady
+	// there), so try for a while.
+	other, err := listenRetry(modeLoopback4, port, false, 2*time.Second)
+	if err != nil {
+		t.Fatalf("the other listener could not take the port: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	requireReason(t, "recheck", recheckListener(h, port, id), OwnerChanged)
+}
