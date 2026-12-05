@@ -721,7 +721,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 |---|---|
 | 前提条件の確認 | `scripts/dev-doctor.sh`（E2E の前は `scripts/dev-doctor.sh --e2e`。こちらは本物の `op` を実行するので、ユーザーの確認を得てから） |
 | コンテナでコマンドを実行する | `scripts/dev.sh <command...>`（例: `scripts/dev.sh go test ./...`、`scripts/dev.sh golangci-lint run`） |
-| push の前の確認（CI と同じ内容: build、vet、test、race detector つきの test、lint） | `scripts/dev.sh check` |
+| push の前の確認（CI と同じ内容: build、vet、test、race detector つきの test、lint。vet と lint は darwin 向けにも回す（`GOOS=darwin` の arm64 と amd64 の vet、arm64 の lint。実行はしない）） | `scripts/dev.sh check` |
 | macOS 向けのバイナリを作る | `scripts/build-darwin.sh`（`bin/mcp-repo-relay` に出力。`bin/mcp-repo-relay version` で動作を確認できる） |
 | macOS でテストを実行する | `scripts/test-darwin.sh [パッケージ...] [-- -test.v など]`（テスト用バイナリは `bin/darwin-test/` に出力） |
 | macOS でテストを race detector つきで実行する（opt-in。プロセスを扱う変更の PR と、マイルストーンの区切りで） | `scripts/test-darwin.sh --race [パッケージ...] [-- -test.v など]`（テスト用バイナリは `bin/darwin-test-race/` に出力） |

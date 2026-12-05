@@ -3,7 +3,7 @@
 #
 #   scripts/dev.sh go test ./...
 #   scripts/dev.sh golangci-lint run
-#   scripts/dev.sh check        # build, vet, test, race and lint: run this before every push
+#   scripts/dev.sh check        # build, vet, test, race and lint (plus darwin vet and lint): run this before every push
 #   scripts/dev.sh              # interactive shell (needs a terminal)
 #
 # Go and golangci-lint exist only in the container. The repository (or the git
@@ -22,13 +22,18 @@ cd "${repo_root}"
 
 # The same steps as .github/workflows/ci.yml. The race detector needs cgo, so
 # CGO_ENABLED=1 is set for that one command only; everything else keeps the
-# CGO_ENABLED=0 of compose.yaml.
+# CGO_ENABLED=0 of compose.yaml. The darwin code is vetted (arm64 and amd64)
+# and linted (arm64) without being run, as CI does; the darwin tests run on the
+# Mac with scripts/test-darwin.sh.
 check='set -eux
 go build ./...
 go vet ./...
+GOOS=darwin GOARCH=arm64 go vet ./...
+GOOS=darwin GOARCH=amd64 go vet ./...
 go test ./...
 CGO_ENABLED=1 go test -race ./...
-golangci-lint run'
+golangci-lint run
+GOOS=darwin GOARCH=arm64 golangci-lint run'
 
 if [ "$#" -eq 0 ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
   echo "dev: an interactive shell needs a terminal; pass a command, for example: scripts/dev.sh check" >&2
