@@ -5,6 +5,12 @@
 - **手順（§3、§4、§7）は、ユーザー本人が自分の手で実行する前提で書いてある。** エージェントは host を起動しない。host の起動は、ユーザーのアカウント、承認、host 自身による user 側の状態の書き換えを伴うため（§1）。
 - **この文書の手順は、まだ誰も実行していない。** 道具（`mcp-host-probe`）は、自動テストと、手で作った入力で確かめてある（§8）。host についての記述は、公式ドキュメントの要約と推測で、実行した結果で直す。
 - 始める前に §1 を読む。host を起動すると何が残り、何が動くかをまとめてある。**特に、§1.1 の「最小限の回を、いま始める場合の条件」と「Claude Code の順番の決まり」**（守らないと、Claude Code の測り直しに 7 日かかりうる）。
+- **フラグの回（§4.7 の「自分で終わる回」、§4.8、§4.9。probe のフラグ `--exit-after`、`--exit-on-tool-call`、`--initialize-delay`、`--linger` を使う回）の注意。** 詳しくは各節。
+  - Claude Code の順番の決まり（§1.1）は、フラグの回にも当てはまる。Claude Code のフラグの回は、どれも D2 の後に行う。
+  - `--exit-max` の数（自分から終わった回数）は、ログと label ごとに残る。フラグの回は、確認ごとに専用のログと label を使う形にしてある。やり直すときは、ログの名前を変える（§4.7）。
+  - `--linger` を付けた probe（§4.8）は、host が止めても最大 60 秒残る。`pgrep` での確認と片付け（§7）は、待ってから行う。linger 中の probe には、自分で SIGTERM を送らない（記録されるだけで止まらず、host の動きの記録と混ざる）。
+  - `summary` に、`HOME`、`TMPDIR`、`CLAUDE_PROJECT_DIR` の値が出る（`cwd` と `PATH` の行と同じく、ユーザー名を含む）。結果の欄に写すときと、人に見せるときは伏せる（§5）。
+  - `--exit-on-tool-call` の error の形と、`--exit-code` の既定（3）は、まだ merge されていない relay の設計メモ（PR #37）の案に合わせてある（PR #39）。メモが変わると、ずれうる。
 
 | 確かめること | 出どころ | 記録のどこを見るか（§5） |
 |---|---|---|
@@ -22,14 +28,16 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 |---|---|---|---|---|---|
 | C1 | 最初のメッセージ（`initialize` か `server/discover` か）と、error の後に `initialize` に戻るか、どの code で | §4.1 の A と B、§4.2〜§4.4（`first message` が `server/discover` なら、変種の回） | 2〜6 | 最小限 | 分かる。relay が `server/discover` に返す code（メモの §10.2 の仮の値は `-32601`）を決める材料。新しい握手のメソッドが `server/discover` でなければ、probe の変種は効かない（§6.3 の最後の行） |
 | C2 | どの code でも戻らない host があるか | C1 と同じ回 | 4〜7 | 最小限 | 試す code（`-32601`、`-32022`、`-32603`）の範囲で分かる。戻らない host があれば、メモの §10.3 の場合 4（ユーザーの判断） |
-| C3 | host が起動の待ちをどこで打ち切るか | §4.9（**probe の変更の後**） | 20 | probe の変更の後 | いまの probe では分からない（`initialize` にすぐ答えるので、host が待つ時間に届かない。§9）。Codex の `startup_timeout_sec` の既定（10 秒）はドキュメントで分かっていて、メモは、その案内を確認を待たずに書ける部分としている。メモの B1 の材料 |
+| C3 | host が起動の待ちをどこで打ち切るか | §4.9（`--initialize-delay`） | 20 | フラグの回 | 分かる: host が `initialize` の応答を何秒待つか、どう打ち切るか（stdin を閉じる、signal、SIGKILL、取り消しの通知だけ）、打ち切った後に起動し直すか。遅らせる時間は、150 秒（relay の最悪の起動、約 140 秒より長い）と 4 秒。Codex は `startup_timeout_sec` を足した回も行う（キーの位置は確かめていない。§4.9）。Codex の既定（10 秒）はドキュメントで分かっていて、メモは、その案内を確認を待たずに書ける部分としている。probe は `initialize` の要求が届いた時刻から数える（§9）。メモの B1 の材料 |
 | C4 | Claude Code の「新しい版を尋ねるのを 7 日間省く」が relay に効くか | §4.1 の D（B の直後）と D2（§4.7 の後） | 2（D と D2） | 続き | D で、B の回（error を返し、ふつうに閉じた）の後に省かれるかが分かる（error と閉じたことのどちらが原因かは区別できない）。D2 で、運転中に server が終わった後に省かれるかが分かる（relay がメモの §8 の場面で終わると、これに当たる）。状態の保存場所と消し方は分からない |
 | C5 | Cursor に `type: "stdio"` が要るか | §3.3 の `probe` と `probe-notype`、§4.3、§4.4 | 16 | 最小限 | 分かる |
-| C6 | host が渡す環境（Codex の `env_vars` など）。PATH が狭いか | 最小限の回の記録を、§5 の「環境の値を見る」で読む。GUI からの起動は §4.6 | 11、13、21。GUI は 12 | 最小限（記録を読むだけ。host を起動し直さない）。GUI は全部 | 分かる。`HOME`、`TMPDIR`、`XDG_STATE_HOME` の値で、state dir と socket の置き場所（メモの §4.3、§4.4）が host ごとに変わるかを見る（メモの §10.4、§16）。値は `summary` に出ないので、生のログから読む |
-| C7 | host が relay を止める手順（stdin を閉じるか、signal か）と stderr の扱い | どの回でも、要約の `exit` と `stdio` の行。閉じ方を変えるのは §4.8 | 14、19 | ふつうの閉じ方は最小限。閉じ方の変種は全部。その後の動きは probe の変更の後 | host の最初の動き（stdin を閉じたか、どの signal か）と、stderr が pipe かは分かる。その後に host が待つ時間と、SIGKILL に進むかは、いまの probe では分からない（probe は最初の動きで終わる。§9） |
-| C8 | 運転中に server（relay）が自分で終わったとき、host がそれを自動で起動し直すか（何回、どの間隔で。利用者の操作が要るか） | §4.7 | 17、18 | 続き | probe を手で止めたとき（SIGTERM なら終了コード 0、SIGKILL なら signal による終了）の反応は分かる。メモの案の relay の終わり方（要求に error を返してから、終了コード 3、または 1 か 2。メモの §8、§9.2。B2 は未決）にそろえた止め方は、probe の変更の後（§9）。メモの B2 の材料 |
+| C6 | host が渡す環境（Codex の `env_vars` など）。PATH が狭いか | 最小限の回の記録を、§5 の「環境の値を見る」で読む。GUI からの起動は §4.6 | 11、13、21。GUI は 12 | 最小限（記録を読むだけ。host を起動し直さない）。GUI は全部 | 分かる。`HOME`、`TMPDIR`、`XDG_STATE_HOME` の値で、state dir と socket の置き場所（メモの §4.3、§4.4）が host ごとに変わるかを見る（メモの §10.4、§16）。値は `summary` の `env HOME:` などの行に出る（ユーザー名を含むので、写すときは伏せる） |
+| C7 | host が relay を止める手順（stdin を閉じるか、signal か）と stderr の扱い | どの回でも、要約の `exit` と `stdio` の行。最初の動きの後の動きと、閉じ方を変えるのは §4.8（`--linger`） | 14、19 | 最初の動きは最小限。ふつうの閉じ方での、その後の動きはフラグの回。閉じ方の変種は全部 | host の最初の動き（stdin を閉じたか、どの signal か）と、stderr が pipe かは分かる。`--linger` で、その後に host が送るもの（signal、stdin を閉じる）とその時刻、SIGKILL に進むか（250 ms の幅で）が、60 秒まで分かる。60 秒より長く待つ host は「60 秒以上」としか分からない。host が先に終わって probe だけが残ったのか、host が待ったのかは、要約からは区別できない（§4.8 の 5 で、host の側を見る） |
+| C8 | 運転中に server（relay）が自分で終わったとき、host がそれを自動で起動し直すか（何回、どの間隔で。利用者の操作が要るか） | §4.7（手で止める回と、自分で終わる回） | 17、18、22、23 | 手で止めるのは続き。自分で終わるのはフラグの回 | 手で止める回で、SIGTERM（終了コード 0）と SIGKILL への反応が分かる。自分で終わる回（`--exit-after`）で、メモの案の relay の終了コード 3（メモの §8、§9.2。B2 は未決）への反応と、起動し直しの回数と間隔（要約の `previous run:` の行）が分かる。任意の `--exit-on-tool-call`（モデルを呼ぶ）で、要求に error を返してから終わる場面（メモの §8 の場面に近い）も見られる。終了コード 1、2 は試さない（§4.7）。メモの B2 の材料 |
 
-この節を足す前の手順で足りなかったのは、C8（運転中に probe を止める手順がなかった。§6.2 の 7 は、error の後に起動し直すかだけを見る）、C6 の値の読み方、C7 の閉じ方の変種、C3（いまの probe では測れない）、C4 の D2。§4.7〜§4.9 と §5 に足した。
+この節を足す前の手順で足りなかったのは、C8（運転中に probe を止める手順がなかった。§6.2 の 7 は、error の後に起動し直すかだけを見る）、C6 の値の読み方、C7 の閉じ方の変種、C3（その時点の probe では測れなかった）、C4 の D2。§4.7〜§4.9 と §5 に足した。
+
+（2026-12-05）probe に、PR #39 で、`--initialize-delay`、`--exit-after`、`--exit-on-tool-call`、`--exit-code`、`--exit-max`、`--linger` が入った（§2.1）。それを使う手順を、§4.7 の「自分で終わる回」、§4.8、§4.9 に書き、新しい回（フラグの回。§1.1）にまとめた。C6 の値は `summary` に出るようになった（§5）。
 
 ## 1. host を起動する前に知っておくこと
 
@@ -45,44 +53,44 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
   - Codex: `-c`（`--config`）で設定の値を上書きでき、`mcp_servers.<名前>.enabled` で server を無効にできる（どちらもドキュメント）。2つを組み合わせて、user 側の server を起動のときだけ無効にできるはず（組み合わせは推測。試していない）。
   - Cursor（IDE）: 起動のしかたでは止められない（記載なし）。設定の一覧で、global の server を、確認の間だけ手で無効にする（切り替えがプロジェクトごとか、全体かは書かれていない）。
   - cursor-agent: 記載なし。`agent mcp disable <名前>` で無効にできるが、プロジェクトごとかどうかは書かれていない。
-- **プロンプトを送らない。** 手順は、host を開き、MCP server の状態を見て、閉じるだけで済むように組んである（MCP の接続と tool の一覧までは、モデルなしで進むはず。推測）。プロンプトを送ると、モデルを呼び、契約の利用枠か、API key の従量課金を使う。送るのは、手順が「任意」「モデルを呼ぶ」と書いている箇所（`tools/call` の確認、Codex で server が起動しない場合の最初の発言、§4.7 の 6 の「要求をきっかけに起動し直すか」）だけで、送るかどうかは自分で決める。
+- **プロンプトを送らない。** 手順は、host を開き、MCP server の状態を見て、閉じるだけで済むように組んである（MCP の接続と tool の一覧までは、モデルなしで進むはず。推測）。プロンプトを送ると、モデルを呼び、契約の利用枠か、API key の従量課金を使う。送るのは、手順が「任意」「モデルを呼ぶ」と書いている箇所（`tools/call` の確認、Codex で server が起動しない場合の最初の発言、§4.7 の手で止める回の 6 の「要求をきっかけに起動し直すか」、§4.7 の自分で終わる回の 7 の `--exit-on-tool-call`）だけで、送るかどうかは自分で決める。
 - **プロンプトを送らなくても、モデルを使わないとは言い切れない。** host を開いただけで裏でモデルを使うことがないとは、どの host のドキュメントにも書かれていない。Claude Code のドキュメントには、待機中でも session recap と idle compaction が token を使うことがある、とある。開いたら、長く放置せずに閉じる。
 - **Claude Code の判断は、runtime を指定した回で行う。** Claude Code は、stdio の server に新しい版を尋ねるのを 7 日間省くことがあり、この状態の消し方は公開されていない（§4.1）。一度この状態になると、何も設定しない起動は、元の条件では測り直せない。D14 の判断に使うのは、`MCP_SDK_GENERATION=v2` と `MCP_PROTOCOL_NEGOTIATION=auto` を付けた回（§4.1 の B）。何も設定しない回（A）は、初めての1回だけが参考になる。
 - **host は、自分の user 側の状態を書き換える。** 承認や trust の選択、最近開いたフォルダ、セッションの履歴などが、確認用のフォルダのパスと一緒に残る。保存場所が公開されていないものがあり、**片付け（§7）をしても、完全には元に戻せないことがある。**
 - **自分で作るもの**は、1つのフォルダ（§3.2 の `BASE`。例では `~/mcp-host-probe-check`）の下にまとまる: 確認用のプロジェクト（`check`）、その中の設定ファイル、worktree の変種を試すなら `check-wt`、ログ（`log`）。片付けは、このフォルダを消すだけ。このリポジトリ、slapex、E2E リポジトリには何も置かない（`bin/mcp-host-probe` は gitignore 済みの成果物）。
-- **本物の `op`、token、E2E リポジトリ（`mcp-repo-relay-e2e`）は使わない。** 設定ファイルに `env` を書かず、`--record-env` に足す変数は §2.3 の2つだけにする（§4.7〜§4.9 で足すものはない）。`op` に届きうるのは、上に書いた user 側の MCP server と hook の経路だけ。
-- **signal を送るのは probe のプロセスだけ。** §4.7 では、ターミナルから probe に signal を送って止める。§4.7 の止める行は、その pid のコマンドラインが probe 本体（probe の絶対パスと ` serve ` で始まる）のときだけ signal を送り、そうでなければ何も送らない形にしてある。host、user 側のほかの MCP server、ほかのプロセスには送らない。
+- **本物の `op`、token、E2E リポジトリ（`mcp-repo-relay-e2e`）は使わない。** 設定ファイルに `env` を書かず、`--record-env` に足す変数は §2.3 の2つだけにする（§4.7〜§4.9 で足すものはない。§4.9 の Claude Code の設定も、同じ2つ）。`op` に届きうるのは、上に書いた user 側の MCP server と hook の経路だけ。
+- **signal を送るのは probe のプロセスだけ。** §4.7 の手で止める回では、ターミナルから probe に signal を送って止める。§4.7 の止める行は、その pid のコマンドラインが probe 本体（probe の絶対パスと ` serve ` で始まる）のときだけ signal を送り、そうでなければ何も送らない形にしてある。host、user 側のほかの MCP server、ほかのプロセスには送らない。フラグの回（§4.7 の自分で終わる回、§4.8、§4.9）では、probe に signal を送らない（host の動きを見る回なので）。送るのは、host を閉じても残った probe を片付けるときだけ（§7）。
 
 **所要の見込み**（まだ誰も実行していないので、見込み）
 
-回は4つに分かれる。M2 の設計に効く順は、C1 と C2（最小限）、C8（続き。設計メモの B2 の材料）、C3（probe の変更の後。B1 の材料）。C1〜C8 と手順の対応は、§1 の前の表。
+回は4つに分かれる。行う順は、最小限、続き、フラグの回、全部（全部とフラグの回は、どちらか、または両方を省いてもよい）。M2 の設計に効く順は、C1 と C2（最小限）、C8（続きとフラグの回。設計メモの B2 の材料）、C3（フラグの回。B1 の材料）。C1〜C8 と手順の対応は、§1 の前の表。
 
 | 回 | 中身 | host を起動する回数 | 時間 |
 |---|---|---|---|
 | 最小限（D14 に必要な分。C1、C2。C5 と C6 も同じ記録から読める） | Claude Code の A と B、Codex、Cursor の IDE、cursor-agent を1回ずつ。C6 は、§5 の「環境の値を見る」で記録を読むだけ | 5 回ほど | 準備を含めて 30〜45 分 |
-| 続き（C8、C4。最小限の後に、同じ準備のまま） | Claude Code の D（B の直後に行い、そのセッションの中で §4.7）と D2。Codex と Cursor の IDE を開き直して §4.7（その host の最小限の回が済んでから。最小限の回のセッションには組み込まない） | 4〜5 回（Codex は、SIGKILL を試すために開き直すことがある） | 20〜30 分。起動し直す host があれば（止めるのが最大 5 回になる）40 分ほど |
-| 全部 | 上に加えて、Claude Code の C と、`CHECK` での `claude mcp list`（どちらも D2 の後）、Codex と Cursor の変種の回（`server/discover` を送る場合だけ）、サブフォルダと worktree からの起動（host ごとに 2 回）、閉じ方の変種（§4.8。host ごとに 2〜3 回）、GUI からの起動（2 回）、対話の cursor-agent での §4.7（任意） | 25 回前後 | 2 時間半ほど |
-| probe の変更の後 | §4.9（C3）。§4.7 の、終了コードを relay にそろえた止め方。§4.8 の、最初の動きの後の動き（§9） | host ごとに 1〜2 回 | probe を変える PR で見積もる |
+| 続き（C8、C4。最小限の後に、同じ準備のまま） | Claude Code の D（B の直後に行い、そのセッションの中で §4.7 の手で止める回）と D2。Codex と Cursor の IDE を開き直して §4.7 の手で止める回（その host の最小限の回が済んでから。最小限の回のセッションには組み込まない） | 4〜5 回（Codex は、SIGKILL を試すために開き直すことがある） | 20〜30 分。起動し直す host があれば（止めるのが最大 5 回になる）40 分ほど |
+| フラグの回（C8 の自分で終わる形、C3、C7 の linger。続きの後に。Claude Code は D2 の後） | §3.5 で設定ファイルを保存してから、Claude Code、Codex、Cursor の IDE のそれぞれで、§4.7 の自分で終わる回（C8）、§4.9（C3）、§4.8 の (0) ふつうの閉じ方（C7）を1回ずつ。Codex は §4.9 を2回（`startup_timeout_sec` のありとなし）。終えたら §3.5 で戻す。任意: §4.7 の自分で終わる回の 7（`--exit-on-tool-call`。モデルを呼ぶ）、cursor-agent での §4.9 | 10 回 | 1 時間半ほど（待つ時間が長い。§4.9 は1回に約 3 分、§4.7 は最大で 30 秒の5回と、その後の 2 分、§4.8 は1回に 70 秒） |
+| 全部 | 上に加えて、Claude Code の C と、`CHECK` での `claude mcp list`（どちらも D2 の後）、Codex と Cursor の変種の回（`server/discover` を送る場合だけ）、サブフォルダと worktree からの起動（host ごとに 2 回）、閉じ方の変種（§4.8 の (1)、(2)。linger の設定で。host ごとに 2 回）、GUI からの起動（2 回）、対話の cursor-agent での §4.7 の手で止める回（任意） | 25 回前後 | 3 時間ほど |
 
 最小限の回だけで止めてもよい。cwd の変種（§4.5）と GUI からの起動（§4.6）は、M4 で改めて行ってもよい。
 
 **最小限の回を、いま始める場合の条件**（続きの回を後日に回す場合も、この3つを守る）
 
-1. **§4.7（probe を止める手順）を、最小限の回のセッションに組み込まない。** §4.7 は続きの回で、その host の最小限の回（変種の回を含む）が済んでから行う。
+1. **§4.7（probe を止める手順）を、最小限の回のセッションに組み込まない。** §4.7 は続きの回（手で止める回）とフラグの回（自分で終わる回）で、その host の最小限の回（変種の回を含む）が済んでから行う。
 2. **B の後は、D まで、probe を読み込む形で Claude Code を起動しない。** 当たるのは、下の「probe を読み込む Claude Code の起動」の全部（ほかの host の回は、挟んでよい）。
 3. **続きの回は、B から 7 日以内に、Claude Code の D から始める。**
 
 **probe を読み込む Claude Code の起動**（この文書では、probe の設定は、確認用のフォルダの `.mcp.json`（project の設定）にだけ置き、user 側の設定には足さない。§3.3）:
 
-- `CHECK` で起動する（`cd "${CHECK:?}" && claude` の形。環境変数の有無によらない）。
+- `CHECK` で起動する（`cd "${CHECK:?}" && claude` の形。環境変数の有無によらない。フラグの回（§4.7 の自分で終わる回、§4.8、§4.9）の起動も含む）。
 - `CHECK` の下のフォルダ（§4.5 の `sub/dir`）と、`check-wt`（§4.5 の worktree。`.mcp.json` を写してある）で起動する。
 - `CHECK`、その下、`check-wt` で実行する `claude mcp list` と `claude mcp get`。
 - `--strict-mcp-config --mcp-config` に、確認用の `.mcp.json` を渡す起動（どのフォルダで実行しても、probe を読み込む）。
 - GUI（デスクトップアプリ、IDE の拡張。§4.6）から、`CHECK`、その下、`check-wt` を開く起動。
 
-`CHECK` と関係のないフォルダでの、ふだんの Claude Code の使用（このリポジトリでの作業を含む）は、この決まりの外。そこでは probe の設定を読まない（probe は project の設定にだけあるため。`claude mcp list` と `claude mcp get` も、ほかのフォルダで実行すれば、probe を読み込まない見込み）。**ただし、この線引きは、「省く」状態が server ごと（probe の server ごと）に持たれる、という見立てに立つ【推測。確かめていない】。** ドキュメントの例は「尋ねられた server が終了したとき」で、状態の持ち方と保存場所は書かれていない（§4.1）。気になるなら、続きの回の D を、B と同じ日に、間を空けずに行えば（その間、Claude Code をほかで使わない）、この推測に頼らずに済む。
+`CHECK` と関係のないフォルダでの、ふだんの Claude Code の使用（このリポジトリでの作業を含む）は、この決まりの外。そこでは probe の設定を読まない（probe は project の設定にだけあるため。`claude mcp list` と `claude mcp get` も、ほかのフォルダで実行すれば、probe を読み込まない見込み）。**ただし、この線引きは、「省く」状態が server ごと（probe の server ごと）に持たれる、という見立てに立つ【推測。確かめていない】。** ドキュメントの例は「尋ねられた server が終了したとき」で、状態の持ち方と保存場所は書かれていない（§4.1）。気になるなら、続きの回の D を、B と同じ日に、間を空けずに行えば（その間、Claude Code をほかで使わない）、この推測に頼らずに済む。逆に、この状態が server ごとではなく host 全体に持たれるなら（確かめていない推測）、probe が終わること（§4.7 の手で止める回と、フラグの回で自分から終わること）が、ふだんの Claude Code で使う自分の stdio の server にも効きうる（最大 7 日、新しい版を尋ねないだけで、従来の握手で動く見込み）。
 
-**Claude Code の順番の決まり: A、B、D、D2 の間には、probe を読み込む Claude Code の起動（上の一覧）を、ほかに挟まない。それ以外の、probe を読み込む起動（C、§4.5、§4.6、§4.8、`claude mcp list` など）は、D2 の後に行う。** 理由: ドキュメントは「新しい版を尋ねるのを 7 日間省く」きっかけの例に、尋ねられた server が終了したときを挙げている。`claude mcp list` のように、server に接続して確かめてから終わらせる起動は、これに当たりうる。D が比べる相手は B なので、間に別の起動が入ると、どの回で省かれたのかを区別できず、測り直しに 7 日かかる（§4.1）。
+**Claude Code の順番の決まり: A、B、D、D2 の間には、probe を読み込む Claude Code の起動（上の一覧）を、ほかに挟まない。それ以外の、probe を読み込む起動（C、§4.5、§4.6、§4.8、フラグの回（§4.7 の自分で終わる回、§4.9）、`claude mcp list` など）は、D2 の後に行う。** 理由: ドキュメントは「新しい版を尋ねるのを 7 日間省く」きっかけの例に、尋ねられた server が終了したときを挙げている。`claude mcp list` のように、server に接続して確かめてから終わらせる起動は、これに当たりうる。D が比べる相手は B なので、間に別の起動が入ると、どの回で省かれたのかを区別できず、測り直しに 7 日かかる（§4.1）。
 
 **7 日を過ぎたとき、または順番を誤ったとき:** 変種入りの設定のまま、B をもう一度行い、その直後に D を行う（その後に D2）。この戻り方は、`MCP_PROTOCOL_NEGOTIATION=auto` が「省く」状態を越えて新しい版を尋ね直す、というドキュメントの読み（§4.1 の「更新した server に早く尋ね直させたいときは `auto`」）に頼っていて、**確かめていない**。B をやり直しても、`first message` が前の B と違う（`server/discover` から始まらない）なら、この戻り方は効かなかったと書く。
 
@@ -158,6 +166,18 @@ mcp-host-probe summary <ログ>                      記録を、プロセスご
 | `--discover-error-data <JSON>` | その error の `data`（省略可） |
 | `--initialize-version <版>` | `initialize` に、常にこの版で答える（既定は下の表） |
 | `--record-env <名前>` | この環境変数の値も記録する（繰り返し可）。制限は §2.3 |
+| `--initialize-delay <時間>` | 最初の `initialize` に答えるのを、この時間だけ遅らせる（上限 10m）。その後に届いたメッセージも待たせ、届いた順に答える。`server/discover` だけは、すぐ答える（設計メモの案の relay と同じ）。待つ間も、stdin の終わりと signal で終わり（答えずに、待った時間を記録する）、1 秒ごとに heartbeat を記録する。§4.9 |
+| `--exit-after <時間>` | 最初の `initialize` に答えてから、この時間で自分から終わる（上限 1h。`--initialize-delay` があれば、遅らせた応答から数える）。§4.7 |
+| `--exit-on-tool-call` | `probe_ping` の `tools/call` に、relay の形の error を返してから、自分から終わる。error は固定: code `-32603`、message `mcp-host-probe: the hub is not available (a simulated relay failure); the server exits now`、data `{"source":"mcp-host-probe","reason":"hub_unavailable"}`（要求の中身は写さない）。§4.7 |
+| `--exit-code <整数>` | 自分から終わるときの終了コード（既定 `3`。0〜125） |
+| `--exit-max <n>` | 同じログに、同じ `--label` で自分から終わった記録が n 未満のときだけ、自分から終わる（既定 `3`。1〜20）。**n は、自分から終わる回数の上限**: n 回まで終わり、n+1 回目に起動された probe は、自分からは終わらず、ふつうの probe として動く。数は起動の時点でログから数え、ログに残る。ログが読めなければ、自分からは終わらない |
+| `--linger <時間>` | host が止めた（stdin の終わりか、最初の signal）後も、この時間だけ動き続ける（上限 60s）。その間、stdout には何も書かず、後から来た signal と stdin の終わりを時刻つきで記録し、250 ms ごとに heartbeat を記録する。2回目の signal では終わらない（記録するだけ）。自分から終わるとき（`--exit-after`、`--exit-on-tool-call`）とエラーのときは効かない。§4.8 |
+
+- 時間は `30s`、`150s`、`2m` の形で書く（Go の duration）。
+- `--exit-code` と `--exit-max` は、`--exit-after` か `--exit-on-tool-call` と一緒にしか使えない。範囲の外の値と、この組み合わせの誤りは、使い方の誤り（終了コード 2）で、server が起動しない（§4 の「ログが増えないとき」）。
+- `--exit-after` と `--exit-on-tool-call` の両方を付けると、先に来たほうで終わる（この文書の手順では、別々の server に付ける）。
+- フラグを付けなければ、応答は前と同じ。記録と要約は、フラグなしでも少し増えた（`exit` の記録の終了コード、`summary` の `previous run:` と `env HOME:` などの行。§5）。
+- 組み合わせの決まりは、`"${PROBE:?}" help` の「How they combine」にもある。
 
 ### 2.2 応答のしかた
 
@@ -165,24 +185,28 @@ relay が D14 の当面の形（v1 は 2025-11-25 まで）で host に見せる
 
 | 受け取ったもの | 応答 |
 |---|---|
-| `initialize` | 成功。`protocolVersion` は、要求が `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` ならそのまま、それ以外（`2026-07-28` など）なら `2025-11-25`（github-mcp-server v2.3.0 と同じ。調査メモ §3.5）。capabilities は `tools` だけ |
+| `initialize` | 成功。`protocolVersion` は、要求が `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` ならそのまま、それ以外（`2026-07-28` など）なら `2025-11-25`（github-mcp-server v2.3.0 と同じ。調査メモ §3.5）。capabilities は `tools` だけ。`--initialize-delay` があれば、プロセスの最初の1回だけ遅らせる |
 | `server/discover` | JSON-RPC error（既定は `-32601 Method not found`。フラグで変えられる）。**成功の応答は作れない**（§9） |
 | `ping` | `{}` |
 | `tools/list` | tool を1つ（`probe_ping`。引数なし） |
-| `tools/call`（`probe_ping`） | 決まった文言の text を返す。ほかの名前は `-32602` |
+| `tools/call`（`probe_ping`） | 決まった文言の text を返す。`--exit-on-tool-call` があれば、error（§2.1）を返してから終わる。ほかの名前は `-32602` |
 | そのほかのリクエスト | `-32601 Method not found` |
 | 通知、host からの response | 何も返さない（記録だけ） |
 | JSON でない行 / JSON-RPC のメッセージでない行、batch | `-32700` / `-32600`（`id` は `null`） |
 
 stdout は JSON-RPC 専用。診断は stderr（起動時に `mcp-host-probe: recording to <ログ>` の1行）。
 
+`exit` の記録には、終了コードも入る（`exit_code`。PR #39 から）。
+
 | 終わり方 | 記録（`exit` の `reason`） | 終了コード |
 |---|---|---|
 | host が stdin を閉じた | `stdin_eof` | 0 |
 | SIGTERM、SIGINT、SIGHUP を受けた | `signal: terminated` など | 0 |
+| 上の2つで、`--linger` があるとき | 止められたときに `stop` の記録（理由は上の2行と同じ）。その後に来た signal などは `after_stop`、250 ms ごとに `heartbeat`。linger の時間が過ぎると `exit`（同じ理由。`lingered_ms` つき） | 0 |
+| 自分から終わった（`--exit-after`、`--exit-on-tool-call`） | `self: exit-after`、`self: exit-on-tool-call`。終わると決めた時点で、先に `self_exit` の記録（`--exit-max` が数えるのはこれ） | `--exit-code`（既定 3） |
 | stdout に書けなかった（host が読む側を閉じた後に、リクエストだけが届いた） | `error: cannot write to stdout: ...`。stderr にも同じ理由を出す。probe は SIGPIPE を無視しているので、signal では終わらない | 1 |
 | ログに書けなかった、ログを開けなかった | stderr に理由（記録は残せない） | 1 |
-| SIGKILL で止められた | 記録なし | — |
+| SIGKILL で止められた | 記録なし。`--linger` の間と、`--initialize-delay` で待たせている間なら、heartbeat の記録から、止められた時刻の幅が分かる（§5） | — |
 
 ### 2.3 記録するものと、しないもの
 
@@ -198,7 +222,8 @@ stdout は JSON-RPC 専用。診断は stderr（起動時に `mcp-host-probe: re
 | `initialize` の `protocolVersion`、`clientInfo`、`capabilities`。`_meta` の `io.modelcontextprotocol/protocolVersion`、`.../clientInfo`、`.../clientCapabilities` | |
 | `tools/call` の tool 名と、引数のキーの名前 | |
 | 返した応答: `id`、どのメソッドへの応答か、`initialize` で答えた版、error の code と message | |
-| 終了の理由と、起動からの時間 | |
+| 終了の理由と、起動からの時間、終了コード | |
+| フラグを使ったとき: その設定（`start` の `options`）、自分から終わるかの判断（`start` の `self_exit`）、待たせた時間（応答の `held_ms`）、heartbeat の番号と時刻、止められた後に来た signal と stdin の終わり（名前と時刻）、止められた後に届いた行（ほかの行と同じく、名前だけ） | 待たせた要求と、止められた後に届いた行の本文 |
 
 **`--record-env` の制限。** 一度ログに入った値は取り消せないので、名前と値の両方で絞る。迷うものは、記録しない側に倒してある。
 
@@ -213,12 +238,12 @@ stdout は JSON-RPC 専用。診断は stderr（起動時に `mcp-host-probe: re
 
 - **probe は何も実行しない。** `op`、`docker`、`git` は、PATH のフォルダにあるファイルの属性を見るだけで、起動しない。probe が原因で、本物の `op` の承認ダイアログが出ることはない。
 - 引数、label、`id`、メソッド名、tool 名、`protocolVersion`、`clientInfo`、`capabilities`、キーの名前は、届いたままの値が残る。
-- ログには、ユーザー名を含むパス（cwd、`HOME`、PATH）が入る。**ログはコミットしない。** PR や issue に貼るときは、要約（§5）から必要な行だけを写す。
+- ログには、ユーザー名を含むパス（cwd、`HOME`、PATH）が入る。**ログはコミットしない。** PR や issue に貼るときは、要約（§5）から必要な行だけを写し、ユーザー名を `<user>` に置き換える。**要約にも、ユーザー名が出る**（`cwd`、`repo root from cwd`、`PATH`、`lookup`、`env HOME:`、`env TMPDIR:`、`env CLAUDE_PROJECT_DIR:` などの行）。macOS の `TMPDIR` には、ユーザーごとのランダムな部分（`/var/folders/` の後）も入るので、そこも伏せる。
 - ログのファイルは、新しく作るときだけ 0600 になる（すでにあるファイルの権限は変えない）。symlink はたどる。ログの置き場は、自分で作った空のフォルダにする（§3.2 の `LOGDIR`）。
 
 ## 3. 準備
 
-ターミナルで、§3.1 から §3.3 までを上から順に実行する（§3.4 は説明だけ）。**確認用のフォルダは使い捨てにする。** このリポジトリ、slapex、E2E リポジトリでは行わない。
+ターミナルで、§3.1 から §3.3 までを上から順に実行する（§3.4 は説明だけ。§3.5 は、フラグの回の前と後に行う）。**確認用のフォルダは使い捨てにする。** このリポジトリ、slapex、E2E リポジトリでは行わない。
 
 **コードブロックの決まり**
 
@@ -358,6 +383,33 @@ cat "${CHECK:?}/.mcp.json" "${CHECK:?}/.codex/config.toml" "${CHECK:?}/.cursor/m
 
 host は、設定ファイルを変えると、足した server について、承認をもう一度求めることがある。
 
+### 3.5 フラグの回の設定ファイルを保存する、戻す
+
+フラグの回（§4.7 の自分で終わる回、§4.8、§4.9）は、host ごとの設定ファイルを、その回だけの server（`probe-exit`、`probe-delay150`、`probe-linger60` など）にした専用のものに置き換える。server の名前とログを新しくするので、最小限と続きの回の記録には混ざらない。server の状態（Claude Code の「7 日間省く」状態、Cursor の有効・無効）にも左右されない見込み（状態が server ごとに持たれる、という見立てに立つ【推測】。§1.1）。
+
+**フラグの回を始める前に、いまの設定ファイルを保存する**（最小限と続きの回で使ったもの。変種入りに置き換えていれば、それ）。§3 のターミナルで実行する。
+
+```sh
+mkdir -p "${BASE:?}/saved"
+cp -n "${CHECK:?}/.mcp.json" "${BASE:?}/saved/claude-code.mcp.json"
+cp -n "${CHECK:?}/.codex/config.toml" "${BASE:?}/saved/codex.config.toml"
+cp -n "${CHECK:?}/.cursor/mcp.json" "${BASE:?}/saved/cursor.mcp.json"
+ls "${BASE:?}/saved"
+```
+
+最後の行で3つのファイルの名前が出れば、保存できている。`cp -n` は、すでにあるファイルを上書きしないので、2回目からは何もしない（最初に保存したものが残る。§4.8 の前にもう一度実行してよい）。
+
+**フラグの回を終えたら、全部の回（C、§4.5、§4.6）に進む前に戻す。** §4.8 の (1)、(2)（全部の回）は、その host の全部の回の最後に、§4.8 のブロックで linger の設定に置き換えてから行い、終えたら、もう一度戻す。全部の回を行わないなら、戻さなくてよい（§7 で、まとめて消える）。
+
+```sh
+cp "${BASE:?}/saved/claude-code.mcp.json" "${CHECK:?}/.mcp.json"
+cp "${BASE:?}/saved/codex.config.toml" "${CHECK:?}/.codex/config.toml"
+cp "${BASE:?}/saved/cursor.mcp.json" "${CHECK:?}/.cursor/mcp.json"
+cat "${CHECK:?}/.mcp.json" "${CHECK:?}/.codex/config.toml" "${CHECK:?}/.cursor/mcp.json"
+```
+
+最後の行で、保存したときの中身（`probe` などの server）が出れば、戻っている。保存していない（`saved` のファイルがない）ときは、`cp` が `No such file or directory` を出し、設定ファイルは変わらない。戻した後に host を開くと、フラグの回の server は設定から消え、host が承認をもう一度求めることがある。
+
 ## 4. host ごとの手順
 
 **先に §1 を読む。** どの host も、手順の形は同じ。
@@ -369,9 +421,9 @@ host は、設定ファイルを変えると、足した server について、�
 
 起動するたびに、§6.1 の「実行の記録」に1行足す（日付、host の版、起動のしかた）。あとで結果を読み違えないために要る。
 
-§4.1〜§4.4 は host ごとの基本の回（最小限）。§4.5 と §4.6 は起動するフォルダとしかたの変種（全部）。§4.7〜§4.9 は、M2 の設計メモの C8、C7、C3 を確かめる回で、§4.1〜§4.4 の回の続きか変種になる（§1 の前の表）。
+§4.1〜§4.4 は host ごとの基本の回（最小限）。§4.5 と §4.6 は起動するフォルダとしかたの変種（全部）。§4.7〜§4.9 は、M2 の設計メモの C8、C7、C3 を確かめる回で、§4.1〜§4.4 の回の続きか変種になる（§1 の前の表）。そのうち、§4.7 の自分で終わる回、§4.8、§4.9 は、probe のフラグ（§2.1）を使い、設定ファイルを専用のものに置き換えて行う（フラグの回。先に §3.5）。
 
-**ログが増えないとき。** `summary` が `no such file` や `has no records` と言う、またはかたまりが増えないのは、host が probe を起動していない（承認や trust がまだ、server が無効、設定ファイルが読まれていない、`command` のパスの誤り）か、probe が起動に失敗している。失敗するのは、`--log` のフォルダがないときと、`--record-env` に足した名前が credential らしいと判定されたとき（終了コード 2 で、server ごと起動しない。§2.3）。host 側の MCP のログ（各節に書いた場所）で、probe が stderr に出す `mcp-host-probe: recording to ...` の行か、エラーの行を探す。
+**ログが増えないとき。** `summary` が `no such file` や `has no records` と言う、またはかたまりが増えないのは、host が probe を起動していない（承認や trust がまだ、server が無効、設定ファイルが読まれていない、`command` のパスの誤り）か、probe が起動に失敗している。失敗するのは、`--log` のフォルダがないとき、`--record-env` に足した名前が credential らしいと判定されたとき（終了コード 2 で、server ごと起動しない。§2.3）、フラグの値が範囲の外のとき（`--initialize-delay` が 10m を超える、`--linger` が 60s を超える、など）、`--exit-code` か `--exit-max` を、`--exit-after` か `--exit-on-tool-call` なしで付けたとき（どちらも終了コード 2。§2.1）。host 側の MCP のログ（各節に書いた場所）で、probe が stderr に出す `mcp-host-probe: recording to ...` の行か、エラーの行を探す。
 
 **`tools/call` も見たいとき（任意。モデルを呼ぶ）。** host に「`probe_ping` という tool を呼んで」と頼む。利用枠か課金を使う（§1.1）。D14、cwd、PATH の確認には要らない。
 
@@ -386,7 +438,7 @@ host は、設定ファイルを変えると、足した server について、�
 
 このため、**1回目の起動の結果で、2回目以降の最初のメッセージが変わりうる。** 「`first message` が `initialize` だったから、この host は `server/discover` を使わない」とは、1回の起動からは言えない（v1 の runtime が選ばれただけ、または省かれただけ、ということがある）。**D14 の判断は、runtime と negotiation を指定した B の回で行う。** A、B、D、D2、C の順に測る（表の行の順とは違う）。A は最初の1回。D は B の直後に行い、D のセッションの中で、運転中に probe を止める手順（§4.7。C8）を行う。D2 は、その後の起動。C は、D2 の後に行う（`legacy` は、すべての server を従来の握手にする設定なので、「省く」状態に左右されない見込み【推測】）。
 
-**A、B、D、D2 の間には、probe を読み込む Claude Code の起動を、ほかに挟まない。`CHECK` での `claude mcp list` と `claude mcp get`、確認用の `.mcp.json` を渡す `--strict-mcp-config` での起動、GUI（§4.6）から `CHECK` を開く起動、サブフォルダや worktree（§4.5）からの起動も含む（一覧は §1.1 の「probe を読み込む Claude Code の起動」）。これらは D2 の後に行う。** `CHECK` と関係のないフォルダでの、ふだんの Claude Code の使用は、この決まりの外（「省く」状態が server ごとに持たれる、という見立てに立つ【推測】。§1.1）。 A、B、D の間には、probe を止める手順（§4.7）も挟まない。ドキュメントは「省く」きっかけの例に、尋ねられた server が終了したときを挙げている。ほかの起動や止める手順を挟むと、D が測るもの（B の回（error を返し、ふつうに閉じた）の後に省かれるか）と混ざる。7 日を過ぎたときと、順番を誤ったときの戻り方は §1.1 にある。
+**A、B、D、D2 の間には、probe を読み込む Claude Code の起動を、ほかに挟まない。`CHECK` での `claude mcp list` と `claude mcp get`、確認用の `.mcp.json` を渡す `--strict-mcp-config` での起動、GUI（§4.6）から `CHECK` を開く起動、サブフォルダや worktree（§4.5）からの起動、フラグの回（§4.7 の自分で終わる回、§4.8、§4.9）の起動も含む（一覧は §1.1 の「probe を読み込む Claude Code の起動」）。これらは D2 の後に行う。** `CHECK` と関係のないフォルダでの、ふだんの Claude Code の使用は、この決まりの外（「省く」状態が server ごとに持たれる、という見立てに立つ【推測】。§1.1）。 A、B、D の間には、probe を止める手順（§4.7 の手で止める回）も挟まない。ドキュメントは「省く」きっかけの例に、尋ねられた server が終了したときを挙げている。ほかの起動や止める手順を挟むと、D が測るもの（B の回（error を返し、ふつうに閉じた）の後に省かれるか）と混ざる。7 日を過ぎたときと、順番を誤ったときの戻り方は §1.1 にある。
 
 | 回 | 設定ファイル | 起動のしかた | 何が分かるか |
 |---|---|---|---|
@@ -469,7 +521,7 @@ D:
 cd "${CHECK:?}" && MCP_SDK_GENERATION=v2 claude
 ```
 
-D の回では、4（`/mcp` を見る）の後、5（`/exit`）の前に、§4.7 の 1〜7 を行う（続きの回。C8）。閉じた後の D2 の回も §4.7 にある。
+D の回では、4（`/mcp` を見る）の後、5（`/exit`）の前に、§4.7 の手で止める回の 1〜7 を行う（続きの回。C8）。閉じた後の D2 の回も §4.7 にある。
 
 要約では、回ごとに、`label` が `claude-code`、`claude-code 32022`、`claude-code 32603` の3つのかたまりが増える。どの回のかたまりかは、`env values` の行と、生のログの `start.env` の値（`auto`、`legacy`、`v2`）で見分ける。
 
@@ -702,19 +754,23 @@ Cursor（IDE）は、File > Open Folder で、`check-wt` のフォルダを開�
 - `lookup git` が `/usr/bin/git` になるか（§5.1 の注意）。
 - 生のログの `start.env` の `__CFBundleIdentifier` で、どのアプリから起動されたかが分かる。
 
-### 4.7 運転中に probe を止める（C8。続きの回）
+### 4.7 運転中に probe が終わる（C8。手で止める回は続きの回、自分で終わる回はフラグの回）
 
 設計メモ `docs/design/m2-relay.md`（PR #37）の案では、relay は、運転中に hub を失って続けられないとき、その要求に error を返して終わる（メモの §8、§9.2。終了コードは 3。起動し直した hub が ready の前に失敗したときは 1 か 2。運転中の動きはメモの §14 の B2 で、ユーザーの判断がまだ）。そのとき host が server を自動で起動し直すか、何回、どの間隔で、何をきっかけに起動し直すか、利用者に何が見えるか、利用者が何をすれば戻るかを確かめる（メモの §0.8 の C8。メモの §14 の B2 の材料）。
 
-**この手順で分かること、分からないこと**
+**この節の2つの回と、分かること、分からないこと**
 
-- probe は自分からは終わらないので、ターミナルから signal を送って止める。SIGTERM なら、probe は理由（`signal: terminated`）を記録して、終了コード 0 で終わる。SIGKILL なら、記録を残さずに signal で終わる（§2.2）。host から見ると、前者は「正常に終わった」、後者は「異常に終わった」に当たる。
-- メモの案の relay の終わり方（要求に error を返してから、終了コード 3、1、2 で終わる）とは違う。host が、終了コード 0 と signal による終了では起動し直さず、0 以外の終了コードでだけ起動し直す作り、ということもありうる【推測】。終了コードをそろえた止め方は、probe の変更の後（§9）。**ここで「起動し直さない」と出ても、relay でも同じとは言い切れない。**
-- メモの案の relay は、要求を受けたときに hub がいないと気づいて終わる。ここでは、host が何も送っていないときに probe が止まる。host が「次の要求のとき」に起動し直す作りなら、プロンプトを送らないと分からない（下の 6。任意、モデルを呼ぶ）。
+- **手で止める回**（続きの回。下の「手で止める回の手順」の 1〜8 と、D2 の回）: probe のフラグを使わず、ターミナルから signal を送って止める。SIGTERM なら、probe は理由（`signal: terminated`）を記録して、終了コード 0 で終わる。SIGKILL なら、記録を残さずに signal で終わる（§2.2）。host から見ると、前者は「正常に終わった」、後者は「異常に終わった」に当たる。
+- **自分で終わる回**（フラグの回。この節の最後の「自分で終わる回」）: probe が、握手の 30 秒後に、終了コード 3 で自分から終わる（`--exit-after`。モデルを呼ばない）。3 は、メモの案の relay が、運転中に hub を失って続けられないときの終了コード（メモの §9.2 の KindLost）。任意で、tool の呼び出しに relay の形の error を返してから終わる形（`--exit-on-tool-call`。モデルを呼ぶ）も見る。
+- 2つを比べる。host が、終了コード 0 と signal による終了では起動し直さず、0 以外の終了コードでだけ起動し直す作り、ということもありうる【推測】。手で止める回（0 と SIGKILL）と自分で終わる回（3）で反応が違えば、それが分かる。**手で止める回だけで「起動し直さない」と出ても、relay でも同じとは言い切れない。** メモの案の relay は、終了コード 1、2 でも終わる（起動し直した hub が ready の前に失敗したとき）。この文書では試さない（host は 3 と同じに扱う見込み【推測】。試すなら、自分で終わる回を、ログの名前を変え、`"--exit-code", "3"` を `"--exit-code", "1"` にして行う）。
+- メモの案の relay は、要求を受けたときに hub がいないと気づいて終わる。手で止める回と `--exit-after` では、host が何も送っていないときに probe が終わる。host が「次の要求のとき」に起動し直す作りなら、要求を送らないと分からない（手で止める回の 6、自分で終わる回の 7。どちらも任意、モデルを呼ぶ）。
+- `--exit-on-tool-call` の error の形（code `-32603`、`data` の `source` と `reason`）と、`--exit-code` の既定（3）は、まだ merge されていない設計メモ（PR #37）の §7.4、§9.2 の案に合わせてある（PR #39）。メモが変わると、ずれうる。error の message は `mcp-host-probe:` で始まり、relay（`mcp-repo-relay:`）とは違う。
 
-**順番の決まり（Claude Code）:** Claude Code のドキュメントは、「新しい版を尋ねるのを 7 日間省く」きっかけの例に、尋ねられた server が終了したときを挙げている（§4.1）。probe を止めると、この状態になりうる。そのため、Claude Code では、§4.1 の A、B、D の順に済ませ、**D の回のセッションの中で**行う（D の握手は起動のときに記録されるので、その後に止めても、D の結果は変わらない）。A と B の回では止めない。止めたことで省かれたかは、閉じた後の D2 の回（この節の最後）で見る（C4）。
+**手で止める回の順番の決まり（Claude Code）:** Claude Code のドキュメントは、「新しい版を尋ねるのを 7 日間省く」きっかけの例に、尋ねられた server が終了したときを挙げている（§4.1）。probe を止めると、この状態になりうる。そのため、Claude Code では、§4.1 の A、B、D の順に済ませ、**D の回のセッションの中で**行う（D の握手は起動のときに記録されるので、その後に止めても、D の結果は変わらない）。A と B の回では止めない。止めたことで省かれたかは、閉じた後の D2 の回（この節の最後）で見る（C4）。
 
-**順番の決まり（Codex と Cursor（IDE））: この節は、その host の C1、C2 の回（§4.2、§4.3。`first message` が `server/discover` だったときの変種の回を含む）が済んでから行う。** 最小限の回のセッションには組み込まない。止めることで、次の起動の握手が変わる状態が、Codex と Cursor にないとは言えない（記載なし）ので、C1、C2 の測定の前に止めない。続きの回で、§4.2、§4.3 の 2 から起動し直し、3 と 4（trust、承認、状態を見る）まで進めてから、この節の手順を行う。cursor-agent の `agent mcp list-tools` は、1回ごとに server を起動して終わるので、この手順に当たらない。対話の `agent`（§4.4 の 5）で同じ手順を行う回は、全部の回で、任意（同じく、cursor-agent の C1、C2 の回の後）。
+**手で止める回の順番の決まり（Codex と Cursor（IDE））: 手で止める回は、その host の C1、C2 の回（§4.2、§4.3。`first message` が `server/discover` だったときの変種の回を含む）が済んでから行う。** 最小限の回のセッションには組み込まない。止めることで、次の起動の握手が変わる状態が、Codex と Cursor にないとは言えない（記載なし）ので、C1、C2 の測定の前に止めない。続きの回で、§4.2、§4.3 の 2 から起動し直し、3 と 4（trust、承認、状態を見る）まで進めてから、この節の手順を行う。cursor-agent の `agent mcp list-tools` は、1回ごとに server を起動して終わるので、この手順に当たらない。対話の `agent`（§4.4 の 5）で同じ手順を行う回は、全部の回で、任意（同じく、cursor-agent の C1、C2 の回の後）。
+
+**自分で終わる回の順番:** フラグの回で、手で止める回（続きの回）の後に行う。Claude Code は D2 の後（§1.1 の「Claude Code の順番の決まり」。この回の起動も probe を読み込む）。server の名前（`probe-exit`、`probe-toolexit`）とログ（`<host>-exit.jsonl`）を新しくするので、手で止める回の記録とは混ざらない。cursor-agent は対象外（`agent mcp list-tools` は、すぐ終わる）。
 
 **待つ間も host は開いたまま。** この節では、止めるたびに、host を開いたまま 1〜2 分待つ（host を閉じると、起動し直すかが見られない）。§1.1 の「開いたら、長く放置せずに閉じる」（待機中にも token を使うことがある）との兼ね合いで、待つのは手順の時間だけにし、終えたらすぐ閉じる。
 
@@ -749,7 +805,7 @@ HOSTLOG="${LOGDIR:?}/claude-code.jsonl"
 ls "${HOSTLOG:?}"
 ```
 
-**手順**（host は閉じずに、2つ目のターミナルで行う）
+**手で止める回の手順**（続きの回。host は閉じずに、2つ目のターミナルで行う）
 
 1. 動いている probe を一覧にする。
 
@@ -791,6 +847,7 @@ ls "${HOSTLOG:?}"
 
    - 止めた run（`run` の行の先頭の pid が、止めた pid と同じもの）の `exit` の行が、`signal: terminated after ... ms` になっている。
    - 同じ label で、`run` の行の時刻（`@` の後）が 3 で控えた時刻より後のかたまりがあれば、host が自動で起動し直した（ログには、それより前の回の同じ label のかたまりも並んでいる。時刻で見分ける）。起動し直すまでの間隔は、そのかたまりの `run` の時刻から、3 で控えた時刻を引いたもの。そのかたまりの `messages` の行で、host が握手をやり直したかも分かる。
+   - 新しいかたまりには `previous run:` の行（同じ label の前の run との間隔）も出る。SIGTERM で止めた run の後なら、`same label, ended N ms before this start (signal: terminated, exit code 0)` の N が、起動し直すまでの間隔になる。**SIGKILL で止めた run の後は、`no exit record; its last record is N ms before this start` と出て、N は止めた時刻からではなく、その run の最後の記録からの間隔**なので、3 で控えた時刻を使う。この行は、同じ label なら、別のセッション（A、B、D の回など）の run にも付く。起動し直しかどうかは、時刻で判断する。
    - なければ、このブロックをもう一度実行する（合わせて約 2 分待つ）。それでもなければ、「自分では起動し直さない（2 分の範囲で）」と書く。
 
 5. host の画面を見る（**見るだけ。操作はしない。止めた probe の server の行だけを見て、ほかの server（自分の user 側の server を含む）の行は開かない**）。Claude Code と Codex は `/mcp`、Cursor（IDE）は設定の MCP server の一覧と、Output パネルの「MCP Logs」。止めた server がどう表示されるか（失敗、切断、再接続中など）と、ほかにメッセージが出たかを控える。見た後で、4 のブロックをもう一度実行する（画面を開いたことをきっかけに起動し直したかを見る）。
@@ -821,49 +878,417 @@ cd "${CHECK:?}" && MCP_SDK_GENERATION=v2 claude
 
 結果は §6.2 の 2 に、D2 の回として書く。
 
-### 4.8 host の閉じ方を変える（C7。全部の回）
+**自分で終わる回（フラグの回。Claude Code、Codex、Cursor（IDE）で1回ずつ）**
 
-設計メモの案では、relay は、stdin が閉じたときも（メモの §6.7。待っている要求を 1 秒待ち、session があれば期限 1 秒の DELETE を送る）、SIGINT、SIGTERM、SIGHUP を受けたときも（メモの §9.1。全体で約 1 秒）、穏やかに止まる。host が実際にどれで止めるかを、閉じ方ごとに見る（メモの §0.8 の C7）。§4.1〜§4.4 の回の要約の `exit` の行は、ふつうの閉じ方（`/exit`、アプリの終了など）の結果になっている。ここでは閉じ方だけを変える。
+先に §3.5 で設定ファイルを保存しておく。host ごとに、設定ファイルを、次の2つの server だけのものに置き換える。ログは host ごとに `claude-code-exit.jsonl`、`codex-exit.jsonl`、`cursor-exit.jsonl`。
 
-**この手順で分かること、分からないこと:** host の最初の動き（stdin を閉じたか、どの signal を送ったか）と、そこまでの probe の寿命は分かる。probe は最初の動きで終わるので、その後に host が待つ時間と、SIGKILL に進むか（relay の穏やかな停止の時間を、host が待つか）は分からない。それは probe の変更の後（§9）。また、Ctrl+C とタブを閉じる変種では、signal が host から送られたのか、端末から前景の process group の全部に届いたのかを、記録からは区別できない（どちらも `signal: interrupt` や `signal: hangup` になる）。
+| server | フラグ | 何を見るか |
+|---|---|---|
+| `probe-exit` | `--exit-after 30s --exit-code 3 --exit-max 5` | 本体（モデルを呼ばない）。握手の 30 秒後に、終了コード 3 で自分から終わる。host が起動し直すか、何回、どの間隔で |
+| `probe-toolexit` | `--exit-on-tool-call --exit-code 3 --exit-max 5` | 任意（7。モデルを呼ぶ）。`probe_ping` を呼ばれると、relay の形の error を返してから、終了コード 3 で終わる。呼ばれなければ、ふつうの probe として動く |
 
-| host | 閉じ方の変種 |
-|---|---|
-| Claude Code | (1) Ctrl+C（終わるまで押す。1回押すたびに、下の「Ctrl+C の回」のとおり probe が残っているかを見る）、(2) host が動いているターミナルのタブを閉じる |
-| Codex | (1) Ctrl+C（同上）、(2) ターミナルのタブを閉じる |
-| Cursor（IDE） | (1) ウィンドウを閉じる（アプリは終了しない）、(2) 設定の MCP server の一覧で、`probe` を無効にする（ウィンドウは開いたまま。ほかの server の行には触らない）。(2) は Cursor の回の最後に行う |
-| cursor-agent | 対象外（`agent mcp list-tools` は自分で終わる。§4.4 の記録の `exit` の行が、そのまま結果になる） |
+- `--exit-code 3` は既定と同じだが、読み違えないように書いておく。
+- `--exit-max 5`: 自分から終わるのは、label ごとに 5 回まで。host が起動し直し続けても、6 回目に起動された probe は自分からは終わらず、ふつうの probe として動き続ける（要約の `self exit: disarmed` の行）。手で止める回の「止めるのは合わせて 5 回まで。5 回止めても起動し直すなら『5 回以上』」と同じ数になる: 6 回目の probe が出れば「5 回以上」。
+- **数は、ログと label ごとに残る**（§2.1）。この回は、host ごとに専用のログを使う。**同じ host で、この回をやり直すときは、ブロックの中のログの名前（2か所の `-exit.jsonl`）を `-exit2.jsonl` のように変えてから貼り、2 の `HOSTLOG` も同じ名前にする。** 同じログのままだと、前の回の数が残り、最初から自分で終わらないことがある（要約の `self exit: disarmed` で分かる）。
+- `--exit-after 30s`: host の画面で接続を確かめる時間を取りつつ、5 回の連鎖が数分で終わる長さ。時刻は `initialize` に答えた時点から数える（起動の時点からではない）。
 
-手順:
+Claude Code（`.mcp.json`）:
 
-1. 変種ごとに1回、host を起動する。Claude Code は §4.1 の A、B、D、D2 の後、Codex と Cursor（IDE）は §4.2、§4.3 の回（変種の回を含む）の後に行う。Claude Code と Codex は、§4.7 の「準備: 2つ目のターミナル」と同じように、変数を入れた2つ目のタブで起動する（タブを閉じる変種で、§3 のターミナルを失わないため）。起動の行は、§4.1 の A（Claude Code は環境変数を付けない。A〜D と D2 を済ませた後に行う）、§4.2 の 2、§4.3 の 2 と同じ。
-2. MCP server の状態を見る（プロンプトは送らない）。
-3. 表の閉じ方で閉じる。タブを閉じるときに確認のダイアログが出たら、閉じるほうを選ぶ。
-4. §3 のターミナルで要約を見て、その回のかたまり（いちばん後ろのもの。Claude Code は変種入りの設定なら3つ、Cursor（IDE）は `probe` と `probe-notype` の2つ）の `exit` の行を見る。ログは、Claude Code は `claude-code.jsonl`、Codex は `codex.jsonl`、Cursor（IDE）は `cursor.jsonl`（§4.3 の 6 で IDE の分の名前を変えた後は、新しい記録がここに入る）。`exit` の行が `(no exit record ...)` なら、次の行で、probe がまだ動いているのか、SIGKILL で止められたのかを見分ける（出れば、まだ動いている。その host を閉じてから、もう一度見る。host を閉じても残るなら、§4.7 の 1 と 3 の形で止める）。§6.2 の 19 に、閉じ方ごとに書く。
+```sh
+cat > "${CHECK:?}/.mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe-exit": {
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/claude-code-exit.jsonl", "--label", "claude-code exit",
+               "--exit-after", "30s", "--exit-code", "3", "--exit-max", "5"]
+    },
+    "probe-toolexit": {
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/claude-code-exit.jsonl", "--label", "claude-code toolexit",
+               "--exit-on-tool-call", "--exit-code", "3", "--exit-max", "5"]
+    }
+  }
+}
+EOF
+```
+
+Codex（`.codex/config.toml`）:
+
+```sh
+cat > "${CHECK:?}/.codex/config.toml" <<EOF
+[mcp_servers.probe-exit]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-exit.jsonl", "--label", "codex exit",
+        "--exit-after", "30s", "--exit-code", "3", "--exit-max", "5"]
+
+[mcp_servers.probe-toolexit]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-exit.jsonl", "--label", "codex toolexit",
+        "--exit-on-tool-call", "--exit-code", "3", "--exit-max", "5"]
+EOF
+```
+
+Cursor（IDE。`.cursor/mcp.json`）:
+
+```sh
+cat > "${CHECK:?}/.cursor/mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe-exit": {
+      "type": "stdio",
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/cursor-exit.jsonl", "--label", "cursor exit",
+               "--exit-after", "30s", "--exit-code", "3", "--exit-max", "5"]
+    },
+    "probe-toolexit": {
+      "type": "stdio",
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/cursor-exit.jsonl", "--label", "cursor toolexit",
+               "--exit-on-tool-call", "--exit-code", "3", "--exit-max", "5"]
+    }
+  }
+}
+EOF
+```
+
+手順（host ごとに。終えたら、次の host の設定ファイルを置き換えて、1 から）:
+
+1. **最初の host の前に1回、§3.5 の保存のブロックを実行する**（フラグの回の最初の置き換えより前でないと、保存の意味がない。2回目からは何もしない）。そのうえで、その host の設定ファイルを、上のブロックで置き換える（§3 のターミナルで）。
+2. 2つ目のターミナル（この節の「準備: 2つ目のターミナル」。Cursor（IDE）なら §3 のターミナルでよい）で、見るログを決める。下は Claude Code の場合。Codex なら `codex-exit.jsonl`、Cursor（IDE）なら `cursor-exit.jsonl` に変えてから実行する（ファイルは、host が probe を起動するまでできない）。
+
+   ```sh
+   HOSTLOG="${LOGDIR:?}/claude-code-exit.jsonl"
+   ```
+
+3. host を起動する。Claude Code は §3 のターミナルで、環境変数を付けずに `cd "${CHECK:?}" && claude`（D2 の後）。Codex は `cd "${CHECK:?}" && codex`。Cursor（IDE）は §4.3 の 2 のとおり `CHECK` を開く。trust と、`probe-exit`、`probe-toolexit` の承認（有効化）を許可する。Cursor では、この2つだけを有効にする（ほかの server の行には触らない）。§4.2 の 6 で、Codex は最初の発言がないと server を起動しないと分かっていれば、ここでも発言が要る（モデルを呼ぶ）。
+4. MCP server の状態を見る（`/mcp` など。プロンプトは送らない）。`probe-exit` が接続済みになったら、**host に触らずに**、2 で `HOSTLOG` を決めたターミナルで、待ってから要約を見る（1行目で 60 秒待つ）。
+
+   ```sh
+   sleep 60
+   "${PROBE:?}" summary "${HOSTLOG:?}"
+   ```
+
+5. 要約の、label が `<host> exit`（`claude-code exit` など）のかたまりを読む。このログは、この回のためだけのものなので、ほかのセッションの run は入っていない（やり直しで同じログを使った場合を除く）。
+   - 最初のかたまりに `self exit: armed: 30000 ms after the initialize reply with exit code 3; earlier self exits with this label: 0 of 5` と、`exit: self: exit-after after N ms, exit code 3` が出ていれば、probe は自分から終わった（N は起動からの時間）。`exit` の行がまだ `(no exit record ...)` なら、握手がまだか、30 秒がたっていない。4 のブロックをもう一度実行する。
+   - 同じ label の2つ目以降のかたまりがあれば、host が自動で起動し直した。`previous run: same label, ended N ms before this start (self: exit-after, exit code 3)` の N が、起動し直すまでの間隔。`messages` の行で、host が握手をやり直したかも分かる。
+   - `self exit: disarmed: the log held 5 self exits with this label (--exit-max 5)` のかたまりがあれば、host は 5 回起動し直した。「5 回以上」と書く（この probe は自分からは終わらず、host を閉じると終わる）。
+   - 最後のかたまりが `exit: self: exit-after ...` で終わり、その後に4のブロックを2回続けて実行しても（約 2 分）新しいかたまりが出なければ、そこで止んだ。1回も起動し直していなければ「自分では起動し直さない（2 分の範囲で）」、k 回なら「k 回起動し直して止んだ」と書く。
+   - `self exit: disarmed: cannot count the earlier self exits in the log: ...` なら、ログが読めず、自分からは終わらない。ログの名前を変えて（上のやり直しのとおり）、1 からやり直す。
+   - label が `<host> toolexit` のかたまりは、7 を行うまでは、ふつうの probe（`self exit: armed: on a call of probe_ping with exit code 3; ...`）。
+6. host の画面を見る（**見るだけ。`probe-exit` の行だけを見て、ほかの server の行は開かない**）。終わった server がどう表示されるか（失敗、切断、再接続中など）と、ほかにメッセージが出たかを控える。見た後で、4 のブロックをもう一度実行する（画面を開いたことで起動し直したか）。自動で起動し直さなかったなら、手で止める回の 7 の (b) と同じように、**`probe-exit` についてだけ**、起動し直す操作（再接続、有効と無効の切り替えなど）があれば行い、4 のブロックで新しいかたまりを見る（起動し直した probe は、まだ 5 回に達していなければ、また 30 秒で自分から終わる）。操作の名前と場所を控える。
+7. （任意。**モデルを呼ぶ**）host に「`probe-toolexit` の `probe_ping` という tool を1回だけ呼んで」と送ってから、4 のブロックを実行する。label が `<host> toolexit` のかたまりに、`messages` の `tools/call` と、`exit: self: exit-on-tool-call after N ms, exit code 3` が出る。`probe-exit` も同じ名前の tool（`probe_ping`）を出しているので、モデルが `probe-exit` の側を呼ぶことがある（害はない。ふつうの応答が返るだけ）。`tools/call` が、label `<host> toolexit` のかたまりの `messages` の行に届いたかを確かめる。`<host> exit` の側に届いていたら、呼び直させるかは任意。host の画面で、error の文（`mcp-host-probe: the hub is not available (a simulated relay failure); the server exits now`）が、利用者とモデルにどう見えたかを控える。同じ label の新しいかたまり（`previous run:` つき）ができれば、host は起動し直した（自分で、か、次の要求をきっかけに、かは時刻で見る）。もう一度呼ばせるかは任意（モデルが何度も呼んでも、`--exit-max 5` で止まる）。利用枠か課金を使う（§1.1）。
+8. host を閉じる（Claude Code は `/exit`）。2 のターミナルで、残っていないかを見る。何も出なければ、残っていない。
 
    ```sh
    pgrep -lf "^${PROBE:?} serve "
    ```
 
-**Ctrl+C の回:** Claude Code は、Ctrl+C の1回目で入力を消し、2回目で終わる作りとされる【推測】。端末の Ctrl+C が、前景の process group の全部に SIGINT として届く作りなら、1回目で probe（将来の relay）が `signal: interrupt` で止まる。そうなると、relay が「1回目で穏やかに止まる」（メモの §9.1）では、入力を消しただけで relay が終わる（C7 と C8 の両方に効く）。1回押すたびに、2つ目のターミナルで上の `pgrep` の行を実行し、何回目で probe が消えたかを控える。host がまだ動いているのに probe が消えたなら、そのことも書く（本文の「区別できない」は、この見方で一部区別できる）。
+   出たら、その host を閉じたかを確かめ、もう一度見る。host を閉じても残る probe は、手で止める回の 3 の形で止める（この回の probe は `--linger` を付けていないので、SIGTERM で終わる）。
+9. §6.1 に、host の版、起動のしかた、置き換えた設定（`probe-exit`、`probe-toolexit`）を書く。§6.2 の 22（7 を行ったなら 23 も）に結果を書き、17、18（手で止める回）と比べる。
 
-Cursor（IDE）の (2) は、Cursor の回の最後に行う。(2) の後は、§7 の片付けのとおり、`probe` は無効のままでよい。ただし、その後に §4.6（GUI からの起動）や §4.5 を Cursor で行うなら、先に `probe` を有効に戻す（ほかの server の行には触らない）。
+全部の host を終えたら、§4.9 に進む（設定ファイルは §4.9 のものに置き換えるので、ここでは戻さない）。
 
-### 4.9 起動の待ちを打ち切る時間（C3。probe の変更の後）
+### 4.8 host の閉じ方を変える（C7。ふつうの閉じ方はフラグの回、変種は全部の回）
 
-**この節は、probe に「`initialize` に答えるのを、指定の時間だけ遅らせる」機能が入ってから行う。いまの probe には、この機能がない**（`initialize` にすぐ答えるので、host が待つ時間に届かない。§9）。機能を足す PR で、この節に、設定ファイルを作るコマンドを書き足す。ここでは、何を見るかだけを書いておく。
+設計メモの案では、relay は、stdin が閉じたときも（メモの §6.7。待っている要求を 1 秒待ち、session があれば期限 1 秒の DELETE を送る）、SIGINT、SIGTERM、SIGHUP を受けたときも（メモの §9.1。全体で約 1 秒）、穏やかに止まる。host が実際にどれで止めるか、その後に何をするかを、閉じ方ごとに見る（メモの §0.8 の C7）。§4.1〜§4.4 の回の要約の `exit` の行は、ふつうの閉じ方（`/exit`、アプリの終了など）での、host の最初の動きになっている。ここでは、`--linger` で最初の動きの後を見て、閉じ方も変える。
+
+**この手順で分かること、分からないこと**
+
+- `--linger` を付けた probe は、host が止めても（stdin を閉じるか、最初の signal）、決めた時間だけ動き続け、その間に host が送る signal と stdin の終わりを時刻つきで記録する。SIGKILL は記録できないが、250 ms ごとの heartbeat から、時刻の幅が分かる（§2.2）。host の最初の動き、その後の手と時刻、host が relay の停止の時間（stdin の終わりから約 2 秒、signal から約 1 秒。メモの §6.7、§9.1）を待つかが分かる。
+- linger の上限は 60 秒。60 秒たっても host が何もしなければ、「60 秒以上待つ」か「待たずに先に終わった」としか分からない。
+- probe が linger を過ごしきった（`exit: ... after lingering N ms`）とき、host が待っていたのか、host が先に終わって probe だけが残っていたのかは、要約からは区別できない。手順の 5 で、閉じた直後の host の側と `pgrep` を見て、区別する。
+- Ctrl+C とタブを閉じる変種では、signal が host から送られたのか、端末から前景の process group の全部に届いたのかを、記録からは区別できない（どちらも `signal: interrupt` や `signal: hangup` になる）。
+- **linger 中の probe には、自分で signal を送らない。** 2回目からの signal は記録されるだけで、probe は止まらない。自分で送った signal も、host が送ったものと同じ形で `after the stop:` の行に残り、見分けられなくなる。
+
+**設定ファイル。** host ごとに、次の2つの server だけのものに置き換える（先に §3.5 で保存しておく）。ログは host ごとに `claude-code-linger.jsonl`、`codex-linger.jsonl`、`cursor-linger.jsonl`。
+
+| server | フラグ | 何を見るか |
+|---|---|---|
+| `probe-linger60` | `--linger 60s` | 上限の 60 秒。host が、最初の動きの後に、いつ何をするか（SIGTERM を送るか、SIGKILL に進むか） |
+| `probe-linger2` | `--linger 2s` | relay の stdin の終わりでの停止（約 2 秒。メモの §6.7）と同じ長さ。止まるのに 2 秒かかる server を、host が SIGKILL せずに終わらせるか |
+
+Claude Code（`.mcp.json`）:
+
+```sh
+cat > "${CHECK:?}/.mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe-linger60": {
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/claude-code-linger.jsonl", "--label", "claude-code linger60",
+               "--linger", "60s"]
+    },
+    "probe-linger2": {
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/claude-code-linger.jsonl", "--label", "claude-code linger2",
+               "--linger", "2s"]
+    }
+  }
+}
+EOF
+```
+
+Codex（`.codex/config.toml`）:
+
+```sh
+cat > "${CHECK:?}/.codex/config.toml" <<EOF
+[mcp_servers.probe-linger60]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-linger.jsonl", "--label", "codex linger60",
+        "--linger", "60s"]
+
+[mcp_servers.probe-linger2]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-linger.jsonl", "--label", "codex linger2",
+        "--linger", "2s"]
+EOF
+```
+
+Cursor（IDE。`.cursor/mcp.json`）:
+
+```sh
+cat > "${CHECK:?}/.cursor/mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe-linger60": {
+      "type": "stdio",
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/cursor-linger.jsonl", "--label", "cursor linger60",
+               "--linger", "60s"]
+    },
+    "probe-linger2": {
+      "type": "stdio",
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/cursor-linger.jsonl", "--label", "cursor linger2",
+               "--linger", "2s"]
+    }
+  }
+}
+EOF
+```
+
+| host | (0) ふつうの閉じ方（フラグの回） | (1)、(2) 閉じ方の変種（全部の回） |
+|---|---|---|
+| Claude Code | `/exit` | (1) Ctrl+C（終わるまで押す。1回押すたびに、下の「Ctrl+C の回」のとおり要約を見る）、(2) host が動いているターミナルのタブを閉じる |
+| Codex | ふつうの終了（§4.2 の 5 と同じ） | (1) Ctrl+C（同上）、(2) ターミナルのタブを閉じる |
+| Cursor（IDE） | アプリを終了する（§4.3 の 5 と同じ） | (1) ウィンドウを閉じる（アプリは終了しない）、(2) 設定の MCP server の一覧で、`probe-linger60` と `probe-linger2` を無効にする（ウィンドウは開いたまま。ほかの server の行には触らない）。(2) は Cursor の回の最後に行う |
+| cursor-agent | 対象外（`agent mcp list-tools` は自分で終わる。§4.4 の記録の `exit` の行が、そのまま結果になる） | 対象外 |
+
+手順:
+
+1. (0) はフラグの回で、§4.9 の後に行う。(1)、(2) は全部の回で、その host の全部の回の最後に行う。Claude Code は、どれも §4.1 の A、B、D、D2 の後、Codex と Cursor（IDE）は §4.2、§4.3 の回（変種の回を含む）の後。§3 のターミナルで、§3.5 の保存のブロックを実行してから（2回目からは何もしない）、その host の設定ファイルを上のブロックで置き換える。
+2. §3 のターミナルで、見るログを決める。下は Claude Code の場合。Codex なら `codex-linger.jsonl`、Cursor（IDE）なら `cursor-linger.jsonl` に変えてから実行する。
+
+   ```sh
+   HOSTLOG="${LOGDIR:?}/claude-code-linger.jsonl"
+   ```
+
+3. 閉じ方ごとに1回、host を起動する。Claude Code と Codex は、§4.7 の「準備: 2つ目のターミナル」と同じように、変数を入れた2つ目のタブで起動する（タブを閉じる変種で、§3 のターミナルを失わないため）。起動の行は、§4.1 の A（Claude Code は環境変数を付けない）、§4.2 の 2、§4.3 の 2 と同じ。`probe-linger60` と `probe-linger2` の承認（有効化）を許可する（Cursor では、この2つだけを有効にする）。
+4. MCP server の状態を見る（プロンプトは送らない）。
+5. 表の閉じ方で閉じる。タブを閉じるときに確認のダイアログが出たら、閉じるほうを選ぶ。**閉じたら、すぐに** §3 のターミナルで次のブロックを実行し、時刻と、残っている probe を見る。あわせて、host が終わったか（Claude Code と Codex は、プロンプトが戻ったか、タブが閉じたか。Cursor は、アプリかウィンドウが消えたか）を控える。
+
+   ```sh
+   date -u +%Y-%m-%dT%H:%M:%SZ
+   pgrep -lf "^${PROBE:?} serve "
+   ```
+
+   - host がもう終わっているのに、`linger60` の probe が出れば、host は probe が終わるのを待たずに先に終わった（probe だけが、linger の間、残っている）。`linger2` は 2 秒で終わるので、このブロックには、まず間に合わない（7 で `killed:` の有無だけを見る）。
+   - host がまだ終わっていなければ、host が終わったときに、このブロックをもう一度実行して、時刻を控える。
+6. 閉じてから 70 秒待って（linger の上限 60 秒より長く）、要約と一覧を見る（1行目で 70 秒待つ）。
+
+   ```sh
+   sleep 70
+   "${PROBE:?}" summary "${HOSTLOG:?}"
+   pgrep -lf "^${PROBE:?} serve "
+   ```
+
+   最後の行が何も出さなければ、残っていない。出たら、その host を閉じたかを確かめ、このブロックをもう一度実行する。
+   - linger は、最初に止められてから決まった時間（最大 60 秒）で必ず終わる。そのため、閉じてから 70 秒たっても残る probe は、ふつうは linger 中ではなく、**host に一度も止められていない probe** で、それ自体が結果になる。先に要約で、その probe（`pgrep` の行の pid が、`run` の行の先頭の pid と同じかたまり）に `stop:` の行がないことを確かめ、§6.2 の 19 に「host は止めなかった」と書く。
+   - そのうえで、§4.7 の手で止める回の 3 の形（probe 本体のときだけ signal を送る行）で、(ii) の2行目の `kill -TERM` を `kill -KILL` に変えて止める。SIGTERM は使わない（自分で送った signal が `stop:` の記録になり、host が送ったものと見分けられなくなる）。SIGKILL の後、そのかたまりの `exit` の行は `(no exit record ...)` になるので、§6.1 に、止めた時刻（3 の (ii) の1行目の出力）と、自分で SIGKILL したことを書く。
+   - 例外: そのかたまりに `stop:` の行があれば、host が閉じてから 10 秒より後に止めた probe で、まだ linger 中。止めずに、`stop:` から 60 秒たつまで待ち、このブロックをもう一度実行する（その `stop:` も結果として 19 に書く）。
+7. 要約の、その回のかたまり（label が `<host> linger60` と `<host> linger2` で、`run` の時刻が、その回の host の起動の後、5 で控えた閉じた時刻より前のもの）を読む。いちばん後ろのかたまりとは限らない: 閉じる途中で probe が終わり、host が起動し直すと（Ctrl+C の1回目の後など）、同じ label の、より新しいかたまりができる。そのかたまりは、host が起動し直したものとして控える（`previous run:` の行で間隔が分かる）。
+   - `stop: <理由> after N ms; the probe lingered`: host の最初の動き。`stdin_eof` なら stdin を閉じた、`signal: terminated` などなら signal。N は起動からの時間。
+   - `after the stop:`: 最初の動きの後に来たもの（`signal: terminated at +A ms`、`stdin_eof at +A ms` など。A は最初の動きからの時間）。`nothing (no further signal, no end of stdin)` なら、何も来なかった。
+   - `heartbeats:` と `killed: between +A ms and +B ms after the stop (...)`: `killed` の行があれば、最初の動きの A〜B ms 後に、probe は SIGKILL で止められた（`exit` の行は `(no exit record ...)`）。行の中の「or the process is still running」には、6 の `pgrep` で答える。
+   - `exit: <理由> after N ms, exit code 0, after lingering M ms`: probe は linger を過ごしきり、自分で終わった。host が待っていたのか、先に終わっていたのかは、5 で控えたことで見分ける（`probe-linger60` で。下の項）。
+   - relay に当てはめる: **`probe-linger2` は `killed:` の行の有無だけで読む。** `killed:` の行がなく、`exit: ... after lingering 2000 ms` で終わったなら、relay の stdin の終わりでの停止（約 2 秒）は、SIGKILL で切られない。`killed:` の B が 2000 ms より小さければ、切られうる（signal での停止は約 1 秒。メモの §9.1）。5 の `date` と `pgrep` は、2 秒の窓には、まず間に合わないので、`probe-linger2` の読み方の条件にしない。
+   - **host が子（server）の終わりを待つ作りかは、`probe-linger60` で読む。** host のプロンプトが戻った（タブが閉じた、アプリかウィンドウが消えた）時点の 5 の `pgrep` に `linger60` が出ていれば、host は待たずに先に終わった。出ていなければ、host は待ったか、その前に止めた（`killed:` の行で分かる）。`probe-linger60` の `after the stop:` と `killed:` で、host が何秒で次の手に進むかも分かる。
+8. §6.1 に閉じ方を書き、§6.2 の 19 に、閉じ方ごとに、7 の行と、5 で控えたこと（host が先に終わったか）を書く。
+
+**Ctrl+C の回:** Claude Code は、Ctrl+C の1回目で入力を消し、2回目で終わる作りとされる【推測】。端末の Ctrl+C が、前景の process group の全部に SIGINT として届く作りなら、1回目で probe（将来の relay）に `signal: interrupt` が届く。そうなると、relay が「1回目で穏やかに止まる」（メモの §9.1）では、入力を消しただけで relay が終わる（C7 と C8 の両方に効く）。linger の probe は止められても残るので、`pgrep` では見分けられない。1回押すたびに、§3 のターミナルで要約を見る。その回のかたまりに `stop: signal: interrupt ...` の行が出ていれば、その回までの Ctrl+C の SIGINT が probe に届いている。何回目で出たかを控える。2回目からの SIGINT は、`after the stop:` の行に並ぶ。host がまだ動いているのに `stop:` の行が出たなら、そのことも書く。**linger の間に見た要約では、`killed:` の行と `exit: (no exit record ...)` が出るが、意味はない**（probe はまだ linger の途中で、`exit` の記録が書かれていないだけ）。SIGKILL かどうかは、host が終わってから、6 の 70 秒後の要約で読む。
+
+```sh
+"${PROBE:?}" summary "${HOSTLOG:?}"
+```
+
+Cursor（IDE）の (2) は、Cursor の回の最後に行う。(2) の後は、§7 の片付けのとおり、無効のままでよい。
+
+全部の host で (0) を終えたら、フラグの回は終わり。§3.5 で設定ファイルを戻す（全部の回を行わないなら、戻さなくてよい）。(1)、(2) を終えたときも、§3.5 で戻す（その host の全部の回の最後なら、戻さなくてよい）。
+
+### 4.9 起動の待ちを打ち切る時間（C3。フラグの回）
 
 設計メモの案では、relay は、`server/discover` にはすぐ答えるが、`initialize` には hub が ready になってから答える（メモの §5.5、§10.2）。relay が hub を待つ上限は、既定の設定の docker 方式で約 140 秒（1Password の承認を待つ時間を含む。メモの §5.5）。host がそれより短く待ちを打ち切ると、relay は終わり、hub は起動を続ける案になっている（メモの §5.5。lock の持ち方はメモの §14 の B1 で、ユーザーの判断がまだ）。打ち切りの時間と、その後の host の動きは、メモの §14 の B1（lock の持ち方）の材料になる（メモの §0.8 の C3）。
 
-見ること（host ごとに、`initialize` に答えるのを遅らせる server を1つ足した設定で起動する。遅らせる時間は、relay の最悪に近い 150 秒）:
+**この手順で分かること、分からないこと**
 
-- host が打ち切るまでの時間（probe の寿命。`exit` の行）と、打ち切り方（stdin を閉じたか、signal か）。打ち切らずに 150 秒待って答えを受け取ったなら、「150 秒以上待つ」と書く。
-- 待っている間と、打ち切った後に、host の画面に何が出るか。待っている間、host のほかの操作が止まるか。
-- 打ち切った後に、host がその server を自動で起動し直すか（§4.7 の 4 と同じ見方）。
-- Codex: 既定の `startup_timeout_sec`（10 秒。ドキュメント）で打ち切られるか。メモの §10.4 が確認を待たずに書けるとしている案内（「`.codex/config.toml` の `startup_timeout_sec` を 150 以上にする」）のとおりに設定した回で、150 秒待つか。キーを書く位置（server ごとの項目か、全体か）は、この文書の作者は確かめていない。設定ファイルのコマンドを書き足すときに、Codex のドキュメントで確かめる。
-- Claude Code: 遅らせる時間を 4 秒にした回も行い、`/mcp` の Protocol の行が出るかを見る（§4.1 の A の 4、§10 の「3 秒より長くかかると」）。
+- 分かる: host が `initialize` の応答をどれだけ待つか。打ち切るなら、何秒で、どう打ち切るか（stdin を閉じる、signal、SIGKILL、取り消しの通知を送るだけ）。打ち切った後に、その server を起動し直すか。待つ間に host の画面に何が出て、ほかの操作が止まるか。
+- probe は、`initialize` の要求が届いた時刻から数える。host が probe を起動した時点から数えるなら、その差は要約に出ない（生のログの、`start` の行と最初の `recv` の行の `time` の差。ふつうは小さい【推測】）。
+- SIGKILL の時刻は、1 秒の幅でしか分からない（待たせている間の heartbeat が 1 秒ごと）。
+- host が先に取り消し（`notifications/cancelled`）を送り、後で probe を止めると、`initialize` の行は止めた時刻を、`during the delay:` の行は取り消しの時刻を示す。取り消しの `requestId` は記録しないので、どの要求の取り消しかは突き合わせない。
 
-結果は §6.2 の 20 に書く。
+**設定ファイル。** host ごとに、次の3つの server だけのものに置き換える（保存は §3.5 で済んでいる）。ログは host ごとに `claude-code-delay.jsonl`、`codex-delay.jsonl`、`cursor-delay.jsonl`。Codex は、`startup_timeout_sec` を足した2回目（`codex-delay2.jsonl`）も行う。
+
+| server | フラグ | 何を見るか |
+|---|---|---|
+| `probe-delay150` | `--initialize-delay 150s` | 長い回。relay の最悪の起動（既定の docker 方式で約 140 秒。メモの §5.5）より少し長い。host が打ち切るなら、その時間と打ち切り方。打ち切らずに答えを受け取れば「150 秒以上待つ」 |
+| `probe-delay4` | `--initialize-delay 4s` | 短い回。Claude Code の「stdio の server の起動に 3 秒より長くかかると、新しい版で接続しないことがある」（§10）に当たる長さ。Codex の既定（10 秒）より短いので、数秒の待ちでは何も起きないことも確かめられる |
+| `probe-nodelay` | なし | 対照。同じセッションで、遅らせていない server がどう見えるか（Claude Code の `/mcp` の Protocol の行など）。host が server を1つずつ起動して待つ作りなら、この server の `run` の時刻が、ほかの server の応答や打ち切りの後になる |
+
+Claude Code（`.mcp.json`）:
+
+```sh
+cat > "${CHECK:?}/.mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe-nodelay": {
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/claude-code-delay.jsonl", "--label", "claude-code nodelay",
+               "--record-env", "MCP_PROTOCOL_NEGOTIATION", "--record-env", "MCP_SDK_GENERATION"]
+    },
+    "probe-delay4": {
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/claude-code-delay.jsonl", "--label", "claude-code delay4",
+               "--record-env", "MCP_PROTOCOL_NEGOTIATION", "--record-env", "MCP_SDK_GENERATION",
+               "--initialize-delay", "4s"]
+    },
+    "probe-delay150": {
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/claude-code-delay.jsonl", "--label", "claude-code delay150",
+               "--record-env", "MCP_PROTOCOL_NEGOTIATION", "--record-env", "MCP_SDK_GENERATION",
+               "--initialize-delay", "150s"]
+    }
+  }
+}
+EOF
+```
+
+Codex（`.codex/config.toml`。1回目）:
+
+```sh
+cat > "${CHECK:?}/.codex/config.toml" <<EOF
+[mcp_servers.probe-nodelay]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-delay.jsonl", "--label", "codex nodelay"]
+
+[mcp_servers.probe-delay4]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-delay.jsonl", "--label", "codex delay4",
+        "--initialize-delay", "4s"]
+
+[mcp_servers.probe-delay150]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-delay.jsonl", "--label", "codex delay150",
+        "--initialize-delay", "150s"]
+EOF
+```
+
+Codex（2回目。`probe-delay150` に `startup_timeout_sec = 180` を足したものだけ）:
+
+```sh
+cat > "${CHECK:?}/.codex/config.toml" <<EOF
+[mcp_servers.probe-delay150]
+command = "${PROBE:?}"
+args = ["serve", "--log", "${LOGDIR:?}/codex-delay2.jsonl", "--label", "codex delay150 timeout180",
+        "--initialize-delay", "150s"]
+startup_timeout_sec = 180
+EOF
+```
+
+- `startup_timeout_sec` は、server ごとの項目（`[mcp_servers.probe-delay150]` の中）に書いた。**この位置と名前は、ドキュメントで確かめていない【推測】。** 行う前に、Codex のドキュメント（config reference）で確かめるとよい。結果からも見分けられる（1回目が約 10 秒で打ち切られていたときだけ。5 の最後の項）: 150 秒待って答えを受け取れば（5 の見方で、`notifications/initialized` が続けば）効いた。約 10 秒で打ち切られれば、効いていない（位置か名前が違う）。Codex が設定の読み込みでエラーを出したら、そのエラーを控え、ドキュメントで確かめてから、ログの名前（`codex-delay2.jsonl`）を変えてやり直す。
+- 180 にしたのは、遅らせる 150 秒より長く、メモの §10.4 の案内（「`startup_timeout_sec` を 150 以上にする」）にも合うため。
+
+Cursor（IDE。`.cursor/mcp.json`）:
+
+```sh
+cat > "${CHECK:?}/.cursor/mcp.json" <<EOF
+{
+  "mcpServers": {
+    "probe-nodelay": {
+      "type": "stdio",
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/cursor-delay.jsonl", "--label", "cursor nodelay"]
+    },
+    "probe-delay4": {
+      "type": "stdio",
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/cursor-delay.jsonl", "--label", "cursor delay4",
+               "--initialize-delay", "4s"]
+    },
+    "probe-delay150": {
+      "type": "stdio",
+      "command": "${PROBE:?}",
+      "args": ["serve", "--log", "${LOGDIR:?}/cursor-delay.jsonl", "--label", "cursor delay150",
+               "--initialize-delay", "150s"]
+    }
+  }
+}
+EOF
+```
+
+手順（フラグの回で、§4.7 の自分で終わる回の後に。Claude Code は D2 の後。host ごとに。Codex は1回目の後に2回目。2回目は、1回目が約 10 秒で打ち切られたときだけ。5 の最後の項）:
+
+1. その host の設定ファイルを、上のブロックで置き換える（§3 のターミナルで）。
+2. 2つ目のターミナル（§4.7 の「準備: 2つ目のターミナル」。Cursor（IDE）なら §3 のターミナルでよい）で、見るログを決める。下は Claude Code の場合。Codex の1回目は `codex-delay.jsonl`、2回目は `codex-delay2.jsonl`、Cursor（IDE）は `cursor-delay.jsonl` に変えてから実行する。
+
+   ```sh
+   HOSTLOG="${LOGDIR:?}/claude-code-delay.jsonl"
+   ```
+
+3. host を起動する。Claude Code は、§3 のターミナルで、B と同じ環境変数を付けて起動する（runtime を `v2` に固定し、新しい版を尋ねる形にして、「3 秒」の決まりに当たりうる形で測る。D2 の後）。Codex は `cd "${CHECK:?}" && codex`、Cursor（IDE）は §4.3 の 2 のとおり `CHECK` を開く。trust と、3つの server（Codex の2回目は1つ）の承認（有効化）を許可する。Cursor では、この3つだけを有効にする。
+
+   ```sh
+   cd "${CHECK:?}" && MCP_SDK_GENERATION=v2 MCP_PROTOCOL_NEGOTIATION=auto claude
+   ```
+
+4. 起動したら、すぐに、2 で `HOSTLOG` を決めたターミナルで次のブロックを実行する（1行目で 170 秒待つ。`probe-delay150` が答える 150 秒の後まで）。待つ間に、host の画面を、起動から約 30 秒と約 2 分の2回見る（`/mcp` など。**プロンプトは送らない**）。`probe-delay150` がどう表示されるか（接続中、失敗など）、host のほかの操作（入力、`/mcp` を開くなど）ができるかを控える。
+
+   ```sh
+   sleep 170
+   "${PROBE:?}" summary "${HOSTLOG:?}"
+   ```
+
+   遅らせる時間は、probe の起動からではなく、`initialize` の要求が届いた時から数える。host が server を遅れて起動した（Codex で最初の発言まで起動しない、など）ときは、170 秒では足りないことがある。`probe-delay150` の `initialize:` の行が `not answered, and no exit record: ... or still running` のままか、`initialize:` の行がまだないときは、このブロックをもう一度実行する。
+
+5. 要約を読む（このログは、この回だけのもの）。
+   - `probe-delay150`（label `<host> delay150`）の `initialize:` の行:
+     - `requested X, answered Y after N ms (--initialize-delay)`: host は打ち切らずに N ms（約 150000）待ち、答えを受け取った。「150 秒以上待つ」と書く。ただし、`during the delay:` の行に `notifications/cancelled at +A ms` があれば、host は A ms で要求を取り消していた（probe を止めずに諦めた）。そのときは「A ms で取り消し、probe は止めない」と書く。
+     - **`answered ... after N ms` でも、host が答えを受け取ったとは限らない。** host が、待つのを内部でやめ、probe を止めず、取り消しも送らなければ、probe は 150 秒後に答えを書き、要約は同じ `answered ...` になる。`messages` の行で、`initialize` の後に `notifications/initialized`（と `tools/list`）が続いているかを見る。続いていれば、host は答えを受け取った（「150 秒以上待つ」）。続いていなければ、host は答えを受け取る前に、probe を止めずに諦めていた可能性がある。4 で控えた画面の表示（失敗と出た時刻など）と合わせて、「N 秒より前に失敗と表示、probe は止めない」のように書く。`probe-delay4` も同じ。
+     - `requested X, not answered: the host stopped the probe (<理由>) after waiting N ms`: host は N ms で打ち切った。`<理由>` が `stdin_eof` なら stdin を閉じた、`signal: terminated` などなら signal。
+     - `requested X, not answered, and no exit record: killed between +A ms and +B ms after the request (...), or still running`: 要求の A〜B ms 後に SIGKILL で止められた（1 秒の幅）。または、まだ動いている（7 の `pgrep` で見分ける）。
+     - `initialize:` の行がなければ、host は `initialize` を送っていない（`first message` と `messages` の行を見る）。
+   - `during the delay:` の行: 待たせている間に届いたメッセージと、要求からの時刻（`no message arrived` なら、何も届いていない）。`server/discover` には、待たずに答えている（relay の案と同じ。メモの §10.2）。
+   - `probe-delay4` の `initialize:` の行は、ふつうは `answered ... after 4000 ms (--initialize-delay)` 前後になる（受け取ったかは、上と同じく `messages` の行で見る）。打ち切られていれば、そう書く。
+   - Codex の2回目（`startup_timeout_sec = 180`）で、キーが効いたかが分かるのは、1回目の `probe-delay150` が約 10 秒で打ち切られた（または、上の見方で、約 10 秒で諦めていた）ときだけ。1回目がすでに 150 秒待って答えを受け取っていたなら、2回目からは何も言えない（そう書く。2回目は省いてよい）。
+   - 同じ label の、後のかたまり（`previous run:` の行つき）があれば、host は打ち切った後に起動し直した。新しい probe も、最初の `initialize` をまた遅らせる。起動し直しが続くなら、2つ目のかたまりを見たところで host を閉じ、そう書く。
+   - `probe-nodelay` の `run` の時刻が、ほかの2つと同じころなら、host は server を並べて起動している。
+6. Claude Code だけ: 3 の環境変数が probe に届いたかは、要約の `env values` の行に `MCP_PROTOCOL_NEGOTIATION` と `MCP_SDK_GENERATION` が出ているかで分かる。`/mcp` で、`probe-nodelay` と `probe-delay4` の詳細を開き、**Protocol** の行を比べる（§4.1 の A の 4）。`probe-nodelay` にあり、`probe-delay4` にないなら、「3 秒」の決まりに当たった。`probe-nodelay` にもないなら、この回からは言えない（probe は 2026-07-28 の server として答えないので、どの probe にも Protocol の行が出ないことがありうる【推測】）。
+7. host を閉じる（Claude Code は `/exit`）。2 のターミナルで、残っていないかを見る。何も出なければ、残っていない。
+
+   ```sh
+   pgrep -lf "^${PROBE:?} serve "
+   ```
+
+   出たら、その host を閉じたかを確かめ、もう一度見る。host を閉じても残る probe は、§4.7 の手で止める回の 3 の形で止める（この回の probe は `--linger` を付けていないので、SIGTERM で終わる）。
+8. cursor-agent（任意。Cursor（IDE）の回の後に、同じ設定のまま）: `probe-delay150` の tool の一覧を取り、返ってくるまでの時間と、出たものを控える。その後、`cursor-delay.jsonl` の要約で、時刻が新しい `cursor delay150` のかたまりを 5 のとおりに読む（IDE の回のかたまりとは、`run` の時刻で見分ける。そのかたまりの `previous run:` の行は、IDE の回の run を指していて、起動し直しではない）。
+
+   ```sh
+   cd "${CHECK:?}" && agent mcp list-tools probe-delay150
+   ```
+
+9. §6.1 に、host の版、起動のしかた（Claude Code は環境変数も）、置き換えた設定を書き、§6.2 の 20 に結果を書く。
+
+全部の host を終えたら、§4.8 の (0) に進む（設定ファイルは §4.8 のものに置き換えるので、ここでは戻さない）。
 
 ## 5. 記録の読み方
 
@@ -871,7 +1296,7 @@ Cursor（IDE）の (2) は、Cursor の回の最後に行う。(2) の後は、�
 "${PROBE:?}" summary "${LOGDIR:?}/claude-code.jsonl"
 ```
 
-ログは host ごとに分かれている（`claude-code.jsonl`、`codex.jsonl`、`cursor.jsonl`、`cursor-ide.jsonl`。Cursor の変種の回を行ったなら `cursor-ide-variants.jsonl` も。§4.7 の前に分けたなら `cursor-agent.jsonl` も）。
+ログは host ごとに分かれている（`claude-code.jsonl`、`codex.jsonl`、`cursor.jsonl`、`cursor-ide.jsonl`。Cursor の変種の回を行ったなら `cursor-ide-variants.jsonl` も。§4.7 の前に分けたなら `cursor-agent.jsonl` も）。フラグの回は、確認ごとに別のログ（`<host>-exit.jsonl`、`<host>-delay.jsonl`、`codex-delay2.jsonl`、`<host>-linger.jsonl`。`<host>` は `claude-code`、`codex`、`cursor`）。
 
 probe のプロセス1つにつき、1つのかたまりが出る。host が probe を何回起動したかは、かたまりの数で分かる。
 
@@ -893,33 +1318,38 @@ run 38624@2026-11-27T10:22:38.132243Z
   stdio:                 stdin pipe, stdout pipe, stderr pipe
   env values:            HOME, PATH, TMPDIR
   env names:             HOME, PATH, TMPDIR, ...
-  exit:                  stdin_eof after 5123 ms
+  env HOME:              /Users/<user>
+  env TMPDIR:            /var/folders/<...>/T/
+  env XDG_STATE_HOME:    (not passed)
+  env XDG_CONFIG_HOME:   (not passed)
+  env XDG_RUNTIME_DIR:   (not passed)
+  env CLAUDE_PROJECT_DIR: (not passed)
+  exit:                  stdin_eof after 5123 ms, exit code 0
 ```
 
-（上は、手で作った入力を macOS 向けのバイナリに流したときの出力をもとにした例で、host の実測ではない。パス、`lookup op`、`env`、`exit` の行は、説明のために書き換えてある。）
+（上は、手で作った入力を macOS 向けのバイナリに流したときの出力をもとにした例で、host の実測ではない。パス、`lookup op`、`env`、`exit` の行は、説明のために書き換えてある。`env HOME:` から `env CLAUDE_PROJECT_DIR:` までの6行と、`exit` の行の `, exit code 0` は、PR #39 で増えたもので、2026-12-05 に `tools/mcp-host-probe/summary.go` の文面に合わせて手で書き足した。この部分は、probe を実行して出したものではない。フラグを使った回では、`label` の後に `previous run:` と `self exit:`、`initialize` の後に `during the delay:`、`env` の行の後に `stop:`、`after the stop:`、`heartbeats:`、`killed:` の行が出ることがある（下の表）。）
 
 | 行 | 読み方 | §6.2 のどの項目か |
 |---|---|---|
+| `previous run` | 同じログの、同じ label の、前の run との関係（PR #39 から。フラグなしでも出る）。`same label, ended N ms before this start (<理由>, exit code C)` は、前の run が終わってから N ms 後に、この run が起動したこと。`same label, no exit record; its last record is N ms before this start` は、前の run に終わりの記録がない（SIGKILL か、まだ動いている）ので、N は前の run の最後の記録からの間隔（止められた時刻からではない。§4.7 の手で止める回では、控えた時刻を使う）。`same label, still running when this run started (...)` は、前の run がまだ動いていた。**host が起動し直したとは限らない**: 同じ label なら、別のセッションの run にも付く（Claude Code の A、B、D の回は、同じログと label を使う）。起動し直しかは、時刻と、自分が行った手順で判断する。フラグの回のログは、確認ごとに専用なので、別のセッションとは混ざらない | 17、18、20、22、23 |
+| `self exit` | 自分から終わるか（`--exit-after`、`--exit-on-tool-call` のときだけ出る）。`armed: <きっかけ> with exit code C; earlier self exits with this label: k of n` は、自分から終わる設定で、前に k 回終わっている。`disarmed: the log held n self exits with this label (--exit-max n)` は、上限に達したので、自分からは終わらない（ふつうの probe として動く）。`disarmed: cannot count ...` は、ログが読めないので、自分からは終わらない | 22、23 |
 | `client` | host が名乗った名前と版（`initialize` の `clientInfo`、または `_meta` の `clientInfo`） | 1 |
 | `first message` | 最初に届いたメッセージ。`initialize (protocolVersion X)` なら従来の方式、`server/discover (_meta protocolVersion X)` なら 2026-07-28 の方式。`(none ...)` は、起動しただけで何も送らなかった。ほかのメソッド名なら、その名前を控える | 2、3 |
 | `server/discover` | probe が返した error の code と、**その次に届いたメッセージ**。`next: initialize (...)` なら、host は `initialize` に戻った。`next: nothing` なら、戻らなかった（`exit` の行で、stdin を閉じたのか、signal で止めたのかを見る。別のかたまりが続いていれば、host は probe を起動し直している）。`the reply was not recorded` は、応答の記録がない場合: 応答を書いた直後に止められたか、stdout に書けなかった（後者は `exit` の行に `error: cannot write to stdout` と出る） | 4〜7 |
-| `initialize` | host が要求した版と、probe が答えた版 | 3、4 |
+| `initialize` | host が要求した版と、probe が答えた版。`--initialize-delay` の回では、次のどれか: `answered Y after N ms (--initialize-delay)`（N ms 待たせてから答えた）、`not answered: the host stopped the probe (<理由>) after waiting N ms`（答える前に、host が stdin を閉じたか signal を送った）、`not answered, and no exit record: killed between +A ms and +B ms after the request (...), or still running`（答える前に SIGKILL で止められたか、まだ動いている）。読み方は §4.9 の 5 | 3、4、20 |
+| `during the delay` | `--initialize-delay` で待たせている間に届いたメッセージと、要求からの時刻（名前だけ。10 個まで）。`no message arrived` なら、何も届いていない | 20 |
 | `messages` | 届いたメッセージの順番 | 2 |
 | `cwd`、`repo root from cwd` | 起動時の cwd と、そこから上にたどって最初に `.git` があるフォルダ（`git rev-parse --show-toplevel` の近似。git は実行しない）。起動したプロジェクト（`check` または `check-wt` のフォルダ）と一致すれば、relay は cwd から repo root を求められる | 8〜10 |
 | `PATH`、`lookup ...` | host が渡した PATH と、その PATH で各コマンドが見つかる場所。括弧の中は、README §5.1 のフォルダを末尾に補った場合の解決先（PATH のままの解決先と違うときだけ出る） | 11、12 |
 | `stdio` | stdin、stdout、stderr の種類。stderr が `pipe` なら host が読んでいる、`file` ならログに落としている、など | 14 |
 | `env values`、`env names` | 値を記録した環境変数と、host が渡した環境変数の名前の全部。host 固有の変数（プロジェクトのフォルダを指すものなど）が見つかったら、設定ファイルの `args` に `"--record-env", "<名前>"` を足して起動し直すと、値も記録される（§2.3 の条件を通るものだけ） | 13 |
-| `exit` | 終了の理由（§2.2 の表）。`(no exit record ...)` は、SIGKILL で止められたか、まだ動いている | 14 |
+| `env HOME`、`env TMPDIR`、`env XDG_STATE_HOME`、`env XDG_CONFIG_HOME`、`env XDG_RUNTIME_DIR`、`env CLAUDE_PROJECT_DIR` | その変数の値（PR #39 から）。`(not passed)` は、host が渡していない。出るのはこの6つだけ（`--record-env` で記録した値は出ない）。**ユーザー名を含むので、写すときは伏せる**（下の「環境の値を見る」） | 13、21 |
+| `stop`、`after the stop`、`heartbeats`、`killed` | `--linger` の回で、host が probe を止めたときだけ出る。`stop` は host の最初の動き、`after the stop` はその後に来た signal と stdin の終わり（最初の動きからの時刻）、`heartbeats` は linger の間の生きている印、`killed` は SIGKILL で止められた時刻の幅（最初の動きからの時刻）。読み方は §4.8 の 7 | 19 |
+| `exit` | 終了の理由（§2.2 の表）と、起動からの時間、終了コード（`, exit code N`）。linger を過ごしきったときは `, after lingering N ms` も付く。自分から終わったときの理由は `self: exit-after`、`self: exit-on-tool-call`。`(no exit record ...)` は、SIGKILL で止められたか、まだ動いている | 14、19、22、23 |
 
-生のログは1行1イベントの JSON（`event` が `start`、`recv`、`send`、`exit`）。項目の意味は `tools/mcp-host-probe/record.go` の型のコメントにある。`jq` があれば、`jq -c 'select(.event=="recv") | .message'` にログのファイルを渡すと、届いたメッセージだけに絞れる。
+生のログは1行1イベントの JSON（`event` が `start`、`recv`、`send`、`exit`。フラグを使った回では、ほかに `self_exit`、`stop`、`heartbeat`、`after_stop`、`delay_heartbeat`。§2.2）。項目の意味は `tools/mcp-host-probe/record.go` の型のコメントにある。`jq` があれば、`jq -c 'select(.event=="recv") | .message'` にログのファイルを渡すと、届いたメッセージだけに絞れる。
 
-**環境の値を見る（C6）。** `summary` の `env values` の行は、値を記録した変数の**名前**だけを出す。`HOME`、`TMPDIR`、`XDG_STATE_HOME` などの値は、生のログの `start` の行から読む。次の1行は、`start` の行だけを選び、`run`、`label`、`env`（値を記録した変数と、その値）を抜き出す（`jq` は要らない）。ログの名前は host ごとに変える。
-
-```sh
-grep '"event":"start"' "${LOGDIR:?}/claude-code.jsonl" | grep -o -e '"run":"[^"]*"' -e '"label":"[^"]*"' -e '"env":{[^}]*}'
-```
-
-比べるために、§3 のターミナル（host を起動したシェル）の値も出す。
+**環境の値を見る（C6）。** `summary` の `env HOME:`、`env TMPDIR:`、`env XDG_STATE_HOME:`、`env XDG_CONFIG_HOME:`、`env XDG_RUNTIME_DIR:`、`env CLAUDE_PROJECT_DIR:` の行に、値が出る（`(not passed)` は、host が渡していない）。最小限の回の要約（§4.1〜§4.4 の `summary` の行）を、そのまま読めばよい。比べるために、§3 のターミナル（host を起動したシェル）の値も出す。
 
 ```sh
 printf '%s\n' "HOME=${HOME-}" "TMPDIR=${TMPDIR-}" "XDG_STATE_HOME=${XDG_STATE_HOME-}"
@@ -928,18 +1358,23 @@ printf '%s\n' "HOME=${HOME-}" "TMPDIR=${TMPDIR-}" "XDG_STATE_HOME=${XDG_STATE_HO
 読み方:
 
 - 設計メモ（`docs/design/m2-relay.md`。PR #37）の案では、relay の state dir は、`XDG_STATE_HOME`（絶対パスのとき）か、`HOME` の下の `.local/state` の下に置き、socket は、state dir の下に収まらないときだけ `TMPDIR` の下に置く（メモの §4.3、§4.4）。これらの値が host ごとに、またはターミナルと違えば、同じリポジトリでも state dir が分かれ、hub が2つ起動されうる（メモの §16 の「危険」。動きは壊れないが、承認が二重になる）。
-- `HOME`、`TMPDIR`、`XDG_STATE_HOME`（値を記録する一覧にある名前。§2.3）が `env` にないときは、host がその変数を渡していない（`env names` の行にも名前がない）。そのまま「渡されない」と書く。一覧にない名前は、渡されていても `env` には出ない。
+- `(not passed)` のときは、host がその変数を渡していない（`env names` の行にも名前がない）。そのまま「渡されない」と書く。
 - PATH の広さ（`lookup` の行）は、§6.2 の 11 と 12。
+- **比べてから伏せる。** `HOME` と `CLAUDE_PROJECT_DIR` にはユーザー名が、macOS の `TMPDIR` には、ユーザーごとのランダムな部分（`/var/folders/` の後）が入る。ターミナルの値と同じかどうかを先に見て、§6.2 の 21 には、伏せた値（`/Users/<user>`、`/var/folders/<...>/T/` など）と、ターミナルとの違いを書く。
 
-§6.2 の 21 に、host ごとの値（ユーザー名の部分は `<user>` に置き換えてよい）と、ターミナルとの違いを書く。
+**要約に出ない値を見る。** 要約に値が出るのは、`PATH` と上の6つだけ。値を記録したほかの変数（`--record-env` で足した `MCP_PROTOCOL_NEGOTIATION` と `MCP_SDK_GENERATION`（§4.1）、§4.6 の `__CFBundleIdentifier`、`PWD`、`SHELL`、`LANG`、`TERM`、`TERM_PROGRAM`）は、生のログの `start` の行から読む。次の1行は、`start` の行だけを選び、`run`、`label`、`env`（値を記録した変数と、その値）を抜き出す（`jq` は要らない）。ログの名前は host ごとに変える。出力にも `HOME` などの値が入るので、写すときは伏せる。
 
-**起動し直しの時刻を見る（C8）。** `run` の行の `@` の後は、その probe が起動した時刻（UTC）。`exit` の行の `after N ms` は、起動から終わるまでの時間。§4.7 では、止めた時刻を自分で控える（SIGKILL では `exit` の記録が残らないため）。起動し直すまでの間隔は、新しいかたまりの `run` の時刻から、控えた時刻を引いて求める。
+```sh
+grep '"event":"start"' "${LOGDIR:?}/claude-code.jsonl" | grep -o -e '"run":"[^"]*"' -e '"label":"[^"]*"' -e '"env":{[^}]*}'
+```
+
+**起動し直しの時刻を見る（C8）。** `run` の行の `@` の後は、その probe が起動した時刻（UTC）。`exit` の行の `after N ms` は、起動から終わるまでの時間。同じ label の後のかたまりの `previous run:` の行に、前の run が終わってから、このかたまりが起動するまでの間隔が出る（前の run に `exit` の記録があるとき）。§4.7 の手で止める回で SIGKILL を使ったときは、`exit` の記録が残らず、`previous run:` の間隔は、止めた時刻ではなく、前の run の最後の記録から数えたものになる。そのため、止めた時刻を自分で控え、起動し直すまでの間隔は、新しいかたまりの `run` の時刻から、控えた時刻を引いて求める。
 
 ## 6. 結果を書く
 
 ### 6.1 実行の記録
 
-host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A〜D と D2）と環境変数も書く。§4.7 で probe を止めたときは、止めた時刻（§4.7 の 3 で控えた UTC の時刻）、止めた probe の label と pid、止め方（SIGTERM か SIGKILL か）を、その回の行の「気づいたこと」に書く。§4.8 の回は、閉じ方を書く。
+host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A〜D と D2）と環境変数も書く。§4.7 の手で止める回で probe を止めたときは、止めた時刻（その回の 3 で控えた UTC の時刻）、止めた probe の label と pid、止め方（SIGTERM か SIGKILL か）を、その回の行の「気づいたこと」に書く。§4.8 の回は、閉じ方を書く。フラグの回（§4.7 の自分で終わる回、§4.8、§4.9）は、回の名前と、置き換えた設定（server の名前。`probe-exit` など）を書く。
 
 | # | 日付 | host と版 | 起動したフォルダ、コマンド、環境変数 | 登録していた server | 要約の `run`（先頭の pid で足りる） | 聞かれたこと（trust、承認）、気づいたこと |
 |---|---|---|---|---|---|---|
@@ -969,13 +1404,15 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 | 16 | Cursor だけ: `probe-notype`（`type` なし）も起動されたか | 対象外 | 対象外 | | |
 | 17 | C8: 運転中に probe を SIGTERM で止めたとき（§4.7）。自動で起動し直したか。起動し直したなら、何回、どの間隔で、何をきっかけに（自分で、画面を開いたとき、要求のとき）。画面に何が出たか。起動し直さないなら、利用者の操作で戻せたか（操作の名前と場所） | | | | 対象外（対話の `agent` は任意） |
 | 18 | C8: 同、SIGKILL で止めたとき | | | | 同上 |
-| 19 | C7: 閉じ方ごとの `exit` の行（§4.8。押した回数など、閉じ方も書く） | | | | §4.4 の記録の `exit` の行 |
-| 20 | C3: 起動の待ちを打ち切る時間と打ち切り方、打ち切った後の動き（§4.9。**probe の変更の後**） | | | | |
-| 21 | C6: `HOME`、`TMPDIR`、`XDG_STATE_HOME` の値と、ターミナルの値との違い（§5 の「環境の値を見る」） | | | | |
+| 19 | C7: 閉じ方ごとの `stop`、`after the stop`、`heartbeats`、`killed`、`exit` の行（§4.8 の 7。`probe-linger60` と `probe-linger2`）と、host が probe より先に終わったか（§4.8 の 5 の、`probe-linger60` の `pgrep`）。`stop:` の行がなく、70 秒後も残った probe は「host は止めなかった」（§4.8 の 6）。(0) ふつうの閉じ方はフラグの回、(1)、(2) は全部の回。押した回数など、閉じ方も書く | | | | §4.4 の記録の `exit` の行 |
+| 20 | C3: `probe-delay150` の `initialize` と `during the delay` の行（打ち切った時間と打ち切り方。答えを受け取ったなら（`messages` で `initialize` の後に `notifications/initialized` が続いたなら）「150 秒以上」。続かなければ、画面に失敗と出た時刻と「probe は止めない」。§4.9 の 5）、打ち切った後に起動し直したか、待つ間の画面と操作。`probe-delay4` の結果（Claude Code は、`/mcp` の Protocol の行を `probe-nodelay` と比べて）。Codex は `startup_timeout_sec = 180` の回も（1回目が約 10 秒で打ち切られたときだけ意味がある。§4.9） | | | | 任意（§4.9 の 8） |
+| 21 | C6: `HOME`、`TMPDIR`、`XDG_STATE_HOME` の値と、ターミナルの値との違い（§5 の「環境の値を見る」。ユーザー名とランダムな部分は伏せる） | | | | |
+| 22 | C8: probe が自分で終わったとき（§4.7 の自分で終わる回。`--exit-after 30s`、終了コード 3）。自動で起動し直したか。起動し直したなら、何回（5 回で止まる。6 回目の probe が出れば「5 回以上」）、どの間隔で（`previous run:` の行）、何をきっかけに。画面に何が出たか。起動し直さないなら、利用者の操作で戻せたか。17、18 と違ったか | | | | 対象外 |
+| 23 | C8: tool の呼び出しに error を返して終わったとき（§4.7 の自分で終わる回の 7。任意、モデルを呼ぶ）。error が利用者とモデルにどう見えたか。起動し直したか、何をきっかけに | | | | 対象外 |
 
 2〜4 が D14 に必要な最小限。5〜7 は、2 が `server/discover` だった host だけ。**Claude Code は、2 の結果によらず、§4.1 の B の回（`v2` と `auto`）で 4〜7 を測る。**
 
-回ごとの欄（§1.1）: 最小限の回で埋まるのは 1〜8、11、13〜16、21（21 と 13 は、記録を読むだけ）。続きの回は 17、18 と、2 の Claude Code の D と D2。全部の回は 9、10、12、19 と、2 の Claude Code の C。20 は probe の変更の後。設計メモの C1〜C8 との対応は、§1 の前の表。
+回ごとの欄（§1.1）: 最小限の回で埋まるのは 1〜8、11、13〜16、21（21 と 13 は、記録を読むだけ）。続きの回は 17、18 と、2 の Claude Code の D と D2。フラグの回は 20、22（任意で 23）と、19 の (0)。全部の回は 9、10、12、19 の (1)、(2) と、2 の Claude Code の C。設計メモの C1〜C8 との対応は、§1 の前の表。
 
 ### 6.3 結果を D14 にどう当てはめるか
 
@@ -999,19 +1436,19 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 | Claude Code | フォルダを消す前に、起動したフォルダごとに `cd <フォルダ>` して `claude mcp reset-project-choices`（承認の選択を戻す。ドキュメント） | フォルダの trust の記録（`~/.claude.json` の、そのパスの項目。レビューの指摘では `projects["<path>"].hasTrustDialogAccepted`）。消すなら自分で編集する。「新しい版を尋ねるのを 7 日間省く」状態（保存場所と消し方の記載なし。`probe` という server 名や、probe のパスに結び付いている可能性がある。M2 以降で relay を同じ host につなぐときに影響するかは分からないので、D と D2 の回の結果を控えておく。§4.7 で probe を止めたことでも、この状態になりうる）。セッションの履歴 |
 | Codex | user 側の設定（`~/.codex/config.toml`）に、起動したフォルダの `projects."<path>"` の項目ができていれば、自分で消す（推測。`trust_level` は project または worktree ごとなので、3つのフォルダの分がありうる） | tool 一覧のキャッシュ、セッションの履歴、ログ（保存場所の記載なし） |
 | Cursor（IDE） | フォルダを消す前に、設定の MCP server の一覧で、`probe` で始まる server をすべて無効にする。最近開いたフォルダの一覧から、確認用のフォルダを外す | 有効・無効の状態の保存場所と消し方（記載なし）。workspace ごとの状態 |
-| cursor-agent | 承認済みの一覧から消す方法は、ドキュメントにない。`agent mcp disable <名前>` は、承認の取り消しではなく、「読み込まず、承認も求めない」状態にする操作（server 名ごと。`probe`、`probe-notype`、変種のそれぞれ）。フォルダごと消すなら、実行しなくてもよい | 承認済みの一覧の保存場所。IDE と状態を共有しているか |
+| cursor-agent | 承認済みの一覧から消す方法は、ドキュメントにない。`agent mcp disable <名前>` は、承認の取り消しではなく、「読み込まず、承認も求めない」状態にする操作（server 名ごと。`probe`、`probe-notype`、変種のそれぞれと、§4.9 の 8 を行ったなら `probe-delay150`）。フォルダごと消すなら、実行しなくてもよい | 承認済みの一覧の保存場所。IDE と状態を共有しているか |
 
 **2. 自分で作ったもの（最後に消す）**
 
 §6 に必要な行を写し終えてから、まとめのフォルダごと消す。worktree、ログ、設定ファイルは、すべてこの中にある。
 
-消す前に、host をすべて閉じ、probe が1つも動いていないことを確かめる（§4.7 で host が起動し直した probe や、閉じ方の変種（§4.8）で残った probe があると、フォルダを消した後も、そのプロセスが残る）。次の行が何も出さなければ、残っていない。
+消す前に、host をすべて閉じ、probe が1つも動いていないことを確かめる（§4.7 で host が起動し直した probe や、§4.8 で残った probe があると、フォルダを消した後も、そのプロセスが残る）。`--linger` を付けた probe（§4.8。label が `linger60`、`linger2` で終わるもの）は、host を閉じても最大 60 秒残るので、§4.8 を行ったなら、最後の host を閉じてから 70 秒以上たってから実行する。次の行が何も出さなければ、残っていない。
 
 ```sh
 pgrep -lf "^${PROBE:?} serve "
 ```
 
-何か出たら、その host を閉じてから、もう一度確かめる。host を閉じても残る probe は、§4.7 の 3 の形（probe 本体のときだけ signal を送る行）で止める。§4.7 と §4.8 は、`BASE` の外に何も作らない（2つ目のターミナルのタブは、閉じるだけでよい）。
+何か出たら、その host を閉じてから、もう一度確かめる。host を閉じても残る probe は、§4.7 の手で止める回の 3 の形（probe 本体のときだけ signal を送る行）で止める。**`--linger` の probe（label が `linger60`、`linger2` で終わるもの）は、SIGTERM で止めない。** linger は最初に止められてから最大 60 秒で必ず終わるので、70 秒待っても残るのは、host に一度も止められていない probe。§4.8 の 6 のとおり、先に要約で `stop:` の行がないことを確かめて結果に書き、3 の (ii) の2行目の `kill -TERM` を `kill -KILL` に変えて止め、止めた時刻と自分で SIGKILL したことを §6.1 に書く（SIGTERM だと、自分の signal が `stop:` の記録になる）。`stop:` の行があれば、まだ linger 中なので、待てば終わる。§3.5、§4.7〜§4.9 は、`BASE` の外に何も作らない（2つ目のターミナルのタブは、閉じるだけでよい）。
 
 ```sh
 cd "${HOME:?}"
@@ -1045,6 +1482,11 @@ host は起動していない。次の方法で、probe 自体を確かめた。
 - 足したブロック（§4.7 の全部（記録を分ける `mv -n`、止める手順の2段を含む）と D2、§4.3 の 6 の `mv -n`、§5 の `grep` と `printf`、§4.8 と §7 の `pgrep`）を1つのファイルにまとめ、`bash -n` と `zsh -n` に通して、構文の誤りがないこと（実行はしていない）。
 - `kill` を含む行、`sleep`、`PID=` と `HOSTLOG=` の行、`printf` の行は、実行していない。
 
+**2026-12-05 に足したブロック（§3.5、§4.7 の自分で終わる回、§4.8、§4.9 の設定ファイルと手順）も、流していない。** host での実行も、probe のバイナリの実行もしていない。確かめたのは次のことだけ。
+- 手順書の `sh` のブロックを全部（71 個）、手順書から機械的に抜き出して1つのファイルにまとめ、`bash -n` と `zsh -n` に通して、構文の誤りがないこと（実行はしていない）。
+- 設定ファイルを作るブロック（`cat > ... <<EOF`）の中身を、同じく手順書から抜き出し、`${PROBE:?}`、`${LOGDIR:?}` を決まったパスに置き換えて、Python の `json` と `tomllib` で読めること、server の名前が意図どおりであること（16 個。足した 10 個と、もとからの 6 個）。host が読めるか（Codex が `startup_timeout_sec` を受け付けるかを含む）は、確かめていない。
+- フラグの名前、既定、上限、要約の行の文面は、`tools/mcp-host-probe/` の `main.go`（usage）、`serve.go`、`record.go`、`summary.go`、`timing_test.go` から写した。設定ファイルの `args` が probe に受け付けられることは、`parseServeOptions` を読んで確かめた（実行はしていない）。
+
 **MCP Go SDK v1.8.0 の client の挙動（参考。host そのものではない）**
 
 | probe の設定 | client が送った順番 | 結果 |
@@ -1062,14 +1504,14 @@ SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` �
 
 - **`server/discover` の成功の応答は作っていない。** probe は 2026-07-28 の server としては振る舞えないので、2026-07-28 のまま動く host が、その後にどんなリクエスト（リクエストごとの `_meta` の中身など）を送るかは見られない。D14 の判断（error を返したら戻るか）には要らない。host が戻らない場合に、ヘッダを作る案を検討する段階で足す。
 - **stdout を読まれないまま応答がたまると、probe は書き込みで止まり、SIGTERM でも終わらない**（PR #5 のレビューでの実測。応答が約 64KB たまったとき）。この場合、`exit` の記録は出ず、止めるには SIGKILL が要る。stdout を読まない host は MCP の host として成り立たないので、直していない。
-- **probe は、自分からは終わらず、`initialize` にすぐ答え、最初の signal か stdin の終わりで終わる。** そのため、設計メモの C1〜C8 のうち、次のものは、いまの probe では確かめられないか、近い形でしか確かめられない。どれも、probe に機能を足す PR が要る（この文書の 2026-12-04 の直しでは、probe のコードは変えていない。実装は別の PR で行い、フラグの名前はその PR が決める）。**下の機能を使う手順は、probe に、その機能が入ってから行う。** 入った PR で、§4.7、§4.8、§4.9 にコマンドを書き足す。§4.7 の手で止める手順は、モデルを呼ばない経路として残す。
-  - C3（§4.9）: `initialize` に答えるのを、指定の時間だけ遅らせる機能がない。遅らせている間も、stdin の終わりと signal を受けて記録し（host が打ち切った時刻が測りたい値）、`server/discover` にはすぐ答え、後から届いたメッセージは順番どおりに答える形が要る。
-  - C8（§4.7）: 運転中の終了は、手で signal を送る形（終了コード 0 か、SIGKILL）になる。要る機能: 設計メモの案の relay の終わり方（要求に relay の形の error を返してから、指定の終了コード 3、1、2 で終わる。B2 は未決）にそろえて自分で終わる機能と、握手の後、決まった時間で自分で終わる機能（モデルを呼ばずに済む）。**自分で終わる probe を、自動で起動し直す host に付けると、終わりなく繰り返す**ので、連鎖の上限（自分で終わった回数を数え、決めた回数を超えたら終わらない、など）も要る。回数を記録から数える形なら、起動し直しの回数と間隔も記録から読め、手で時刻を控えずに済む。
-  - C7（§4.8）: 最初の stdin の終わりか signal で終わるので、その後に host が待つ時間と、SIGKILL に進むかを見られない。要る機能: stdin の終わりか最初の signal の後も、上限の時間まで動き続け、後から来た signal を時刻つきで記録する。SIGKILL は記録できないので、その間は一定の間隔で生きている印（heartbeat。件数に上限）を書き、最後の印から止められた時刻を挟めるようにする。上限の時間で必ず終わる（孤児を残さない）。relay の止まり方（stdin の終わりで約 2 秒、signal で約 1 秒。設計メモの §6.7、§9.1）より長い値と、ちょうどその値の両方を試せるようにする。
-  - 記録と要約: `exit` の記録に終了コードが入っていない。新しい機能の設定は、`start` の `options` に写す。`summary` に、終了コード、同じ label の前の run の終わりからの間隔、`HOME`、`TMPDIR`、`XDG_STATE_HOME` などの値（すでに記録している許可リストの値だけ）を出せば、§4.7 で時刻を控える手間と、§5 の `grep` が要らなくなる。新しい値を記録しないこと、`--record-env` の規則を変えないこと。
+- **2026-12-04 に「probe の変更が要る」と書いた機能は、PR #39 で入った**（C3 の `--initialize-delay`、C8 の `--exit-after`、`--exit-on-tool-call`、`--exit-code`、`--exit-max`、C7 の `--linger`、記録の終了コード、`summary` の `previous run:` と env の値の行。§2.1）。手順は、§4.7 の自分で終わる回、§4.8、§4.9。§4.7 の手で止める回は、比べる相手（終了コード 0 と SIGKILL）として残した。それでも残る限りは次のとおり。
+  - C3（§4.9）: probe は、`initialize` の要求が届いた時刻から数える。host が probe の起動の時点から数えるなら、その差は要約に出ない（生のログの `start` と最初の `recv` の時刻の差。ふつうは小さい【推測】）。遅らせるのは、1つのプロセスの最初の `initialize` だけ。SIGKILL の時刻は 1 秒の幅でしか分からない。`notifications/cancelled` の `requestId` は記録しないので、取り消しをどの要求のものかは突き合わせない。host が先に取り消して後で止めると、`initialize` の行は止めた時刻を、`during the delay:` の行は取り消しの時刻を示す。
+  - C8（§4.7）: 自分から終わるきっかけは、時間（`--exit-after`）と、`probe_ping` の `tools/call`（`--exit-on-tool-call`）だけ。設計メモの案の relay は、どの要求でも hub がいないと気づけば終わる（メモの §8）が、probe は、ほかの要求（`tools/list`、`ping` など）では終わらない。error の形と終了コードの既定は、未 merge の設計メモ（PR #37）の §7.4、§9.2 の案に合わせてあり、message の先頭は `mcp-host-probe:` で relay と違う。終了コード 1、2 は、この文書の手順では試さない。`--exit-max` の数は、起動の時点でログから数えるので、同じ label の probe が同時に起動されると、その数だけ上限を超えうる（有界）。数は、ログと label ごとに残る。
+  - C7（§4.8）: `--linger` の上限は 60 秒。host が 60 秒より長く待ってから次の手に進む場合は、「60 秒以上」としか分からない。SIGKILL の時刻は 250 ms の幅。host が先に終わり、probe だけが linger を過ごした場合と、host が待った場合は、要約からは区別できない（§4.8 の 5 で、host の側を見る）。SIGQUIT は捕まえない（Go の既定で、記録を残さずに終わる）。Ctrl+C とタブを閉じる変種では、signal が host から送られたのか、端末から前景の process group の全部に届いたのかを、記録からは区別できない。
+  - `previous run:` の行は、同じログの同じ label の、前の run との関係を示すだけで、host が起動し直したとは言わない。最小限と続きの回のログ（label を回の間で共有する）では、別のセッションの run にも付く。フラグの回は、確認ごとに専用のログを使うので、混ざらない（やり直しで同じログを使った場合を除く）。
 - 記録するのは stdio の側だけ。HTTP 側（hub と upstream）の挙動は対象外。
 - `repo root from cwd` は、`.git` を探すだけの近似。`GIT_DIR` や `safe.directory` などの影響は見ない。
-- host についての §1.2、§4、§7 の記述は、ドキュメントの要約と推測。実行した結果で直す。§4.5 の worktree の作り方は、使い捨てのフォルダで確かめた（§8）が、その worktree で host を起動してはいない。
+- host についての §1.2、§4、§7 の記述は、ドキュメントの要約と推測。実行した結果で直す。§4.5 の worktree の作り方は、使い捨てのフォルダで確かめた（§8）が、その worktree で host を起動してはいない。§4.9 の Codex の `startup_timeout_sec` の位置（server ごとの項目）と名前は、ドキュメントで確かめていない（2026-12-05 の直しでは、外向きの通信を使わなかった）。
 - slapex の decision log 0053（Cursor の MCP 設定のパス）は、この作業では読んでいない。Cursor の手順を実行する前に見るとよい。
 
 ## 10. 結果が出たら反映する場所
@@ -1084,7 +1526,7 @@ SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` �
 - Claude Code の「新しい版を尋ねるのを 7 日間省く」挙動が relay にどう効くか（relay が error を返す設計だと、利用者の環境でこの状態になりうる。§4.1 の D の回の結果で判断する。運転中に終わった後については D2 の回）。
 - M2 の設計メモ `docs/design/m2-relay.md`（PR #37。この行を書いた時点では未 merge）の (C) の箇所。どの C がメモのどこを埋めるかは、メモの §0.8 の表の「変わる節」の列にある。§6.2 の欄との対応は、§1 の前の表。主なもの:
   - C1、C2（§6.2 の 2〜7）: メモの §10.2 の仮の code と、§10.3 の場合分け。
-  - C8（17、18）: メモの §8 と §14 の B2（上限に当たって relay が終わった後に、host が起動し直すか）。README §5.1 の、server が終わったときの戻し方の案内（メモの §15）。
+  - C8（17、18、22、23）: メモの §8 と §14 の B2（上限に当たって relay が終わった後に、host が起動し直すか）。README §5.1 の、server が終わったときの戻し方の案内（メモの §15）。
   - C3（20）: メモの §10.4 と §14 の B1。README §5.1 の host ごとの案内（メモの §15）。
   - C6（21）: メモの §16 の「危険」（state dir が host ごとに分かれるか）。
   - C7（14、19）: メモの §9.1（relay の止まり方で足りるか）。
@@ -1112,10 +1554,18 @@ SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` �
 | 確認用のものは1つのフォルダの下に作り、ログは host ごとに分ける | 片付けが、そのフォルダを消すだけで済み、空のフォルダが残らない。Cursor の IDE と cursor-agent の記録を分けるためにログを移しても、ほかの host の記録が巻き込まれない |
 | 手順は、ユーザー本人が実行する形で書く。host を起動する前に知っておくこと（§1）を先頭に置く | host の起動は、ユーザーのアカウントと user 側の状態に関わり、エージェントが代わりに行う操作ではない。何が残り、何が動くかを知らずに始めると、戻せないものが残る |
 | （2026-12-04）M2 の設計メモの C1〜C8 との対応表を、§1 の前に置く。節の番号は変えず、手順は §4.7〜§4.9、結果の欄は 17〜21 として後ろに足す | 設計メモ（PR #37）が、この文書の節と欄の番号（§4.1、§4.2、§6.2 の 7、§6.3、§8、§10 など）を指している |
-| （同）回を、最小限、続き、全部、probe の変更の後の4つに分ける。最小限は、もとの範囲（C1、C2）と見込み（30〜45 分）のまま | M2 の設計に効く順（C1 と C2、次に C8、次に C3）に並べる。最小限の回だけで、設計メモの B6 の I2 が待つもの（`server/discover` の扱い）の材料がそろう（戻らない host があれば、その先はユーザーの判断。メモの §10.3 の場合 4） |
-| （同）C8 は、いまの probe のまま、ターミナルから probe に signal を送る形で行う。終了コードを relay にそろえた形は、probe の変更の後 | コードを変えずに、host が起動し直すかの大筋が、早く分かる（B2 の材料）。ただし、host が終了コードで扱いを変える作りなら、結果が relay と違いうるので、そのことを §4.7 に書いた |
+| （同）回を、最小限、続き、全部、probe の変更の後の4つに分ける。最小限は、もとの範囲（C1、C2）と見込み（30〜45 分）のまま | M2 の設計に効く順（C1 と C2、次に C8、次に C3）に並べる。最小限の回だけで、設計メモの B6 の I2 が待つもの（`server/discover` の扱い）の材料がそろう（戻らない host があれば、その先はユーザーの判断。メモの §10.3 の場合 4）。（2026-12-05: 「probe の変更の後」は、フラグの回に替えた。下の行） |
+| （同）C8 は、いまの probe のまま、ターミナルから probe に signal を送る形で行う。終了コードを relay にそろえた形は、probe の変更の後 | コードを変えずに、host が起動し直すかの大筋が、早く分かる（B2 の材料）。ただし、host が終了コードで扱いを変える作りなら、結果が relay と違いうるので、そのことを §4.7 に書いた。（2026-12-05: 終了コードをそろえた形は、§4.7 の自分で終わる回として足した。下の行） |
 | （同）Claude Code の C8 は、D の回のセッションの中で、D の握手の後に行う。D を、全部の回から続きの回に移す。D2 の回を足す | ドキュメントは、「7 日間省く」きっかけの例に、server が終了したときを挙げている。A と B の前や、B と D の間に probe を止めると、D が測るもの（B の回（error を返し、ふつうに閉じた）の後に省かれるか）と混ざる。D2 で、止めたことで省かれるか（relay が運転中に終わる場面。C4）も分かる。対照の server は、label で決め打ちせず、D で `server/discover` から始まったものから選ぶ |
 | （同）Codex と Cursor（IDE）の §4.7 は、その host の C1、C2 の回（変種を含む）が済んでから、続きの回で開き直して行う。最小限の回のセッションには組み込まない | 止めることで次の握手が変わる状態が、Codex と Cursor にないとは言えない（記載なし）。入れ替えても費用はほとんど変わらない |
 | （同）probe を読み込む Claude Code の起動（`CHECK` とその下と `check-wt` での起動と `claude mcp list`／`get`、確認用の `.mcp.json` を渡す `--strict-mcp-config`、GUI から `CHECK` を開く起動）は、A、B、D、D2 の後。`CHECK` と関係のないふだんの使用は決まりの外 | どれも probe に接続してから終わらせうる起動で、「7 日間省く」きっかけに当たりうる。B と D の間に入ると、測り直しに 7 日かかる。ふだんの使用まで止めると、最大 7 日 Claude Code が使えない。外にしてよいのは「省く」状態が server ごとに持たれる、という推測に立つので、そのことを §1.1 に書き、推測に頼らない形（D を B と同じ日に行う）も示した |
-| （同）まだない probe の機能を使う手順（§4.9）は、コマンドを書かず、見ることだけを書く | フラグの名前と形は、機能を足す PR で決まる。存在しないフラグのコマンドを書くと、そのまま実行されて、probe が起動に失敗する |
+| （同）まだない probe の機能を使う手順（§4.9）は、コマンドを書かず、見ることだけを書く | フラグの名前と形は、機能を足す PR で決まる。存在しないフラグのコマンドを書くと、そのまま実行されて、probe が起動に失敗する。（2026-12-05: PR #39 で機能が入ったので、コマンドを書いた。下の行） |
 | （同）止める pid は、先に `PID=<番号>` を自分で打たせ（1段目）、その後で残りのブロックを貼らせて（2段目）、`"${PID:?}"` で使う。signal は、`ps -o command=` のコマンドラインが `^<probe の絶対パス> serve ` に一致するときだけ送り（`grep -q` で判定し、コマンドラインは画面に出さない）、ブロックの最後で `PID` を空に戻す。一覧は `pgrep -lf "^<probe> serve "` | `<pid>` のような書き方は、zsh がリダイレクトとして読む。空のまま実行しても、何も止めない。1つのブロックの1行目を書き換える形は、そのまま貼ると時刻だけが出て何も送らずに終わり、利用者が迷うので、2段に分けた。目で見るだけの確認では、繰り返しの回で古い pid（OS が使い回しうる）に送りうる。`^` のない部分一致は、host が `sh -c` などで包んだときに包んだ側の行も通す。`ps` で argv 全体を画面に出すと、pid を打ち間違えたときに、ほかのプロセスの argv（token を含みうる）が出る。前提: host は、設定の `command`（絶対パス）で probe を直接起動する（推測。違えば `not sent` と出て、何も送らない） |
+| （2026-12-05）PR #39 のフラグを使う回を、新しい回（フラグの回）にまとめ、続きの回と全部の回の間に置く。Claude Code では D2 の後。最小限の回と続きの回の中身は変えない | C8（B2 の材料）と C3（B1 の材料）は、全部の回（cwd、GUI、閉じ方の変種）より設計に効く。フラグの回の起動も probe を読み込むので、Claude Code の順番の決まり（§1.1）に従う。続きの回（Claude Code の D は B から 7 日以内）を変えないので、時間の決まりは増えない |
+| （同）フラグの回は、確認ごと（C8、C3、C7）と host ごとに、専用の設定ファイル、server の名前、ログ、label を使う。先に §3.5 で保存し、終えたら戻す | `--exit-max` の数は、ログと label ごとに残る（PR #39）。専用のログなら、前の回の数に左右されず、`previous run:` の行も、その回の run どうしだけを結ぶ。新しい server の名前なら、最小限と続きの回の server の状態（Claude Code の「7 日間省く」、Cursor の有効・無効）に左右されない見込み（状態が server ごとに持たれる、という見立てに立つ【推測】）。保存と戻しは1か所（§3.5）にまとめ、`cp -n` で、最初に保存したものを上書きしない |
+| （同）`--exit-max` は 5 | `--exit-max n` で自分から終わるのは n 回まで（ログの `self_exit` の数が n 以上なら、自分からは終わらない。`serve.go` の `decideSelfExit`、`TestExitMax`）。手で止める回の「止めるのは合わせて 5 回まで。5 回止めても起動し直すなら『5 回以上』」と同じ数になる（6 回目の probe が出れば「5 回以上」）。PR #39 の本文とレビューは 6 を挙げているが、6 では自分から 6 回終わり、手で止める回より1回多い |
+| （同）C8 の自分で終わる回は、`--exit-after 30s`（モデルを呼ばない）を本体にし、`--exit-on-tool-call` は同じセッションの別の server で、任意にする。手で止める回は、比べる相手として残す | モデルを呼ばずに、終了コード 3 への反応と、起動し直しの回数と間隔が分かる。30 秒は、host の画面で接続を確かめる時間を取りつつ、5 回の連鎖が数分で終わる長さ。手で止める回（終了コード 0、SIGKILL）と比べると、host が終了コードで扱いを変えるかが分かる。2つのきっかけを別の server にしたのは、どちらで終わったかを label で分けるため |
+| （同）C3 は、150 秒、4 秒、遅らせないものの3つの server を、同じセッションで。Claude Code は B と同じ環境変数で。Codex は `startup_timeout_sec = 180` の回を足す | 150 秒は、relay の最悪の起動（約 140 秒）より長い。4 秒は、Claude Code の「3 秒」の決まりに当たる長さ。遅らせない server は、同じセッションでの対照。Claude Code の環境変数は、runtime を固定し、新しい版を尋ねる形にするため。180 は、遅らせる 150 秒より長く、メモの案内（150 以上）にも合う。キーの位置は確かめていないので、結果から見分ける形にした |
+| （同）C7 は `--linger 60s` と `--linger 2s` を同じセッションで。§4.8 の閉じ方は、どれも linger の設定で行い、ふつうの閉じ方（0）を足して、フラグの回に入れる。Ctrl+C の見方を、`pgrep` から要約の `stop:` の行に替える | 60 秒は上限で、host の手順の全体を見る。2 秒は、relay の stdin の終わりでの停止の時間（メモの §6.7）。ふつうの閉じ方は、relay がいちばん出会う閉じ方。linger の probe は止められても残るので、`pgrep` では「消えたか」を見られない |
+| （同）linger 中の probe には、手順の中で signal を送らない。閉じてから 70 秒たっても残る probe（host に一度も止められていない probe）は、`stop:` の行がないことを結果に書いてから、KILL で止める | linger 中の2回目からの signal は記録されるだけで、probe は止まらない。自分で送ると、host が送ったものと見分けられなくなる。linger は最初に止められてから最大 60 秒で終わるので、70 秒後に残るのは止められていない probe で、SIGTERM を送ると、それが `stop:` の記録になる。SIGKILL なら記録は残らない（`exit` の行は `(no exit record ...)` になるので、自分で止めたことを §6.1 に書く）。KILL の行は、PR #38 の止める行と同じく、probe 本体のときだけ送る |
+| （同）§5 の C6 は、`summary` の env の行で読む。`grep` の手順は、要約に出ない値（`--record-env` の値、`__CFBundleIdentifier` など）を見るときのために残す | `summary` が値を出すのは `PATH` と6つの変数だけ（`record.go` の `summaryEnvNames`）。§4.1 と §4.6 は、それ以外の値を生のログから読む |
