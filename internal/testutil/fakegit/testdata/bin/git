@@ -1,0 +1,48 @@
+#!/bin/sh
+# Fake git for tests (docs/test-doubles.md §7). POSIX sh: it runs under dash
+# in the development container and under bash 3.2 (as sh) on macOS.
+#
+# Only `git rev-parse --show-toplevel` is supported. Anything else exits 64
+# with a message that starts with "git mock:".
+#
+#   FAKE_GIT_CALL_LOG  If set, one line per call is appended to this file
+#                      before anything else: the working directory, then
+#                      each argument, separated by tabs. The tests pass no
+#                      tabs or line breaks in them.
+#   FAKE_GIT_EXIT      If set and not 0, print FAKE_GIT_STDERR (or a default
+#                      line) on stderr and exit with this status, as git does
+#                      outside a repository (status 128).
+#   FAKE_GIT_STDERR    The line for FAKE_GIT_EXIT.
+#   FAKE_GIT_TOPLEVEL  What `rev-parse --show-toplevel` prints, followed by a
+#                      line break. Required when FAKE_GIT_EXIT is unset or 0.
+
+if [ -n "${FAKE_GIT_CALL_LOG:-}" ]; then
+  line=$(pwd)
+  for arg in "$@"; do
+    line="$line	$arg"
+  done
+  printf '%s\n' "$line" >> "$FAKE_GIT_CALL_LOG"
+fi
+
+if [ "$#" -ne 2 ] || [ "$1" != "rev-parse" ] || [ "$2" != "--show-toplevel" ]; then
+  echo "git mock: unsupported arguments: $*" >&2
+  exit 64
+fi
+
+case "${FAKE_GIT_EXIT:-0}" in
+  0) ;;
+  *[!0-9]*)
+    echo "git mock: FAKE_GIT_EXIT must be a number: $FAKE_GIT_EXIT" >&2
+    exit 64
+    ;;
+  *)
+    printf '%s\n' "${FAKE_GIT_STDERR:-fatal: not a git repository (or any of the parent directories): .git}" >&2
+    exit "$FAKE_GIT_EXIT"
+    ;;
+esac
+
+if [ -z "${FAKE_GIT_TOPLEVEL+set}" ]; then
+  echo "git mock: FAKE_GIT_TOPLEVEL is not set" >&2
+  exit 64
+fi
+printf '%s\n' "$FAKE_GIT_TOPLEVEL"
