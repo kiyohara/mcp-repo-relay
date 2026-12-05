@@ -2,10 +2,12 @@
 
 M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` と同じく、レビューとユーザーの判断を経て、M2 の実装の仕様になる。実装のワーカーとレビュー役は、§3 の宣言と規則を package 間の契約として扱う。契約を変える必要が出たら、実装の前に報告する。
 
-- 作成: 2026-12-04。ユーザーの決定（2026-12-04）により、MCP host の確認（`docs/host-protocol-probe.md`）を待たずに書いた。**host の確認に左右される箇所は「(C) 未決」として空けてある**（§0 の表の (C) と §10）。確認が済んだら、そこを埋める。
+- 作成: 2026-12-04。ユーザーの決定（2026-12-04）により、MCP host の確認（`docs/host-protocol-probe.md`）を待たずに書いた。**host の確認に左右される箇所は「(C) 未決」として空けてある**（§0 の表の (C) と §10）。確認が済んだら、そこを埋める。**この決定が覆うのは、設計メモを書くことまで。** 実装の PR を確認の前に始めるかは、ユーザーへの問い（§14 の B6）として残す（README §12 の M2 の「着手の前に」の1行目と D14 は、確認を M2 の前に置いている）。
+- 直し: 2026-12-04。PR #37 のレビュー（PR #37 のコメント）の指摘を入れ、入口で断る応答の調査（`docs/investigation/m1-hub-entry-refusals.md`）を反映した（§6.3、§7.5、§14 の B8、§15）。
 - 対の設計メモ: `docs/design/m2-owner-check.md`（D53 の listener の持ち主の確認。hub と upstream の側。M2 の最初の PR）。このメモはその中身を設計しない。2本の間の取り決めは §11。
 - 前提: README §3〜§8、§10（D1〜D53）、§11、§12 の M2 と M3、§14、§15。`docs/design/m1-hub.md`（M2 への申し送りの全部）。`progress.md` §2、§4。`docs/host-protocol-probe.md`、`docs/investigation/m0-github-mcp-server.md`、`docs/test-doubles.md`、`docs/manual-test.md`。main（`5324d30`）のコード。
-- 印: **【実測】** はこのメモの作業で試したこと（条件は §17）。**【読んだ】** はコード、文書、仕様を読んだだけのこと（出どころを添える）。**【推測】** は試しても読んでもいないこと。印のない細部は、合意済みの方針の範囲内でここで決めたもの（§0 の (A)）。
+- 印: **【実測】** はこのメモの作業で試したこと（条件は §17）。**【読んだ】** はコード、文書、仕様を読んだだけのこと（出どころを添える）。**【推測】** は試しても読んでもいないこと。ほかの人の実測は、出どころを添えて「PR #37 のレビューの実測」「調査の実測（`docs/investigation/m1-hub-entry-refusals.md`。調査のワーカー1人の実測で、レビューは経ていない）」と書く。印のない細部は、合意済みの方針の範囲内でここで決めたもの（§0 の (A)）。
+- もう1本のメモの判断点は「もう1本の判断点 N（短い名前）」と書く。N は `m2-owner-check.md` の §10.1 の番号（2026-12-04 の版。そのメモはレビューの指摘を直している最中で、番号と中身は変わりうる）。
 - README と、このメモ以外の文書は、この PR では変えない。README に入れる変更は §15 に案として並べる。
 
 ## 0. 対応表
@@ -16,9 +18,9 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 
 | # | 項目 | 分類 | 決めたこと、または問い |
 |---|---|---|---|
-| S1 | 各 host が使うプロトコルの版を先に確かめ、2026-07-28 のヘッダを作るかを決める（D14） | (C)、README の変更 | 2026-12-04 の決定で、設計メモは先に書く。確認で決まるのは `server/discover` に返す code と、ヘッダを作るか（§10）。この行の文面は §15 で直す案 |
-| S2 | 運転中に upstream が終わったときの relay と hub の動きの見直し（D26） | (B) B2 | 推奨: hub は D26 のまま。relay は、要求が来たときに hub がいなければ、もう一度 hub を起動する（idle の終了（M3）と同じ経路）。session を持つ upstream では起動し直さない。起動に失敗したら繰り返さない →§8 |
-| S3 | listener の持ち主の確認（D53）の前提と細部 | もう1本のメモ | relay の側で決めるのは、hub を session leader として起動する形だけ（(A) →§5.3）。細部は `m2-owner-check.md`。要求は §11 |
+| S1 | 各 host が使うプロトコルの版を先に確かめ、2026-07-28 のヘッダを作るかを決める（D14） | (C)、(B) B6、README の変更 | 2026-12-04 の決定で、設計メモは先に書く。確認で決まるのは `server/discover` に返す code と、ヘッダを作るか（§10）。実装の PR を確認の前に始めるかは B6。この行の文面を直す案は §15（B6 の答えごと） |
+| S2 | 運転中に upstream が終わったときの relay と hub の動きの見直し（D26） | (B) B2 | 推奨: hub は D26 のまま。relay は、要求が来たときに hub がいなければ、もう一度 hub を起動する（idle の終了（M3）と同じ経路）。session を持つ upstream では起動し直さない。起動し直しの上限は key ごとに state dir で数える（K1b）。承認ダイアログの最悪の回数と、host の自動の起動し直し（C8）は §8、§14 →§8 |
+| S3 | listener の持ち主の確認（D53）の前提と細部 | もう1本のメモ | relay は hub を `Setsid` で起動する（(A) →§5.3。理由は README §6.2 の切り離し）。それが持ち主の確認の前提でもあるかは、もう1本の判断点 7（前景の hub。upstream の子を `Setsid` で起動する案を含む）しだい。細部は `m2-owner-check.md`。要求は §11 |
 | S4 | relay が hub の ready を待つ時間を §6.2 の式で決める | (A) | 式を hub の側の関数 `hub.StartBudget` に置き、relay は余裕 5 秒を足す。既定の docker で 140 秒、exec で 130 秒 →§5.5 |
 | S5 | relay が key を計算した config の内容を hub に渡す口 | (A) | 内容を hub の stdin（pipe）で渡し、sha256 を引数で渡して hub が照らし合わせる（`--config-stdin`、`--config-sha256`）→§5.2 |
 | S6 | コンテナに key の label を足す | (A) | `mcp-repo-relay.key=<key>`。`hub.RunOptions.Key` から →§3.4 |
@@ -98,7 +100,7 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 | U4 | §11-10 CI に macOS のランナー | (B) B5 | P3 と同じ |
 | U5 | §11-4 `op` を非対話の detach プロセスから起動したときの挙動 | M4 | M2 で初めて、hub が `Setsid` で切り離された（制御端末のない）形で `op` を起動する。承認ダイアログが出るかは M4（`docs/manual-test.md` の #13、#16）。制御端末がなくなるので、M1 のメモ §11.2 の「`op` が `/dev/tty` を開こうとして SIGTTIN で止まる」の見立ては変わりうる（端末がなければ `/dev/tty` を開けずに失敗する、が近い見込み【推測】）→§16 |
 
-### 0.7 README §4.3、§4.4、§6.1〜§6.4、§8 の relay の振る舞いのうち、形が決まっていないもの
+### 0.7 README §4.3、§4.4、§6.1〜§6.4、§8、§14.1 の relay の振る舞いのうち、形が決まっていないもの
 
 | # | 出どころ | 項目 | 分類 | 決めたこと |
 |---|---|---|---|---|
@@ -115,6 +117,8 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 | A11 | §8 | relay の CLI（`<name> [--root] [--config]`）と終了コード | (A) と (B) B3 | 形は README のまま。終了コードは 0〜3 →§3.5、§9.2 |
 | A12 | §4.2 | relay は secret を一切扱わない | (A) | relay は config を parse するが、値を出さず、secret を解決しない →§4.2 |
 | A13 | §5.1 | PATH の補完 | M3 | M2 の relay は補わない（`git` は relay の環境の PATH で探す）→§16 |
+| A14 | §6.2 の 3、§6.3 の最後 | hub の起動が失敗したとき、同じ hub を待っていたほかの relay をどうするか（全部を失敗で終わらせるか、それぞれが起動を試して承認ダイアログを最大 N 回出すか） | (B) B7 | 推奨: 全部を失敗で終わらせる（`start-failed` の記録）。B1 と組で聞く →§5.8 |
+| A15 | §14.1 の「テストの書き方の制約」 | macOS では `t.TempDir()` のパスが長く、unix socket のパスの上限に当たりうるので、それもテストで確かめる（M2） | (A) | `XDG_STATE_HOME` を `t.TempDir()` の下にしたテストで、`hub.sock` が上限を超えて代わりの置き場所（§4.4）を通ることを、ふつうの経路として試す。収まる経路は、短いフォルダの別のテストで試す →§12.2 |
 
 ### 0.8 MCP host の確認（`docs/host-protocol-probe.md`）から来るもの
 
@@ -122,11 +126,12 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 |---|---|---|---|
 | C1 | 最初のメッセージ（`initialize` か `server/discover` か）と、error の後に `initialize` に戻るか、どの code で | (C) | relay が `server/discover` に返す code（いまは `-32601` を置く）→§10.2 |
 | C2 | どの code でも戻らない host があるか | (C)、その後 (B) | ヘッダを作る（D14 の変更）か、その host を外すか →§10.3 |
-| C3 | host が起動の待ちをどこで打ち切るか（Codex の `startup_timeout_sec` は既定 10 秒【読んだ: probe の手順書 §4.2】。Claude Code は stdio の server の起動に 3 秒を超えると新しい版で接続しないことがある【読んだ: 手順書 §10。原文は未確認】） | (C) | README §5.1 に書く案内（Codex の `startup_timeout_sec` を延ばす、など）→§10.4、§15 |
+| C3 | host が起動の待ちをどこで打ち切るか（Codex の `startup_timeout_sec` は既定 10 秒【読んだ: probe の手順書 §4.2】。Claude Code は stdio の server の起動に 3 秒を超えると新しい版で接続しないことがある【読んだ: 手順書 §10。原文は未確認】） | (A) と (C) | **(A):** Codex の `startup_timeout_sec` を延ばす案内（150 以上）は、ドキュメントで分かっているので、確認を待たずに README §5.1 に書ける。**(C):** host が実際に打ち切るか、何秒か、ほかの host の値。案内に足すかが変わる →§10.4、§15 |
 | C4 | Claude Code の「新しい版を尋ねるのを 7 日間省く」が relay に効くか | (C) | relay の動きは変えない見込み。README に注記するか →§10.4 |
 | C5 | Cursor に `type: "stdio"` が要るか | (C) | README §5.1 の例 →§15 |
 | C6 | host が渡す環境（Codex の `env_vars` など）。PATH が狭いか | (C)（PATH は M4） | hub の環境は最初に起動した relay の環境（README §5.1 の注意）。relay は変えない →§10.4 |
 | C7 | host が relay を止める手順（stdin を閉じるか、signal か）と stderr の扱い | (C) | relay は両方に備える（§9）。確かめるのは、それで足りるか |
+| C8 | 運転中に server（relay）が自分で終わったとき、host がそれを自動で起動し直すか（何回、どの間隔で。利用者の操作が要るか） | (C)、B2 の材料 | relay が運転中に終わる場面（§8 の上限に当たった、session を失った）で、利用者が何をすれば戻るかの案内と、B2 の K3（relay も終わる）の費用が変わる →§8、§14 の B2。**手順書 `docs/host-protocol-probe.md` には、この手順がない**（§6.2 の項目 7 は「error の後に起動し直すか」だけ。運転中に probe が終わる手順がない）。手順書に足す必要がある（§16） |
 
 ### 0.9 集計
 
@@ -267,7 +272,7 @@ type Options struct {
 	Dir        *state.Dir // Open 済み
 	Env        []string   // hub に渡す環境（cli は os.Environ()）。relay 自身の解決にも使う
 	HubCommand []string   // hub を起動するコマンドの先頭（既定は [os.Executable(), "hub"]）。テストが差し替える
-	StartBudget time.Duration // ready を待つ上限（既定は hub.StartBudget に余裕 5s を足したもの。§5.5）
+	StartBudget time.Duration // ready を待つ上限（cli が hub.StartBudget(cfg) + 5s を必ず渡す。relay は config を持たないので既定を計算できない。0 は誤り。§5.5）
 	StopBudget  time.Duration // 時間切れの後に、自分が起動した hub の終了を待つ上限（cli が hub.StopBudget(kind) + 2s を渡す。§5.5）
 	RespawnMinLifetime time.Duration // §8。0 なら 60s
 	MaxRespawns        int           // §8。0 なら 10
@@ -288,10 +293,14 @@ const (
 	KindLost                         // 運転中に hub か session を失い、続けられない（終了コード 3）
 )
 
+// Error は Run が返す失敗。文言は Err の文言（このリポジトリの package が作ったものだけ。§3.2 の規則）。
 type Error struct {
 	Kind Kind
 	Err  error
 }
+
+func (e *Error) Error() string
+func (e *Error) Unwrap() error // Err
 ```
 
 - 規則（stdout）: relay が stdout に書くのは、1行に1つの JSON-RPC のメッセージだけ。書き込みは1つの writer（mutex つき）を通し、エラーを見る。書けなくなったら、中継をやめて nil で戻る（host がいなくなった）。
@@ -508,13 +517,24 @@ relay が知るのは、自分が起動した hub の終了コードだけ（ほ
 - **1 を除くか（D48 の申し送り）:** M2 では、どの 0 でない終了でも、socket を片づけて案内を出す（同じ扱い）。違うのは案内の文だけ。理由: M2 の「探す」は socket だけで、何も残っていなくても無害（D48 と同じ考え）。`log.Fatalf` の稀な 1（M1 のメモ §11.2）も、socket はこれで片づく。コンテナとプロセスを探して消すのは M3（§16）。
 - 起動の失敗の後は、そのまま終わる（終了コード 2）。host に送った要求（ふつうは `initialize`）には、§7.4 の error を返してから終わる。
 
-### 5.8 起動に失敗したとき、待っていたほかの relay
+### 5.8 起動に失敗したとき、待っていたほかの relay（B7。ユーザーの判断）
 
-- N 個の relay が同じ hub を待っていて、その起動が失敗すると、lock が空き、待っていた relay が順に lock を取って、それぞれ hub を起動する（承認ダイアログが N 回出る）。これを避けるため、失敗した hub を起動した relay は、lock を放す前に `start-failed` を書く（§5.7）。
-- 待っていた relay は、lock を取ったとき、`start-failed` の時刻が自分が待ち始めた時刻（t0）以後なら、hub を起動せずに KindStart で終わる（「別のセッションで起動した hub が失敗した。`hub.log` を見る」）。t0 より前の記録なら、記録は古いので、起動し直す（利用者が直した後の、新しい relay）。
+N 個の relay が同じ hub を待っていて、その起動が失敗すると、lock が空き、待っていた relay が順に lock を取る。そこで何をするかは、承認ダイアログの回数と、一時的な失敗からの戻りやすさの引き換えで、利用者の好みが関わる（§14 の B7。B1 と組で聞く）。
+
+| 案 | 待っていた relay | 承認ダイアログ（1回の失敗につき） | 一時的な失敗（承認を誤って閉じた）のとき |
+|---|---|---|---|
+| **F1（推奨）: 全部が失敗で終わる** | lock を取ったとき、失敗の記録（`start-failed`）が自分の待ち始め（t0）以後なら、hub を起動せずに終わる | 最大 1 回 | 待っていた全部の relay が失敗で終わる。利用者は host で server を起動し直す |
+| F2: 1つだけが1回起動し直す | 記録に「起動し直し済み」がなければ、最初に lock を取った relay が1回だけ起動し直し、記録に印を付ける。ほかはそれを待つ。その起動も失敗したら全部が終わる | 最大 2 回 | 2回目が通れば、全部の relay が続けられる |
+| F3: 全部が起動し直す（記録を作らない） | それぞれが lock を取って hub を起動する | 最大 N 回 | 誰かの起動が通れば、残りはそれを使う |
+
+F1 の手順（推奨の形。F2 でも記録の書き方は同じで、印が1つ増える）:
+- 失敗した hub を起動した relay は、lock を放す前に `start-failed` を書く（§5.7）。1行に、hub の終了コード（か `timeout`）と時刻。
+- 待っていた relay は、lock を取ったとき、`start-failed` の時刻が t0 以後なら、hub を起動せずに終わる（「別のセッションで起動した hub が失敗した。`hub.log` を見る」）。終了コードは、記録の終了コードが 1 なら 1、ほかは 2（§5.7 と同じ対応。§9.2）。t0 より前の記録なら、記録は古いので、起動し直す（利用者が直した後の、新しい relay）。
 - hub が ready になったら、起動した relay が `start-failed` を消す。
-- 引き換え: 待ち始めた後の失敗は、一時的なもの（承認を誤って閉じた）でも、待っていた全部の relay が失敗で終わる（host で server を起動し直す）。承認ダイアログが続けて出るよりよい、と判断した。時刻は同じマシンの時計（ファイルの mtime と `time.Now`）で比べる。
-- 抜け: hub を起動した relay が、hub より先に死ぬと（host が打ち切った）、その hub が失敗しても `start-failed` を書く者がいない。待っていた relay の1つが lock を取って、もう一度起動する（承認は最大で2回）。hub 自身に書かせれば塞げるが、hub が relay の取り決めを知ることになるので、M2 では受け入れる（§16）。
+- 時刻は同じマシンの時計（ファイルの mtime と `time.Now`）で比べる。
+- 推奨の理由: このツールの目的は承認ダイアログを減らすこと。起動の失敗の多くは、利用者の操作が要るもの（承認を断った、config の誤り、image がない、`op` がない）で、繰り返しても同じになる。fail-loud（README §15）の線にも合う。F2 は一時的な失敗に強いが、記録の形と待ち方が1段増える。
+- B1 との組: L1（lock を hub に引き渡す）では、hub を起動した relay は、結果が出るまで自分の fd を持つ（§5.1 の 3）ので、記録を書く者が決まる。L2 では、relay が ready で lock を放す形のまま、失敗のときだけ記録を書いてから放す（同じ形で書ける）。
+- 抜け（どの案でも）: hub を起動した relay が、hub より先に死ぬと（host が打ち切った）、その hub が失敗しても `start-failed` を書く者がいない。待っていた relay の1つが lock を取って、もう一度起動する（F1 でも承認は最大で2回）。hub 自身に書かせれば塞げるが、hub が relay の取り決めを知ることになるので、M2 では受け入れる（§16）。
 
 ## 6. stdio ⇔ Streamable HTTP の中継
 
@@ -658,16 +678,42 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 - きっかけは「要求を送ろうとして hub につながらない（ENOENT、ECONNREFUSED）」か「`upstream_exited`」だけ。relay は hub を見張らない（hub が終わっても、次の要求まで何もしない）。待っている要求は §7 のとおり失敗する。
 - 起動し直した hub には、送れなかった要求を1回だけ送る（§7.5 の (1)、(2)）。
 - **session を持つ（`Mcp-Session-Id` を受け取った）relay は、起動し直さない。** 新しい upstream はその session を知らない。relay はその要求に `session_lost` を返し、KindLost（終了コード 3）で終わる。github-mcp-server は session を持たない（README §4.4）ので、当たらない。
-- **この relay が起動した hub が、ready の前に失敗したら（§5.7）、以後は起動し直さない**（その要求に error を返し、KindLost で終わる）。承認ダイアログが要求のたびに出ることを避ける（モデルが tool を自動で繰り返し呼ぶと、ダイアログが続く）。ほかの relay は §5.8 で止まる。
-- **運転中に終わった hub の起動し直しにも上限を置く**（もう1本のメモの要求。§11.3 の 4）: この relay がつないでいた hub が、つないでから 60 秒以内にいなくなったら、起動し直さずに KindLost で終わる（落ち続ける upstream と、運転中の持ち主の確認が続けて失敗する場面）。1つの relay の起動し直しは、合わせて 10 回まで。relay は、ほかの relay が起動した hub の終了コードを知らないので、理由（upstream の終了、確認の失敗、idle の終了）では分けない。
-  - 「つないでから」の測り方: relay がその hub（health の `pid` で見分ける）から初めて「使える」の health を受けた時刻から、relay が「いない」と気づいた時刻（要求が hub につながらなかったか、`upstream_exited` を受けた時刻）まで。relay は hub が実際に終わった時刻を知らないので、気づいた時刻で測る（idle の後に気づいた hub は、60 秒より長く生きていたことになり、起動し直す）。
-  - 60 秒と 10 回は、ここで決めた目安。`relay.Options` の欄（`RespawnMinLifetime`、`MaxRespawns`。0 なら既定）にして、テストが変えられるようにする（M4 で見直す）。
+- **起動し直した hub が ready の前に失敗したら**、最初の起動の失敗（§5.7）と同じ扱いで、relay は終わる（その要求に error を返す。終了コードは §5.7 の対応で 1 か 2。§9.2）。同じ hub を待っていたほかの relay は §5.8（B7）。relay が終わるので、「以後は起動し直さない」の決まりは要らない。承認ダイアログが要求のたびに出ることはない（モデルが tool を自動で繰り返し呼んでも、relay はもういない）。
 - 起動し直すと、1Password の承認がもう一度出る（hub が secret を捨てたので、避けられない。D26 と README §7 の「長寿命の token」のとおり）。承認は、利用者が tool を使おうとしたときに出る。
+- 起動し直しの間、その要求は、古い hub が止まり終わるまで（lock が空くまで。docker で最大約 48 秒。D37）と、新しい hub の起動（既定で最大 140 秒。§5.5）を待つ。host の要求の期限がそれより短ければ、host の側で失敗に見える。
 - 別の relay が先に hub を起動し直していれば、この relay は、ただ新しい hub につながる（気づかない）。stateless の upstream では問題がない。session を持つ upstream では、次の要求が 404 になり、上の `session_lost` に入る。
+
+**起動し直しの上限（K1 の細部。B2 の中の選択肢）**
+
+運転中に終わった hub を起動し直し続けると、そのたびに承認ダイアログが出る。落ち続ける upstream、ready の後に決まって持ち主の確認を落とす upstream、port に居座る相手（もう1本のメモの判断点 2 で、運転中の確認の失敗で hub が止まる形なら）では、起動し直しが続く（**起動し直しの連鎖**）。上限の数え方を2つ並べる。
+
+| 案 | 数え方 | 承認ダイアログの最悪の回数（運転中の分） | 引き換え |
+|---|---|---|---|
+| K1a（直す前のメモの形） | relay ごと。この relay がつないでいた hub が、つないでから 60 秒以内にいなくなったら起動し直さない。この relay が自分で起動し直した回数は、合わせて 10 回まで（ほかの relay が起動し直した hub につなぎ直しただけの回は数えない） | 開いているセッションが N 個なら、約 10N 回（セッションごとに 10 回） | state dir に何も足さない。ただし穴がある: ほかの relay が自分の要求の合間に hub を起動し直すと、この relay は気づかず、「つないでから」の起点が古い hub のまま残る（60 秒の決まりをすり抜ける） |
+| **K1b（推奨）** | key ごと。state dir に起動し直しの記録（`respawns`。時刻を1行ずつ）を置き、運転中の起動し直しの前に、lock を持ったまま読む。直近 10 分に 3 回あれば起動し直さない。起動し直すときは時刻を書き足す。最初の起動（host が server を起動したときの1回目）は数えない | セッションの数によらず、key ごとに 10 分に 3 回 | state dir のファイルが1つ増える（M3 の掃除と `doctor` が知る）。上限に当たると、開いている全部のセッションが、次の要求で失敗して終わる（利用者は host で server を起動し直す。そのときの最初の起動は数えない） |
+
+- どちらでも、上限に当たった relay は、その要求に error を返して KindLost（終了コード 3）で終わる（stderr に「起動し直しの上限に当たった。`hub.log` を見る」）。relay は、ほかの relay が起動した hub の終了コードを知らないので、理由（upstream の終了、確認の失敗、idle の終了）では分けない。
+- K1a の「つないでから」の測り方: relay がその hub（health の `pid` で見分ける）から初めて「使える」の health を受けた時刻から、relay が「いない」と気づいた時刻まで（要求が hub につながらなかったか、`upstream_exited` を受けた時刻）。relay は hub が実際に終わった時刻を知らないので、気づいた時刻で測る（idle の後に気づいた hub は、60 秒より長く生きていたことになり、起動し直す）。
+- 推奨の理由（K1b）: 承認ダイアログの回数が、開いているセッションの数に比例しない（このツールの目的）。どの relay が気づいたかによらず同じ記録を見るので、K1a の穴がない。idle の終了（M3。既定 30 分）の後の起動し直しは、10 分の窓に収まらないので、ふつうの使い方では当たらない。もう1本のメモが「起動し直しても同じになる」の印を足すなら、同じ場所（state dir）で読める（下）。
+- 数（60 秒と 10 回、10 分に 3 回）は、ここで決めた目安。`relay.Options` の欄にして、テストが変えられるようにする（§3.2 の `RespawnMinLifetime`、`MaxRespawns` は K1a の形。K1b なら、窓の長さと回数の欄に替わる。B2 の答えで §3.1 と §3.2 を直す）。M4 で見直す。
+
+**host の自動の起動し直し（C8）:** relay が上限に当たって終わった後、または session を失って終わった後に、host が server を自動で起動し直すかは分からない（C8。host の確認待ち）。起動し直すなら、そのたびに最初の起動として承認が出うる（K1b の記録では数えない）。起動し直さないなら、利用者が host で server を起動し直す（案内は stderr の1行）。どちらでも relay の動きは変えない見込み。K3 の費用（下）も C8 で変わる。
+
+**もう1本のメモの判断点との依存（組で読む）:**
+- もう1本の判断点 1（起動のときに確認が失敗したら）: (a) 止まるだけなら、ready の前の失敗で、relay は §5.7 のとおり終わる（起動し直さない）。(b) hub の中で起動し直すなら、`hub.StartBudget` に `ready_timeout` が1回分増える（§3.4。relay は関数を見るだけ）。
+- もう1本の判断点 2（運転中に確認が失敗したら）: (a) hub を止めるなら、K1 の起動し直しの経路に入る（承認がもう一度出る）。決まって落とす upstream や居座る相手では起動し直しの連鎖になり、上の上限（K1a か K1b）だけが止める。(c) hub を止めずに断り続けるなら、relay は hub がいるので起動し直さず、要求ごとに error を返し続ける（§7.1 の `upstream_not_verified`）。
+- もう1本の判断点 3（運転中の失敗の終了コード。3 を広げるか、5 を足すか）: relay の動きは変わらない（relay は、自分が起動していない hub の終了コードを知らない）。
+- もう1本の判断点 7（前景の hub。upstream の子を `Setsid` で起動する案を含む）: K1 には効かない。§5.3、§11 に効く。
+
+**「起動し直しても同じになる」を hub から relay に伝える口（もう1本のメモが案として並べている。relay の側から見て受けられるもの）:**
+- 口が届くべき相手は、**その hub を起動していない relay も含めた全部**。そうした relay は、hub がいなくなったことに、次の要求で（つながらない、か `upstream_exited`）気づくだけで、終了コードも、その瞬間の `X-Relay-Error` も、health も見られない。
+- そのため、受けられるのは **state dir に残るもの**だけ: (α) hub が state dir に印のファイルを書く（hub に state dir のパスを渡す引数が要る。hub が relay の取り決めを1つ知る）。(β) hub が `hub.log` に固定の行を書き、relay は起動し直す前に、その回の分を読む（relay は `LogPath` を知っている。§5.7 で行を選ぶのと同じ形）。
+- 受けられないもの: hub の終了コード（起動した relay にしか届かず、その relay も先に終わっていることがある）、`X-Relay-Error`（その瞬間に要求を送った relay にしか届かない）、health（hub が終わった後は答えない）。
+- relay の扱い: 印を見たら、起動し直さずに KindLost で終わる（上限に当たったのと同じ）。K1b なら、印は同じ場所（state dir）で読める。印がなくても、上限（K1a か K1b）が連鎖を止める。口を作るかは、もう1本の判断点 2 の答えと合わせて決める（作るなら (α) か (β)。relay の側の推奨は (β)。hub の新しい引数が要らず、`hub.log` は M2 で relay が開いて渡すもの）。
 
 採らない案:
 - **K2: hub が secret を持ったまま upstream を起動し直す（回数を限って）。** 承認がもう一度出ない。D26 の「採らなかった案」を採ることになる（D26 の変更）。落ち続ける upstream の扱い（回数、間隔）と、起動し直しの間の要求の扱いを hub に足す。idle の終了（M3）の後は、どちらにしても承認が出るので、K1 の relay の動きは要る。K2 は K1 に後から足せる。
-- **K3: hub がいなくなったら relay も終わる。** host が server を起動し直す（host によっては自動では起動し直さない【推測】）。idle timeout（既定 30 分）のたびに、開いているセッションの server が落ちる。
+- **K3: hub がいなくなったら relay も終わる。** host が server を起動し直すか（C8）しだいで、利用者の手間が変わる。idle timeout（既定 30 分）のたびに、開いているセッションの server が落ちる。
 
 ## 9. signal、終了コード、stderr
 
@@ -838,28 +884,30 @@ M1 のメモ §8 の注意を全部引き継ぐ（`readLoop` の 50ms、idle へ
 
 ### 13.1 一覧
 
-最初の PR は、もう1本のメモの持ち主の確認（W0）。このメモの PR は Q1〜Q6。
+最初の PR は、もう1本のメモの持ち主の確認（W0）。このメモの PR は Q1〜Q6（Q5 は Q5a と Q5b の2本）。「(C) に左右されるか」の列は、host の確認（§0.8、§10）の結果で中身が変わるかで、B6 の答えで、どの PR を確認の前に始めるかが決まる。
 
-| PR | ブランチ | 触るファイル | 依存 | 完了条件 |
-|---|---|---|---|---|
-| W0 | もう1本のメモの O1 `m2-owner-check-upstream` と O2 `m2-owner-check-hub`（下書きの §9。続けて入れる2本） | `internal/upstream`、`internal/hub`、`internal/cli/hub.go`、`README.md` など（もう1本が決める） | - | もう1本のメモ |
-| Q1 | `m2-state` | `internal/state/`（`doc.go` を置き換え、`state.go`、`lock.go`、`socket.go`、`testdata/bin/git`）、`docs/test-doubles.md`（偽の `git` の節） | なし（`procenv` は main にある）。**W0 と並行してよい** | §3.1 の宣言、§4、§12.3 の `state` の行。Linux と macOS（`--race` を含む） |
-| Q2 | `m2-hub-relay-hooks` | `internal/hub/`（`run.go` の `RunOptions`、`run_docker.go` の label、`server.go` の定数の公開と `Health.Key`、`socket.go` の `SocketPathLimit`、`budget.go`（新規））、`internal/cli/hub.go`（フラグ） | **W0 の merge の後**（同じファイル） | §3.4、§12.3 の `hub` と `cli`（hub のフラグ）の行。前景の hub の挙動は変わらない |
-| Q3 | `m2-relay-proxy` | `internal/relay/`（`doc.go`、`proxy.go`、`message.go`、`sse.go`、`errors.go`、`main_test.go`、`proxy_test.go`） | Q2（定数） | §6、§7、§10.2、§12.3 の `relay`（中継）の行。hub は起動しない（テストの中の `hub.Server`） |
-| Q4 | `m2-relay-start` | `internal/relay/`（`start.go`、`start_test.go`、package 専用の hub の役） | Q1、Q2。**Q3 と並行してよい**（ファイルが重ならない。`doc.go` と `main_test.go` は Q3 が作り、Q4 は書き足す。後に merge するほうが合わせる） | §5、§12.3 の `relay`（起動）の行 |
-| Q5 | `m2-relay-cli` | `internal/cli/`（`cli.go`、`relay.go`（新規）、`main_test.go`、`relay_test.go`）、`cmd/mcp-repo-relay/main.go`、`internal/relay/relay.go`（`Run` が起動と中継をつなぐ。§8 の起動し直し） | Q3、Q4 | §3.3、§3.5、§8、§9、§12.1、§12.2。**M2 の完了条件のテストが Linux と macOS（`--race`）で通る** |
-| Q6 | `m2-readme` | `README.md`、`docs/manual-test.md`（§16 の M4 の項目） | ユーザーの判断（§14）の後。Q5 と並行してよい（コードに依らない） | §15 の採った案の全部。Status は Q5 の merge の後に直す（Q6 を最後に merge するか、Q5 が Status の行だけを直す） |
+| PR | ブランチ | 触るファイル | 依存 | (C) に左右されるか | 完了条件 |
+|---|---|---|---|---|---|
+| W0 | もう1本のメモの O1 `m2-owner-check-upstream` と O2 `m2-owner-check-hub`（下書きの §9。続けて入れる2本） | `internal/upstream`、`internal/hub`、`internal/cli/hub.go`、`README.md` など（もう1本が決める） | - | 左右されない | もう1本のメモ |
+| Q1 | `m2-state` | `internal/state/`（`doc.go` を置き換え、`state.go`、`lock.go`、`socket.go`）、`internal/testutil/fakegit/`（新規。偽の `git` の sh のスクリプトと、解決先を確かめる `RequireFirstInPath`。Q5a の cli のテストも使うので、package 専用にしない）、`docs/test-doubles.md`（偽の `git` の節） | なし（`procenv` は main にある）。**W0 と並行してよい** | 左右されない | §3.1 の宣言、§4、§12.3 の `state` の行。Linux と macOS（`--race` を含む） |
+| Q2 | `m2-hub-relay-hooks` | `internal/hub/`（`run.go` の `RunOptions`、`run_docker.go` の label、`server.go` の定数の公開と `Health.Key`、`socket.go` の `SocketPathLimit`、`budget.go`（新規））、`internal/cli/hub.go`（フラグ）。B8 で入れるなら、`server.go` の入口の断り（`Connection: close`）とそのテスト | **W0 の merge の後**（同じファイル） | 左右されない | §3.4、§12.3 の `hub` と `cli`（hub のフラグ）の行。前景の hub の挙動は変わらない |
+| Q3 | `m2-relay-proxy` | `internal/relay/`（`doc.go`、`proxy.go`、`message.go`、`sse.go`、`errors.go`、`main_test.go`、`proxy_test.go`） | Q2（定数） | **左右される**: `server/discover` に返す code（§10.2 の定数1か所とテストの期待値）。場合 4（§10.3）なら Q7 が増える | §6、§7、§10.2、§12.3 の `relay`（中継）の行。hub は起動しない（テストの中の `hub.Server`） |
+| Q4 | `m2-relay-start` | `internal/relay/`（`start.go`、`start_test.go`、package 専用の hub の役） | Q1、Q2、B1 と B7 の答え。**Q3 と並行してよい**（ファイルが重ならない。`doc.go` と `main_test.go` は Q3 が作り、Q4 は書き足す。後に merge するほうが合わせる） | 左右されない（C3 は B1 の材料で、作りは変えない） | §5、§12.3 の `relay`（起動）の行 |
+| Q5a | `m2-relay-cli` | `internal/cli/`（`cli.go`、`relay.go`（新規）、`main_test.go`、`relay_test.go`）、`cmd/mcp-repo-relay/main.go`、`internal/relay/relay.go`（`Run` が起動と中継をつなぐ。運転中に hub を失ったら KindLost で終わる形まで） | Q3、Q4 | 左右されない（C7 の止め方は両方に備える。§9） | §3.3、§3.5、§9、§12.1 の「運転中に hub が終わる」「起動し直しの上限」を除く行、§12.2。**M2 の完了条件のテストが Linux と macOS（`--race`）で通る** |
+| Q5b | `m2-relay-respawn` | `internal/relay/relay.go`（§8 の起動し直しと上限）、K1b なら `internal/state/`（起動し直しの記録）、`internal/cli/relay_test.go` | Q5a、B2 の答え | 左右されない（C8 は B2 の材料） | §8、§12.1 の「運転中に hub が終わる」「起動し直しの上限」の行 |
+| Q6 | `m2-readme` | `README.md`、`docs/manual-test.md`（§16 の M4 の項目） | ユーザーの判断（§14）の後。Q5a と並行してよい（コードに依らない） | **一部が左右される**: README §5.1 の host ごとの行（C3 の打ち切り、C5、U1）。Codex の `startup_timeout_sec` の案内は左右されない | §15 の採った案の全部。Status は Q5b の merge の後に直す（Q6 を最後に merge するか、Q5b が Status の行だけを直す） |
 
-- (C) の結果が出たら: 場合 1〜3（§10.3）は、Q3 の定数を替える小さな PR（または Q3 の中で）。場合 4 で「ヘッダを作る」になれば、Q7 `m2-relay-mcp-headers` を足す（§6.1 の範囲の変更。ユーザーの判断の後）。
+- (C) の結果が出たら: 場合 1〜3（§10.3）は、Q3 の定数を替える（Q3 の前に出ていれば Q3 の中で。後なら小さな PR）。場合 4 で「ヘッダを作る」になれば、Q7 `m2-relay-mcp-headers` を足す（§6.1 の範囲の変更。ユーザーの判断の後）。
 
 ### 13.2 波
 
 - **第1波:** W0 と Q1（並行）。
 - **第2波:** Q2（W0 の後）。
-- **第3波:** Q3 と Q4（並行）。Q6 はユーザーの判断が出ていれば、ここから並行。
-- **第4波:** Q5。M2 の区切りとして、`scripts/test-darwin.sh --race` の全 package を通す。
+- **第3波:** Q3 と Q4（並行）。B6 が I2 なら、Q3 は host の確認を待つ（Q4 は先に進む）。Q6 はユーザーの判断が出ていれば、ここから並行（host に関わる行は確認を待つ）。
+- **第4波:** Q5a。M2 の区切りとして、`scripts/test-darwin.sh --race` の全 package を通す。
+- **第5波:** Q5b（B2 の答えの後）。もう一度 `--race` の全 package。
 - `go.mod` は変えない（新しい依存はない。flock、setsid は `syscall`）。`.golangci.yml` と CI の workflow は変えない（B5 で「足す」になれば、別の PR で、ユーザーの確認を得てから）。
-- 1つの PR が大きすぎないように、中継（Q3）と起動（Q4）を分けた。Q3 は、テストの量が一番多い見込み。
+- 1つの PR が大きすぎないように、中継（Q3）と起動（Q4）を分け、cli の入口と完了条件のテスト（Q5a）と、運転中の起動し直し（Q5b）を分けた。Q5b は B2 の答えに依るので、Q5a は B2 を待たずに出せる。Q3 は、テストの量が一番多い見込み。
 
 ### 13.3 PR ごとの決まりと、任せる点
 
@@ -879,11 +927,25 @@ M1 のメモ §8 の注意を全部引き継ぐ（`readLoop` の 50ms、idle へ
 - 決まり: §5 の全部（L1 の手順は B1 の答えしだい。B1 が L2 なら、§5.1 の採らない案の形で組み、§5.6 の「取れたら stale」を「接続できなければ stale」に変える）。hub に signal を送るのは §5.5 の時間切れだけ。
 - 任せる: ループの間隔（100ms を目安）、stderr の文言。
 
-**Q5（`m2-relay-cli`）**
-- 決まり: §3.3、§3.5、§8、§9。`cli.Run` の引数に stdin を足す（`internal/cli` の既存のテストも直す）。`TestMain` の `hub` の振り分け（§12.2）。
+**Q5a（`m2-relay-cli`）**
+- 決まり: §3.3、§3.5、§9。`cli.Run` の引数に stdin を足す（`internal/cli` の既存のテストも直す）。`TestMain` の `hub` の振り分け（§12.2）。運転中に hub を失ったら、起動し直さずに KindLost で終わる（Q5b で起動し直しを足す。それまでの main は K3 と同じ動き）。
 - 任せる: relay のフラグの解析の細部（`flag` の使い方）。
 
+**Q5b（`m2-relay-respawn`）**
+- 決まり: §8（B2 の答えの形。K1b なら記録の書き方は §8 の表）。上限の数は `relay.Options` の欄で、テストが変えられる。
+- 任せる: 記録のファイルの1行の書式。
+
 ## 14. ユーザーに決めてほしい点
+
+番号は付けた順（B1〜B5 は最初の版の番号のまま）。**聞く順の案:** B6（実装をいつ始めるか）→ B1 と B7（組）→ B2（もう1本の判断点 2、3 と組）→ B3 → B4 → B5（もう1本の判断点 8 と組）→ B8。
+
+**B6. 実装の PR を、MCP host の確認（`docs/host-protocol-probe.md`）の前に始めるか（README §12 の M2「着手の前に」の1行目、D14）**
+- 背景: 2026-12-04 にユーザーが選んだ選択肢の文面は「先に始める（推奨）: 確認に左右される部分は『未決』として空けたまま、設計メモを書き始めます。確認が済んだら、そこを埋めます。」。この決定が覆うのは設計メモを書くことまでで、実装には触れていない。README §12 の M2 の「着手の前に」の1行目と D14 は、host の確認を M2 の前に置いている。
+- I1: 実装は確認の後に始める（いまの README と D14 のまま）。待つ時間は、ユーザーが確認を済ませるまで（2026-11-30 に依頼。まだ）。手戻りはない。
+- **I2（推奨）: 確認に左右されない PR は先に進め、左右される PR は確認を待つ。** どの PR が左右されるかは §13.1 の列。先に進めるのは W0（もう1本のメモの O1、O2）、Q1、Q2、Q4、Q5a。待つのは Q3（`server/discover` に返す code と、§6.1 の読む範囲。場合 4 なら Q7 が増える）、Q5a の後の Q5b（B2 の答えも待つ）、Q6 のうち host に関わる行（README §5.1）。手戻りはない。待つ時間は、Q3 が始められるまで（Q1、Q2、Q4 が進む間に確認が済めば、待ちは生じない）。
+- I3: 全部を先に進め、確認の結果で直す。手戻りは、場合 1〜3（§10.3）なら Q3 の定数1か所とそのテストの期待値。場合 4 なら Q7（ヘッダを作る）が増えるが、Q3 の作りは捨てない（§6.1 の読む範囲が広がる）。待つ時間はない。D14 の「M2 の前に確かめる」を変えることになる。
+- 推奨の理由: 左右されない PR（lock、spawn、state dir）は、プロセスと OS の扱いで、いちばん時間のかかる部分なので、先に進める益が大きい。左右される部分は Q3 に集まっていて、Q3 を待っても、Q1、Q2、Q4 が進む間に確認が済めば遅れない。D14 が守りたいこと（プロトコルの扱いを、host の挙動を見てから決める）は、Q3 を待つことで守れる。I3 の手戻りも小さいので、確認がさらに遅れるなら、I3 に切り替えてよい。
+- 答えで変わるもの: §13 の波、§15 の README §12 の1行目の案。
 
 **B1. hub の lock を、起動の間だけ relay が持つか、hub に引き渡して hub が終わるまで持たせるか（README §4.3、§6.2 の手順の変更）**
 - L1（推奨）: hub に引き渡す（§5.1）。lock が「この key の hub が生きている」の印になる。
@@ -891,14 +953,25 @@ M1 のメモ §8 の注意を全部引き継ぐ（`readLoop` の 50ms、idle へ
 - 何が変わるか: L1 では、host が relay を起動の途中で打ち切っても（Codex の既定 10 秒など）、もう1つ hub が起動されず、承認ダイアログが二重に出ない。stale の判定が確実になり、M3 の `stop` と `ps` は lock で「生きているか」が分かる。引き換えに、hub に `--lock-fd` が増え、close-on-exec を忘れると、hub が死んでも lock が残る失敗がありうる（テストで防ぐ）。L2 では、打ち切りのたびに hub が2つ起動されうる（承認が二重、片方は secret を解決した後に listen で失敗する）。
 - 推奨の理由: このツールの目的（承認ダイアログを減らす）に直に効き、host の起動の待ちが短いこと（C3）が分かっている。L1 の手順は Linux と macOS で【実測】した。
 - 足りない材料: host が実際にどれだけで打ち切るか（C3）。
+- B7 と組で聞く（`start-failed` を誰が書くかは、lock の持ち方に依る）。
+
+**B7. hub の起動が失敗したとき、同じ hub を待っていたほかの relay をどうするか（§5.8）**
+- **F1（推奨）: 全部が失敗で終わる。** 起動した relay が `start-failed` を書き、待っていた relay は hub を起動せずに終わる。承認ダイアログは1回の失敗につき最大 1 回。承認を誤って閉じたような一時的な失敗でも、待っていた全部のセッションが失敗し、利用者が host で server を起動し直す。
+- F2: 待っていた relay のうち1つだけが、1回だけ起動し直す。承認は最大 2 回。2回目が通れば、全部のセッションが続けられる。記録と待ち方が1段増える。
+- F3: 待っていた relay がそれぞれ起動を試す。承認は最大 N 回（待っていたセッションの数）。
+- 推奨の理由: このツールの目的は承認ダイアログを減らすこと。起動の失敗の多くは、利用者の操作が要るもの（承認を断った、config の誤り、image がない、`op` がない）で、繰り返しても同じになる。fail-loud の線に合う。
+- B1 との組: L1 でも L2 でも同じ形で書ける（§5.8）。どの案でも、hub を起動した relay が先に死んだ場合の抜け（承認が最大 2 回）は残る。
 
 **B2. 運転中に upstream や hub が終わったときの動き（D26 の見直し）**
-- K1（推奨）: D26 はそのまま（hub は upstream を起動し直さずに終わる）。relay は、次の要求で hub がいなければ起動し直す（承認がもう一度出る）。session を持つ upstream では起動し直さずに終わる。この relay が起動した hub が ready の前に失敗したら、以後は起動し直さない。運転中に終わった hub は、つないでから 60 秒以内なら起動し直さず、合わせて 10 回まで（§8）。もう1本のメモの判断点 2、3（運転中の確認の失敗で hub を止めるか、終了コード）の答えによらず、relay の動きは同じ。
+- K1（推奨）: D26 はそのまま（hub は upstream を起動し直さずに終わる）。relay は、次の要求で hub がいなければ起動し直す（承認がもう一度出る）。session を持つ upstream では起動し直さずに終わる。起動し直した hub が ready の前に失敗したら、relay は終わる（§5.7 と同じ）。起動し直しには上限を置く。上限の数え方は2つ（§8）:
+  - **K1b（推奨）: key ごとに state dir で数える（直近 10 分に 3 回まで）。** 承認ダイアログの最悪の回数は、開いているセッションの数によらず、key ごとに 10 分に 3 回。
+  - K1a: relay ごとに数える（つないでから 60 秒以内にいなくなったら起動し直さない。1つの relay で 10 回まで）。最悪の回数は、開いているセッションが N 個なら約 10N 回。ほかの relay が起動し直した hub に気づかずにつながった relay は、60 秒の起点が古いまま残る（すり抜けうる）。
 - K2: hub が secret を持ったまま upstream を起動し直す（回数を限る）。D26 の変更。
 - K3: hub がいなくなったら relay も終わる。
-- 何が変わるか: K1 なら、M3 の idle timeout の後も、開いているセッションがそのまま使える（使ったときに承認が出る）。K2 は、upstream が落ちても承認が出ないが、hub が複雑になり、idle の後は K1 の動きも要る。K3 は、idle timeout のたびにセッションの server が落ちる。
-- 推奨の理由: idle timeout（M3）の後には、どの案でも hub を起動し直すしかなく、その形は K1。K1 は fail-loud の線（落ち続ける upstream で繰り返さない）を守れる。K2 は K1 に後から足せる。
-- 足りない材料: github-mcp-server がどれほど落ちるか（M4）。host が終わった server を自動で起動し直すか（C7）。
+- 何が変わるか: K1 なら、M3 の idle timeout の後も、開いているセッションがそのまま使える（使ったときに承認が出る）。起動し直しの間、その要求は古い hub の停止（docker で最大約 48 秒）と新しい hub の起動（最大 140 秒）を待つ。K2 は、upstream が落ちても承認が出ないが、hub が複雑になり、idle の後は K1 の動きも要る。K3 は、idle timeout のたびにセッションの server が落ちる。
+- 推奨の理由: idle timeout（M3）の後には、どの案でも hub を起動し直すしかなく、その形は K1。上限を key ごとに数えれば、承認の回数がセッションの数に比例せず、起動し直しの連鎖（下）を確実に止められる。K2 は K1 に後から足せる。
+- **もう1本のメモの判断点と組で聞く:** もう1本の判断点 2（運転中に確認が失敗したら hub を止めるか）が (a) なら、ready の後に決まって確認を落とす upstream や、port に居座る相手で、起動し直しの連鎖が起きる（そのたびに承認）。止めるのは上限だけ（K1a なら relay ごとに 10 回、K1b なら key ごとに 10 分に 3 回）。もう1本が「起動し直しても同じになる」の印を足すなら、relay が受けられるのは state dir に残るもの（§8 の最後。relay の側の推奨は `hub.log` の固定の行）。もう1本の判断点 3（終了コード）の答えは relay の動きを変えない。
+- 足りない材料: github-mcp-server がどれほど落ちるか（M4）。host が終わった server を自動で起動し直すか（**C8**。手順書にこの手順はまだない）。持ち主の確認が一時的に失敗する頻度（もう1本のメモ）。
 
 **B3. server 名とサブコマンド名の衝突**
 - N1（推奨）: 予約名にする（`ps`、`stop`、`logs`、`doctor`、`init`、`hub`、`version`、`help` と、将来の `run`、`relay`、`status`）。CLI の形は README §8 のまま。
@@ -925,13 +998,13 @@ README は、この PR では変えない（Q6 で入れる。採った案だけ
 
 | 節 | いまの文（要約） | 変える案 |
 |---|---|---|
-| §12 の M2「着手の前に」の1行目 | 各 host の版をローカルで確かめ、ヘッダを作るかを決める（着手の前に） | 「設計メモは host の確認の前に書く（2026-12-04 のユーザーの決定）。確認の結果に依る箇所（`server/discover` に返す code、ヘッダを作るか、host の起動の待ち）は、設計メモで (C) として空け、確認の後に埋める。確認はユーザー本人が `docs/host-protocol-probe.md` で行う」 |
+| §12 の M2「着手の前に」の1行目 | 各 host の版をローカルで確かめ、ヘッダを作るかを決める（着手の前に） | **B6 の答えで決まる。** どの答えでも足す文: 「設計メモは host の確認の前に書いた（2026-12-04 のユーザーの決定）。確認の結果に依る箇所（`server/discover` に返す code、ヘッダを作るか、host の起動の待ち）は、設計メモで (C) として空け、確認の後に埋める。確認はユーザー本人が `docs/host-protocol-probe.md` で行う」。そのうえで、I1 なら「実装は確認の後に始める」を残す（いまの文のまま）。I2 なら「確認に左右されない PR（設計メモ §13.1 の列）は確認の前に始めてよい。`server/discover` を扱う PR（Q3）と、README §5.1 の host ごとの行は、確認の後」。I3 なら「実装は確認の前に始め、確認の結果で直す」（D14 の「M2 の前に」も直す）。**B6 の答えが出るまでは、「実装は確認の後」を残す** |
 | §12 の M2「着手の前に」のほかの行 | （各項目） | 決まったものに「→ 設計メモ `docs/design/m2-relay.md` の §n」を添える（行は消さない） |
 | §4.3 の図 | relay が flock → hub が ready → unlock | B1 が L1 なら: 「relay が `hub.lock` を取り、hub に引き渡す（hub が終わるまで持つ）」。図の `unlock` を「relay は自分の fd を閉じる（lock は hub が持ち続ける）」に。`server/discover` に relay が答える矢印を足す |
 | §4.2 の relay | lock を取り、生きている hub があれば再利用、なければ detach して起動 | 「lock が取れなければ hub が生きている（起動中を含む）」を足す（L1）。config の内容を hub に渡すこと |
 | §6.1 | key は先頭16文字程度。`hub.pid`、`meta.json` | 「先頭 16 桁の16進」。M2 で作るのは `hub.lock`、`hub.log`、`hub.sock`（または `socket-path` の記録）、`start-failed`。`hub.pid` と `meta.json` は M3。socket の代わりの置き場所は `<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<key>.sock` で、選んだパスを state dir に記録する |
-| §6.2 | 1〜4 の手順。stdio は `/dev/null` と log。待つ時間の式。「1Password の承認待ち」 | 手順を §5.5 の形に（L1 なら lock の引き渡し）。hub の stdin は config の pipe、stdout と stderr は `hub.log`。待つ時間は既定で docker 140 秒、exec 130 秒（式は `hub.StartBudget`）。起動に失敗したら `start-failed` を書き、待っていたほかの relay は起動し直さない |
-| §6.3 の「運転中に upstream が終わったら」 | M2 で relay の動きを見直す | B2 の結果（推奨なら: relay は次の要求で hub を起動し直す。承認がもう一度出る。session を持つ upstream では、relay は終わる） |
+| §6.2 | 1〜4 の手順。stdio は `/dev/null` と log。待つ時間の式。「1Password の承認待ち」 | 手順を §5.5 の形に（L1 なら lock の引き渡し）。hub の stdin は config の pipe、stdout と stderr は `hub.log`。待つ時間は既定で docker 140 秒、exec 130 秒（式は `hub.StartBudget`）。起動に失敗したときの、待っていたほかの relay の扱い（B7 の結果） |
+| §6.3 の「運転中に upstream が終わったら」 | M2 で relay の動きを見直す | B2 の結果（推奨なら: relay は次の要求で hub を起動し直す。承認がもう一度出る。起動し直しは key ごとに 10 分に 3 回まで。session を持つ upstream では、relay は終わる） |
 | §5.1 | host の設定例 | C3、C5 の結果（Codex の `startup_timeout_sec`、Cursor の `type: "stdio"`）。`--root ${workspaceFolder}` の回避策（C、M4） |
 | §5.2、§8 | （server 名の決まりがない） | B3 の結果（推奨なら予約名の一覧と、名前の形 `[A-Za-z0-9][A-Za-z0-9_.-]{0,62}`） |
 | §8 | relay の終了コードは「0、1、2、など」。`hub` の行 | relay の終了コードの表（§9.2。3 を足す）。`hub` の行に内部用のフラグ（`--config-stdin`、`--config-sha256`、`--key`、`--lock-fd`）。relay の signal（1回目で穏やかに、2回目ですぐ） |
@@ -951,7 +1024,8 @@ README は、この PR では変えない（Q6 で入れる。採った案だけ
 | D-relay-respawn | （B2 の結果） | §8 |
 | D-reserved-names | （B3 の結果） | §3.5 |
 | D-relay-socket | socket が state dir に収まらなければ `TMPDIR` の下の 0700 のフォルダに置き、選んだパスを state dir に記録する | §4.4 |
-| D-start-failed | 起動に失敗した hub を起動した relay は `start-failed` を書き、待っていたほかの relay は起動し直さない | §5.8 |
+| D-start-failed | （B7 の結果。F1 なら: 起動に失敗した hub を起動した relay は `start-failed` を書き、待っていたほかの relay は起動し直さない） | §5.8 |
+| D-before-probe | （B6 の結果。実装の PR のうち、どれを host の確認の前に始めるか） | §13.1、§14 の B6 |
 | D-relay-signals | relay の signal は入口で捕まえ、1回目で穏やかに、2回目ですぐ止まる。hub は止めない | §9.1 |
 
 ## 16. 未決のこと、危険、M3 と M4 への申し送り
