@@ -19,8 +19,10 @@ What it does, and does not do:
 - It sends a signal only to a probe of this BASE: the command line starts with
   the probe's absolute path and " serve ", and its --log is in BASE/log; in
   the manual stop, also only to the label being stopped (section 1.1, 4.7).
+  Probes that already ran before the host's launch (left from an earlier
+  round) are never stop targets; the limit of 5 stops counts the whole round.
 - One stage 1, stage 2 or cleanup at a time per BASE (a lock in BASE); the
-  stop helper joins only while a stage runs.
+  stop helper joins only after a stage-2 host was started.
 - In the simulation (--sim-host), the host is simhost.sh of this folder and
   nothing else; no host is ever looked up by name (resolve_host_name raises),
   and BASE and the reports must keep clear of the real ones.
@@ -50,7 +52,7 @@ SAFE_PATH = re.compile(r"^/[A-Za-z0-9/_.-]+$")
 ROUND_VAR_NAMES = ("MCP_SDK_GENERATION", "MCP_PROTOCOL_NEGOTIATION")
 SEVEN_DAYS = datetime.timedelta(days=7)
 # A host's --version line: a short line with a dotted version and no URL or path.
-VERSION_LINE = re.compile(r"^(?!.*(?:://|@|/))[A-Za-z0-9 ._()+-]{0,80}\d+\.\d+[A-Za-z0-9 ._()+-]{0,80}$")
+VERSION_LINE = re.compile(r"^(?=.{1,100}$)(?!.*(?:://|@|/))[A-Za-z0-9 ._()+-]{0,80}\d+\.\d+[A-Za-z0-9 ._()+-]{0,80}$")
 MAX_STOPS = 5
 
 HOSTS = {
@@ -156,10 +158,37 @@ def local(dt):
 
 # ---------------------------------------------------------------------- context
 
+def split_existing(p):
+    """The deepest existing folder on the way to p, and the names below it."""
+    p, rest = os.path.abspath(p), []
+    while not os.path.exists(p):
+        p, tail = os.path.split(p)
+        rest.insert(0, tail)
+    return p, rest
+
+
+def within(x, y):
+    """x is y or inside y. The existing parts are compared by file identity
+    (os.path.samefile), so a path that differs only in case on a case-insensitive
+    disk, or through a link, is still caught; the names below the deepest existing
+    folder are compared without case (refusing more, never less)."""
+    ye, yrest = split_existing(y)
+    yrest = [s.lower() for s in yrest]
+    c, below = os.path.abspath(x), []
+    while True:
+        if os.path.exists(c) and os.path.samefile(c, ye) and \
+                [s.lower() for s in below[:len(yrest)]] == yrest:
+            return True
+        parent, tail = os.path.split(c)
+        if parent == c:
+            return False
+        below.insert(0, tail)
+        c = parent
+
+
 def overlaps(a, b):
-    """True when a and b are the same folder, or one is inside the other (real paths)."""
-    ra, rb = os.path.realpath(a), os.path.realpath(b)
-    return os.path.commonpath([ra, rb]) in (ra, rb)
+    """True when a and b are the same folder, or one is inside the other."""
+    return within(a, b) or within(b, a)
 
 
 SIM_HOST = os.path.join(HERE, "simhost.sh")
@@ -188,7 +217,7 @@ class Ctx:
         self.host_env = build_host_env(env_pairs)
         if self.sim:
             # Only the mock of this folder: never a host binary given by path.
-            if os.path.realpath(a.sim_host) != os.path.realpath(SIM_HOST):
+            if not (os.path.isfile(a.sim_host) and os.path.samefile(a.sim_host, SIM_HOST)):
                 raise Abort("--sim-host must be %s" % SIM_HOST)
             if not a.base or not a.report_dir:
                 raise Abort("the simulation needs --base and --report-dir")
@@ -226,36 +255,40 @@ class Ctx:
         return os.path.join(self.logdir, name)
 
 
-def build_host_env(env_pairs):
-    """The environment of the terminal, as run.sh got it (names and values).
+ENV_END = b"__HOST_PROBE_ENV_END__=1"
 
-    The python3 shim of macOS and Python itself add or change variables at
-    startup, so os.environ is not used, except for the exported shell
-    functions (BASH_FUNC_*), which `compgen -e` does not list and which
-    nothing at startup adds.
-    """
-    env = dict(env_pairs)
-    for name, value in os.environ.items():
-        if name.startswith("BASH_FUNC_") and name not in env:
-            env[name] = value
-    return env
+
+def build_host_env(env_pairs):
+    """The environment of the terminal: what run.sh's bash gives its children (env -0),
+    not os.environ (the python3 shim of macOS and Python itself add or change
+    variables at startup). "_" is left out: bash sets it to the command it runs
+    (here /usr/bin/env), and the host gets the one its own launch sets."""
+    return {k: v for k, v in env_pairs if k != "_"}
+
+
+class EnvUnread(Exception):
+    pass
 
 
 def read_env_pairs():
-    """NAME=VALUE pairs, NUL separated, on fd 3 (run.sh). None when fd 3 is not open."""
+    """NAME=VALUE items, NUL separated, on fd 3 (run.sh), ending with the end mark.
+    None when fd 3 is not open; EnvUnread when the end mark is missing."""
     try:
         f = os.fdopen(3, "rb")
     except OSError:
         return None
     with f:
         raw = f.read()
+    items = raw.split(b"\0")
+    if items and items[-1] == b"":
+        items.pop()
+    if not items or items[-1] != ENV_END:
+        raise EnvUnread()
     pairs = []
-    for item in raw.split(b"\0"):
-        if not item:
-            continue
+    for item in items[:-1]:
         name, sep, value = item.partition(b"=")
         if not sep or not name:
-            continue
+            raise EnvUnread()
         pairs.append((os.fsdecode(name), os.fsdecode(value)))
     return pairs
 
@@ -340,8 +373,7 @@ def check_removable(base, home, state_path):
 
 def base_location_ok(base, home):
     """Not /, not HOME or above it, not the repository, inside it or above it."""
-    rb = os.path.realpath(base)
-    return not (rb == "/" or overlaps(rb, ROOT) or os.path.commonpath([rb, os.path.realpath(home)]) == rb)
+    return not (overlaps(base, ROOT) or within(home, base) or within("/", base))
 
 
 LOCK_NAME = "walkthrough.lock"
@@ -670,7 +702,19 @@ def launch_record(ctx, store, key, args, round_vars, command=None):
             "host_version": host_version_note(store, key),
             "servers": config_servers(ctx, key),
             # The terminal's values at the launch, for row 21 (compared when collected).
-            "terminal_env": {n: ctx.host_env[n] for n in ENV_COMPARED if n in ctx.host_env}}
+            "terminal_env": {n: ctx.host_env[n] for n in ENV_COMPARED if n in ctx.host_env},
+            # Probes of this BASE already running before this launch (left from an earlier
+            # round): never a stop target of this round.
+            "probes_before": left_probes(ctx)}
+
+
+def left_probes(ctx):
+    procs = probe_processes(ctx)
+    if procs:
+        say("%d probe(s) of this BASE already run before this launch (left from an earlier round): %s"
+            % (len(procs), ", ".join("pid %d (%s)" % (p["pid"], p["label"]) for p in procs)))
+        say("they are not stop targets of this round.")
+    return procs
 
 
 def take_version(ctx, store, key):
@@ -708,9 +752,11 @@ def check_round_vars_unset(ctx):
                     % (", ".join(found), " ".join(found)))
 
 
-def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, precheck=None):
+def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, precheck=None,
+              on_launch=None):
     """steps: list of (args, round_vars, instructions). The round is recorded as
-    launched before the first host starts; precheck (if any) runs right before that."""
+    launched before the first host starts; precheck (if any) runs right before that,
+    on_launch(step record) right before each host starts."""
     rec = store.round(rid) or store.new_round(rid, key, stage)
     for i, (args, round_vars, lines) in enumerate(steps):
         head("%s: %s" % (rid, display_command(key, args, round_vars, store)))
@@ -724,6 +770,8 @@ def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, prec
             rec["launched_at"] = iso(now_utc())
         rec["steps"].append(launch_record(ctx, store, key, args, round_vars))
         store.save()
+        if on_launch:
+            on_launch(rec["steps"][-1])
         rc = launch(ctx, store, key, args, round_vars)
         store.reload()
         rec = store.round(rid)
@@ -968,7 +1016,13 @@ def resolved(rec):
 
 def finish_interrupted(ctx, store, rid, log_name, why):
     rec = store.round(rid)
-    rec.setdefault("ended_at", iso(now_utc()))
+    if "ended_at" not in rec:
+        # The end was not saved (stopped while the host ran): the runs up to now are
+        # listed, but they may include other launches.
+        rec["end_unknown"] = True
+        rec["ended_at"] = iso(now_utc())
+        rec["notes"].append("its end was not saved: the runs listed reach until it was collected "
+                            "(%s) and may include other launches" % rec["ended_at"][:19])
     rec["notes"].append(why)
     collect(ctx, store, rid, log_name)
     rec = store.round(rid)
@@ -1307,17 +1361,21 @@ class DBlocked(Exception):
 
 def d_blockers(ctx, bid, b):
     """Section 1.1: more than 7 days since B, or Claude Code runs of the probe after B
-    that are not B's own (matched by run id, so the first second after B counts too)."""
+    that are not B's own (matched by run id), or a B whose end was not saved and whose
+    runs the user did not confirm as all B's own. The deadline is looked at last."""
     reasons = []
     t_b = parse_iso(b["launched_at"])
-    if now_utc() > t_b + SEVEN_DAYS:
-        reasons.append("more than 7 days have passed since %s" % b_name(bid))
+    if b.get("end_unknown") and b.get("end_unknown_all_b") is not True:
+        reasons.append("the end of %s was not saved, and not all the runs until it was collected "
+                       "are known to be its own" % b_name(bid))
     known = set(x["run"] for x in b.get("runs", []))
     extra = [x for x in summary_blocks(ctx, ctx.log("claude-code.jsonl"))
              if parse_iso(x["time"]) and parse_iso(x["time"]) >= t_b and x["run"] not in known]
     if extra:
         reasons.append("the log has %d Claude Code run(s) of the probe after %s that are not its "
                        "own (%s)" % (len(extra), b_name(bid), ", ".join(x["run"] for x in extra)))
+    if now_utc() > t_b + SEVEN_DAYS:
+        reasons.append("more than 7 days have passed since %s" % b_name(bid))
     return reasons
 
 
@@ -1345,7 +1403,12 @@ def s2_claude(ctx, store):
             return
         if not b_still_valid(ctx, store, bid, b):
             return
-        bid, b = last_b(store)
+        new_bid, b = last_b(store)
+        if new_bid != bid:
+            # B was done again: D compares with that B, so look at it the same way.
+            bid = new_bid
+            if not b_observed(ctx, store, bid, b):
+                return
         try:
             round_d(ctx, store, bid, b)
         except DBlocked as e:
@@ -1393,6 +1456,16 @@ def b_still_valid(ctx, store, bid, b):
     say("%s started at %s (%s UTC)." % (b_name(bid), local(t_b), iso(t_b)[:16]))
     told = ask_yes("since-b", "Since %s, did you start Claude Code in the check folder, run "
                    "claude mcp list there, or anything else in the list of section 1.1?" % b_name(bid))
+    if b.get("end_unknown") and "end_unknown_all_b" not in b:
+        say("%s was stopped while Claude Code ran, so its end is not known. These runs were" % b_name(bid))
+        say("recorded from its start until it was collected (%s UTC):" % b["ended_at"][:19])
+        for x in b.get("runs", []):
+            say("    %s  %s" % (x["run"], x["label"]))
+        if not b.get("runs"):
+            say("    (none)")
+        b["end_unknown_all_b"] = ask_yes("b-end-unknown", "Were all of these from %s (no other launch of "
+                                         "Claude Code in the check folder in that time)?" % b_name(bid))
+        store.save()
     reasons = d_blockers(ctx, bid, b)
     if told:
         reasons.append("you started Claude Code with the probe after %s" % b_name(bid))
@@ -1439,11 +1512,25 @@ def stop_lines(ctx, host_title, close):
     ]
 
 
-def new_session(ctx, rid, key, mode):
+def new_session(ctx, store, rid, key, mode, step):
+    """Made when the host starts (not before: `stop` is refused until then). The probes
+    running before that launch are left out of the stop steps; the stops sent in
+    earlier sessions of the round count towards the limit of 5."""
+    rec = store.round(rid) or {}
+    prior = sum(len(x.get("stops", [])) for x in rec.get("stop_sessions", []))
+    exclude = [{"pid": p["pid"], "label": p["label"]} for p in step.get("probes_before", [])]
     s = {"round": rid, "host": key, "log": "cursor.jsonl" if key == "cursor-ide" else HOSTS[key]["log"],
-         "since": iso(now_utc()), "status": "waiting", "mode": mode, "stops": [], "notes": []}
+         "since": iso(now_utc()), "status": "waiting", "mode": mode, "stops": [], "notes": [],
+         "prior_stops": prior, "exclude": exclude}
+    if exclude:
+        s["notes"].append("left from before the launch, not stop targets: %s" % ", ".join(
+            "pid %d (%s)" % (p["pid"], p["label"]) for p in exclude))
     write_session(ctx, s)
     return s
+
+
+def excluded(s, p):
+    return any(x["pid"] == p["pid"] and x["label"] == p["label"] for x in s.get("exclude", []))
 
 
 def close_session(ctx, store, rid=None):
@@ -1466,7 +1553,6 @@ def round_d(ctx, store, bid, b):
              "   Do not send a prompt. Do NOT exit yet."] + stop_lines(ctx, "Claude Code", "/exit")
     rec = store.new_round(rid, "claude", 2)
     store.save()
-    new_session(ctx, rid, "claude", "normal")
 
     def precheck():
         # After the last Enter, right before D is recorded as launched (section 1.1).
@@ -1475,7 +1561,8 @@ def round_d(ctx, store, bid, b):
             raise DBlocked("; ".join(reasons))
 
     cli_round(ctx, store, rid, "claude", 2, [([], {"MCP_SDK_GENERATION": "v2"}, lines)],
-              "claude-code.jsonl", precheck=precheck)
+              "claude-code.jsonl", precheck=precheck,
+              on_launch=lambda step: new_session(ctx, store, rid, "claude", "normal", step))
     s = close_session(ctx, store, rid)
     rec = store.round(rid)
     rec["status"] = "done"
@@ -1553,14 +1640,12 @@ def s2_codex(ctx, store):
         + stop_lines(ctx, "Codex", "exit")
     store.new_round(rid, "codex", 2)
     store.save()
-    new_session(ctx, rid, "codex", "normal")
-    cli_round(ctx, store, rid, "codex", 2, [([], {}, lines)], "codex.jsonl", questions=False)
+    cli_round(ctx, store, rid, "codex", 2, [([], {}, lines)], "codex.jsonl", questions=False,
+              on_launch=lambda step: new_session(ctx, store, rid, "codex", "normal", step))
     s = close_session(ctx, store, rid)
     if s and s.get("status") == "reopen":
         say("section 4.7 step 7 (a): Codex is started again, and its probe is stopped with SIGKILL.")
         rec = store.round(rid)
-        new_session(ctx, rid, "codex", "sigkill-first")
-        store.save()
         head("codex-stop (again): %s" % display_command("codex", [], {}, store))
         for line in lines:
             say(line)
@@ -1568,6 +1653,7 @@ def s2_codex(ctx, store):
         rec["steps"].append(launch_record(ctx, store, "codex", [], {}))
         rec["steps"][-1]["note"] = "opened again for SIGKILL (section 4.7 step 7 (a))"
         store.save()
+        new_session(ctx, store, rid, "codex", "sigkill-first", rec["steps"][-1])
         rc = launch(ctx, store, "codex", [], {})
         store.reload()
         rec = store.round(rid)
@@ -1610,13 +1696,21 @@ def s2_cursor(ctx, store):
 
     def inline():
         wait_enter("gui-ready", "When probe and probe-notype show as connected in Cursor, press Enter")
-        new_session(ctx, rid, "cursor-ide", "normal")
+        new_session(ctx, store, rid, "cursor-ide", "normal", store.round(rid)["steps"][-1])
         stop_steps(ctx, inline=True)
         s = close_session(ctx, store, rid)
         if s and s.get("status") == "reopen":
-            say("section 4.7 step 7 (a): quit Cursor, open the folder again, enable the probes.")
-            wait_enter("gui-reopen", "When Cursor is open again with the probes connected, press Enter")
-            new_session(ctx, rid, "cursor-ide", "sigkill-first")
+            say("section 4.7 step 7 (a): Cursor is opened again, and its probe is stopped with SIGKILL.")
+            wait_enter("gui-quit", "Quit Cursor (the whole app), then press Enter")
+            rec = store.round(rid)
+            rec["steps"][-1]["ended"] = iso(now_utc())
+            rec["steps"].append(launch_record(ctx, store, "cursor-ide", [], {},
+                                              command="Cursor: File > Open Folder > %s (again)" % ctx.check))
+            rec["steps"][-1]["note"] = "opened again for SIGKILL (section 4.7 step 7 (a))"
+            store.save()
+            wait_enter("gui-reopen", "Open the folder again in Cursor; when probe and probe-notype "
+                       "show as connected, press Enter")
+            new_session(ctx, store, rid, "cursor-ide", "sigkill-first", rec["steps"][-1])
             stop_steps(ctx, inline=True)
             close_session(ctx, store, rid)
 
@@ -1799,14 +1893,19 @@ def next_stop(ctx, s, plan):
     goes on from there): (label, signal), "reopen", or None when the stops are over."""
     stops = s["stops"]
     first_sig = "KILL" if s["mode"] == "sigkill-first" else "TERM"
+    total = s.get("prior_stops", 0) + len(stops)  # the whole round, across reopened hosts
+    if stops and stops[-1]["restarted"] and total >= MAX_STOPS:
+        add_note(s, "restarted after each of %d stops of this round: 5 or more" % total)
+        say("stopped %d times in this round and it still restarts: 5 or more (section 4.7 step 7)." % total)
+        return None
+    if total >= MAX_STOPS:
+        add_note(s, "the limit of %d stops for this round was reached" % MAX_STOPS)
+        say("%d stops were sent in this round: the limit; no more are sent." % total)
+        return None
     if not stops:
         return plan["first"], first_sig
     last = stops[-1]
     if last["restarted"]:
-        if len(stops) >= MAX_STOPS:
-            add_note(s, "restarted after each of %d stops: 5 or more" % len(stops))
-            say("stopped %d times and it still restarts: 5 or more (section 4.7 step 7)." % len(stops))
-            return None
         say("the host started it again. Step 7: stop the new probe with SIGKILL.")
         return last["label"], "KILL"
     if first_sig == "KILL" or any(r["signal"] == "KILL" for r in stops):
@@ -1832,32 +1931,42 @@ def resume_stops(ctx, s):
     result was not saved (the probe still running means the signal was not sent)."""
     if not s["stops"]:
         return
-    head("resuming: the stops of this session so far (%d of at most %d)" % (len(s["stops"]), MAX_STOPS))
+    head("resuming: the stops of this round so far (%d of at most %d)"
+         % (s.get("prior_stops", 0) + len(s["stops"]), MAX_STOPS))
     for r in s["stops"]:
         say("  SIG%s to %d (%s) at %s%s" % (r["signal"], r["pid"], r["label"], r["at"],
                                            "" if "restarted" in r else "  (not fully observed)"))
     last = s["stops"][-1]
     if last.get("state") != "sending":
         return
-    info = probe_info(ctx, last["pid"])
-    if info and info["label"] == last["label"] and info["log"] == s["log"]:
-        s["stops"].pop()
-        say("pid %d still runs: that signal was not sent. It is asked for again." % last["pid"])
-    else:
-        last["state"] = "sent"
-        last["note"] = ("the helper stopped while sending; the process was gone afterwards, "
-                        "so the signal is taken as sent")
-        say("pid %d is gone: that signal is taken as sent; observing it now." % last["pid"])
+    # Whether the signal went out is not known: it counts as one stop, it is not sent
+    # again, and the stop steps of this session end here.
+    last["state"] = "unknown"
+    last["note"] = "the helper stopped while sending: whether the signal was sent is not known"
+    add_note(s, "SIG%s to %d (%s): not known whether it was sent; not sent again, and the stop "
+                "steps ended there" % (last["signal"], last["pid"], last["label"]))
+    s["stops_finished"] = True
+    say("whether SIG%s reached %d is not known: it is not sent again, and the stop steps end here."
+        % (last["signal"], last["pid"]))
     write_session(ctx, s)
 
 
+def round_processes(ctx, s):
+    """The probes of this BASE that started after this host's launch (the candidates)."""
+    return [p for p in probe_processes(ctx) if not excluded(s, p)]
+
+
 def show_processes(ctx, s):
-    procs = probe_processes(ctx)
+    allp = probe_processes(ctx)
+    procs = [p for p in allp if not excluded(s, p)]
     if not procs:
-        say("no probe is running (pgrep would print nothing).")
+        say("no probe of this round is running (pgrep would print nothing).")
     for p in procs:
         mine = " (this host)" if p["log"] == s["log"] else ""
         say("  pid %-7d label %-22s log %s%s" % (p["pid"], p["label"], p["log"], mine))
+    for p in allp:
+        if excluded(s, p):
+            say("  left from before the launch, not a target: pid %d (%s)" % (p["pid"], p["label"]))
     return procs
 
 
@@ -1989,7 +2098,7 @@ def watch(ctx, s, rec):
 
 def pick_other(ctx, s, plan):
     stopped = set(plan["stopped_labels"]) | set(plan.get("controls", []))
-    running = [p["label"] for p in probe_processes(ctx) if p["log"] == s["log"] and p["label"] not in stopped]
+    running = [p["label"] for p in round_processes(ctx, s) if p["log"] == s["log"] and p["label"] not in stopped]
     if plan.get("kill_candidates") is not None:
         running = [x for x in running if x in plan["kill_candidates"]]
     running = sorted(set(running))
@@ -2004,7 +2113,7 @@ def pick_other(ctx, s, plan):
 
 def user_restore(ctx, s):
     """Step 7 (b): can the user bring the stopped server back from the host?"""
-    gone = [r for r in s["stops"] if not r.get("restarted")]
+    gone = [r for r in s["stops"] if not r.get("restarted") and r.get("state") != "unknown"]
     if not gone:
         return
     labels = sorted(set(r["label"] for r in gone))
@@ -2042,7 +2151,12 @@ def stop_command(ctx):
                     % ctx.base)
     take_lock(ctx, STOP_LOCK_NAME, "the stop helper already runs in another terminal")
     s = read_session(ctx)
-    if s and s.get("host") == "cursor-ide":
+    # The session is made when the host starts: before that (stage 2 waiting for Enter),
+    # there is nothing to join.
+    if not s or s.get("status") not in ("waiting", "running"):
+        raise Abort("no host of stage 2 is waiting for the stop steps now (start the helper "
+                    "after the host is open)")
+    if s.get("host") == "cursor-ide":
         say("Cursor (IDE) runs the stop steps in the first terminal; nothing to do here.")
         return
     stop_steps(ctx, inline=False)
@@ -2202,6 +2316,8 @@ def stop_section(s):
             lines.append("       started again: %s, %s s after the stop (first seen in: %s); previous run: %s;"
                          " messages: %s" % (x["run"], x["seconds_after_stop"], r.get("found_in", "?"),
                                             x["previous run"], x["messages"]))
+        elif r.get("state") == "unknown":
+            lines.append("       sent or not: unknown (the helper stopped while sending; not sent again)")
         elif "restarted" not in r:
             lines.append("       observation not finished (stages done: %s): whether it started again "
                          "is not known" % stages)
@@ -2260,6 +2376,9 @@ def write_report(ctx, store, stage):
                     st.get("exit_code", "-")))
                 out.append("  %-24s   runs: %s%s" % ("", ", ".join(st.get("runs", [])) or "(none)",
                                                     "; " + st["note"] if st.get("note") else ""))
+                if st.get("probes_before"):
+                    out.append("  %-24s   probes already running before this launch (not targets): %s" % (
+                        "", ", ".join("pid %d (%s)" % (p["pid"], p["label"]) for p in st["probes_before"])))
     out += ["", "== section 6.2 items, per host (rows: 1 version/client, 2 first message, 3 version,",
             "   4-6 the server/discover lines, 7 runs, 8 cwd, 11 PATH, 13 env, 14 exit/stdio,",
             "   15 what the user saw, 16 notype, 17/18 the manual stop, 21 HOME/TMPDIR/XDG) =="]
@@ -2383,7 +2502,12 @@ def main():
     ap.add_argument("--report-dir")
     ap.add_argument("command", nargs="?", default="help")
     a = ap.parse_args()
-    pairs = read_env_pairs()
+    try:
+        pairs = read_env_pairs()
+    except EnvUnread:
+        sys.stderr.write("%s could not read the environment of this terminal (no end mark from "
+                         "run.sh); nothing was started\n" % TAG)
+        return 1
     if pairs is None:
         sys.stderr.write("%s start this through run.sh\n" % TAG)
         return 2

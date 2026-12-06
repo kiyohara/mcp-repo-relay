@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Run run.sh (in this folder) on pseudo terminals against the mock host, and answer for the user.
 
-usage: scripts/manual/host-probe/sim.py --work DIR [SCENARIO ...]   (default: all)
+usage: scripts/manual/host-probe/sim.py --work DIR [--python-bin-dir DIR] [SCENARIO ...]
+       (default: all scenarios; run.sh uses /usr/bin/python3 unless --python-bin-dir
+       names the folder of another python3, put after the stubs and before /usr/bin)
 
-Each scenario gets its own folder under DIR (BASE, reports, the mock host's
-counters). DIR must keep clear of ~/mcp-host-probe-check and
-bin/manual/host-probe (not them, not inside, not above them). A folder of an
-earlier run is removed only if it holds the mark this driver leaves
-(.host-probe-sim); any other existing folder is refused, not removed.
+Each scenario gets a new folder under DIR, made exclusively (BASE, reports,
+the mock host's counters); nothing that exists is removed or reused. DIR
+must keep clear of ~/mcp-host-probe-check and bin/manual/host-probe (not
+them, not inside, not above them, compared by file identity).
 The hosts are simhost.sh (it writes the environment it got, then runs
 simhost.py), given to run.sh by absolute path (--sim-host).
 Recording stubs named claude, codex, cursor, agent, cursor-agent and op are
@@ -18,17 +19,19 @@ terminal, as the user's second terminal.
 Checks per scenario: the stubs never ran, the rounds ended as expected, no
 probe process is left, the reports hold no user name, HOME or the random part
 of TMPDIR, and the environment the mock host got equals the one given to
-run.sh, except PWD, OLDPWD, SHLVL, _ and the round's variables (the terminal
-exports HERE and PY, which a launcher might use for itself). Plus: run.sh
-refuses without a terminal, walk.resolve_host_name refuses in the
-simulation, and unit checks of the removal guard, the --work check and the
-version filter. Scenarios beyond the normal runs: a second terminal on the
-same BASE (lock), the refused mock host and folders (paths), a probe of
-another BASE that must not be listed or signalled (initialize), the stop
-helper closed and run again (initialize), the repeated B closed before its
-questions (resume), a launch outside the script between the last confirm
-of D and its start (dblocked), B without a run (bnorun), another account's
-HOME passed by a host (discover).
+run.sh, except PWD, OLDPWD, SHLVL, _ and the round's variables, compared
+NUL separated (the terminal exports HERE, PY and __host_probe_name, a value
+with newlines and an empty value). Plus: run.sh refuses without a terminal,
+walk.resolve_host_name refuses in the simulation, and unit checks of the
+removal guard, the path checks, the stop limit and the version filter.
+Scenarios beyond the normal runs: a second terminal on the same BASE (lock),
+the refused mock host and folders (paths), a probe of another BASE that must
+not be listed or signalled (initialize), the stop helper closed and run
+again (initialize), the repeated B closed before its questions (resume), a
+launch outside the script between the last confirm of D and its start, and
+`stop` before D starts (dblocked), a probe of this BASE left from an earlier
+round (leftover), B stopped while its host ran (bend), B without a run
+(bnorun), another account's HOME passed by a host (discover).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
@@ -40,10 +43,10 @@ import pty
 import re
 import select
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -56,7 +59,9 @@ PROMPT = re.compile(r"\[q:([^\]]+)\] (choose 1-\d+|y/n|text|enter): ")
 STOP_MARK = re.compile(r"\[host-probe\]\s+(\S*run\.sh .*?)\s+\[act:stop-helper\]")
 HOST_OPEN = re.compile(r"simhost\(([a-z-]+)\): \d+ server\(s\) started; type /exit to quit")
 
-SIM_MARK = ".host-probe-sim"  # only a folder holding this is ever removed by this driver
+def sim_path(traps, pybin):
+    """The terminal's PATH: the recording stubs first, then the chosen python3, then /usr/bin."""
+    return ":".join([traps] + ([pybin] if pybin else []) + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
 
 DEFAULT_ANSWERS = {
     "continue": "y", "claude-before": "n", "build": "n", "codex-prompt": "n", "since-b": "n",
@@ -115,23 +120,16 @@ class Term:
             return None
 
 
-def fresh_dir(path):
-    """A new, empty folder of this driver. An existing one is removed only when it holds
-    SIM_MARK (made by this driver); anything else is refused, not removed."""
-    if os.path.lexists(path):
-        if os.path.islink(path) or not os.path.isfile(os.path.join(path, SIM_MARK)):
-            raise SystemExit("[sim] %s exists and was not made by sim.py; not removed. "
-                             "Pick another --work." % path)
-        shutil.rmtree(path)
-    os.makedirs(path)
-    open(os.path.join(path, SIM_MARK), "w").close()
+def new_dir(work, name):
+    """A new folder under work, made exclusively (another name if one exists); nothing
+    that exists is ever removed or reused."""
+    return tempfile.mkdtemp(prefix=name + "-", dir=work)
 
 
 class Sim:
-    def __init__(self, name, work, cfg):
+    def __init__(self, name, work, cfg, pybin):
         self.name, self.cfg = name, cfg
-        self.dir = os.path.join(work, name)
-        fresh_dir(self.dir)
+        self.dir = new_dir(work, name)
         self.base = os.path.join(self.dir, "base")
         self.check = os.path.join(self.base, "check")
         self.reports = os.path.join(self.dir, "reports")
@@ -151,11 +149,15 @@ class Sim:
         tmp = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip()
         self.env = {"HOME": os.environ["HOME"], "USER": os.environ.get("USER", ""),
                     "LOGNAME": os.environ.get("LOGNAME", os.environ.get("USER", "")),
-                    "PATH": self.traps + ":/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh",
+                    "PATH": sim_path(self.traps, pybin), "SHELL": "/bin/zsh",
                     "TERM": "xterm-256color", "TMPDIR": tmp or "/tmp/",
                     "MCP_HOST_PROBE_SIM_SCENARIO": self.scenario,
                     # Names a launcher might use for itself: the hosts must get these values.
-                    "HERE": "/terminal/value/of/HERE", "PY": "/terminal/value/of/PY"}
+                    "HERE": "/terminal/value/of/HERE", "PY": "/terminal/value/of/PY",
+                    "__host_probe_name": "terminal value",
+                    # Values that a line-based copy would break.
+                    "HOST_PROBE_SIM_MULTILINE": "first line\nsecond line=with equals\n",
+                    "HOST_PROBE_SIM_EMPTY": ""}
         if not cfg.get("no_lang"):
             self.env["LANG"] = "en_US.UTF-8"
         self.opts = ["--base", self.base, "--sim-host", SIMHOST, "--report-dir", self.reports,
@@ -178,6 +180,8 @@ class Sim:
             return self.pick_pid(term.recent)
         if qid.startswith("gui-start-"):
             return ("", "gui-open")
+        if qid == "gui-quit":
+            return ("", "gui-close")
         if qid == "gui-reopen":
             return ("", "gui-reopen")
         if qid.startswith("gui-done-"):
@@ -364,9 +368,9 @@ class Sim:
         n = 0
         for f in sorted(os.listdir(self.envdir)):
             got = {}
-            with open(os.path.join(self.envdir, f)) as fh:
-                for line in fh.read().splitlines():
-                    k, sep, v = line.partition("=")
+            with open(os.path.join(self.envdir, f), "rb") as fh:
+                for item in fh.read().split(b"\0"):  # env -0: values may hold newlines
+                    k, sep, v = item.decode(errors="replace").partition("=")
                     if sep:
                         got[k] = v
             n += 1
@@ -461,6 +465,9 @@ def initialize_checks(s):
     sess = st["rounds"]["codex-stop"].get("stop_sessions", [])
     if [x.get("mode") for x in sess] != ["normal", "sigkill-first"]:
         s.fail("codex-stop sessions: %s" % [x.get("mode") for x in sess])
+    if [x.get("prior_stops") for x in sess] != [0, 1]:
+        s.fail("codex-stop: the stops of the round were not carried over: %s"
+               % [x.get("prior_stops") for x in sess])
     if len(st["rounds"]["codex-stop"]["runs"]) != 2:
         s.fail("codex-stop: %d runs, not 2" % len(st["rounds"]["codex-stop"]["runs"]))
     per_step = [len(x.get("runs", [])) for x in st["rounds"]["codex-stop"]["steps"]]
@@ -476,7 +483,7 @@ def initialize_checks(s):
         s.fail("claude-D stops: %s" % [(x["label"], x["signal"]) for x in cl])
     if cl and sorted(cl[0].get("watch", {})) != ["after-screen", "model", "screen", "wait-1", "wait-2"]:
         s.fail("claude-D first stop, stages: %s" % cl[0].get("watch"))
-    if "resuming: the stops of this session so far (1 of at most 5)" not in open(s.transcript).read():
+    if "resuming: the stops of this round so far (1 of at most 5)" not in open(s.transcript).read():
         s.fail("the resumed helper did not show the stop sent before")
     if not os.path.exists(os.path.join(s.base, "log", "cursor-agent.jsonl")):
         s.fail("cursor-agent.jsonl was not split off")
@@ -631,6 +638,10 @@ def sc_paths(s):
          + ["--report-dir", os.path.join(ROOT, "bin")], "keep clear"),
         ("BASE in the repository", ["--base", in_repo] + ok + ["--report-dir", s.reports],
          "BASE must not be"),
+        ("reports = the real ones, in other case", ["--base", s.base] + ok
+         + ["--report-dir", os.path.join(ROOT, "BIN", "Manual", "Host-Probe")], "keep clear"),
+        ("BASE = the real BASE, in other case", ["--base", os.path.join(home, "MCP-HOST-PROBE-CHECK")]
+         + ok + ["--report-dir", s.reports], "keep clear"),
     ]
     watched = [real_base, os.path.join(real_base, "sim"), real_rep, os.path.join(real_rep, "x"),
                s.base, s.reports, in_repo]
@@ -648,8 +659,17 @@ def sc_dblocked(s):
     """A Claude Code launch outside the script after the last confirm of D, before Enter:
     D must not start; the way back is offered, then D counts from the repeated B."""
     s.run("stage1")
-    s.on_prompt["start-claude-D"] = s.extra_claude
+    early = {}
+
+    def before_d():
+        # The stop helper is refused while D waits for its Enter (no host yet).
+        early["stop"] = s.side("stop")
+        s.extra_claude()
+    s.on_prompt["start-claude-D"] = before_d
     s.run("stage2")
+    rc, out, _ = early.get("stop", (None, "", None))
+    if rc != 1 or "no host of stage 2 is waiting" not in out:
+        s.fail("stop before the D launch: rc %s, %r" % (rc, out[-200:]))
     st = s.state()
     if not any(n.startswith("right before D: ") and "not its own" in n for n in st["notes"]):
         s.fail("the late extra launch was not caught right before D: %s" % st["notes"])
@@ -661,6 +681,59 @@ def sc_dblocked(s):
         s.fail("D: counted from %s, %d launch(es)" % (d.get("b_round"), len(d["steps"])))
     if os.path.exists(os.path.join(s.base, "walkthrough-stop-session.json")):
         s.fail("a stop session was left")
+
+
+def sc_leftover(s):
+    """A probe of this BASE left running from an earlier round (same label and log as the
+    one to stop): never listed as a target, never signalled; shown and reported."""
+    s.run("stage1")
+    left = subprocess.Popen([PROBE, "serve", "--log", os.path.join(s.base, "log", "codex.jsonl"),
+                             "--label", "codex"], stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        s.run("stage2")
+        if left.poll() is not None:
+            s.fail("the probe left from before was stopped")
+        st = s.state()
+        rec = s.expect_round(st, "codex-stop", "done")
+        if rec:
+            sess = rec.get("stop_sessions", [])
+            pids = [x["pid"] for ss in sess for x in ss.get("stops", [])]
+            if left.pid in pids:
+                s.fail("a stop was sent to the probe left from before")
+            if not sess or not any(x["pid"] == left.pid for x in sess[0].get("exclude", [])):
+                s.fail("the probe left from before was not excluded: %s" % [x.get("exclude") for x in sess])
+            if [x.get("mode") for x in sess] != ["normal", "sigkill-first"]:
+                s.fail("codex-stop sessions: %s (step 7 (a) must not pick the left probe)"
+                       % [x.get("mode") for x in sess])
+        s.expect_report(2, "probes already running before this launch (not targets): pid %d (codex)" % left.pid)
+        if "left from before the launch, not a target: pid %d" % left.pid not in open(s.transcript).read():
+            s.fail("the probe left from before was not shown to the user")
+    finally:
+        left.kill()
+        left.wait()
+
+
+def sc_bend(s):
+    """B stopped while Claude Code ran (its end not saved): before D the user is asked
+    whether all runs until the collection were B's own; "no" leads to the way back."""
+    s.run("stage1", interrupt=("claude", 2))
+    s.run("stage1")
+    st = s.state()
+    b = s.expect_round(st, "claude-B", "done", "its end was not saved")
+    if b and not b.get("end_unknown"):
+        s.fail("B's end was not marked unknown")
+    s.run("stage2")
+    st = s.state()
+    if st["rounds"]["claude-B"].get("end_unknown_all_b") is not False:
+        s.fail("the answer about B's runs was not kept")
+    if not any("the end of round B was not saved" in n for n in st["notes"]):
+        s.fail("the unknown end of B did not block D: %s" % st["notes"])
+    s.expect_round(st, "claude-B-redo", "done", "the way back")
+    d = s.expect_round(st, "claude-D", "done")
+    if d and d.get("b_round") != "claude-B-redo":
+        s.fail("D counted from %s" % d.get("b_round"))
 
 
 def sc_bnorun(s):
@@ -696,14 +769,15 @@ SCENARIOS = {
     "lock": ({}, sc_lock),
     "paths": ({}, sc_paths),
     "dblocked": ({}, sc_dblocked),
+    "leftover": ({}, sc_leftover),
+    "bend": ({"answers": {"b-end-unknown": "n"}}, sc_bend),
     "bnorun": ({"hosts": {"claude": [{}, {"start": False}]}, "answers": {"d-without-b": "n"}}, sc_bnorun),
 }
 
 
-def check_no_tty(work):
+def check_no_tty(work, pybin):
     """run.sh must start nothing without a terminal (the real mode's guard)."""
-    d = os.path.join(work, "notty")
-    fresh_dir(d)
+    d = new_dir(work, "notty")
     traps = os.path.join(d, "traps")
     os.makedirs(traps)
     for t in TRAPS:
@@ -711,7 +785,7 @@ def check_no_tty(work):
         with open(p, "w") as f:
             f.write("#!/bin/sh\necho \"%s $*\" >> \"%s/traps.log\"\nexit 97\n" % (t, traps))
         os.chmod(p, 0o755)
-    env = {"HOME": os.path.join(d, "home"), "PATH": traps + ":/usr/bin:/bin"}
+    env = {"HOME": os.path.join(d, "home"), "PATH": sim_path(traps, pybin)}
     os.makedirs(env["HOME"])
     bad = []
     for args in (["stage1"], ["stage2"], ["stop"], ["cleanup"]):
@@ -759,8 +833,31 @@ def check_units(work):
     if refused(walk, walk.check_sim_paths, [work], home):
         bad.append("--work %s was refused" % work)
 
-    d = os.path.join(work, "units")
-    fresh_dir(d)
+    d = new_dir(work, "units")
+    # A path that differs only in case (the Mac's disk ignores case) is still the same folder.
+    if not refused(walk, walk.check_sim_paths, [os.path.join(home, "MCP-Host-Probe-Check", "x")], home):
+        bad.append("a case variant of the real BASE was not refused")
+    if not walk.within(os.path.join(d, "a", "b"), d) or walk.within(d, os.path.join(d, "a")):
+        bad.append("within() got a plain case wrong")
+
+    # The stops of a round: the limit of 5 counts the earlier sessions too, and a stop
+    # left "sending" is unknown, counted, and not sent again.
+    class S:
+        session_path = os.path.join(d, "session.json")
+    plan = {"first": "codex", "sigkill_allowed": True, "controls": [], "stopped_labels": [],
+            "kill_candidates": None}
+    s = {"host": "codex", "mode": "sigkill-first", "prior_stops": 5, "stops": [], "notes": [], "log": "x"}
+    if walk.next_stop(S(), s, plan) is not None:
+        bad.append("a sixth stop in the round was allowed")
+    s = {"host": "codex", "mode": "normal", "prior_stops": 4, "notes": [], "log": "x",
+         "stops": [{"label": "codex", "pid": 1, "signal": "KILL", "at": "x", "restarted": True}]}
+    if walk.next_stop(S(), s, plan) is not None:
+        bad.append("the limit of 5 did not count the earlier sessions")
+    s = {"host": "codex", "mode": "normal", "notes": [], "log": "x",
+         "stops": [{"label": "codex", "pid": 1, "signal": "TERM", "at": "x", "state": "sending"}]}
+    walk.resume_stops(S(), s)
+    if s["stops"][0].get("state") != "unknown" or not s.get("stops_finished") or len(s["stops"]) != 1:
+        bad.append("a stop left sending was not taken as unknown: %s" % s)
 
     def base_with_state(name, state_base):
         b = os.path.join(d, name)
@@ -821,7 +918,7 @@ def check_units(work):
         if not walk.VERSION_LINE.match(line):
             bad.append("the version line %r was not kept" % line)
     for line in ("fetch https://user:token@example.com/v1.2 failed", "error in /opt/x/1.2",
-                 "user@host 1.2", ""):
+                 "user@host 1.2", "", "1.2 " + "x" * 100):
         if walk.VERSION_LINE.match(line):
             bad.append("the line %r was taken as a version" % line)
     return bad
@@ -830,11 +927,21 @@ def check_units(work):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", required=True)
+    ap.add_argument("--python-bin-dir", help="absolute path of the folder whose python3 run.sh "
+                    "uses (put after the stubs, before /usr/bin); default: /usr/bin")
     ap.add_argument("names", nargs="*")
     a = ap.parse_args()
     if not os.access(PROBE, os.X_OK):
         print("[sim] build the probe first: tools/mcp-host-probe/build-darwin.sh")
         return 1
+    pybin = a.python_bin_dir
+    if pybin and (not os.path.isabs(pybin) or not os.access(os.path.join(pybin, "python3"), os.X_OK)):
+        print("[sim] --python-bin-dir must be an absolute path holding python3")
+        return 2
+    v = subprocess.run([os.path.join(pybin or "/usr/bin", "python3"), "--version"],
+                       capture_output=True, text=True)
+    print("[sim] run.sh uses %s (%s)" % (os.path.join(pybin or "/usr/bin", "python3"),
+                                        (v.stdout + v.stderr).strip()), flush=True)
     work = os.path.abspath(a.work)
     walk = import_walk()
     try:
@@ -845,12 +952,12 @@ def main():
         return 2
     os.makedirs(work, exist_ok=True)
     results = []
-    bad = check_no_tty(work) + check_guard()
+    bad = check_no_tty(work, pybin) + check_guard()
     results.append(("no-tty and name-lookup guards", bad))
-    results.append(("unit checks (removal, --work, version)", check_units(work)))
+    results.append(("unit checks (removal, paths, stops, version)", check_units(work)))
     for name in a.names or list(SCENARIOS):
         cfg, fn = SCENARIOS[name]
-        s = Sim(name, work, cfg)
+        s = Sim(name, work, cfg, pybin)
         try:
             fn(s)
         except Exception as e:  # report and go on with the next scenario

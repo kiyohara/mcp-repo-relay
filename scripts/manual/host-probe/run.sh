@@ -29,8 +29,8 @@
 # The simulation (sim.py in this folder) runs the same steps against the mock
 # host of this folder (--sim-host simhost.sh); it never resolves a host by name.
 #
-# This script assigns no shell variable: an exported variable of the terminal
-# with the same name would reach the hosts with the script's value.
+# This script uses no shell variable of its own: an exported variable of the
+# terminal with the same name would reach the hosts with the script's value.
 set -u
 
 case "${1:-help}" in
@@ -60,10 +60,7 @@ fi
 
 # The hosts must get the environment of this terminal, unchanged. The python3
 # shim of macOS and Python itself add or change variables at startup, so hand
-# walk.py the exported names and values as this shell got them (fd 3, NUL
-# separated, from a subshell: the loop variable never reaches this shell).
-exec python3 "$(dirname "$0")/walk.py" "$@" 3< <(
-	for __host_probe_name in $(compgen -e); do
-		printf '%s=%s\0' "$__host_probe_name" "${!__host_probe_name}"
-	done
-)
+# walk.py the environment this shell gives its children, on fd 3: env -0
+# writes it NUL separated, and an end mark follows only when env succeeded
+# (walk.py starts nothing without the mark). No shell variable is used.
+exec python3 "$(dirname "$0")/walk.py" "$@" 3< <(/usr/bin/env -0 && printf '%s\0' "__HOST_PROBE_ENV_END__=1")
