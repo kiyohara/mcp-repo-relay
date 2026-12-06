@@ -40,6 +40,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
@@ -103,12 +104,19 @@ def _read(prompt):
         raise Abort("入力がもうありません")
 
 
+def normalize_answer(a):
+    """An answer that is judged (y/n, a number, DELETE, a pid): NFKC, so that full-width
+    input (an IME left on: "ｙ", "１", "ＤＥＬＥＴＥ") counts, then without the spaces around
+    it (full-width ones too). Free text is never passed here: it is kept as typed."""
+    return unicodedata.normalize("NFKC", a).strip()
+
+
 def ask_choice(qid, question, choices):
     print(TAG + " ? " + question, flush=True)
     for i, (_, text) in enumerate(choices, 1):
         print("      %d) %s" % (i, text), flush=True)
     while True:
-        a = _read("%s [q:%s] choose 1-%d: " % (TAG, qid, len(choices))).strip()
+        a = normalize_answer(_read("%s [q:%s] choose 1-%d: " % (TAG, qid, len(choices))))
         if a.isdigit() and 1 <= int(a) <= len(choices):
             return choices[int(a) - 1][0]
         say("1 から %d の数字を入力してください" % len(choices))
@@ -116,11 +124,12 @@ def ask_choice(qid, question, choices):
 
 def ask_yes(qid, question):
     while True:
-        a = _read("%s ? %s [q:%s] y/n: " % (TAG, question, qid)).strip().lower()
+        a = normalize_answer(_read("%s ? %s [q:%s] y/n: " % (TAG, question, qid))).lower()
         if a in ("y", "yes"):
             return True
         if a in ("n", "no"):
             return False
+        say("y か n を入力してください")
 
 
 def ask_text(qid, question):
@@ -2026,7 +2035,8 @@ def stop_one(ctx, s, label, sig):
                 s["notes"].append("no probe was running when %s was to be stopped" % label)
                 return None
             continue
-        text = ask_text("pid", "label %r の probe の pid を入力してください（空なら、もう一度一覧にします）" % label)
+        text = normalize_answer(ask_text(
+            "pid", "label %r の probe の pid を入力してください（空なら、もう一度一覧にします）" % label))
         if not text:
             continue
         if not text.isdigit() or int(text) not in [p["pid"] for p in procs]:
@@ -2528,7 +2538,8 @@ def cleanup(ctx):
                 say("%d への SIGTERM: %s" % (p["pid"], "送りました" if ok else "送っていません"))
             time.sleep(1)
     say("報告は %s に残ります" % ctx.report_dir)
-    if ask_text("delete-base", "%s とその中身をすべて消すなら、DELETE と入力してください" % ctx.base) != "DELETE":
+    if normalize_answer(ask_text("delete-base", "%s とその中身をすべて消すなら、DELETE と入力してください"
+                                 % ctx.base)) != "DELETE":
         say("BASE は消していません。")
         return
     real = check_removable(ctx.base, ctx.home, ctx.state_path)

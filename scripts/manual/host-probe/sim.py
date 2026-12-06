@@ -33,7 +33,10 @@ launch outside the script between the last confirm of D and its start, and
 round (leftover), B stopped while its host ran (bend), B without a run
 (bnorun), another account's HOME passed by a host (discover). The guidance
 of run.sh is Japanese: typed answers in Japanese, with no LANG (initialize)
-and with LANG=C (discover), must reach the state and the reports intact.
+and with LANG=C (discover), must reach the state and the reports intact;
+full-width answers (an IME left on: y/n, numbers, the pid, DELETE) must
+count, and a wrong y/n or number answer is asked again with a line saying
+what to type (noreturn, initialize).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
@@ -78,6 +81,11 @@ DEFAULT_ANSWERS = {
 JA_NOTES = "確認の画面が2回出た（日本語のメモ）"
 JA_SCREEN = "切断と表示された"
 JA_HOW = "/mcp の probe の行で再接続"
+
+
+def to_fullwidth(s):
+    """ASCII letters and digits as an IME left on types them (U+FF01..FF5E)."""
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in s)
 
 
 class Term:
@@ -186,7 +194,9 @@ class Sim:
 
     def answer(self, qid, kind, term):
         if qid == "pid":
-            return self.pick_pid(term.recent)
+            pid = self.pick_pid(term.recent)
+            # Typed with an IME left on: full-width digits, a full-width space around them.
+            return "　" + to_fullwidth(pid) + "　" if self.cfg.get("fullwidth_pid") else pid
         if qid.startswith("gui-start-"):
             return ("", "gui-open")
         if qid == "gui-quit":
@@ -197,7 +207,11 @@ class Sim:
             return ("", "gui-close")
         for k in (qid, qid.split("-")[0] + "-*"):
             if k in self.answers:
-                return self.answers[k]
+                a = self.answers[k]
+                if isinstance(a, list):
+                    # Answers in turn (a wrong one first, then the asked-again prompt); the last stays.
+                    return a.pop(0) if len(a) > 1 else a[0]
+                return a
         if kind.startswith("choose"):
             return "1"
         if kind == "y/n":
@@ -563,6 +577,16 @@ def sc_discover(s):
 def sc_noreturn(s):
     s.run("stage1")
     st = s.state()
+    # The full-width answers counted (y, n, Y, 1), and a wrong y/n answer was asked again
+    # with a line saying what to type (twice: "maybe", then "はい").
+    if st.get("claude_loaded_before") is not False or not all(h.get("use") for h in st["hosts"].values()):
+        s.fail("full-width y/n answers: loaded before %r, hosts %s" % (st.get("claude_loaded_before"), st["hosts"]))
+    a = st["rounds"].get("claude-A", {}).get("answers", {})
+    if a.get("trust") != "allowed":
+        s.fail("the full-width number answer: trust %r" % a.get("trust"))
+    if s.transcript_text().count("y か n を入力してください") != 2:
+        s.fail("a wrong y/n answer was not followed by the line saying what to type (twice)")
+    s.expect_transcript("1 から 4 の数字を入力してください", "a wrong number answer was not asked again")
     s.expect_round(st, "codex-variants", "done")
     s.expect_report(1, "codex 32603: answered with error -32603; next: nothing")
     s.expect_report(1, "claude-code 32022: answered with error -32022; next: nothing")
@@ -779,8 +803,9 @@ def sc_bnorun(s):
 
 
 SCENARIOS = {
-    "initialize": ({"no_lang": True, "helper_interrupt": ("prompt", "screen"),
-                    "answers": {"notes": JA_NOTES, "screen-note": JA_SCREEN}}, sc_initialize),
+    "initialize": ({"no_lang": True, "helper_interrupt": ("prompt", "screen"), "fullwidth_pid": True,
+                    "answers": {"notes": JA_NOTES, "screen-note": JA_SCREEN,
+                                "delete-base": "　" + to_fullwidth("DELETE")}}, sc_initialize),
     "discover": ({"hosts": {
         "claude": [{}, {"first": "discover"}, {"first": "discover"},
                    {"first": "discover", "first_by": {"probe": "initialize"}}],
@@ -793,6 +818,10 @@ SCENARIOS = {
     "noreturn": ({"hosts": {
         "claude": [{}, {"first": "discover", "noreturn": [-32022, -32603]}],
         "codex": [{"first": "discover"}, {"first": "discover", "noreturn": [-32603]}],
+    }, "answers": {
+        # An IME left on: full-width answers, and an answer that is neither y nor n first.
+        "continue": ["maybe", "はい", "　" + to_fullwidth("y")], "claude-before": to_fullwidth("n"),
+        "use-*": to_fullwidth("Y") + "　", "trust": ["x", to_fullwidth("1")],
     }}, sc_noreturn),
     "nostart": ({"hosts": {
         "codex": [{"start": False}],
