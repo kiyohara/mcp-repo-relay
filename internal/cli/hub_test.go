@@ -761,8 +761,9 @@ func testSocketPath(t *testing.T) string {
 // the stdin that Run gets, not the process's (docs/design/m2-relay.md §3.3).
 // The child gets the definition through Run, and /dev/null as its own stdin.
 // The definition matches its digest and is wrong (no command), so the hub
-// ends with 1 at the check of the definition, after the read; had it read
-// /dev/null, it would end at the digest.
+// ends with 1 at the check of the definition, after the read, with the line
+// of that check; had it read /dev/null, it would end at the digest, and had
+// it ignored the definition, it would fail on the missing file instead.
 func TestHubConfigStdinFromRun(t *testing.T) {
 	t.Parallel()
 	exe, err := os.Executable()
@@ -794,6 +795,11 @@ func TestHubConfigStdinFromRun(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), configPath) {
 		t.Errorf("stderr does not report the definition %s:\n%s", configPath, stderr.String())
+	}
+	// Only the check of the definition that Run got says this; a hub that
+	// read nothing and went to configPath (which does not exist) would not.
+	if want := `upstream.command: is required when upstream.kind is "exec"`; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr does not have %q, of the check of the definition that Run got:\n%s", want, stderr.String())
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want empty", stdout.String())

@@ -44,12 +44,35 @@ import (
 //   - cli-test-hub-reader: Run with "hub" and the rest of its arguments after
 //     the first, which names a file that Run gets as stdin; the process's own
 //     stdin is another (see hubReaderRole).
+//   - cli-test-stoppable-upstream: the fake upstream of internal/testutil,
+//     which also stops once the file of its first argument exists (see
+//     stoppableUpstreamRole).
 const (
-	hubRoleArg       = "cli-test-hub"
-	relayRoleArg     = "cli-test-relay"
-	upstreamRoleArg  = "cli-test-upstream"
-	hubReaderRoleArg = "cli-test-hub-reader"
+	hubRoleArg               = "cli-test-hub"
+	relayRoleArg             = "cli-test-relay"
+	upstreamRoleArg          = "cli-test-upstream"
+	hubReaderRoleArg         = "cli-test-hub-reader"
+	stoppableUpstreamRoleArg = "cli-test-stoppable-upstream"
 )
+
+// stoppableUpstreamRole is the cli-test-stoppable-upstream role: the fake
+// upstream (fakeupstream.Main with args[1:]), which sends SIGTERM to itself
+// once the file args[0] exists, and so stops as on a SIGTERM of the hub. A
+// test stops an upstream that its hub left behind this way, without a signal
+// to a process id that may have been given to another process meanwhile
+// (TestRelayKilledHub).
+func stoppableUpstreamRole(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, stoppableUpstreamRoleArg+": no stop file")
+		return 64
+	}
+	go func() {
+		if waitForFile(args[0], time.Hour) {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}
+	}()
+	return fakeupstream.Main(args[1:], os.Stderr)
+}
 
 // hubReaderRole is the cli-test-hub-reader role: Run gets the file args[0] as
 // its stdin, so that a hub subcommand that read the process's stdin instead
@@ -90,6 +113,8 @@ func TestMain(m *testing.M) {
 			os.Exit(upstreamMain(os.Args[2:]))
 		case hubReaderRoleArg:
 			os.Exit(hubReaderRole(os.Args[2:]))
+		case stoppableUpstreamRoleArg:
+			os.Exit(stoppableUpstreamRole(os.Args[2:]))
 		}
 		// The test binary is run with flags only (-test.*). Anything else is
 		// a role that nothing above took: running the tests in that child

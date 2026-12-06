@@ -154,6 +154,9 @@ type fixtureOptions struct {
 	// hub.sock fits; otherwise it is below t.TempDir(), and on macOS the
 	// fallback socket below TMPDIR is used (§12.2).
 	shortStateHome bool
+	// stopFile (exec only) runs the upstream as cli-test-stoppable-upstream:
+	// every upstream of the definition stops once this file exists.
+	stopFile string
 }
 
 // newRelayFixture prepares the relays of a test, of kind exec or docker.
@@ -203,6 +206,16 @@ func (f *relayFixture) configText(o fixtureOptions) string {
 	ref := o.ref
 	if ref == "" {
 		ref = relayTokenRef
+	}
+	if o.stopFile != "" {
+		if f.kind != config.KindExec {
+			f.t.Fatal("a stop file is for an exec upstream")
+		}
+		fakeArg := `args = ["` + fakeupstream.ChildArg + `", `
+		if !strings.Contains(text, fakeArg) {
+			f.t.Fatal("the definition has no args of the fake upstream")
+		}
+		text = strings.Replace(text, fakeArg, `args = ["`+stoppableUpstreamRoleArg+`", `+strconv.Quote(o.stopFile)+`, `, 1)
 	}
 	return strings.NewReplacer("@EXE@", strconv.Quote(f.exe), "@REF@", ref, "@LIFETIME@", "10m").Replace(text)
 }
@@ -349,7 +362,7 @@ func (f *relayFixture) stopHub(dir *state.Dir) {
 	pid := 0
 	for !f.lockFree(dir) {
 		if pid == 0 {
-			if pid = healthPID(dir); pid > 0 {
+			if pid = hubPID(dir); pid > 0 {
 				_ = syscall.Kill(pid, syscall.SIGTERM)
 				deadline = time.Now().Add(hub.StopBudget(f.kind) + 5*time.Second)
 			}
@@ -363,14 +376,14 @@ func (f *relayFixture) stopHub(dir *state.Dir) {
 }
 
 // killHub is the last resort of stopHub: SIGKILL to the hub of dir, if the
-// lock is still held and the health still names the same process, and a
-// wait until the lock is free.
+// lock is still held and the health (also "stopping") still names the same
+// process, and a wait until the lock is free.
 func (f *relayFixture) killHub(dir *state.Dir, pid int) {
 	f.t.Errorf("the hub of %s did not end", dir.Key)
 	if f.lockFree(dir) {
 		return
 	}
-	again := healthPID(dir)
+	again := hubPID(dir)
 	if again <= 0 || (pid > 0 && again != pid) {
 		f.t.Errorf("no hub to send SIGKILL to (health pid %d, before %d)", again, pid)
 		return
@@ -401,35 +414,50 @@ func (f *relayFixture) lockFree(dir *state.Dir) bool {
 	return got
 }
 
-// healthPID returns the pid in the health of the hub of dir, or 0.
+// healthPID returns the pid in the health of a usable hub of dir (200), or 0.
 func healthPID(dir *state.Dir) int {
-	health, ok := dirHealth(dir)
-	if !ok || health.Key != dir.Key {
+	health, status, ok := dirHealth(dir)
+	if !ok || status != http.StatusOK || health.Key != dir.Key {
+		return 0
+	}
+	return health.PID
+}
+
+// hubPID returns the pid in the health of the hub of dir, also while it
+// stops (503 "stopping", or after its upstream exited): the process that
+// holds the lock, for the cleanup. 0 when there is no answer of the key.
+func hubPID(dir *state.Dir) int {
+	health, status, ok := dirHealth(dir)
+	if !ok || health.Key != dir.Key || health.PID <= 0 {
+		return 0
+	}
+	if status != http.StatusOK && status != http.StatusServiceUnavailable {
 		return 0
 	}
 	return health.PID
 }
 
 // dirHealth reads the health of the hub of dir, at the socket the relay
-// uses.
-func dirHealth(dir *state.Dir) (hub.Health, bool) {
+// uses: the answer, its status, and whether there was an answer that could
+// be read.
+func dirHealth(dir *state.Dir) (hub.Health, int, bool) {
 	path, ok, err := dir.SocketPath(hub.SocketPathLimit())
 	if err != nil || !ok {
-		return hub.Health{}, false
+		return hub.Health{}, 0, false
 	}
 	client := unixClient(path)
 	defer client.CloseIdleConnections()
 	client.Timeout = 2 * time.Second
 	resp, err := client.Get("http://hub" + hub.HealthPath)
 	if err != nil {
-		return hub.Health{}, false
+		return hub.Health{}, 0, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var health hub.Health
 	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
-		return hub.Health{}, false
+		return hub.Health{}, 0, false
 	}
-	return health, resp.StatusCode == http.StatusOK
+	return health, resp.StatusCode, true
 }
 
 // holdLock takes the lock of dir, as a session that starts the hub does:
@@ -539,6 +567,9 @@ type relayProc struct {
 	readOnce sync.Once
 	lines    chan string
 	seen     syncBuffer // every line read from stdout
+	// partial is what stdout had after its last line break, at its end: not
+	// a line. Set before lines is closed.
+	partial string
 }
 
 // relayStart describes a relay process.
@@ -672,7 +703,7 @@ func (p *relayProc) next() string {
 	select {
 	case line, ok := <-p.lines:
 		if !ok {
-			p.t.Fatalf("the relay closed stdout; stderr:\n%s", p.stderr.String())
+			p.t.Fatalf("the relay closed stdout (after %q without a line break); stderr:\n%s", p.partial, p.stderr.String())
 		}
 		return line
 	case <-time.After(relayWait):
@@ -681,8 +712,10 @@ func (p *relayProc) next() string {
 	}
 }
 
-// startReader starts the reader of the relay's stdout, once: every line goes
-// to p.lines (and to p.seen), which is closed at the end of stdout.
+// startReader starts the reader of the relay's stdout, once: every complete
+// line goes to p.lines (and to p.seen), which is closed at the end of
+// stdout. Bytes after the last line break are no line: they go to p.partial
+// (and p.seen).
 func (p *relayProc) startReader() {
 	p.readOnce.Do(func() {
 		p.lines = make(chan string, 64)
@@ -693,11 +726,12 @@ func (p *relayProc) startReader() {
 				line, err := r.ReadString('\n')
 				if line != "" {
 					_, _ = p.seen.Write([]byte(line))
-					p.lines <- strings.TrimSuffix(line, "\n")
 				}
 				if err != nil {
+					p.partial = line
 					return
 				}
+				p.lines <- strings.TrimSuffix(line, "\n")
 			}
 		}()
 	})
@@ -751,7 +785,7 @@ func (p *relayProc) waitCopied() {
 }
 
 // rest reads the relay's stdout until its end (EOF), and returns the lines
-// that were not read yet.
+// that were not read yet. Bytes after the last line break fail the test.
 func (p *relayProc) rest() []string {
 	p.t.Helper()
 	p.startReader()
@@ -761,6 +795,9 @@ func (p *relayProc) rest() []string {
 		select {
 		case line, ok := <-p.lines:
 			if !ok {
+				if p.partial != "" {
+					p.t.Errorf("stdout ends with %q, without a line break", p.partial)
+				}
 				return lines
 			}
 			lines = append(lines, line)
@@ -1216,7 +1253,10 @@ var relayKinds = []config.Kind{config.KindExec, config.KindDocker}
 // root and server start at once; all succeed, through one hub. While all N
 // sessions are open, the health of the hub that the relays use (the socket
 // recorded in their state directory, the only path a relay uses) is asked N
-// times: one positive pid every time, with the lock held.
+// times: one positive pid every time, with the lock held; SIGTERM to that
+// pid frees the lock. (Which hub each relay used is not visible from outside
+// the relay; the test sees one key, one state directory and socket, one op
+// read, one upstream start, and that pid.)
 func TestRelayParallel(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
@@ -1244,8 +1284,12 @@ func TestRelayParallel(t *testing.T) {
 					pids[healthPID(dir)]++
 				}
 			}
-			if len(pids) != 1 || pids[0] != 0 {
-				t.Errorf("the health of the hub, once per open session, gave the pids %v; want one positive pid", pids)
+			hubPid := 0
+			for pid := range pids {
+				hubPid = pid
+			}
+			if len(pids) != 1 || hubPid <= 0 {
+				t.Errorf("the health of the hub, once per open session, gave the pids %v; want all the same, and positive", pids)
 			}
 			if f.lockFree(dir) {
 				t.Error("nobody holds the lock of the key while the sessions are open")
@@ -1269,6 +1313,19 @@ func TestRelayParallel(t *testing.T) {
 				}
 			} else if n := len(f.docker.RunCalls()); n != 1 {
 				t.Errorf("docker run was called %d times, want 1", n)
+			}
+
+			// The process of that pid is the one that holds the lock: once it
+			// gets SIGTERM, the lock becomes free. The health is read again
+			// just before, so that the signal goes to the hub of the key.
+			if hubPid > 0 {
+				if again := healthPID(dir); again != hubPid {
+					t.Fatalf("after the sessions, the health gives the pid %d, before %d", again, hubPid)
+				}
+				if err := syscall.Kill(hubPid, syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "the lock after SIGTERM to the hub of the health's pid", func() bool { return f.lockFree(dir) })
 			}
 		})
 	}
@@ -1337,8 +1394,8 @@ func TestRelayConfigChange(t *testing.T) {
 			if n := len(f.op.ReadCalls()); n != 2 {
 				t.Errorf("op read was called %d times, want 2", n)
 			}
-			if health, ok := dirHealth(first); !ok || health.Key != first.Key {
-				t.Errorf("the first hub does not answer any more: %+v, %v", health, ok)
+			if health, status, ok := dirHealth(first); !ok || status != http.StatusOK || health.Key != first.Key {
+				t.Errorf("the first hub does not answer any more: %+v, %d, %v", health, status, ok)
 			}
 		})
 	}
@@ -1481,7 +1538,18 @@ func TestRelayStartFailure(t *testing.T) {
 			for _, p := range relays {
 				p.request(1, "initialize", initializeParams("2025-11-25"))
 				p.waitStderr("waiting for the hub for")
-				if code, _ := errorOf(t, p.call(2, "server/discover", map[string]any{})); code != -32601 {
+				// The very next line of stdout is the answer to
+				// server/discover: nothing for initialize came before it.
+				p.request(2, "server/discover", map[string]any{})
+				line := p.next()
+				var msg map[string]any
+				if err := json.Unmarshal([]byte(line), &msg); err != nil {
+					t.Fatalf("the relay wrote a line that is not JSON: %q", line)
+				}
+				if id, _ := msg["id"].(float64); id != 2 {
+					t.Fatalf("the first line on stdout is %s, want the answer to server/discover (id 2)", line)
+				}
+				if code, _ := errorOf(t, msg); code != -32601 {
 					t.Fatalf("server/discover: code %d, want -32601", code)
 				}
 			}
@@ -1540,19 +1608,28 @@ func TestRelayKilledHub(t *testing.T) {
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
-			f := newRelayFixture(t, kind, fixtureOptions{})
+			// The upstream of the killed hub is left behind (its cleanup is
+			// M3's): the test ends it. An exec upstream stops by itself once
+			// the stop file exists (made before the hubs are stopped: the
+			// cleanups run in the reverse order); the fake docker ends its
+			// containers at the end of the test.
+			var o fixtureOptions
+			if kind == config.KindExec {
+				o.stopFile = filepath.Join(t.TempDir(), "stop")
+			}
+			f := newRelayFixture(t, kind, o)
+			if o.stopFile != "" {
+				t.Cleanup(func() {
+					if err := os.WriteFile(o.stopFile, nil, 0o600); err != nil {
+						t.Error(err)
+					}
+				})
+			}
 			dir := f.dir(f.root)
 			f.requireSDKSession()
 			pid := healthPID(dir)
 			if pid <= 0 {
 				t.Fatal("no pid in the health of the hub")
-			}
-			// The upstream of the killed hub is left behind (its cleanup is
-			// M3's): the test ends it. The fake docker ends its containers
-			// by itself at the end of the test.
-			upstream := upstreamPID(t, dir)
-			if kind == config.KindExec {
-				t.Cleanup(func() { _ = syscall.Kill(upstream, syscall.SIGTERM) })
 			}
 			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 				t.Fatal(err)
@@ -1952,7 +2029,10 @@ func TestRelaySecondSignal(t *testing.T) {
 func TestAwaitRelay(t *testing.T) {
 	t.Parallel()
 
-	// run starts awaitRelay, and returns its channels and its result.
+	// run starts awaitRelay, and returns its channels and its result. Every
+	// send of the test fits in its channel, so that an awaitRelay that does
+	// not read one (the change to find) fails the test at requireCode instead
+	// of holding the test.
 	type run struct {
 		signals  chan os.Signal
 		done     chan int
@@ -1965,7 +2045,7 @@ func TestAwaitRelay(t *testing.T) {
 		r := &run{
 			signals:  make(chan os.Signal, 2),
 			done:     make(chan int, 1),
-			expired:  make(chan time.Time),
+			expired:  make(chan time.Time, 1),
 			canceled: make(chan struct{}),
 			graces:   make(chan struct{}, 2),
 			code:     make(chan int, 1),
@@ -2013,13 +2093,19 @@ func TestAwaitRelay(t *testing.T) {
 	})
 	t.Run("result before the signal is handled", func(t *testing.T) {
 		t.Parallel()
-		r := &run{signals: make(chan os.Signal, 2), done: make(chan int, 1), code: make(chan int, 1)}
+		r := &run{signals: make(chan os.Signal, 2), done: make(chan int, 1), canceled: make(chan struct{}, 1), code: make(chan int, 1)}
 		r.done <- ExitRelayLost
 		r.signals <- syscall.SIGTERM
-		canceled := false
-		r.code <- awaitRelay(r.signals, r.done, func() { canceled = true }, func() <-chan time.Time { return nil })
+		go func() {
+			r.code <- awaitRelay(r.signals, r.done, func() {
+				select {
+				case r.canceled <- struct{}{}:
+				default:
+				}
+			}, func() <-chan time.Time { return nil })
+		}()
 		requireCode(t, r, ExitRelayLost)
-		if canceled {
+		if len(r.canceled) != 0 {
 			t.Error("the work was canceled after its result had come")
 		}
 	})
