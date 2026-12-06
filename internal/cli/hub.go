@@ -77,6 +77,19 @@ const (
 // against --config-sha256. A failure of either ends with ExitError, and
 // nothing is started. Without them the hub runs as in M1.
 func runHub(ctx context.Context, args []string, stderr io.Writer) int {
+	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
+	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
+	// stderr; when the reader goes first (`hub ... 2>&1 | tee`, Ctrl-C), the
+	// next record would kill the hub before the cleanup, leaving the upstream
+	// and the socket. Caught, such a write only returns EPIPE. The channel is
+	// never read: SIGPIPE for any fd lands there, also for a socket of a
+	// client that went away, so it must not stop the hub. signal.Ignore is
+	// not used, since SIG_IGN would be inherited by the upstream across exec.
+	// It is set first, so that every error of the hub subcommand (usage
+	// errors, --lock-fd, --config-stdin) ends with its exit code also when
+	// nobody reads stderr.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+
 	flags := flag.NewFlagSet("hub", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	configPath := flags.String("config", "", "server definition (TOML)")
@@ -132,19 +145,6 @@ func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 			return hubUsageError(stderr, "--config-sha256 must be 64 hexadecimal digits")
 		}
 	}
-
-	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
-	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
-	// stderr; when the reader goes first (`hub ... 2>&1 | tee`, Ctrl-C), the
-	// next record would kill the hub before the cleanup, leaving the upstream
-	// and the socket. Caught, such a write only returns EPIPE. The channel is
-	// never read: SIGPIPE for any fd lands there, also for a socket of a
-	// client that went away, so it must not stop the hub. signal.Ignore is
-	// not used, since SIG_IGN would be inherited by the upstream across exec.
-	// It is set before the errors of --lock-fd and --config-stdin, so that
-	// those end with ExitError as well when nobody reads stderr (the usage
-	// errors above end as in M1).
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 
 	// The lock first, before anything else runs: once a child (op, docker,
 	// the upstream) inherits the descriptor, the lock outlives the hub
@@ -246,11 +246,11 @@ const msgConfigIncomplete = "the server definition from the relay is incomplete"
 // No *os.File is made for fd: its finalizer could close the descriptor, and
 // the lock has to stay until the process ends.
 //
-// syscall.CloseOnExec returns no error. fcntl(F_SETFD) fails only with EBADF,
-// when fd is not open (fcntl(2) of macOS and Linux), and the flock right
-// after it fails with EBADF then as well, so that case ends with an error
-// here and nothing is started. An fcntl that returns the error would need
-// golang.org/x/sys/unix, which go.mod has as indirect only.
+// syscall.CloseOnExec returns no error. fcntl(F_SETFD) fails when fd is not
+// open (EBADF; the only error that fcntl(2) of macOS lists for it), and then
+// the flock right after it fails as well: the hub ends with ExitError and
+// starts nothing (TestHubLockFD/not_open). That close-on-exec takes effect
+// is checked by TestHubLockFD/handed_over, which fails without it.
 func takeLockFD(fd int) error {
 	syscall.CloseOnExec(fd)
 	for {

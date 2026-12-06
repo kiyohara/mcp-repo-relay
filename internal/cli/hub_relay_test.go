@@ -366,14 +366,15 @@ func TestHubLockFDRange(t *testing.T) {
 }
 
 // TestHubStderrGone: when nobody reads the hub's stderr any more, an error
-// before hub.Run still ends the hub with ExitError, not with SIGPIPE (the
-// write of the error line fails with EPIPE).
+// before hub.Run (a usage error as well) still ends the hub with ExitError,
+// not with SIGPIPE (the write of the error line fails with EPIPE).
 func TestHubStderrGone(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name  string
 		setup func(s *hubSetup)
 	}{
+		{"usage", func(s *hubSetup) { s.hubArgs = []string{"--key", "0123456789ABCDEF"} }},
 		{"lock not open", func(s *hubSetup) { s.hubArgs = []string{"--lock-fd", "200"} }},
 		{"incomplete", func(s *hubSetup) {
 			s.stdin = []byte("[upstream]\n")
