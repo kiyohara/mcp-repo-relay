@@ -270,7 +270,7 @@ exec の upstream の子は、子だけの session で起動する（README §10
 - #40、#41: 前景の hub を、Ctrl-C で止める、端末を閉じる。どちらでも、hub が子を止め、子と socket が残らない（§7.4）。
 - #42〜#44: macOS の別のユーザーが、upstream の `127.0.0.1:<port>` に並べるか、確認がそれを断れるか（§8.4。上の #37）。
 
-**いつ行うか:** #40 と #41 は、O2 の PR の merge の確認のときに、ユーザーに頼む（§7.4）。#42〜#44 は、別のユーザーのアカウントが要る。アカウントは、ユーザーが自分で作る（ワーカーはホストにアカウントを作らない）。作れないときは、#42〜#44 を M4 に回す（README §12 の M4）。
+**いつ行うか:** #40 と #41 は、O2 の PR の merge の確認のときに、ユーザーに頼む（§7.4）。PR #48 の merge の前に、ユーザーが行った（下の「記録」）。#40 と #41 にかかわる変更（hub の signal の扱い、子の起動と停止）をしたときは、もう一度行う。#42〜#44 は、別のユーザーのアカウントが要る。アカウントは、ユーザーが自分で作る（ワーカーはホストにアカウントを作らない）。作れないときは、#42〜#44 を M4 に回す（README §12 の M4）。
 
 ### 決まり
 
@@ -316,7 +316,20 @@ post_hub() { curl -s -o /dev/null -D - --unix-socket "$D/s/h.sock" -X POST -H 'C
 - hub の stderr の `upstream process started` の行の `pid=` が子の pid、`port=` が upstream の port。
 - `post_hub` が子に届いたときは、`HTTP/1.1 200 OK` で、`X-Relay-Error` のヘッダがない。
 
+**#40 と #41 のスクリプト:** `scripts/manual/hub-terminal/` に、#40 と #41 を、準備と合否の判定つきで流すスクリプトがある。手で行うのは、Ctrl-C を押すことと、端末のウィンドウを閉じることだけ。使う前に、上の準備のうち、バイナリを作る2つのコマンドを実行する（`D=...` と関数は要らない）。
+
+- `run.sh 40|41`: `$TMPDIR` の下に作業用のフォルダを作り、記録用の偽の `op` を PATH の先頭に置き、上の `mkconf -close-after "$D/close"` と同じ config を書いて、hub を前景で起動する。終わったら作業用のフォルダを消す。バイナリがないときは、作るコマンドを出して終わる。
+- `check.py`: `run.sh` が起動する。端末の session から抜けて、hub が ready になるのを待ち、`post_hub` と同じ要求、子と hub の `ps`、操作の後のプロセスと socket、`hub.log` の行、`op` が呼ばれていないことを見て、1項目ずつ PASS か FAIL を書いた報告を作る。手で行う操作は、端末に `[check] >>>` で始まる行を出して頼む。
+- `sim.py 40|41`: スクリプトそのものの確認用。疑似端末（pty）で `run.sh` を流し、Ctrl-C の入力（#40）と、端末を閉じる操作（#41）をプログラムから行う。報告が `RESULT: PASS` なら終了コード 0。本物の端末での実行の代わりにはならない。
+- 報告は、リポジトリの `bin/manual/hub-terminal/report-40.txt` と `report-41.txt`（`bin/` は gitignore 済み。毎回上書きする）。報告の最後に `hub.log` を写す。
+- **`python3` が要る**（`check.py` と `sim.py`）。macOS では Xcode の Command Line Tools に入っている。`run.sh` は、`python3` がなければ（Command Line Tools のない `/usr/bin/python3` も、ないものとみなす）、何も入れずに終わる。`curl` と `ps` は macOS にあるものを使う。
+- 本物の `op`、Docker、MCP host は使わない（上の「決まり」と同じ。token はダミーの `github_pat_dummyMANUAL`）。
+
 ### 40. 前景の hub を Ctrl-C で止める
+
+**スクリプトで行う:** 端末で `scripts/manual/hub-terminal/run.sh 40` を実行し、`[check] >>> Press Ctrl-C now` の行が出たら、その端末で Ctrl-C を押す。端末に報告が出て、`RESULT: PASS` なら合格（下の 2〜4 の期待する結果と、hub の終了コードが 0 であることを、すべて見ている）。FAIL の項目があれば、報告の最後の `hub.log` を、下の「失敗の見え方」と照らす。
+
+**手で行う:**
 
 1. 端末 A で `mkconf -close-after "$D/close"`（`$D/close` は作らない）、続けて `run_hub`。`hub is ready` の行を待つ。
 2. 端末 B で `post_hub`（`200 OK` を見る）。続けて、`ps -o pid,ppid,pgid,tt,stat,command -p <子の pid>,<hub の pid>` を実行する（hub の pid は、子の行の PPID）。
@@ -337,9 +350,13 @@ post_hub() { curl -s -o /dev/null -D - --unix-socket "$D/s/h.sock" -X POST -H 'C
 
 失敗の見え方: 2 で子の TT が端末の名前か、PGID が hub と同じ（子が端末の session にいる）。3 で、`signal=interrupt` の行がない、子の終わりの行が `requested=false` か `level=WARN`、または `stopping upstream process` より前に出る（Ctrl-C の SIGINT が、hub を通らずに子に届いた。子の役は SIGINT でも自分で終わる）。`echo $?` が `0` でない。4 で子が残っている（PPID が 1 になっている）、または socket が残っている。
 
-（3 と 4 の行と結果は、2026-12-06 に、O2 の作業で、端末を使わずに hub を起動し、`kill -INT <hub の pid>` を送って確かめた値。本物の端末の Ctrl-C と、2 の hub の行の TT と STAT は、確かめていない。）
+（3 と 4 の行と結果は、2026-12-06 に、O2 の作業で、端末を使わずに hub を起動し、`kill -INT <hub の pid>` を送って確かめた値。同じ日に、ユーザーが Terminal.app で、`d9a896c` のバイナリを使って、上のスクリプトで行い、全項目が通った（hub の行は TT が `s000`、STAT が `S+`。`signal=interrupt`。hub の終了コードは 0。PR #48 のコメント）。`sim.py 40` の疑似端末でも、同じ結果になった。）
 
 ### 41. 前景の hub の端末を閉じる
+
+**スクリプトで行う:** Terminal.app の新しいウィンドウで `scripts/manual/hub-terminal/run.sh 41` を実行し、`[check] >>> Close this terminal window now.` の行が出たら、そのウィンドウを閉じる（「プロセスを終了しますか」と聞かれたら、終了を選ぶ）。報告は端末に出ないので、別の端末で、リポジトリの `bin/manual/hub-terminal/report-41.txt` を読む（`run.sh` が最初に、報告の場所を出す。閉じてから数秒で書かれる）。`RESULT: PASS` なら合格（下の 2 と 4 の期待する結果を、すべて見ている。hub の終了コードは、記録する shell が端末と一緒に終わるので、見ない）。
+
+**手で行う:**
 
 1. 端末 A（Terminal.app の新しいウィンドウ）で、リポジトリのフォルダに移り、`D=...` と関数を貼って、`mkconf -close-after "$D/close"`、続けて `run_hub 2> "$D/hub.log"`（端末を閉じた後も読めるように、stderr をファイルに出す）。
 2. 端末 B で `cat "$D/hub.log"` を実行し、`hub is ready` の行と、子の pid を見る。`post_hub`（`200 OK`）と、#40 の 2 の `ps` を実行する。
@@ -357,7 +374,7 @@ level=INFO msg="upstream process exited" pid=<子の pid> code=0 signal="" reque
 
 失敗の見え方: 子か hub が残っている。socket が残っている。`hub.log` に `stopping the hub` がない（hub が後始末の前に終わった）。`signal=hangup` の行がない（hub が SIGHUP 以外の理由で止まった）。子の終わりの行が `signal=hangup`、`requested=false` か `level=WARN`（SIGHUP が、hub を通らずに子に届いた。子の役は SIGHUP を捕まえないので、届けば `signal=hangup` で終わる）。
 
-（4 の行と結果は、2026-12-06 に、O2 の作業で、端末を使わずに hub を起動し、`kill -HUP <hub の pid>` を送って確かめた値。本物の端末を閉じる操作は、確かめていない。端末を閉じたときに、SIGHUP の後で Terminal.app がさらに何かを送るかも、確かめていない。）
+（4 の行と結果は、2026-12-06 に、O2 の作業で、端末を使わずに hub を起動し、`kill -HUP <hub の pid>` を送って確かめた値。同じ日に、ユーザーが Terminal.app で、`d9a896c` のバイナリを使って、上のスクリプトでウィンドウを閉じ、全項目が通った（`signal=hangup`。子の終わりの行は `code=0 signal="" requested=true group_empty=true`。PR #48 のコメント）。`sim.py 41` の疑似端末でも、同じ結果になった。SIGHUP の後で Terminal.app がさらに何かを送るかは、直接は見ていない。送っていたとしても、hub の後始末は上の4行のとおりに終わった。）
 
 ### 別のユーザーの準備（#42〜#44）
 
@@ -475,12 +492,12 @@ rm /Users/Shared/mrr-other.pl
 
 ### 記録
 
-この手順の #43 と #44 の流れ（終了コード、ログ、相手の受けた接続）は、2026-12-06 に、この Mac で、相手を同じユーザーにして確かめた（O2 の作業）。#40 と #41 は、端末の操作の代わりに hub へ `kill -INT` と `kill -HUP` を送って、ログと後始末を確かめた（各節の注）。別のユーザーと、本物の端末の操作（Ctrl-C、端末を閉じる）は、確かめていない。
+この手順の #43 と #44 の流れ（終了コード、ログ、相手の受けた接続）は、2026-12-06 に、この Mac で、相手を同じユーザーにして確かめた（O2 の作業）。#40 と #41 は、O2 の作業で、端末の操作の代わりに hub へ `kill -INT` と `kill -HUP` を送って、ログと後始末を確かめた後、2026-12-06 に、ユーザーが Terminal.app で本物の端末の操作（Ctrl-C、ウィンドウを閉じる）を行い、全項目が通った（下の表）。別のユーザー（#42〜#44）は、まだ行っていない。
 
 | # | 結果（日付、macOS の版、`<other>` の uid は自分と違うか） |
 |---|---|
-| 40 | |
-| 41 | |
+| 40 | 2026-12-06。ユーザーが Terminal.app で、`d9a896c` のバイナリを使って `scripts/manual/hub-terminal/run.sh 40` の元になったスクリプトで実行し、全項目 PASS（`signal=interrupt`、hub の終了コード 0、`op` の呼び出し 0 回）。結果は PR #48 のコメント（https://github.com/kiyohara/mcp-repo-relay/pull/48#issuecomment-7447396450）。macOS の版は記録していない。`<other>` は使わない |
+| 41 | 2026-12-06。同じ形で `run.sh 41` の元になったスクリプトで実行し、全項目 PASS（`signal=hangup`、`op` の呼び出し 0 回。hub の終了コードは記録できない）。結果は同じコメント。macOS の版は記録していない。`<other>` は使わない |
 | 42 | 2 の plain / rp: 3 の any（bind、接続の数）: 4 の v6only（bind、接続の数）: |
 | 43 | |
 | 44 | |
