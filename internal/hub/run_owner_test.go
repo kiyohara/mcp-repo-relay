@@ -163,7 +163,7 @@ func postHub(t *testing.T, sock string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code := resp.Header.Get(relayErrorHeader)
+	code := resp.Header.Get(RelayErrorHeader)
 	if code != "" {
 		var e errorBody
 		if err := json.Unmarshal(body, &e); err != nil || e.Error.Code != code {
@@ -229,8 +229,8 @@ func TestRunNotVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.waitOutput(r, "hub-test-child: closed")
-	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != codeUpstreamNotVerified {
-		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, codeUpstreamNotVerified)
+	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != CodeUpstreamNotVerified {
+		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, CodeUpstreamNotVerified)
 	}
 
 	err := r.wait(t)
@@ -286,8 +286,8 @@ func TestRunNotVerifiedLeftBehind(t *testing.T) {
 	r := h.startReady()
 	pid := h.upstreamPID()
 
-	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != codeUpstreamNotVerified {
-		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, codeUpstreamNotVerified)
+	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != CodeUpstreamNotVerified {
+		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, CodeUpstreamNotVerified)
 	}
 	err := r.wait(t)
 	requirePhase(t, err, PhaseCleanup)
@@ -353,8 +353,8 @@ func TestRunNotVerifiedThenCanceled(t *testing.T) {
 	r := h.startReady()
 	pid := h.upstreamPID()
 
-	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != codeUpstreamNotVerified {
-		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, codeUpstreamNotVerified)
+	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != CodeUpstreamNotVerified {
+		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, CodeUpstreamNotVerified)
 	}
 	err := r.wait(t)
 	requirePhase(t, err, PhaseRuntime)
@@ -452,8 +452,8 @@ func TestRunNotVerifiedGapA(t *testing.T) {
 	r := h.startReady()
 	pid := h.upstreamPID()
 
-	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != codeUpstreamNotVerified {
-		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, codeUpstreamNotVerified)
+	if status, code := postHub(t, h.opts.SocketPath); status != http.StatusBadGateway || code != CodeUpstreamNotVerified {
+		t.Errorf("POST /mcp: status %d, X-Relay-Error %q; want 502 and %q", status, code, CodeUpstreamNotVerified)
 	}
 	err := r.wait(t)
 	h.requireStoppedNotVerified(err, "before_dial")

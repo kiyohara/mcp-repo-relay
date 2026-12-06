@@ -21,15 +21,21 @@ import (
 )
 
 const (
-	// defaultStopGrace is used when Options.StopGrace is zero.
-	defaultStopGrace = 5 * time.Second
+	// DefaultStopGrace is used when Options.StopGrace is zero. The hub uses
+	// it for its stop times (hub.StopBudget).
+	DefaultStopGrace = 5 * time.Second
 
-	// cleanupMargin is how long a cleanup may take on top of StopGrace: after
+	// CleanupMargin is how long a cleanup may take on top of StopGrace: after
 	// the forced stop, this is the time allowed for confirming that nothing
 	// is left before the cleanup gives up with ErrLeftBehind. It is the bound
 	// of the exec upstream (StopGrace + 10s); docker has its own,
-	// dockerCleanupMargin (StopGrace + 30s).
-	cleanupMargin = 10 * time.Second
+	// DockerCleanupMargin (StopGrace + 30s). The hub uses it for its stop
+	// times (hub.StopBudget).
+	CleanupMargin = 10 * time.Second
+
+	// cleanupMargin is CleanupMargin, under the name the code of the exec
+	// upstream uses.
+	cleanupMargin = CleanupMargin
 
 	// waitDelay is the exec.Cmd.WaitDelay of every supervised process (the
 	// exec upstream and the `docker run` CLI). Without it, Wait does not
@@ -193,7 +199,7 @@ func (o Options) validate() error {
 // stopGrace returns StopGrace with the default applied.
 func (o Options) stopGrace() time.Duration {
 	if o.StopGrace == 0 {
-		return defaultStopGrace
+		return DefaultStopGrace
 	}
 	return o.StopGrace
 }

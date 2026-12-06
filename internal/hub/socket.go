@@ -35,10 +35,12 @@ var errSocketPathInvalid = errors.New("socket path must name a file")
 // socketMode is the mode of the socket file: the current user only.
 const socketMode fs.FileMode = 0o600
 
-// socketPathLimit returns the longest socket path, in bytes, that the
+// SocketPathLimit returns the longest socket path, in bytes, that the
 // operating system accepts: the size of sockaddr_un.sun_path without the
 // terminating NUL. It is 108-1 on Linux and 104-1 on macOS and the BSDs.
-func socketPathLimit() int {
+// [CheckSocketPath] refuses a longer path; the relay uses it to choose the
+// place of the socket (docs/design/m2-relay.md §4.4).
+func SocketPathLimit() int {
 	if runtime.GOOS == "linux" {
 		return 107
 	}
@@ -92,7 +94,7 @@ func CheckSocketPath(path string) error {
 	if path == "" || strings.HasPrefix(path, "@") || strings.ContainsRune(path, 0) {
 		return errSocketPathInvalid
 	}
-	if n, limit := len(path), socketPathLimit(); n > limit {
+	if n, limit := len(path), SocketPathLimit(); n > limit {
 		return fmt.Errorf("%w: %d bytes, and the limit on this system is %d", ErrSocketPathTooLong, n, limit)
 	}
 

@@ -21,6 +21,9 @@ const (
 	containerPrefix = "mcp-repo-relay-"
 	// serverLabel is the label that names the server of a container.
 	serverLabel = "mcp-repo-relay.server"
+	// keyLabel is the label that has the key of the hub (RunOptions.Key),
+	// when it has one.
+	keyLabel = "mcp-repo-relay.key"
 )
 
 // containerName returns a new name for the container of the server name: the
@@ -32,9 +35,14 @@ func containerName(name string) string {
 	return containerPrefix + name + "-" + hex.EncodeToString(b[:])
 }
 
-// containerLabels returns the labels of the container of the server name.
-func containerLabels(name string) map[string]string {
-	return map[string]string{serverLabel: name}
+// containerLabels returns the labels of the container of the server name,
+// with the key of the hub when it is not empty.
+func containerLabels(name, key string) map[string]string {
+	labels := map[string]string{serverLabel: name}
+	if key != "" {
+		labels[keyLabel] = key
+	}
+	return labels
 }
 
 // checkImage does step 4: `docker image inspect` makes sure that the image is
@@ -52,7 +60,7 @@ func checkImage(ctx context.Context, p *plan, env []string, hooks runHooks) (sto
 		CLIEnv:     upstream.Env(slices.Clone(env)),
 		Image:      image,
 		Name:       p.container,
-		Labels:     containerLabels(p.name),
+		Labels:     containerLabels(p.name, p.key),
 	})
 	if err == nil {
 		return false, nil
@@ -126,6 +134,6 @@ func dockerSpec(p *plan, env []string, l lookup) (upstream.DockerSpec, error) {
 		ContainerPort: p.cfg.Upstream.Port,
 		ContainerEnv:  containerEnv,
 		Name:          p.container,
-		Labels:        containerLabels(p.name),
+		Labels:        containerLabels(p.name, p.key),
 	}, nil
 }
