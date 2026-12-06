@@ -29,6 +29,7 @@ const usage = `Usage:
   mcp-repo-relay doctor [<name>]
   mcp-repo-relay init <preset>
   mcp-repo-relay hub --config <file> --socket <path> [--name <n>]
+      [--key <key>] [--lock-fd <n>] [--config-stdin --config-sha256 <hex>]
   mcp-repo-relay version
 `
 
@@ -37,8 +38,10 @@ const errorPrefix = "mcp-repo-relay: "
 
 // Run executes the command line args (without the program name) and returns
 // the process exit code. ctx bounds the work of the subcommand; the hub
-// subcommand also stops on SIGINT, SIGTERM and SIGHUP by itself.
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+// subcommand and relay mode also stop on SIGINT, SIGTERM and SIGHUP by
+// themselves. stdin is read by relay mode, and by the hub subcommand with
+// --config-stdin (main passes os.Stdin).
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return ExitError
@@ -51,13 +54,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return ExitOK
 	case "hub":
-		return runHub(ctx, args[1:], stderr)
+		return runHub(ctx, args[1:], stdin, stderr)
 	case "ps", "stop", "logs", "doctor", "init":
 		fmt.Fprintf(stderr, errorPrefix+"%q is not implemented yet\n", args[0])
 		return ExitError
 	default:
-		// Anything else is a server name for relay mode.
-		fmt.Fprintln(stderr, errorPrefix+"relay mode is not implemented yet")
-		return ExitError
+		// Anything else is a server name for relay mode, which refuses the
+		// reserved names and the names that start with "-"
+		// (docs/design/m2-relay.md §3.5).
+		return runRelay(ctx, args, stdin, stdout, stderr)
 	}
 }

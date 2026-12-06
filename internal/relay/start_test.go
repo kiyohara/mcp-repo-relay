@@ -1618,6 +1618,50 @@ func TestStartInheritedFD(t *testing.T) {
 	}
 }
 
+// TestCloseOnExecWhileClosing: closeOnExec does not fail when other
+// goroutines open and close descriptors while it lists them (the bridge and
+// the hub's connections do so while a hub is started). On darwin, the
+// entries of /dev/fd have no type, and a stat of each entry fails with EBADF
+// for one closed in between; the list takes the names only. The calls are
+// counted, not timed.
+func TestCloseOnExecWhileClosing(t *testing.T) {
+	const (
+		workers = 8
+		calls   = 2000
+	)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if file, err := os.Open(os.DevNull); err == nil {
+					_ = file.Close()
+				}
+			}
+		})
+	}
+	failed := 0
+	var first error
+	for range calls {
+		if err := closeOnExec(); err != nil {
+			if failed == 0 {
+				first = err
+			}
+			failed++
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if failed > 0 {
+		t.Errorf("closeOnExec failed %d of %d times; the first: %v", failed, calls, first)
+	}
+}
+
 // TestStartDeadline: the deadline of the wait, by the clock of the relay
 // and not by timing (§5.5). A lock freed just before the deadline is taken
 // and the hub started; one freed just after it is not (no start after the

@@ -73,10 +73,11 @@ const (
 //
 // The flags that the relay adds (docs/design/m2-relay.md §3.4, §5.2) are
 // handled before hub.Run: --lock-fd first (close-on-exec and the check of
-// the lock), then --config-stdin, read from the process's stdin and checked
+// the lock), then --config-stdin, read from stdin (main passes the process's
+// stdin) and checked
 // against --config-sha256. A failure of either ends with ExitError, and
 // nothing is started. Without them the hub runs as in M1.
-func runHub(ctx context.Context, args []string, stderr io.Writer) int {
+func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) int {
 	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
 	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
 	// stderr; when the reader goes first (`hub ... 2>&1 | tee`, Ctrl-C), the
@@ -158,7 +159,7 @@ func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 	var configData []byte
 	if *configStdin {
 		var err error
-		if configData, err = readConfigStdin(os.Stdin, wantDigest); err != nil {
+		if configData, err = readConfigStdin(stdin, wantDigest); err != nil {
 			fmt.Fprintln(stderr, errorPrefix+"hub: "+err.Error())
 			return ExitError
 		}

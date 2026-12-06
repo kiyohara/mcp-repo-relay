@@ -11,5 +11,5 @@ import (
 func main() {
 	// Signals are handled by the subcommands (internal/cli), so that the
 	// tests, which run cli.Run without this function, cover them.
-	os.Exit(cli.Run(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(cli.Run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }

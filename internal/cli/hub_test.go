@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -86,7 +88,7 @@ func TestHubArgs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := Run(context.Background(), append([]string{"hub"}, tt.args...), &stdout, &stderr)
+			code := Run(context.Background(), append([]string{"hub"}, tt.args...), nil, &stdout, &stderr)
 			if code != tt.code {
 				t.Errorf("exit code = %d, want %d (stderr %q)", code, tt.code, stderr.String())
 			}
@@ -753,4 +755,53 @@ func testSocketPath(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "h.sock")
+}
+
+// TestHubConfigStdinFromRun: with --config-stdin, the hub subcommand reads
+// the stdin that Run gets, not the process's (docs/design/m2-relay.md §3.3).
+// The child gets the definition through Run, and /dev/null as its own stdin.
+// The definition matches its digest and is wrong (no command), so the hub
+// ends with 1 at the check of the definition, after the read, with the line
+// of that check; had it read /dev/null, it would end at the digest, and had
+// it ignored the definition, it would fail on the missing file instead.
+func TestHubConfigStdinFromRun(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	definition := []byte("[upstream]\nkind = \"exec\"\n")
+	input := filepath.Join(dir, "definition")
+	if err := os.WriteFile(input, definition, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "srv.toml")
+	digest := sha256.Sum256(definition)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, hubReaderRoleArg, input,
+		"--config", configPath, "--socket", testSocketPath(t), "--key", "ab12",
+		"--config-stdin", "--config-sha256", hex.EncodeToString(digest[:]))
+	cmd.Env = []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir()}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	if code := cmd.ProcessState.ExitCode(); code != ExitError {
+		t.Fatalf("exit code = %d (%v), want %d; stderr:\n%s", code, err, ExitError, stderr.String())
+	}
+	if strings.Contains(stderr.String(), msgConfigIncomplete) || strings.Contains(stderr.String(), "from stdin") {
+		t.Errorf("the hub did not get the definition that Run got; stderr:\n%s", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), configPath) {
+		t.Errorf("stderr does not report the definition %s:\n%s", configPath, stderr.String())
+	}
+	// Only the check of the definition that Run got says this; a hub that
+	// read nothing and went to configPath (which does not exist) would not.
+	if want := `upstream.command: is required when upstream.kind is "exec"`; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr does not have %q, of the check of the definition that Run got:\n%s", want, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
 }

@@ -19,35 +19,110 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 )
 
 // The test binary runs itself again in other roles, because tests must not
 // call `go` at run time (README §14.1):
 //
-//   - cli-test-hub: the hub process. It calls Run with the rest of its
-//     arguments, exactly as main does, and exits with its result. Nothing of
-//     the hub subcommand is repeated here (docs/design/m1-hub.md §6.3).
+//   - hub: the hub that a relay starts. The relay runs [os.Executable(),
+//     "hub", ...] as in production, which is this test binary here, so the
+//     first argument "hub" goes to Run with all the arguments, as main does
+//     (docs/design/m2-relay.md §12.2). It comes first: without it, the hub
+//     would run the tests again, and start relays of its own.
+//   - cli-test-hub: the hub process of the hub tests. It calls Run with the
+//     rest of its arguments, exactly as main does, and exits with its result.
+//     Nothing of the hub subcommand is repeated here (docs/design/m1-hub.md
+//     §6.3).
+//   - cli-test-relay: the relay process (relay mode). It calls Run with the
+//     rest of its arguments and the process's stdin, stdout and stderr, as
+//     main does. Only relaySignalGraceEnv may change it before (see
+//     relayRole).
 //   - cli-test-upstream: an exec upstream for the hub, on a raw TCP listener
 //     (see upstreamMain).
+//   - cli-test-hub-reader: Run with "hub" and the rest of its arguments after
+//     the first, which names a file that Run gets as stdin; the process's own
+//     stdin is another (see hubReaderRole).
+//   - cli-test-stoppable-upstream: the fake upstream of internal/testutil,
+//     which also stops once the file of its first argument exists (see
+//     stoppableUpstreamRole).
 const (
-	hubRoleArg      = "cli-test-hub"
-	upstreamRoleArg = "cli-test-upstream"
+	hubRoleArg               = "cli-test-hub"
+	relayRoleArg             = "cli-test-relay"
+	upstreamRoleArg          = "cli-test-upstream"
+	hubReaderRoleArg         = "cli-test-hub-reader"
+	stoppableUpstreamRoleArg = "cli-test-stoppable-upstream"
 )
+
+// stoppableUpstreamRole is the cli-test-stoppable-upstream role: the fake
+// upstream (fakeupstream.Main with args[1:]), which sends SIGTERM to itself
+// once the file args[0] exists, and so stops as on a SIGTERM of the hub. A
+// test stops an upstream that its hub left behind this way, without a signal
+// to a process id that may have been given to another process meanwhile
+// (TestRelayKilledHub).
+func stoppableUpstreamRole(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, stoppableUpstreamRoleArg+": no stop file")
+		return 64
+	}
+	go func() {
+		if waitForFile(args[0], time.Hour) {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}
+	}()
+	return fakeupstream.Main(args[1:], os.Stderr)
+}
+
+// hubReaderRole is the cli-test-hub-reader role: Run gets the file args[0] as
+// its stdin, so that a hub subcommand that read the process's stdin instead
+// would be seen (TestHubConfigStdinFromRun).
+func hubReaderRole(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, hubReaderRoleArg+": no input file")
+		return 64
+	}
+	input, err := os.Open(args[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, hubReaderRoleArg+": cannot open the input file")
+		return 64
+	}
+	defer func() { _ = input.Close() }()
+	return Run(context.Background(), append([]string{"hub"}, args[1:]...), input, os.Stdout, os.Stderr)
+}
 
 // upstreamReadyPath is the ready_path that the upstream role answers.
 const upstreamReadyPath = "/ready"
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "hub" {
+		os.Exit(Run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	// fake-upstream: the fake upstream of internal/testutil, an MCP server
-	// for the flow of the completion criterion (TestHubFlow).
+	// for the flow of the completion criterion (TestHubFlow, and the relay
+	// tests). fake-docker: the fake docker command (docs/test-doubles.md §6).
 	fakeupstream.RunIfChild()
+	fakedocker.RunIfChild()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case hubRoleArg:
-			os.Exit(Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+			os.Exit(Run(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case relayRoleArg:
+			os.Exit(relayRole(os.Args[2:]))
 		case upstreamRoleArg:
 			os.Exit(upstreamMain(os.Args[2:]))
+		case hubReaderRoleArg:
+			os.Exit(hubReaderRole(os.Args[2:]))
+		case stoppableUpstreamRoleArg:
+			os.Exit(stoppableUpstreamRole(os.Args[2:]))
+		}
+		// The test binary is run with flags only (-test.*). Anything else is
+		// a role that nothing above took: running the tests in that child
+		// would start more children of the same kind (docs/test-doubles.md,
+		// T8), so it ends here at once.
+		if !strings.HasPrefix(os.Args[1], "-") {
+			fmt.Fprintln(os.Stderr, "cli test binary: the first argument is no known role; the tests are not run")
+			os.Exit(64)
 		}
 	}
 
