@@ -44,7 +44,10 @@ stop round alone (cursorafter2); from a state shaped like the one the
 script wrote before it could do a round again (cursorcopy); the variants
 round and the stage 2 stop round that start no probe, the stop round done
 again by stage2 after stage 2 (cursorgui); a cursor-agent.jsonl already
-there stops the redo before anything changes (cursorlater).
+there stops the redo before anything changes (cursorlater). Codex closed
+before the stop helper ran (no stop sent): done again right away
+(codexnow); not then, and stage2 again after stage 2 (codexlater); the
+terminal closed with the round launched, then stage2 again (codexcut).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
@@ -229,7 +232,7 @@ class Sim:
     def pick_pid(self, recent):
         i = recent.rfind("== 止める: ")
         part = recent[i:] if i >= 0 else recent
-        m = re.findall(r"label '([^']*)' の probe の pid", part)
+        m = re.findall(r"label が '([^']*)' の行", part)
         want = m[-1] if m else ""
         rows = re.findall(r"pid (\d+)\s+label (.*?)\s+log (\S+)", part)
         for pid, label, _ in reversed(rows):
@@ -279,6 +282,10 @@ class Sim:
                     print("\n[sim] closing the terminal while %s is open" % key, flush=True)
                     term.hangup()
                     return "interrupted"
+                if stop_cmd and (key, self.host_opens[key]) in self.cfg.get("skip_helper", []):
+                    # The user closes the host before running the stop helper.
+                    print("\n[sim] closing %s before the stop helper" % key, flush=True)
+                    stop_cmd = None
                 if stop_cmd:
                     self.helper(stop_cmd)
                     stop_cmd = None
@@ -978,7 +985,7 @@ def sc_cursorgui(s):
     rec = s.expect_round(st, "cursor-ide-stop", "done")
     if rec:
         att = rec.get("attempts", [])
-        if len(att) != 2 or any(a["runs"] for a in att) or "after stage 2" not in att[1].get("redone_why", ""):
+        if len(att) != 2 or any(a["runs"] for a in att) or "in a later stage2" not in att[1].get("redone_why", ""):
             s.fail("cursor-ide-stop: attempts %s" % [(len(a["runs"]), a.get("redone_why")) for a in att])
         if not runs_after_launch(s, rec) or not rec.get("stop_sessions"):
             s.fail("cursor-ide-stop: no run or no stop session after the redo")
@@ -991,6 +998,87 @@ def sc_cursorgui(s):
         s.fail("a stop session was left")
     s.expect_transcript("Cursor（IDE）の止める回をやり直しますか？", "the stop round was not offered again")
     s.expect_report(2, "-- round cursor-ide-stop, attempt 2 of 3: done")
+
+
+def check_codex_redone(s, st, before, first_note):
+    """codex-stop done again after a first attempt with no stop: the attempt kept, the new
+    attempt with its own runs and stops, the Claude Code rounds untouched."""
+    rec = s.expect_round(st, "codex-stop", "done")
+    if not rec:
+        return
+    att = rec.get("attempts", [])
+    if len(att) != 1 or any(x.get("stops") for x in att[0].get("stop_sessions", [])) \
+            or not any(first_note in n for n in att[0]["notes"] + [att[0].get("redone_why", "")]):
+        s.fail("codex-stop: the first attempt: %s" % [(a["status"], a["notes"], a.get("redone_why")) for a in att])
+    sess = rec.get("stop_sessions", [])
+    if not sess or not sess[0].get("stops") or sess[0].get("prior_stops") != 0:
+        s.fail("codex-stop: the attempt done again sent no stop: %s" % [(x.get("mode"), x.get("prior_stops")) for x in sess])
+    if not runs_after_launch(s, rec) or (att and set(b["run"] for b in att[0]["runs"]) & set(b["run"] for b in rec["runs"])):
+        s.fail("codex-stop: the runs of the two attempts are mixed")
+    for rid in ("claude-D", "claude-D2", "claude-B-redo"):
+        a, b = before["rounds"].get(rid), st["rounds"].get(rid)
+        if a != b:
+            s.fail("%s changed when codex-stop was done again" % rid)
+    s.expect_report(2, "codex-stop #1 ")
+    s.expect_report(2, "-- round codex-stop, attempt 1 of 2: done")
+    s.expect_transcript("2つ目のターミナルに「済みました」と出るまで、Codex を閉じないでください",
+                        "the stop round did not say to keep the host open first")
+    s.expect_transcript("<- いま止めるのは、この行", "the row of the pid to type was not marked")
+
+
+def claude_rounds(s):
+    st = s.state()
+    return {"rounds": {r: st["rounds"].get(r) for r in ("claude-D", "claude-D2", "claude-B-redo")}}
+
+
+def sc_codexnow(s):
+    """(v) Codex closed before the stop helper ran: done again right away."""
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    before = {"rounds": {r: st["rounds"].get(r) for r in ("claude-D", "claude-D2", "claude-B-redo")}}
+    check_codex_redone(s, st, before, "right away")
+    s.expect_transcript("codex-stop: この回では、probe を一度も止めていません（止めた回数 0）",
+                        "the round with no stop was not told")
+
+
+def sc_codexlater(s):
+    """(vi) Not done again then; stage 2 ends; stage2 again does codex-stop again (alone)."""
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    s.expect_round(st, "codex-stop", "done", "no stop was sent")
+    if not st.get("stage2_done"):
+        s.fail("stage 2 did not end")
+    s.run("status")
+    s.expect_transcript("Codex の止める回（止めた回数 0、または途中で止まった回）は、やり直せます",
+                        "status did not say codex-stop can be done again")
+    before = claude_rounds(s)
+    cur = st["rounds"].get("cursor-ide-stop")
+    s.run("stage2")
+    st2 = s.state()
+    check_codex_redone(s, st2, before, "no stop was sent")
+    if st2["rounds"].get("cursor-ide-stop") != cur or st2.get("stage2_done") != st.get("stage2_done"):
+        s.fail("the Cursor (IDE) stop round or the time stage 2 was done changed")
+
+
+def sc_codexcut(s):
+    """(vii) The terminal closed with codex-stop launched (no stop sent; the shape of the real
+    run); stage2 again asks, then does it again."""
+    s.run("stage1")
+    s.run("stage2", interrupt=("prompt", "stop-redo-codex-stop"))
+    st = s.state()
+    rec = s.expect_round(st, "codex-stop", "launched")
+    if rec and ([x.get("status") for x in rec.get("stop_sessions", [])] != ["waiting"]
+                or rec["stop_sessions"][0].get("stops")):
+        s.fail("codex-stop is not shaped like the real run: %s" % rec.get("stop_sessions"))
+    before = claude_rounds(s)
+    s.run("stage2")
+    st = s.state()
+    check_codex_redone(s, st, before, "interrupted after the launch")
+    s.expect_round(st, "cursor-ide-stop", "done")
+    if not st.get("stage2_done"):
+        s.fail("stage 2 did not end")
 
 
 # The keys of the state after stage 1 of the real run (2026-12-06), names only: the redo
@@ -1086,6 +1174,11 @@ SCENARIOS = {
                                             {"start": False}, {"start": False}, {}]},
                    "answers": {"gui-redo-cursor-ide-variants": "y", "gui-redo-cursor-ide-stop": ["y", "n"],
                                "redo-cursor-ide-stop": "y"}}, sc_cursorgui),
+    # Codex closed before the stop helper (the 2nd Codex launch is codex-stop).
+    "codexnow": ({"skip_helper": [("codex", 2)], "answers": {"stop-redo-codex-stop": "y"}}, sc_codexnow),
+    "codexlater": ({"skip_helper": [("codex", 2)],
+                    "answers": {"stop-redo-codex-stop": "n", "redo-codex-stop": "y"}}, sc_codexlater),
+    "codexcut": ({"skip_helper": [("codex", 2)], "answers": {"redo-codex-stop": "y"}}, sc_codexcut),
 }
 
 

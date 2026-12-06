@@ -822,7 +822,7 @@ def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, prec
     return store.round(rid)
 
 
-def gui_round(ctx, store, rid, stage, lines, inline=None):
+def gui_round(ctx, store, rid, stage, lines, inline=None, observe=True):
     """Cursor (IDE): the user opens the folder; inline runs while it is open."""
     rec = store.round(rid) or store.new_round(rid, "cursor-ide", stage)
     head("%s: Cursor（IDE）で %s を開きます" % (rid, ctx.check))
@@ -843,33 +843,44 @@ def gui_round(ctx, store, rid, stage, lines, inline=None):
     store.save()
     collect(ctx, store, rid, HOSTS["cursor-ide"]["log"])
     rec = store.round(rid)
-    rec["answers"].update(ask_observations("cursor-ide"))
+    if observe:
+        rec["answers"].update(ask_observations("cursor-ide"))
     return rec
 
 
 NO_LAUNCH_NOTE = "no launch of the probe in this round (0 runs); not done again then"
 
 
-def gui_round_until(ctx, store, rid, stage, lines, inline=None, before_again=None):
-    """gui_round; when Cursor started no probe in it, say so and ask whether to do it again
-    (the attempt is kept in the round's "attempts"). before_again runs before each new try."""
+def gui_round_until(ctx, store, rid, stage, lines, inline=None, before_again=None, stop_round=False):
+    """gui_round; when Cursor started no probe in it (or, in a stop round, no stop was sent),
+    say so and ask whether to do it again (the attempt is kept in the round's "attempts").
+    before_again runs before each new try. A stop round asks this before its questions."""
     while True:
-        rec = gui_round(ctx, store, rid, stage, lines, inline)
+        rec = gui_round(ctx, store, rid, stage, lines, inline, observe=not stop_round)
+        if rec["runs"] and (not stop_round or stops_sent(rec)):
+            break
         if rec["runs"]:
-            return rec
-        head("%s: Cursor（IDE）は、この回で probe を一度も起動しませんでした（起動 0 回）" % rid)
-        say("Agents のウィンドウで開いた、または MCP server が無効のまま、のことがあります。")
-        say("やり直すと、この回の記録（起動 0 回、答え、時刻）は「前の試み」として残ります。")
-        say("やり直さなければ、起動 0 回として記録して進みます（後から %s でやり直せます）。"
+            tell_unstopped(rid, "Cursor", False)
+            why, note = "no stop was sent; done again right away", NO_STOP_NOTE
+        else:
+            head("%s: Cursor（IDE）は、この回で probe を一度も起動しませんでした（起動 0 回）" % rid)
+            say("Agents のウィンドウで開いた、または MCP server が無効のまま、のことがあります。")
+            say("やり直すと、この回の記録（起動 0 回、答え、時刻）は「前の試み」として残ります。")
+            why, note = "no run of the probe; done again right away", NO_LAUNCH_NOTE
+        say("やり直さなければ、そのまま記録して進みます（後から %s でやり直せます）。"
             % ctx.command_line("stage1" if stage == 1 else "stage2"))
         if not ask_yes("gui-redo-" + rid, "%s の回を、いまやり直しますか？" % rid):
-            rec["notes"].append(NO_LAUNCH_NOTE)
+            rec["notes"].append(note)
             store.save()
-            return rec
+            break
         rec["status"] = "done"
-        store.archive_attempt(rid, "no run of the probe; done again right away")
+        store.archive_attempt(rid, why)
         if before_again:
             before_again()
+    if stop_round:
+        rec["answers"].update(ask_observations("cursor-ide"))
+        store.save()
+    return rec
 
 
 def ask_observations(key):
@@ -1172,8 +1183,9 @@ def cursor_redo_candidate(store):
 
 
 def cursor_stop_again(store):
-    """Whether the stop round of Cursor (IDE) can be done (again) after stage 2: "not-run"
-    (stage 1 had no run then, and has one now) or "no-run" (done with no run of the probe)."""
+    """Whether the stop round of Cursor (IDE) can be done (again): "not-run" (stage 1 had no
+    run then, and has one now), "no-run" (done with no run of the probe) or "no-stop" (done
+    with no stop sent)."""
     rec = store.round("cursor-ide-stop")
     if not used(store, "cursor-ide") or not rec:
         return None
@@ -1181,6 +1193,8 @@ def cursor_stop_again(store):
         return "not-run"
     if rec["status"] == "done" and not rec["runs"]:
         return "no-run"
+    if unstopped(rec):
+        return "no-stop"
     return None
 
 
@@ -1540,7 +1554,7 @@ def stage2(ctx):
     if not os.access(ctx.probe, os.X_OK):
         raise Abort("probe がありません: %s" % ctx.probe)
     if store.data.get("stage2_done"):
-        if not stage2_cursor_again(ctx, store):
+        if not stage2_again(ctx, store):
             say("段 2 は済んでいます（%s）。最後に: %s" % (store.data["stage2_done"], ctx.command_line("cleanup")))
             write_report(ctx, store, 2)
         return
@@ -1560,35 +1574,34 @@ def stage2(ctx):
     say("必要なものを写し終えたら: %s" % ctx.command_line("cleanup"))
 
 
-def stage2_cursor_again(ctx, store):
-    """After stage 2: the stop round of Cursor (IDE) only (asked first), when it was not run
-    because stage 1 had no run (and now it has), or started no probe. stage2_done stays."""
-    rec = store.round("cursor-ide-stop")
-    started = rec is not None and rec["status"] in ("pending", "launched")
-    why = cursor_stop_again(store)
-    if not started and not why:
+def stop_rounds_open(store):
+    """The stop rounds (Codex, Cursor (IDE)) that a stage2 after stage 2 goes back to: one that
+    can be done again (no stop sent, or the Cursor (IDE) cases), or one left unfinished."""
+    out = []
+    for rid in ("codex-stop", "cursor-ide-stop"):
+        rec = store.round(rid)
+        again = unstopped(rec) if rid == "codex-stop" else cursor_stop_again(store)
+        if again or (rec is not None and rec["status"] in ("pending", "launched")):
+            out.append(rid)
+    return out
+
+
+def stage2_again(ctx, store):
+    """After stage 2: the stop rounds of Codex and Cursor (IDE) only (each asked first); the
+    Claude Code rounds are never done again here (the order of section 1.1). stage2_done stays."""
+    rids = stop_rounds_open(store)
+    if not rids:
         return False
-    if started:
-        head("Cursor（IDE）の止める回のやり直しが、途中で止まっていました。続けます")
-    else:
-        head("段 2 は済んでいます（%s）" % store.data["stage2_done"])
-        if why == "not-run":
-            say("Cursor（IDE）の止める回は、段 1 で probe が起動しなかったので、行っていません。")
-            say("段 1 の Cursor（IDE）の回をやり直したので、いま行えます。")
-            q = "Cursor（IDE）の止める回を行いますか？"
-        else:
-            say("Cursor（IDE）の止める回では、Cursor が probe を一度も起動しませんでした（起動 0 回）。")
-            say("1回目の記録は、「前の試み」として残ります。")
-            q = "Cursor（IDE）の止める回をやり直しますか？"
-        say("段 2 のほかの回（Claude Code の D、D2、Codex の止める回）は、やり直しません。")
-        if not ask_yes("redo-cursor-ide-stop", q):
-            return False
+    head("段 2 は済んでいます（%s）。止める回（%s）を、もう一度行えます" % (store.data["stage2_done"], "、".join(rids)))
+    say("Claude Code の回（D、D2、B のやり直し）は、やり直しません。")
     if read_session(ctx):
         say("前の実行の、止める手順のセッションが残っていました。いま閉じます。")
         close_session(ctx, store)
-    s2_cursor(ctx, store, again=not started)  # an interrupted one is collected, not repeated unasked
+    s2_codex(ctx, store)
     write_report(ctx, store, 2)
-    head("Cursor（IDE）の止める回が済みました")
+    s2_cursor(ctx, store)
+    write_report(ctx, store, 2)
+    head("段 2 の止める回が済みました")
     say("報告: %s" % report_path(ctx, 2))
     say("必要なものを写し終えたら: %s" % ctx.command_line("cleanup"))
     return True
@@ -1781,7 +1794,9 @@ def stop_lines(ctx, host_title, close):
         "  2つ目のターミナル（新しいタブ）を開き、そこで次を実行します:",
         "  " + ctx.command_line("stop") + "   [act:stop-helper]",
         "  §4.7 の手順（probe を止める、待つ、host を見る）を1歩ずつ案内します。",
-        "済んだと出たら、ここに戻って、%s を閉じます（%s）。" % (host_title, close),
+        "  ※ 2つ目のターミナルに「済みました」と出るまで、%s を閉じないでください。" % host_title,
+        "    先に閉じると、probe を止められず、この回をやり直すことになります。",
+        "2つ目のターミナルに「済みました」と出たら、ここに戻って、%s を閉じます（%s）。" % (host_title, close),
     ]
 
 
@@ -1790,7 +1805,8 @@ def new_session(ctx, store, rid, key, mode, step):
     running before that launch are left out of the stop steps; the stops sent in
     earlier sessions of the round count towards the limit of 5."""
     rec = store.round(rid) or {}
-    prior = sum(len(x.get("stops", [])) for x in rec.get("stop_sessions", []))
+    # The earlier attempts of a round done again count too (the limit is for the whole round).
+    prior = stops_sent(rec) + sum(stops_sent(a) for a in rec.get("attempts", []))
     exclude = [{"pid": p["pid"], "label": p["label"]} for p in step.get("probes_before", [])]
     s = {"round": rid, "host": key, "log": "cursor.jsonl" if key == "cursor-ide" else HOSTS[key]["log"],
          "since": iso(now_utc()), "status": "waiting", "mode": mode, "stops": [], "notes": [],
@@ -1800,6 +1816,12 @@ def new_session(ctx, store, rid, key, mode, step):
             "pid %d (%s)" % (p["pid"], p["label"]) for p in exclude))
     write_session(ctx, s)
     return s
+
+
+def stops_sent(rec):
+    """The stops of a round (or an attempt), over all its stop sessions; one whose sending
+    was not confirmed counts too."""
+    return sum(len(x.get("stops", [])) for x in (rec or {}).get("stop_sessions", []))
 
 
 def excluded(s, p):
@@ -1899,7 +1921,26 @@ def stage1_had_runs(store, rids):
     return any(store.round(r) and store.round(r)["runs"] for r in rids)
 
 
+NO_STOP_NOTE = ("no stop was sent in this round (the host was closed before the stop steps, or no "
+                "probe was running); not done again then")
+
+
+def unstopped(rec):
+    """A stop round done (or interrupted, then collected) with no stop sent."""
+    return rec is not None and rec["status"] == "done" and not stops_sent(rec)
+
+
+def tell_unstopped(rid, title, later):
+    head("%s: この回では、probe を一度も止めていません（止めた回数 0）" % rid)
+    say("止める手順（§4.7）の前に %s が閉じられたか、止めるときに probe が動いていませんでした。" % title)
+    say("やり直すと、この回の記録は「前の試み」として残ります。止めた回数の上限（5 回）は、回の全体で数えます。")
+    if later:
+        say("Claude Code の回（D、D2、B のやり直し）は、やり直しません。")
+
+
 def s2_codex(ctx, store):
+    """Also offers the round again when it ended with no stop sent: right away (before the
+    questions), and in a later stage2 (after stage 2 too)."""
     rid = "codex-stop"
     if not used(store, "codex"):
         return
@@ -1907,6 +1948,14 @@ def s2_codex(ctx, store):
     if rec and rec["status"] == "launched":
         finish_interrupted(ctx, store, rid, "codex.jsonl", "interrupted after the launch")
         close_session(ctx, store, rid)
+    rec = store.round(rid)
+    if unstopped(rec):
+        tell_unstopped(rid, "Codex", True)
+        if ask_yes("redo-codex-stop", "Codex の止める回をやり直しますか？"):
+            store.archive_attempt(rid, "no stop was sent; done again in a later stage2")
+        elif NO_STOP_NOTE not in rec["notes"]:
+            rec["notes"].append(NO_STOP_NOTE)
+            store.save()
     if resolved(store.round(rid)):
         return
     if not stage1_had_runs(store, ["codex", "codex-prompt", "codex-variants"]):
@@ -1915,6 +1964,25 @@ def s2_codex(ctx, store):
         return
     lines = CODEX_LINES[:3] + ["2. /mcp と入力し、probe を見ます。プロンプトは送りません。まだ終了しません。"] \
         + stop_lines(ctx, "Codex", "exit")
+    while True:
+        s2_codex_once(ctx, store, rid, lines)
+        rec = store.round(rid)
+        if stops_sent(rec):
+            break
+        tell_unstopped(rid, "Codex", False)
+        if not ask_yes("stop-redo-" + rid, "Codex の止める回を、いまやり直しますか？"):
+            rec["notes"].append(NO_STOP_NOTE)
+            store.save()
+            break
+        rec["status"] = "done"
+        store.archive_attempt(rid, "no stop was sent; done again right away")
+    rec = store.round(rid)
+    rec["answers"].update(ask_observations("codex"))
+    rec["status"] = "done"
+    store.save()
+
+
+def s2_codex_once(ctx, store, rid, lines):
     store.new_round(rid, "codex", 2)
     store.save()
     cli_round(ctx, store, rid, "codex", 2, [([], {}, lines)], "codex.jsonl", questions=False,
@@ -1943,15 +2011,11 @@ def s2_codex(ctx, store):
         rec["ended_at"] = iso(now_utc())
         store.save()
         collect(ctx, store, rid, "codex.jsonl")
-    rec = store.round(rid)
-    rec["answers"].update(ask_observations("codex"))
-    rec["status"] = "done"
-    store.save()
 
 
-def s2_cursor(ctx, store, again=False):
-    """again: asked after stage 2 (stage2_cursor_again); a round that started no probe is
-    then done again. A round not run because stage 1 had no run is done once stage 1 has one."""
+def s2_cursor(ctx, store):
+    """Also offers the round (asked first) when it was not run because stage 1 had no run (and
+    now it has), started no probe, or sent no stop: in a later stage2, after stage 2 too."""
     rid = "cursor-ide-stop"
     if not used(store, "cursor-ide"):
         return
@@ -1960,11 +2024,24 @@ def s2_cursor(ctx, store, again=False):
         finish_interrupted(ctx, store, rid, "cursor.jsonl", "interrupted after the launch")
         close_session(ctx, store, rid)
     why = cursor_stop_again(store)
-    if why == "not-run":
-        store.archive_attempt(rid, "not run then (stage 1 had no run of the probe); the stage 1 "
-                              "round of Cursor (IDE) was done again since")
-    elif why == "no-run" and again:
-        store.archive_attempt(rid, "no run of the probe; done again after stage 2")
+    if why:
+        if why == "not-run":
+            head("%s: 段 1 で probe が起動しなかったので、行っていません" % rid)
+            say("段 1 の Cursor（IDE）の回をやり直したので、いま行えます。")
+            q, note = "Cursor（IDE）の止める回を行いますか？", ("not run then (stage 1 had no run of the probe); "
+                                                         "the stage 1 round of Cursor (IDE) was done again since")
+        elif why == "no-run":
+            head("%s: Cursor（IDE）は、この回で probe を一度も起動しませんでした（起動 0 回）" % rid)
+            say("やり直すと、この回の記録は「前の試み」として残ります。")
+            q, note = "Cursor（IDE）の止める回をやり直しますか？", "no run of the probe; done again in a later stage2"
+        else:
+            tell_unstopped(rid, "Cursor", True)
+            q, note = "Cursor（IDE）の止める回をやり直しますか？", "no stop was sent; done again in a later stage2"
+        if ask_yes("redo-" + rid, q):
+            store.archive_attempt(rid, note)
+        elif why == "no-stop" and NO_STOP_NOTE not in store.round(rid)["notes"]:
+            store.round(rid)["notes"].append(NO_STOP_NOTE)
+            store.save()
     if resolved(store.round(rid)):
         return
     if not stage1_had_runs(store, CURSOR_STAGE1):
@@ -2002,8 +2079,9 @@ def s2_cursor(ctx, store, again=False):
         "   はずです）で、probe と probe-notype が有効なことを確かめます（この2つだけ）。プロンプトは送りません。",
         "   一覧に probe も probe-notype も出ないときは、Cursor を終了せずに、エディタのウィンドウで",
         "   このフォルダを開いているかを確かめます。",
-        "2. このターミナルに戻ります。§4.7 の止める手順は、ここで進めます。",
-    ], inline=inline)
+        "2. このターミナルに戻ります。§4.7 の止める手順は、ここで進めます。手順が「止める手順が済みました」",
+        "   と出るまで、Cursor を終了しないでください。",
+    ], inline=inline, stop_round=True)
     store.round(rid)["status"] = "done"
     store.save()
 
@@ -2105,8 +2183,11 @@ def plan_claude_d(ctx, s):
         say("最初に %s を止めます。起動し直さなければ、2つ目を SIGKILL で止めます。" % first)
         say("残りの1つは対照として残します。claude-code 32022 は「2025-11-25 だけに対応」の data を")
         say("返すので、すでに省かれている見込みがいちばん高い server かもしれません（§4.7）。")
+        say("label と /mcp の server の対応: %s。止めるのは、その server の probe のプロセスだけで、"
+            % "、".join("%s = %s" % (x, label_to_server(x)) for x in [first] + rest))
+        say("Claude Code 本体は止めません。「対照」は、止めずに残して、止めた server と D2 で比べる server です。")
         kill = ask_choice("d-kill", "SIGKILL で止めてよいのはどれですか（もう一方は対照）？",
-                          [(x, x) for x in rest])
+                          [(x, "%s（/mcp では %s）" % (x, label_to_server(x))) for x in rest])
         plan.update(kill_candidates=[kill], sigkill_allowed=True, controls=[x for x in rest if x != kill])
     return plan
 
@@ -2245,13 +2326,16 @@ def round_processes(ctx, s):
     return [p for p in probe_processes(ctx) if not excluded(s, p)]
 
 
-def show_processes(ctx, s):
+def show_processes(ctx, s, want=None):
+    """want: the label to stop now; its row is marked, so that the pid typed is from that row."""
     allp = probe_processes(ctx)
     procs = [p for p in allp if not excluded(s, p)]
     if not procs:
         say("この回の probe は動いていません（pgrep なら何も出ません）。")
     for p in procs:
         mine = " （この host）" if p["log"] == s["log"] else ""
+        if want is not None and p["label"] == want and p["log"] == s["log"]:
+            mine += "  <- いま止めるのは、この行"
         say("  pid %-7d label %-22s log %s%s" % (p["pid"], p["label"], p["log"], mine))
     for p in allp:
         if excluded(s, p):
@@ -2263,7 +2347,7 @@ def stop_one(ctx, s, label, sig):
     """Steps 1-3: list the probes, the user types the pid, send only to a probe."""
     while True:
         head("止める: %s を SIG%s で（1〜3）" % (label, sig))
-        procs = show_processes(ctx, s)
+        procs = show_processes(ctx, s, want=label)
         if not procs:
             c = ask_choice("no-probe", "止めるものがありません。どうしますか？", [
                 ("again", "もう一度一覧にする"), ("skip", "この止める手順を飛ばす（何も動いていなかったと記録する）")])
@@ -2271,8 +2355,10 @@ def stop_one(ctx, s, label, sig):
                 s["notes"].append("no probe was running when %s was to be stopped" % label)
                 return None
             continue
+        # The pid of the row of this label (marked above), not of a candidate chosen before.
         text = normalize_answer(ask_text(
-            "pid", "label %r の probe の pid を入力してください（空なら、もう一度一覧にします）" % label))
+            "pid", "上の一覧で、label が %r の行（<- の行）の pid を入力してください（空なら、もう一度一覧にします）"
+            % label))
         if not text:
             continue
         if not text.isdigit() or int(text) not in [p["pid"] for p in procs]:
@@ -2778,6 +2864,9 @@ def status(ctx):
     if store.data.get("stage1_done") and cursor_redo_candidate(store):
         say("Cursor（IDE）の回（%s）は、やり直せます: %s"
             % (cursor_redo_candidate(store), ctx.command_line("stage1")))
+    cs = store.round("codex-stop")
+    if unstopped(cs) or (cs and cs["status"] == "launched" and not stops_sent(cs)):
+        say("Codex の止める回（止めた回数 0、または途中で止まった回）は、やり直せます: %s" % ctx.command_line("stage2"))
     why = cursor_stop_again(store) if store.data.get("stage1_done") else None
     if why:
         say("Cursor（IDE）の止める回は、%s: %s" % ("行えます" if why == "not-run" else "やり直せます",
