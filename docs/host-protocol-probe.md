@@ -1,9 +1,9 @@
 # MCP host の挙動を確かめる（mcp-host-probe）
 
-各 MCP host（Claude Code、Codex、Cursor の IDE と cursor-agent）が、プロジェクト単位の stdio の MCP server をどう起動し、最初に何を送るかを、記録して確かめるための道具と手順。M2（relay）の設計の前に行う（README §10 の D14、§12 の M2）。ただし、M2 の設計メモは、ユーザーの決定（2026-12-04）で、この確認を待たずに書かれた。確認の結果で埋める箇所（C1〜C8）と、この文書の手順との対応は、§1 の前の「M2 の設計メモの C1〜C8 との対応」にある。
+各 MCP host（Claude Code、Codex、Cursor の IDE と cursor-agent）が、プロジェクト単位の stdio の MCP server をどう起動し、最初に何を送るかを、記録して確かめるための道具と手順。`server/discover` を扱う PR（stdio の中継。設計メモの Q3）の前に行う（README §10 の D14。前の版は「M2（relay）の設計の前に行う」。D54 で改めた。§12 の M2）。ただし、M2 の設計メモは、ユーザーの決定（2026-12-04）で、この確認を待たずに書かれた。確認の結果で埋める箇所（C1〜C8）と、この文書の手順との対応は、§1 の前の「M2 の設計メモの C1〜C8 との対応」にある。
 
 - **手順（§3、§4、§7）は、ユーザー本人が自分の手で実行する前提で書いてある。** エージェントは host を起動しない。host の起動は、ユーザーのアカウント、承認、host 自身による user 側の状態の書き換えを伴うため（§1）。
-- **この文書の手順は、まだ誰も実行していない。** 道具（`mcp-host-probe`）は、自動テストと、手で作った入力で確かめてある（§8）。host についての記述は、公式ドキュメントの要約と推測で、実行した結果で直す。
+- **最小限の回と続きの回は、2026-12-06 に、ユーザーが本物の host で行った**（結果は §6。§1.2 と §4 の「分かった」の記述も、その結果）。**フラグの回と全部の回は、まだ誰も実行していない。** 道具（`mcp-host-probe`）は、自動テストと、手で作った入力で確かめてある（§8）。host についてのほかの記述は、公式ドキュメントの要約と推測で、実行した結果で直す。
 - 始める前に §1 を読む。host を起動すると何が残り、何が動くかをまとめてある。**特に、§1.1 の「最小限の回を、いま始める場合の条件」と「Claude Code の順番の決まり」**（守らないと、Claude Code の測り直しに 7 日かかりうる）。
 - **フラグの回（§4.7 の「自分で終わる回」、§4.8、§4.9。probe のフラグ `--exit-after`、`--exit-on-tool-call`、`--initialize-delay`、`--linger` を使う回）の注意。** 詳しくは各節。
   - Claude Code の順番の決まり（§1.1）は、フラグの回にも当てはまる。Claude Code のフラグの回は、どれも D2 の後に行う。
@@ -39,6 +39,8 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 
 （2026-12-05）probe に、PR #39 で、`--initialize-delay`、`--exit-after`、`--exit-on-tool-call`、`--exit-code`、`--exit-max`、`--linger` が入った（§2.1）。それを使う手順を、§4.7 の「自分で終わる回」、§4.8、§4.9 に書き、新しい回（フラグの回。§1.1）にまとめた。C6 の値は `summary` に出るようになった（§5）。
 
+（2026-12-06）最小限の回と続きの回を行った（§6.1）。C1、C2、C4、C5、C6 は、この2つの回の範囲で分かった（§6.2、§6.3）。C7 は最初の動き（§6.2 の 14）だけ、C8 は手で止める回（17、18）だけ。C3 は未測定（フラグの回）。上の表の C1 の行の「メモの §10.2 の仮の値」は、`-32601` で確定した（§6.3）。
+
 ## 1. host を起動する前に知っておくこと
 
 ### 1.1 どの host にも共通すること
@@ -53,7 +55,7 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
   - Codex: `-c`（`--config`）で設定の値を上書きでき、`mcp_servers.<名前>.enabled` で server を無効にできる（どちらもドキュメント）。2つを組み合わせて、user 側の server を起動のときだけ無効にできるはず（組み合わせは推測。試していない）。
   - Cursor（IDE）: 起動のしかたでは止められない（記載なし）。設定の一覧で、global の server を、確認の間だけ手で無効にする（切り替えがプロジェクトごとか、全体かは書かれていない）。
   - cursor-agent: 記載なし。`agent mcp disable <名前>` で無効にできるが、プロジェクトごとかどうかは書かれていない。
-- **プロンプトを送らない。** 手順は、host を開き、MCP server の状態を見て、閉じるだけで済むように組んである（MCP の接続と tool の一覧までは、モデルなしで進むはず。推測）。プロンプトを送ると、モデルを呼び、契約の利用枠か、API key の従量課金を使う。送るのは、手順が「任意」「モデルを呼ぶ」と書いている箇所（`tools/call` の確認、Codex で server が起動しない場合の最初の発言、§4.7 の手で止める回の 6 の「要求をきっかけに起動し直すか」、§4.7 の自分で終わる回の 7 の `--exit-on-tool-call`）だけで、送るかどうかは自分で決める。
+- **プロンプトを送らない。** 手順は、host を開き、MCP server の状態を見て、閉じるだけで済むように組んである（MCP の接続と tool の一覧までは、モデルなしで進むはず。推測。2026-12-06 の確認では、4つの host とも、プロンプトを送らずに握手まで進んだ。ただし Codex は、tool を呼ぶまで server を動かし続けないことがある。§6.2 の 7）。プロンプトを送ると、モデルを呼び、契約の利用枠か、API key の従量課金を使う。送るのは、手順が「任意」「モデルを呼ぶ」と書いている箇所（`tools/call` の確認、Codex で server が起動しない場合の最初の発言、§4.7 の手で止める回の 6 の「要求をきっかけに起動し直すか」、§4.7 の自分で終わる回の 7 の `--exit-on-tool-call`）だけで、送るかどうかは自分で決める。
 - **プロンプトを送らなくても、モデルを使わないとは言い切れない。** host を開いただけで裏でモデルを使うことがないとは、どの host のドキュメントにも書かれていない。Claude Code のドキュメントには、待機中でも session recap と idle compaction が token を使うことがある、とある。開いたら、長く放置せずに閉じる。
 - **Claude Code の判断は、runtime を指定した回で行う。** Claude Code は、stdio の server に新しい版を尋ねるのを 7 日間省くことがあり、この状態の消し方は公開されていない（§4.1）。一度この状態になると、何も設定しない起動は、元の条件では測り直せない。D14 の判断に使うのは、`MCP_SDK_GENERATION=v2` と `MCP_PROTOCOL_NEGOTIATION=auto` を付けた回（§4.1 の B）。何も設定しない回（A）は、初めての1回だけが参考になる。
 - **host は、自分の user 側の状態を書き換える。** 承認や trust の選択、最近開いたフォルダ、セッションの履歴などが、確認用のフォルダのパスと一緒に残る。保存場所が公開されていないものがあり、**片付け（§7）をしても、完全には元に戻せないことがある。**
@@ -61,7 +63,7 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 - **本物の `op`、token、E2E リポジトリ（`mcp-repo-relay-e2e`）は使わない。** 設定ファイルに `env` を書かず、`--record-env` に足す変数は §2.3 の2つだけにする（§4.7〜§4.9 で足すものはない。§4.9 の Claude Code の設定も、同じ2つ）。`op` に届きうるのは、上に書いた user 側の MCP server と hook の経路だけ。
 - **signal を送るのは probe のプロセスだけ。** §4.7 の手で止める回では、ターミナルから probe に signal を送って止める。§4.7 の止める行は、その pid のコマンドラインが probe 本体（probe の絶対パスと ` serve ` で始まる）のときだけ signal を送り、そうでなければ何も送らない形にしてある。host、user 側のほかの MCP server、ほかのプロセスには送らない。フラグの回（§4.7 の自分で終わる回、§4.8、§4.9）では、probe に signal を送らない（host の動きを見る回なので）。送るのは、host を閉じても残った probe を片付けるときだけ（§7）。
 
-**所要の見込み**（まだ誰も実行していないので、見込み）
+**所要の見込み**（書いた時点では誰も実行していなかったので、見込み。最小限の回と続きの回は、やり直しを含めて、2026-12-06 の 10:53〜14:15 UTC に行った（§6.1）。表の時間は直していない）
 
 回は4つに分かれる。行う順は、最小限、続き、フラグの回、全部（全部とフラグの回は、どちらか、または両方を省いてもよい）。M2 の設計に効く順は、C1 と C2（最小限）、C8（続きとフラグの回。設計メモの B2 の材料）、C3（フラグの回。B1 の材料）。C1〜C8 と手順の対応は、§1 の前の表。
 
@@ -98,14 +100,16 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 
 「ドキュメント」の列は、2026-11-27 に公式ドキュメントを取得して、本文への問い合わせで確かめたこと（全文を一字ずつ読んではいない。mcp のページは長く、取得できたのは途中まで）。「推測、記載なし」の列は、書かれていないことと、それを補った見込み。host のバイナリは、この文書を書くときにも、レビューのときにも、一度も起動していない。
 
+（2026-12-06）最小限の回と続きの回で分かったことを、「推測、記載なし」の列に「**分かった（2026-12-06）:**」として足した。版は §6.2 の 1。ほかの見込みは、確かめていないまま。
+
 **Claude Code（CLI）** — 出典: <https://code.claude.com/docs/en/mcp>、<https://code.claude.com/docs/en/debug-your-config>、<https://code.claude.com/docs/en/settings>、<https://code.claude.com/docs/en/costs>
 
 | | ドキュメントで確かめたこと | 推測、または記載がないこと |
 |---|---|---|
 | プロジェクトに置くもの | 確認用のプロジェクトの `.mcp.json`（自分で作る） | |
-| host の user 側に残るもの | `~/.claude.json` が「trust の決定などの、プロジェクトごとの状態」を持つ。stdio の server に新しい版を尋ねるのを 7 日間省くことがある、という状態がある（§4.1） | project server の承認の選択の保存場所。trust は `~/.claude.json` の `projects["<path>"].hasTrustDialogAccepted` で表される（PR #5 のレビューの指摘。この文書の作者は確かめていない）。「7 日間省く」状態の保存場所と消し方。セッションの履歴が user 側に残る（推測） |
-| 承認、trust | 対話セッションは、project の server を使う前に承認を求める。`claude mcp list` は、承認前の project server には接続せず `⏸ Pending approval (run claude to approve)` と表示し、承認済みの server には接続して health を確かめる。`claude -p` は、承認を求めずに project の server を読み込む。`.claude/settings.local.json` の `enabledMcpjsonServers` での事前の承認は、trust 済みのフォルダでだけ効く | 承認の画面の選択肢の文言。新しいフォルダで出る trust の確認の文言 |
-| モデル、課金 | 待機中でも session recap と idle compaction が token を使うことがある。`claude -p "<プロンプト>"` はプロンプトを送る | 起動して `/mcp` を見て終了するだけなら、ほとんど使わない（推測）。`claude mcp list` はモデルを呼ばない（推測） |
+| host の user 側に残るもの | `~/.claude.json` が「trust の決定などの、プロジェクトごとの状態」を持つ。stdio の server に新しい版を尋ねるのを 7 日間省くことがある、という状態がある（§4.1） | project server の承認の選択の保存場所。trust は `~/.claude.json` の `projects["<path>"].hasTrustDialogAccepted` で表される（PR #5 のレビューの指摘。この文書の作者は確かめていない）。「7 日間省く」状態の保存場所と消し方。セッションの履歴が user 側に残る（推測）。**分かった（2026-12-06）:** 2.1.337 では、B の後にも、運転中に server を止めた後にも、次の起動で「省く」状態にならなかった（§6.2 の 2。保存場所と消し方は分からないまま） |
+| 承認、trust | 対話セッションは、project の server を使う前に承認を求める。`claude mcp list` は、承認前の project server には接続せず `⏸ Pending approval (run claude to approve)` と表示し、承認済みの server には接続して health を確かめる。`claude -p` は、承認を求めずに project の server を読み込む。`.claude/settings.local.json` の `enabledMcpjsonServers` での事前の承認は、trust 済みのフォルダでだけ効く | 承認の画面の選択肢の文言。新しいフォルダで出る trust の確認の文言。**分かった（2026-12-06）:** 新しいフォルダで、trust と project server の承認の両方を聞かれた（文言は控えていない） |
+| モデル、課金 | 待機中でも session recap と idle compaction が token を使うことがある。`claude -p "<プロンプト>"` はプロンプトを送る | 起動して `/mcp` を見て終了するだけなら、ほとんど使わない（推測）。`claude mcp list` はモデルを呼ばない（推測）。**分かった（2026-12-06）:** プロンプトを送らずに、握手と `tools/list` まで進んだ（裏でモデルを使ったかは分からない） |
 | 片付け | `claude mcp reset-project-choices` で承認の選択を戻せる（次の起動で、すべての project server についてもう一度聞かれる） | trust の記録と「7 日間省く」状態の消し方 |
 
 **Codex（CLI）** — 出典: <https://developers.openai.com/codex/mcp>（転送先 <https://learn.chatgpt.com/docs/extend/mcp?surface=cli>）、config reference
@@ -114,8 +118,8 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 |---|---|---|
 | プロジェクトに置くもの | 確認用のプロジェクトの `.codex/config.toml`（自分で作る） | |
 | host の user 側に残るもの | user 側の設定に `projects.<path>.trust_level`（`trusted` / `untrusted`）というキーがあり、「project または worktree」ごとに付く。tool 一覧のキャッシュがある。ログのフォルダは `log_dir`（既定は `$CODEX_HOME/log`） | trust を選ぶと、Codex が `~/.codex/config.toml` に書き込む（推測）。キャッシュの保存場所。セッションの履歴（推測） |
-| 承認、trust | project の `.codex/` の設定は、trust した project でだけ読み込まれる。tool の呼び出しには承認の設定（`default_tools_approval_mode`）がある | trust の与え方（初回の起動時に聞かれる、は推測）。server 単位の承認は書かれていない |
-| モデル、課金 | 使える tool 一覧のキャッシュがなければ、「thread の開始時」に server を起動する | TUI を開いただけで server が起動するのか、最初の発言（モデルを呼ぶ）が要るのかは分からない。`codex mcp list` が server を起動するかも書かれていない |
+| 承認、trust | project の `.codex/` の設定は、trust した project でだけ読み込まれる。tool の呼び出しには承認の設定（`default_tools_approval_mode`）がある | trust の与え方（初回の起動時に聞かれる、は推測）。server 単位の承認は書かれていない。**分かった（2026-12-06）:** 初めての起動で、trust と server の承認を聞かれた |
+| モデル、課金 | 使える tool 一覧のキャッシュがなければ、「thread の開始時」に server を起動する | TUI を開いただけで server が起動するのか、最初の発言（モデルを呼ぶ）が要るのかは分からない。`codex mcp list` が server を起動するかも書かれていない。**分かった（2026-12-06）:** TUI を開いただけで server が起動した。ただし、起動のしかたが2通り見えた（きっかけは分からない）: 開いてから閉じるまで動かし続ける形と、tool の一覧を取るためだけに短く起動して閉じ（`/mcp` は「not started (1 tool)」）、tool を呼んだときに、その server だけを起動して動かし続ける形（§6.2 の 7 の注）。`codex mcp list` は試していない |
 | 片付け | | user 側の設定の `projects."<path>"` の項目を自分で消す（推測） |
 
 **Cursor（IDE）** — 出典: <https://cursor.com/docs/context/mcp>
@@ -124,8 +128,8 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 |---|---|---|
 | プロジェクトに置くもの | 確認用のプロジェクトの `.cursor/mcp.json`（自分で作る） | |
 | host の user 側に残るもの | | server の有効・無効の保存場所。最近開いたフォルダの履歴、workspace ごとの状態（推測） |
-| 承認、trust | 設定で server ごとに有効・無効を切り替える。無効の server は読み込まれない。tool の呼び出しは、既定で毎回承認を求める | 追加した直後に有効になっているか。フォルダを開いたときに trust の確認が出るか |
-| モデル、課金 | | server を有効にして tool の一覧が出るところまでは、モデルを呼ばない（推測） |
+| 承認、trust | 設定で server ごとに有効・無効を切り替える。無効の server は読み込まれない。tool の呼び出しは、既定で毎回承認を求める | 追加した直後に有効になっているか。フォルダを開いたときに trust の確認が出るか。**分かった（2026-12-06）:** 段 1 の試みは3回（§6.1 の 5、9、10）。1回目（Agents のウィンドウで開いた）は起動 0 回で、MCP の状態は見ていない。2回目（`check` の1つ上のフォルダを開いた）は、trust を許可したが、一覧に probe が出ず、起動 0 回。3回目（エディタのウィンドウで `check` を開いた）は、trust を許可し、一覧で server を自分で有効にして、起動された（エディタのウィンドウで開く。§4.3） |
+| モデル、課金 | | server を有効にして tool の一覧が出るところまでは、モデルを呼ばない（推測）。**分かった（2026-12-06）:** プロンプトを送らずに、握手まで進んだ（裏でモデルを使ったかは分からない）。フォルダを開いたときに server を起動する（段 2 の回では、各 server を2回）。運転中に終わった server は、300 秒後に自動で起動し直した（§6.2 の 17、18） |
 | 片付け | | `probe` で始まる server を無効にしてからフォルダを消す。有効・無効の状態そのものの消し方は書かれていない |
 
 **cursor-agent（CLI）** — 出典: <https://cursor.com/docs/cli/mcp>、<https://cursor.com/docs/cli/reference/permissions>
@@ -135,10 +139,10 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 | プロジェクトに置くもの | IDE と同じ `.cursor/mcp.json` | |
 | host の user 側に残るもの | `mcp enable <name>` は、server を「ローカルの承認済みの一覧」に足す。tool の許可は `<project>/.cursor/cli.json` か `~/.cursor/cli-config.json` に書く | 承認済みの一覧の保存場所 |
 | 承認、trust | 新しい server には確認が出る。`--approve-mcps` で確認を省ける。`mcp list` は対話メニューで、状態を見るだけでなく、server を有効にもできる。`mcp disable <name>` は、その server を「読み込まず、承認も求めない」状態にする | `mcp disable` が承認を取り消すのか、無効の印を足すだけなのか（ドキュメントの書き方は後者）。承認を取り消す方法 |
-| モデル、課金 | | `mcp list` と `mcp list-tools` はモデルを呼ばない（推測）。server を起動するかどうかも明記はない |
+| モデル、課金 | | `mcp list` と `mcp list-tools` はモデルを呼ばない（推測）。server を起動するかどうかも明記はない。**分かった（2026-12-06）:** `mcp list` は server を起動しなかった。`mcp list-tools <名前>` は、承認の前は「has not been approved」で失敗し（終了コード 1）、server を起動しなかった。対話の `cursor-agent` で trust を許可した後は、プロンプトを送らずに、両方の server が起動された |
 | 片付け | | 承認済みの一覧から消す方法は書かれていない。`mcp disable` は server 名ごと（`probe`、`probe-notype`、変種のそれぞれ） |
 
-コマンド名は、ドキュメントでは `agent`。README と `progress.md` は `cursor-agent` と書いている。この Mac でどちらの名前で入っているかは、実行するときに確かめる。
+コマンド名は、ドキュメントでは `agent`。README と `progress.md` は `cursor-agent` と書いている。この Mac でどちらの名前で入っているかは、実行するときに確かめる（2026-12-06 の確認は `cursor-agent` で行った）。
 
 ### 1.3 最小限の回と続きの回を、スクリプトで進める
 
@@ -154,7 +158,7 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 - host は、ターミナルの環境をそのまま受け取る（足すのは、その回の変数だけ）。host の起動の形は §4 と同じ `cd "${CHECK:?}" && [変数] host`。stdin と stdout が端末でなければ、何も起動しない。
 - 報告は `bin/manual/host-probe/report-1.txt` と `report-2.txt`（gitignore 済み）。`summary` の行と、画面で見たこと（選んで答える）を、§6.2 の項目ごとに並べる。ユーザー名、`HOME`、`TMPDIR` のランダムな部分は伏せる。結論（設計メモ §10.3 のどの場合か）は書かない。
 - 片付けは `run.sh cleanup`（§7）。残った probe の確認と、`BASE` を消す前の確認。host の user 側の状態は、§7 の案内を出すだけで、スクリプトは触らない。
-- `sim.py` は、模擬の host（`simhost.sh`）で、スクリプトそのものを確かめる（本物の host は起動しない）。host が何を見せ、何を送るかは、本物で行うまで分からない。
+- `sim.py` は、模擬の host（`simhost.sh`）で、スクリプトそのものを確かめる（本物の host は起動しない）。host が何を見せ、何を送るかは、本物で行うまで分からない（最小限の回と続きの回は、2026-12-06 に本物の host で行った。§6）。
 
 ## 2. 道具
 
@@ -452,6 +456,8 @@ cat "${CHECK:?}/.mcp.json" "${CHECK:?}/.codex/config.toml" "${CHECK:?}/.cursor/m
 - error を返しただけで「7 日間省く」状態になるかどうかは、書かれていない。この状態の保存場所と消し方も、書かれていない。
 - 新しい握手で使うメソッドの名前は、ドキュメントに出てこない。`server/discover` でない名前なら、probe は `-32601` を返し、記録にはその名前が残る（変種のフラグは効かない）。
 
+**分かった（2026-12-06）:** A（環境変数なし。2.1.332）でも、B、D、D2（2.1.337）でも、最初のメッセージは `server/discover` だった。D と D2 でも省かれなかった（§6.2 の 2）。D は、下の段落の「B の直後」ではなく、B の起動の約 42 分後に行った。下の段落は、書いた時点の見込みのまま残す。
+
 このため、**1回目の起動の結果で、2回目以降の最初のメッセージが変わりうる。** 「`first message` が `initialize` だったから、この host は `server/discover` を使わない」とは、1回の起動からは言えない（v1 の runtime が選ばれただけ、または省かれただけ、ということがある）。**D14 の判断は、runtime と negotiation を指定した B の回で行う。** A、B、D、D2、C の順に測る（表の行の順とは違う）。A は最初の1回。D は B の直後に行い、D のセッションの中で、運転中に probe を止める手順（§4.7。C8）を行う。D2 は、その後の起動。C は、D2 の後に行う（`legacy` は、すべての server を従来の握手にする設定なので、「省く」状態に左右されない見込み【推測】）。
 
 **A、B、D、D2 の間には、probe を読み込む Claude Code の起動を、ほかに挟まない。`CHECK` での `claude mcp list` と `claude mcp get`、確認用の `.mcp.json` を渡す `--strict-mcp-config` での起動、GUI（§4.6）から `CHECK` を開く起動、サブフォルダや worktree（§4.5）からの起動、フラグの回（§4.7 の自分で終わる回、§4.8、§4.9）の起動も含む（一覧は §1.1 の「probe を読み込む Claude Code の起動」）。これらは D2 の後に行う。** `CHECK` と関係のないフォルダでの、ふだんの Claude Code の使用は、この決まりの外（「省く」状態が server ごとに持たれる、という見立てに立つ【推測】。§1.1）。 A、B、D の間には、probe を止める手順（§4.7 の手で止める回）も挟まない。ドキュメントは「省く」きっかけの例に、尋ねられた server が終了したときを挙げている。ほかの起動や止める手順を挟むと、D が測るもの（B の回（error を返し、ふつうに閉じた）の後に省かれるか）と混ざる。7 日を過ぎたときと、順番を誤ったときの戻り方は §1.1 にある。
@@ -546,8 +552,9 @@ D の回では、4（`/mcp` を見る）の後、5（`/exit`）の前に、§4.7
 - **承認が済んだ後は、`claude mcp list` でも probe が起動されるはず**（ドキュメント: 承認済みの server には接続して health を確かめる。承認前は `⏸ Pending approval (run claude to approve)` と表示するだけで、接続しない）。対話セッションを開かずに握手を記録できるが、セッションのときと同じ握手になるかは分からないので、A〜D と D2 は対話セッションで測り、`claude mcp list` の結果は別の行として控える。**`CHECK`（とその下、`check-wt`）での `claude mcp list` と `claude mcp get` は、D2 の後に実行する**（server に接続して確かめてから終わらせるので、「7 日間省く」きっかけに当たりうる。§1.1 の「Claude Code の順番の決まり」）。probe は `CHECK` の `.mcp.json`（project の設定）にだけあるので、ほかのフォルダで実行したものは probe を読み込まない見込み。
 - **user 側の MCP server を読み込ませずに起動する方法**（§1.1）: `claude --strict-mcp-config --mcp-config "${CHECK:?}/.mcp.json"`。`.mcp.json` をプロジェクトの設定として読むのではなく、渡した server だけを読み込む、別の経路になる（README の D2 の「プロジェクト単位の登録」そのものの確認にはならない）。使った回は、§6.1 にそう書く。**この起動も、D2 の後に行う**（確認用の `.mcp.json` を渡すので、どのフォルダで実行しても probe を読み込む）。
 - ログ: `/mcp`、`claude mcp get probe`、`claude --debug=mcp`（`--debug-file <path>` で出力先を指定）。
-- stdio の server には `CLAUDE_PROJECT_DIR` が渡る（ドキュメント。probe は値を記録する）。cwd はドキュメントに書かれていない。`command` と `args` の相対パスは、`.mcp.json` の場所ではなく、起動したフォルダを基準に解決される（ドキュメント）。
+- stdio の server には `CLAUDE_PROJECT_DIR` が渡る（ドキュメント。probe は値を記録する）。cwd はドキュメントに書かれていない（2026-12-06 の確認では、`CHECK` で起動したとき、cwd も `CLAUDE_PROJECT_DIR` も `CHECK` だった）。`command` と `args` の相対パスは、`.mcp.json` の場所ではなく、起動したフォルダを基準に解決される（ドキュメント）。
 - `--safe-mode` は、MCP server を含む自分の設定をまとめて無効にするので、この確認には使えない（probe も読み込まれない）。
+- 分かった（2026-12-06。2.1.337）: 運転中に終わった server を、自動では起動し直さない。`/mcp` で、その server を選んで reconnect すると、新しいプロセスが起動される（§6.2 の 17、18）。
 
 ### 4.2 Codex（CLI）
 
@@ -572,6 +579,7 @@ D の回では、4（`/mcp` を見る）の後、5（`/exit`）の前に、§4.7
    ```
 
 6. かたまりがない（`no such file` と出る）場合: ドキュメントは「thread の開始時に server を起動する」としている。TUI を開いただけでは起動されず、最初の発言が要るのかもしれない。**発言するとモデルを呼ぶ**（§1.1）。試すなら、もう一度起動して「`probe_ping` という tool を呼んで」と送り、ログを見る。
+   - 分かった（2026-12-06。0.174.0）: TUI を開いただけで probe が起動した。ただし、起動のしかたが2通りあり、後の形では、tool の一覧を取るためだけに短く起動して閉じ、tool を呼んだときに、その server だけを起動して動かし続けた（§6.2 の 7 の注）。
 
 **`first message` が `server/discover` だった場合だけ**、設定ファイルを変種入りに置き換えて、2 から繰り返す。
 
@@ -599,12 +607,14 @@ EOF
 
 - ログ: `/mcp`。ログのフォルダは `log_dir`（既定は `$CODEX_HOME/log`）。server の stderr がどこに出るかは書かれていない。
 - server の項目に `cwd`、`env`、`env_vars`（親の環境から引き継ぐ変数の名前）がある。`env_vars` があるので、**既定では親の環境をすべては渡さない可能性がある**（推測）。`env names` と `PATH` の行で分かる。
+  - 分かった（2026-12-06）: 既定では、9 個の変数だけを渡した（§6.2 の 13）。`PATH` の先頭に Codex 自身のフォルダが足される。stdio は pipe。cwd は起動したフォルダ（`CHECK`）。
+  - 分かった（同）: `server/discover` に `-32022` を返すと、stdin を閉じて server を起動し直し、`initialize` から始める（§6.2 の 5）。
 - `cwd` の項目があるので、cwd が repo root にならない場合の回避策の候補になる（README §11-2）。
 - `startup_timeout_sec` の既定は 10 秒。relay が 1Password の承認を待つ時間（README §6.2 の例は 120 秒）より短いので、M2 で扱いを決める（§10）。
 
 ### 4.3 Cursor（IDE）
 
-**注意: Cursor には、エディタ（IDE）のウィンドウと、Agents のウィンドウがある。この節の手順は、エディタのウィンドウで行う。** 2026-12-06 の段 1 では、Agents のウィンドウでフォルダを選んでも、probe は起動せず、MCP server の一覧も出なかった。エディタのウィンドウは、VS Code と同じ形（左にファイルの一覧）の画面で、メニューの File > Open Editor Window（版によっては Open Cursor Editor Window）か、コマンドパレットの Open Editor Window で開くはず（Cursor のフォーラムの説明による。公開のドキュメントでは確かめられていない）。空で開いたら、そのウィンドウで File > Open Folder を使う。ターミナルの `cursor --classic` で開く方法も挙がっているが、その場合の Cursor はターミナルの環境を受け継ぎうるので、§4.6 の PATH の確認では、起動のしかたとして控える。MCP server の一覧に `probe` が出ないときは、Cursor を終了せずに（回を終えずに）、エディタのウィンドウでこのフォルダを開いているかを確かめる。
+**注意: Cursor には、エディタ（IDE）のウィンドウと、Agents のウィンドウがある。この節の手順は、エディタのウィンドウで行う。** 2026-12-06 の段 1 の1回目の試みは、Agents のウィンドウでフォルダを選び、probe は起動しなかった（起動 0 回。MCP server の状態は見ていない）。エディタのウィンドウは、VS Code と同じ形（左にファイルの一覧）の画面で、メニューの File > Open Editor Window（版によっては Open Cursor Editor Window）か、コマンドパレットの Open Editor Window で開くはず（Cursor のフォーラムの説明による。公開のドキュメントでは確かめられていない）。空で開いたら、そのウィンドウで File > Open Folder を使う。ターミナルの `cursor --classic` で開く方法も挙がっているが、その場合の Cursor はターミナルの環境を受け継ぎうるので、§4.6 の PATH の確認では、起動のしかたとして控える。MCP server の一覧に `probe` が出ないときは、Cursor を終了せずに（回を終えずに）、エディタのウィンドウでこのフォルダを開いているかを確かめる。同じ日の2回目の試みは、`CHECK` の1つ上のフォルダを開いてしまい、trust は許可したが、一覧に probe が出ず、やはり起動 0 回だった。3回目（エディタのウィンドウで `CHECK` を開き、一覧で server を自分で有効にした）で測れた（§6.1）。
 
 1. 版を控える（メニューの Cursor > About Cursor）。
 2. Cursor を起動し、File > Open Folder で、`CHECK` のフォルダ（§3.2 の `printf` の出力にあるパス）を開く（PATH の確認を兼ねるなら、起動のしかたも控える。§4.6）。フォルダの trust を聞かれたら、許可する。
@@ -661,6 +671,7 @@ EOF
 
 - `command`、`args`、`env` で `${workspaceFolder}`、`${env:NAME}`、`${userHome}` などが使える（ドキュメント）。cwd が repo root にならない場合は、`"args": ["github", "--root", "${workspaceFolder}"]` が回避策の候補になる（README §11-2）。
 - server のプロセスをいつ起動するか（ウィンドウを開いたときか、有効にしたときか）、cwd、PATH、プロトコルバージョンは、ドキュメントに書かれていない。
+  - 分かった（2026-12-06。3.33.23）: フォルダを開いたときに起動した（段 2 の回では、各 server を2回。1回目は約 1 秒で stdin の EOF）。cwd は `CHECK`。PATH はターミナルとほぼ同じで、末尾に Cursor 自身のフォルダが足される。最初のメッセージは `initialize`（2025-11-25）で、`server/discover` は送らない（変種の回は要らなかった）。`type` のない `probe-notype` も起動された。運転中に終わった server は、300 秒後に自動で起動し直した（§6.2 の 17、18）。
 
 ### 4.4 cursor-agent（CLI）
 
@@ -694,6 +705,7 @@ EOF
    ```
 
 5. かたまりがない（`no such file` と出る）場合は、`mcp list` と `mcp list-tools` が server を起動しないということ（ドキュメントに明記がない）。対話の `agent` を同じフォルダで起動して、プロンプトを送らずに MCP の状態を見て終了し、もう一度要約を見る。
+   - 分かった（2026-12-06。2026.12.04-3564be9）: この Mac のコマンド名は `cursor-agent`。`mcp list` は server を起動しなかった。`mcp list-tools <名前>` は、承認の前は「has not been approved」で失敗し（終了コード 1）、server を起動しなかった。対話の `cursor-agent` で trust を許可した後は、`probe` と `probe-notype` が、それぞれ2回起動された（1回目は約 3.5 秒で stdin の EOF）。最初のメッセージは `initialize`（2025-11-25）。
 
 ### 4.5 サブフォルダと git worktree からの起動（cwd の確認。README §11-2）
 
@@ -775,6 +787,8 @@ Cursor（IDE）は、File > Open Folder で、`check-wt` のフォルダを開�
 ### 4.7 運転中に probe が終わる（C8。手で止める回は続きの回、自分で終わる回はフラグの回）
 
 設計メモ `docs/design/m2-relay.md`（PR #37）の案では、relay は、運転中に hub を失って続けられないとき、その要求に error を返して終わる（メモの §8、§9.2。終了コードは 3。起動し直した hub が ready の前に失敗したときは 1 か 2。運転中の動きはメモの §14 の B2 で、ユーザーの判断がまだ）。そのとき host が server を自動で起動し直すか、何回、どの間隔で、何をきっかけに起動し直すか、利用者に何が見えるか、利用者が何をすれば戻るかを確かめる（メモの §0.8 の C8。メモの §14 の B2 の材料）。
+
+**手で止める回の結果（2026-12-06）** は §6.2 の 17、18。Claude Code は起動し直さず、`/mcp` の reconnect で戻った。Cursor（IDE）は 300 秒後に自動で起動し直した（この節の待ち（60 秒を2回）では捉えられない。§9）。Codex は、起動のしかたで分かれた。自分で終わる回（フラグの回）は、まだ行っていない。
 
 **この節の2つの回と、分かること、分からないこと**
 
@@ -1396,37 +1410,65 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 
 | # | 日付 | host と版 | 起動したフォルダ、コマンド、環境変数 | 登録していた server | 要約の `run`（先頭の pid で足りる） | 聞かれたこと（trust、承認）、気づいたこと |
 |---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
+| 1 | 2026-12-06 10:53 | Claude Code 2.1.332（A） | `CHECK` で `claude`。環境変数なし | `probe` | 26731（10:54:03） | trust と `probe` の承認を聞かれ、許可した。`/mcp` で connected。閉じるときに SIGINT |
+| 2 | 2026-12-06 10:59 | Claude Code 2.1.337（B。`client` の行。`claude --version` は A の前に取った 2.1.332 だけで、途中で自動で上がった） | `CHECK` で `MCP_SDK_GENERATION=v2 MCP_PROTOCOL_NEGOTIATION=auto claude` | `probe`、`probe-32022`、`probe-32603` | 29385、29388、29389（どれも 11:14:52。起動から約 15 分後） | 承認を聞かれ、許可した。`/mcp` で connected。2つの環境変数は probe に届いた |
+| 3 | 2026-12-06 11:17 | Codex `codex-cli` 0.174.0（`client` は `codex-mcp-client` 0.174.0） | `CHECK` で `codex` | `probe` | 29833（11:17:22）、30332（11:18:28） | trust と承認を聞かれ、許可した。`/mcp` で connected。プロンプトを送らずに probe が起動した。1つ目の run は `exit` の記録がない（次の回の起動の時点でも動いていた） |
+| 4 | 2026-12-06 11:19 | Codex 0.174.0（変種の回） | `CHECK` で `codex` | `probe`、`probe-32022`、`probe-32603` | 計 4 run（例: 30511。11:19:56〜11:20:04） | `-32022` の probe は、error の後に何も届かずに stdin を閉じられ、約 260 ms 後に起動し直された |
+| 5 | 2026-12-06 11:23 | Cursor（IDE）、1回目の試み（版は控えていない） | Cursor で File > Open Folder > `check` | `probe`、`probe-notype` | なし（起動 0 回） | Agents のウィンドウで開いた（手順の取り違え）。MCP の状態は見ていない。やり直した（#9、#10） |
+| 6 | 2026-12-06 11:24 | cursor-agent 2026.12.04-3564be9 | `CHECK` で `cursor-agent mcp list`（この Mac のコマンド名は `cursor-agent`） | `probe`、`probe-notype` | なし | 終了コード 0。probe は起動されなかった |
+| 7 | 2026-12-06 11:25 | cursor-agent（同） | `CHECK` で `cursor-agent mcp list-tools probe`、続けて `probe-notype` | 同 | なし | どちらも終了コード 1。承認の前なので「has not been approved」で失敗し、probe は起動されなかった |
+| 8 | 2026-12-06 11:26 | cursor-agent（同。対話。`client` は `Cursor` 1.0.0） | `CHECK` で `cursor-agent` | 同 | 32052、32053（11:26:50）、32232、32233（11:26:55） | trust を許可した。両方の server が、それぞれ2回起動された（1回目は約 3.5 秒で stdin の EOF） |
+| 9 | 2026-12-06 13:26 | Cursor（IDE）3.33.23、2回目の試み | Cursor で File > Open Folder（開いたのは `check` の1つ上のフォルダ） | `probe`、`probe-notype` | なし（起動 0 回） | trust を許可した。一覧に probe が出なかった。開いたフォルダの取り違え。やり直した |
+| 10 | 2026-12-06 13:31 | Cursor（IDE）3.33.23、3回目の試み（`client` は `cursor-vscode` 1.0.0） | Cursor のエディタのウィンドウで File > Open Folder > `check` | `probe`、`probe-notype` | 22161（13:32:52）、22165（13:33:00） | trust を許可し、一覧で server を自分で有効にした。両方とも起動され、握手した。`server/discover` を送らないので、変種の回は行っていない |
+| 11 | 2026-12-06 11:41 | Claude Code 2.1.337（D） | `CHECK` で `MCP_SDK_GENERATION=v2 claude` | `probe`、`probe-32022`、`probe-32603` | 35926、35927、35928（11:41:33）。reconnect の後に 44302（11:57:26）、44401（11:57:31） | §4.7 の手で止める回: 11:47:40 に `claude-code`（pid 35926）を SIGTERM、11:53:41 に `claude-code 32022`（pid 35927）を SIGKILL。対照は `claude-code 32603`。SIGTERM の後にモデルを呼んだ（任意の 6）。どちらも起動し直されず、`/mcp` の reconnect で戻した |
+| 12 | 2026-12-06 12:00 | Claude Code 2.1.337（D2） | `CHECK` で `MCP_SDK_GENERATION=v2 claude` | 同 | 46240、46242、46243（12:00:26） | 3つとも `server/discover` から始まった（C4）。`/mcp` で connected |
+| 13 | 2026-12-06 12:03 | Codex 0.174.0（止める回、1回目の試み） | `CHECK` で `codex` | `probe`、`probe-32022`、`probe-32603` | 計 4 run（例: 49145。12:03:59〜12:04:00） | 止めないまま閉じた。やり直した |
+| 14 | 2026-12-06 13:34 | Codex 0.174.0（止める回、2回目の試み） | 同 | 同 | 計 6 run（例: 22675。13:34:42〜13:36:13） | 13:35:10 に `codex`（pid 22675）を SIGTERM。4.8 秒後（13:35:15）に `codex` だけが起動し直され、握手と `tools/list` の後、約 2 秒で閉じられた。58 秒後（13:36:13）にも同じ。`/mcp` は failed。止める手順の途中で閉じた。オーケストレーターが、ユーザーの確認を得て、スクリプトの記録を手で戻し、やり直した |
+| 15 | 2026-12-06 13:42 | Codex 0.174.0（止める回、3回目の試み） | 同 | 同 | 計 20 run（例: 24847。13:43:01〜13:44:17。4 run ずつ 5 回） | 止めるときに、動いている probe がなかった（起動しては短く閉じる形。§6.2 の 7）。やり直した |
+| 16 | 2026-12-06 13:46 | Codex 0.174.0（止める回、4回目の試み） | 同 | 同 | 計 4 run（例: 27984。13:47:04） | 止めないまま閉じた。やり直した |
+| 17 | 2026-12-06 13:53 | Codex 0.174.0（止める回、5回目の試み） | 同 | 同 | 計 20 run（例: 29474。13:53:42〜14:01:31） | tool を呼んだ（モデルを呼ぶ）。`codex` の probe（pid 29931、13:53:59）が起動して動き続けた。13:56:39 にそれを SIGTERM。60 秒の間は新しい run がなく、`/mcp` は failed。13:58:38 の run は、`/mcp` を開いたときの短い起動（オーケストレーターの読み。§6.2 の 17）。SIGKILL は試していない |
+| 18 | — | Cursor（IDE）（止める回、1回目） | — | — | — | 起動していない（その時点で、段 1 の Cursor（IDE）の回に run がなかった）。段 1 をやり直した後に #19 を行った |
+| 19 | 2026-12-06 14:03 | Cursor（IDE）3.33.23（止める回、2回目） | Cursor のエディタのウィンドウで File > Open Folder > `check` | `probe`、`probe-notype` | 31391、31392（14:03:17）、31762、31763（14:03:19）、33595（14:08:56）、34673（14:14:45） | 14:03:56 に `cursor`（pid 31762）を SIGTERM、14:09:45 に `cursor notype`（pid 31763）を SIGKILL。どちらも、ちょうど 300 秒後に、自動で起動し直された（スクリプトの待ちの後。§6.2 の 17、18）。止めた server は「Needs Attention」と「Error - Show Output」になり、起動し直すと Connected に戻った（ユーザーの画面の写し） |
+
+（2026-12-06）上の表は、最小限の回（段 1）と続きの回（段 2）を、`scripts/manual/host-probe/run.sh`（§1.3）で、ユーザーが本物の host で行った記録。時刻は UTC で、時刻の順ではなく、host の回の順に並べた（段 1 の Cursor（IDE）の3回目は、段 2 の Claude Code の回より後）。ターミナルは Ghostty。probe の cwd は、測れた run の全部で確認用のフォルダ（`check`）（起動 0 回の試みは除く。Cursor（IDE）の2回目の試みは、`check` の1つ上を開いた）。報告（スクリプトが書いたもの）と生のログは、リポジトリに入れていない。PATH は写していない（§6.2 の 11、13 に要点だけ）。環境変数の名前を全部書いたのは、Codex と cursor-agent だけ（どちらも渡す変数が少ない。§6.2 の 13）。ほかの host は要点だけ。
 
 ### 6.2 確かめる項目と、結果の欄
 
 | # | 項目 | Claude Code | Codex | Cursor（IDE） | cursor-agent |
 |---|---|---|---|---|---|
-| 1 | host の版、`client` の行 | | | | |
-| 2 | 最初のメッセージ（Claude Code は A〜D と D2 の回ごと） | | | | |
-| 3 | 名乗るプロトコルバージョン（`initialize` の値、または `_meta` の値） | | | | |
-| 4 | `server/discover` に `-32601` を返した後（`initialize` に戻るか。戻るときの版） | | | | |
-| 5 | 同、`-32022`（対応する版の一覧つき） | | | | |
-| 6 | 同、`-32603` | | | | |
-| 7 | probe を何回起動するか。error の後に起動し直すか | | | | |
-| 8 | cwd（確認用のプロジェクトの直下で起動したとき） | | | | |
-| 9 | cwd（サブフォルダで起動したとき。設定が見つかるかも） | | | | |
-| 10 | cwd（git worktree で起動したとき） | | | | |
-| 11 | PATH と `lookup`（ターミナルから起動） | | | | |
-| 12 | PATH と `lookup`（GUI から起動。M4） | | 対象外 | | 対象外 |
-| 13 | 渡される環境変数（親の環境の全部か、一部か。host 固有の名前） | | | | |
-| 14 | 終わり方（`exit` の行）、stderr の扱い（`stdio` の行） | | | | |
-| 15 | §1.2 の「推測、記載なし」のうち、分かったこと（承認、trust、モデルの呼び出し、残ったもの） | | | | |
-| 16 | Cursor だけ: `probe-notype`（`type` なし）も起動されたか | 対象外 | 対象外 | | |
-| 17 | C8: 運転中に probe を SIGTERM で止めたとき（§4.7）。自動で起動し直したか。起動し直したなら、何回、どの間隔で、何をきっかけに（自分で、画面を開いたとき、要求のとき）。画面に何が出たか。起動し直さないなら、利用者の操作で戻せたか（操作の名前と場所） | | | | 対象外（対話の `agent` は任意） |
-| 18 | C8: 同、SIGKILL で止めたとき | | | | 同上 |
-| 19 | C7: 閉じ方ごとの `stop`、`after the stop`、`heartbeats`、`killed`、`exit` の行（§4.8 の 7。`probe-linger60` と `probe-linger2`）と、host が probe より先に終わったか（§4.8 の 5 の、`probe-linger60` の `pgrep`）。`stop:` の行がなく、70 秒後も残った probe は「host は止めなかった」（§4.8 の 6）。(0) ふつうの閉じ方はフラグの回、(1)、(2) は全部の回。押した回数など、閉じ方も書く | | | | §4.4 の記録の `exit` の行 |
-| 20 | C3: `probe-delay150` の `initialize` と `during the delay` の行（打ち切った時間と打ち切り方。答えを受け取ったなら（`messages` で `initialize` の後に `notifications/initialized` が続いたなら）「150 秒以上」。続かなければ、画面に失敗と出た時刻と「probe は止めない」。§4.9 の 5）、打ち切った後に起動し直したか、待つ間の画面と操作。`probe-delay4` の結果（Claude Code は、`/mcp` の Protocol の行を `probe-nodelay` と比べて）。Codex は `startup_timeout_sec = 180` の回も（1回目が約 10 秒で打ち切られたときだけ意味がある。§4.9） | | | | 任意（§4.9 の 8） |
-| 21 | C6: `HOME`、`TMPDIR`、`XDG_STATE_HOME` の値と、ターミナルの値との違い（§5 の「環境の値を見る」。ユーザー名とランダムな部分は伏せる） | | | | |
-| 22 | C8: probe が自分で終わったとき（§4.7 の自分で終わる回。`--exit-after 30s`、終了コード 3）。自動で起動し直したか。起動し直したなら、何回（5 回で止まる。6 回目の probe が出れば「5 回以上」）、どの間隔で（`previous run:` の行）、何をきっかけに。画面に何が出たか。起動し直さないなら、利用者の操作で戻せたか。17、18 と違ったか | | | | 対象外 |
-| 23 | C8: tool の呼び出しに error を返して終わったとき（§4.7 の自分で終わる回の 7。任意、モデルを呼ぶ）。error が利用者とモデルにどう見えたか。起動し直したか、何をきっかけに | | | | 対象外 |
+| 1 | host の版、`client` の行 | A は 2.1.332（`claude --version` と `client` の `claude-code 2.1.332`）。B、D、D2 は `client` の `claude-code 2.1.337`（途中で自動で上がった。2.1.337 の `--version` は取っていない） | `codex-cli 0.174.0`。`client` は `codex-mcp-client 0.174.0` | 3.33.23（About）。`client` は `cursor-vscode 1.0.0` | 2026.12.04-3564be9（`--version`）。`client` は `Cursor 1.0.0`（対話の回） |
+| 2 | 最初のメッセージ（Claude Code は A〜D と D2 の回ごと） | A: `server/discover`。B: 3つの server とも `server/discover`。D（B の起動の約 42 分後。手順の「B の直後」ではない）: 3つとも `server/discover`（reconnect の後の2つも）。D2: 3つとも `server/discover`（止めなかった対照の `claude-code 32603` も）。この版（2.1.337）では、B（error を返し、ふつうに閉じた）の後にも、運転中に止めた後にも、省かれなかった（C4）。C: 未測定（全部の回） | `server/discover`（どの run も。`-32022` の後に起動し直した run だけは `initialize`。5） | `initialize`（`probe` も `probe-notype` も） | `initialize`（対話の回。`mcp list` と `mcp list-tools` では起動されなかった） |
+| 3 | 名乗るプロトコルバージョン（`initialize` の値、または `_meta` の値） | `server/discover` の `_meta` は 2026-07-28。`initialize` は 2025-11-25（probe も 2025-11-25 で答えた） | `_meta` は 2026-07-28。`initialize` は 2025-06-18 | `initialize` は 2025-11-25 | `initialize` は 2025-11-25 |
+| 4 | `server/discover` に `-32601` を返した後（`initialize` に戻るか。戻るときの版） | 同じプロセスで `initialize`（2025-11-25）に戻る。A、B、D、D2 のどれも | 同じプロセスで `initialize`（2025-06-18）に戻る | 対象外（`server/discover` を送らない） | 対象外（同） |
+| 5 | 同、`-32022`（対応する版の一覧つき） | 同じプロセスで `initialize`（2025-11-25）に戻る（2.1.337 の B、D、D2。A（2.1.332）では試していない） | **同じプロセスでは戻らない。** その run には何も送らずに stdin を閉じ（終了コード 0）、約 260 ms 後に server を起動し直して、`server/discover` なしで `initialize`（2025-06-18）から始める。毎回同じ（段 1 の変種の回と、段 2 の止める回の各起動） | 対象外 | 対象外 |
+| 6 | 同、`-32603` | 同じプロセスで `initialize`（2025-11-25）に戻る（同。A では試していない） | 同じプロセスで `initialize`（2025-06-18）に戻る | 対象外 | 対象外 |
+| 7 | probe を何回起動するか。error の後に起動し直すか | server ごとに1回（A、B、D2。D は、止めた2つを reconnect で起動し直したので、その2つが2回）。error の後に起動し直さない | 起動のしかたが2通り見えた（下の注）。`-32022` の後は、必ず1回起動し直す。`-32601`、`-32603` の後は起動し直さない。段 1 の `probe` だけの回では、`codex` の run が2つ（2つ目は 66 秒後） | 段 2 の回: 開いたとき、各 server を2回起動した（1回目は約 1 秒で stdin の EOF、直後に2回目）。段 1 の3回目の試み（一覧で server を自分で有効にした回）: 各 1 回 | 対話の回: 各 server を2回起動した（1回目は約 3.5 秒で stdin の EOF、直後に2回目） |
+| 8 | cwd（確認用のプロジェクトの直下で起動したとき） | 確認用のフォルダ（`check`）。`repo root from cwd` も同じ | 同 | 同 | 同 |
+| 9 | cwd（サブフォルダで起動したとき。設定が見つかるかも） | 未測定（全部の回） | 未測定（同） | 未測定（同） | 未測定（同） |
+| 10 | cwd（git worktree で起動したとき） | 未測定（同） | 未測定（同） | 未測定（同） | 未測定（同） |
+| 11 | PATH と `lookup`（ターミナルから起動） | ターミナルの PATH のまま。`lookup` は `op`、`docker`、`git` が見つかり、`mcp-repo-relay` は見つからない（まだ入れていない） | 先頭に Codex 自身のフォルダがいくつか足され、その後はターミナルの PATH。`lookup` は同 | ターミナルの PATH とほぼ同じで、末尾に Cursor 自身のフォルダが足される（ターミナルのアプリのフォルダはない）。`lookup` は同。Cursor をどう起動したか（ターミナルからか、GUI からか）は控えていない | ターミナルの PATH のまま。`lookup` は同 |
+| 12 | PATH と `lookup`（GUI から起動。M4） | 未測定（全部の回） | 対象外 | 未測定（全部の回） | 対象外 |
+| 13 | 渡される環境変数（親の環境の全部か、一部か。host 固有の名前） | 親の環境をほぼ全部渡し、`CLAUDE_PROJECT_DIR`（確認用のフォルダ）と、`CLAUDE_CODE_*`、`CLAUDECODE`、`AI_AGENT` を足す。付けた `MCP_*` も届く（B、D、D2） | 9 個だけ（`HOME`、`LANG`、`LOGNAME`、`PATH`、`SHELL`、`TERM`、`TMPDIR`、`USER`、`__CF_USER_TEXT_ENCODING`） | 多め（ターミナルの環境の多くに、`VSCODE_*` などの Cursor 固有の名前を足したもの） | 8 個だけ（`HOME`、`LOGNAME`、`NODE_DISABLE_COMPILE_CACHE`、`PATH`、`SHELL`、`TERM`、`TMPDIR`、`USER`） |
+| 14 | 終わり方（`exit` の行）、stderr の扱い（`stdio` の行） | 閉じるときに SIGINT（`signal: interrupt`、終了コード 0）。stdio は3つとも socket | 短い起動は stdin の EOF。session の間ずっと動いていた probe は、SIGTERM（`signal: terminated`）で終わっていた（前の session の probe が、次の session が終わるまで動いていた例が1つある）。段 1 の最初の run は `exit` の記録がない。stdio は3つとも pipe | stdin の EOF。stdio は3つとも socket | stdin の EOF。stdio は3つとも socket |
+| 15 | §1.2 の「推測、記載なし」のうち、分かったこと（承認、trust、モデルの呼び出し、残ったもの） | 新しいフォルダで、trust と project server の承認を聞かれた（文言は控えていない）。プロンプトを送らずに、握手と `tools/list` まで進んだ。残ったもの: 未記入（片付けの結果は、まだ書いていない） | 初めての起動で trust と承認を聞かれた。TUI を開いただけで probe が起動した（最初の発言は要らなかった）。ただし、短く起動して閉じる形では、tool を呼ぶまで動き続ける probe がない（7 の注）。残ったもの: 未記入 | 段 1 の1回目の試み（Agents のウィンドウで開いた）: 起動 0 回。MCP の状態は見ていない。2回目（`check` の1つ上を開いた）: trust を許可したが、一覧に probe が出なかった。3回目（エディタのウィンドウで `check` を開いた）: trust を許可し、一覧で server を自分で有効にした（エディタのウィンドウで開く。§4.3）。段 2 の回では、どちらも聞かれなかった。残ったもの: 未記入 | `mcp list` は probe を起動しない。`mcp list-tools <名前>` は、承認の前は「has not been approved」で失敗し（終了コード 1）、probe を起動しない。対話の `cursor-agent` で trust を許可した後は、両方の server が起動された。この Mac のコマンド名は `cursor-agent`。残ったもの: 未記入 |
+| 16 | Cursor だけ: `probe-notype`（`type` なし）も起動されたか | 対象外 | 対象外 | 起動され、握手した（`type` がなくても起動する） | 同（対話の回） |
+| 17 | C8: 運転中に probe を SIGTERM で止めたとき（§4.7）。自動で起動し直したか。起動し直したなら、何回、どの間隔で、何をきっかけに（自分で、画面を開いたとき、要求のとき）。画面に何が出たか。起動し直さないなら、利用者の操作で戻せたか（操作の名前と場所） | 2.1.337（D）: 起動し直さない（60 秒を2回待った後、`/mcp` を見た後、モデルを呼んだ後も。止めてから reconnect までの約 10 分の間）。`/mcp` に failed。戻し方: `/mcp` で、その server を選んで reconnect（新しい probe が起動し、握手した） | 0.174.0: 起動のしかたで分かれた（下の注）。(i) の形（2回目の試み）: 4.8 秒後に、その server だけを起動し直し、握手と `tools/list` の後、約 2 秒で閉じた（58 秒後にも同じ）。動き続ける形には戻らなかった。(ii) の形（5回目の試み。tool を呼んで起動した probe）: 60 秒の間は新しい run がなく、`/mcp` は failed。報告は「119 秒後に起動し直した」と書くが、オーケストレーターの読みでは、利用者が `/mcp` を開いたときの短い起動（下の注）で、起動し直しではない。tool を呼ぶと起動し直すかは未確認。戻し方: 未測定 | 3.33.23: **300 秒後に、自動で起動し直した**（14:03:56 に止め、14:08:56 に新しい run。`initialize`、`notifications/initialized` の後に `ping` を受けた）。報告は「起動し直さない」と書く（スクリプトの待ち（60 秒を2回と、画面を見た後）の間には新しい run がなかった）。300 秒後の起動し直しは、ログの時刻とユーザーの観察から、オーケストレーターが読んだ。画面: 止めた server は Connected から「Needs Attention」に移り、「Error - Show Output」と出た。起動し直すと Connected に戻った（ユーザーの画面の写し3枚。報告の画面の欄は `gone`）。戻し方: 何もしなくても戻った。繰り返すか（また終わったら、また 300 秒後か）は未測定 | 未測定（任意。対話の `cursor-agent` で手で止める回は行っていない） |
+| 18 | C8: 同、SIGKILL で止めたとき | 起動し直さない（60 秒を2回待った後、`/mcp` を見た後。モデルは呼んでいない。止めてから reconnect までの約 4 分の間）。`/mcp` に disconnected。戻し方: 17 と同じ reconnect | 未測定 | **同じく 300 秒後に、自動で起動し直した**（14:09:45 に止め、14:14:45 に新しい run）。報告は「起動し直さない」と書く（17 と同じ理由）。画面と戻し方は 17 と同じ | 同上 |
+| 19 | C7: 閉じ方ごとの `stop`、`after the stop`、`heartbeats`、`killed`、`exit` の行（§4.8 の 7。`probe-linger60` と `probe-linger2`）と、host が probe より先に終わったか（§4.8 の 5 の、`probe-linger60` の `pgrep`）。`stop:` の行がなく、70 秒後も残った probe は「host は止めなかった」（§4.8 の 6）。(0) ふつうの閉じ方はフラグの回、(1)、(2) は全部の回。押した回数など、閉じ方も書く | 未測定（フラグの回、全部の回）。最初の動きは 14 | 未測定（同）。最初の動きは 14 | 未測定（同）。最初の動きは 14 | 対話の回の `exit` は stdin の EOF（14）。閉じ方の変種は未測定 |
+| 20 | C3: `probe-delay150` の `initialize` と `during the delay` の行（打ち切った時間と打ち切り方。答えを受け取ったなら（`messages` で `initialize` の後に `notifications/initialized` が続いたなら）「150 秒以上」。続かなければ、画面に失敗と出た時刻と「probe は止めない」。§4.9 の 5）、打ち切った後に起動し直したか、待つ間の画面と操作。`probe-delay4` の結果（Claude Code は、`/mcp` の Protocol の行を `probe-nodelay` と比べて）。Codex は `startup_timeout_sec = 180` の回も（1回目が約 10 秒で打ち切られたときだけ意味がある。§4.9） | 未測定（フラグの回） | 未測定（フラグの回） | 未測定（フラグの回） | 任意（§4.9 の 8）。未測定 |
+| 21 | C6: `HOME`、`TMPDIR`、`XDG_STATE_HOME` の値と、ターミナルの値との違い（§5 の「環境の値を見る」。ユーザー名とランダムな部分は伏せる） | `HOME` と `TMPDIR` はターミナルと同じ。`XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR` は渡されていない（ターミナルにも設定がない）。`CLAUDE_PROJECT_DIR` は確認用のフォルダ | `HOME` と `TMPDIR` はターミナルと同じ。`XDG_STATE_HOME`、`XDG_CONFIG_HOME`、`XDG_RUNTIME_DIR` は渡されていない（同） | 同 | 同 |
+| 22 | C8: probe が自分で終わったとき（§4.7 の自分で終わる回。`--exit-after 30s`、終了コード 3）。自動で起動し直したか。起動し直したなら、何回（5 回で止まる。6 回目の probe が出れば「5 回以上」）、どの間隔で（`previous run:` の行）、何をきっかけに。画面に何が出たか。起動し直さないなら、利用者の操作で戻せたか。17、18 と違ったか | 未測定（フラグの回） | 未測定（フラグの回） | 未測定（フラグの回） | 対象外 |
+| 23 | C8: tool の呼び出しに error を返して終わったとき（§4.7 の自分で終わる回の 7。任意、モデルを呼ぶ）。error が利用者とモデルにどう見えたか。起動し直したか、何をきっかけに | 未測定（フラグの回） | 未測定（フラグの回） | 未測定（フラグの回） | 対象外 |
+
+**（2026-12-06）結果の注**
+
+- 埋まったのは、最小限の回と続きの回の欄（1〜8、11、13〜18、21。2 の Claude Code は A、B、D、D2）。未測定の欄は、フラグの回（19 の (0)、20、22、23）と全部の回（9、10、12、19 の (1)、(2)、2 の Claude Code の C）のもの。埋まった 17、18 にも、未測定の部分が残る（Codex の SIGKILL と、止まった server を tool の呼び出しで起動し直すか、Cursor（IDE）の起動し直しの繰り返し、cursor-agent の手で止める回（任意）。§9）。
+- 17、18 の Codex と Cursor（IDE）は、スクリプトの報告と、オーケストレーターのまとめの読みが違う。表には読みを書き、報告の書き方と読みの根拠を添えた。
+- **Codex の起動のしかた（7、17。原因は分かっていない）:**
+  - (i) 13:34 UTC までの4つの session（段 1 の2回と、段 2 の止める回の1回目と2回目）: 起動のときに server を起動し、Codex を閉じるまで動かし続けた。この形で `codex` の probe に SIGTERM を送ると、17 の (i) のとおり。
+  - (ii) 13:35 UTC より後の session（止める回の3回目〜5回目）: 起動のとき（か、`/mcp` を開いたとき）に、設定の全部の server を起動し、握手と `tools/list` の後、1.5〜2.2 秒で stdin を閉じる。`/mcp` の表示は「not started (1 tool)」。tool を呼ぶ（`probe_ping`）と、その server だけが起動し、動き続けた（connected）。
+  - (i) から (ii) に変わったきっかけは分からない（設定と Codex の版は同じ。2回目の試みで SIGTERM を送った直後から変わった）。
+- **Cursor（IDE）の注:** 起動し直した run は、止めてからちょうど 300 秒後で、SIGTERM と SIGKILL で同じだった。SIGTERM の後の起動し直しでは、握手の後に `ping` も記録された。SIGKILL の後の run の記録は、`initialize`、`notifications/initialized` まで。
 
 2〜4 が D14 に必要な最小限。5〜7 は、2 が `server/discover` だった host だけ。**Claude Code は、2 の結果によらず、§4.1 の B の回（`v2` と `auto`）で 4〜7 を測る。**
 
@@ -1440,6 +1482,12 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 | `server/discover` を先に送る host があり、error の後に `initialize` に戻る | 当面の形で成立する。relay が返す error code は、**すべての host が戻った code** から選ぶ（第一候補は `-32601`）。README の D14 に、host ごとの結果と選んだ code を書く |
 | `server/discover` を先に送り、どの code でも戻らない host がある | 当面の形では、その host で動かない。ユーザーの判断が要る: relay か hub でヘッダを作る（調査メモ §4.3 の案2。「中継は中身を解釈しない」原則を改める）、その host を v1 の対象から外す、host 側の設定で従来の方式に固定する（Claude Code の `MCP_PROTOCOL_NEGOTIATION=legacy`。§4.1 の C の回で、効くかが分かる） |
 | 新しい握手のメソッドが `server/discover` ではなかった | probe の変種は効かない。記録に残ったメソッド名を控え、probe にそのメソッドへの応答を足してから、測り直す |
+
+**（2026-12-06）当てはまるのは2行目。** `server/discover` を先に送るのは Claude Code（A でも B でも）と Codex で、どちらも `-32601` と `-32603` の後、同じプロセスで `initialize` に戻った（§6.2 の 2〜6）。Cursor（IDE）と cursor-agent は `initialize` から始める。
+
+- **relay が返す code は `-32601`（`Method not found`）にした（オーケストレーターの判断。2026-12-06）。** 理由: `-32601` は、`server/discover` を送る2つの host がどちらも同じプロセスで戻った code で、この表の第一候補。`-32022` では、Claude Code は戻ったが、Codex は stdin を閉じて server を起動し直してから `initialize` で始めるので、戻った code として扱わない。`-32603` でも2つとも戻ったが、第一候補の `-32601` を採った。
+- **2026-07-28 のヘッダは作らない（同）。** どの host も、`initialize` を 2025-11-25 か 2025-06-18 で送り、その版で握手した。
+- README の D14 に、host ごとの結果と選んだ code を書いた（2026-12-06）。
 
 ## 7. 片付け
 
@@ -1516,7 +1564,7 @@ host は起動していない。次の方法で、probe 自体を確かめた。
 | `-32022`、`data.supported` が `["2026-07-28"]` | `server/discover` を2回送ってから `initialize` | 戻る（`data` が 2026-07-28 に対応と言っているので、もう一度だけ試す） |
 | client の版を `2025-11-25`、`2025-06-18` に固定 | `initialize` から始まる（`server/discover` は送らない） | — |
 
-SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` がどの error で失敗しても、`2025-11-25` の `initialize` に戻る作りになっている。調査メモ §4.3 の案1 にあった「どの error code で戻るかは未確認」は、**この SDK については、どの code でも戻る**と分かった。Claude Code、Codex、Cursor が同じ挙動かどうかは、§4 を実行して確かめる（どの host も Go SDK は使っていないと思われるので、参考にとどまる。これは推測）。
+SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` がどの error で失敗しても、`2025-11-25` の `initialize` に戻る作りになっている。調査メモ §4.3 の案1 にあった「どの error code で戻るかは未確認」は、**この SDK については、どの code でも戻る**と分かった。Claude Code、Codex、Cursor が同じ挙動かどうかは、2026-12-06 の確認で測った（§6.2 の 2〜6）。Claude Code（3つの code を比べたのは 2.1.337）は、どの code でも同じプロセスで戻ったが、Codex は `-32022` では同じプロセスで戻らず、server を起動し直した。Cursor（IDE）と cursor-agent は `server/discover` を送らない（どの host も Go SDK は使っていないと思われる。これは推測）。
 
 ## 9. 確かめられないこと、残したこと
 
@@ -1529,26 +1577,41 @@ SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` �
   - `previous run:` の行は、同じログの同じ label の、前の run との関係を示すだけで、host が起動し直したとは言わない。最小限と続きの回のログ（label を回の間で共有する）では、別のセッションの run にも付く。フラグの回は、確認ごとに専用のログを使うので、混ざらない（やり直しで同じログを使った場合を除く）。
 - 記録するのは stdio の側だけ。HTTP 側（hub と upstream）の挙動は対象外。
 - `repo root from cwd` は、`.git` を探すだけの近似。`GIT_DIR` や `safe.directory` などの影響は見ない。
-- host についての §1.2、§4、§7 の記述は、ドキュメントの要約と推測。実行した結果で直す。§4.5 の worktree の作り方は、使い捨てのフォルダで確かめた（§8）が、その worktree で host を起動してはいない。§4.9 の Codex の `startup_timeout_sec` の位置（server ごとの項目）と名前は、ドキュメントで確かめていない（2026-12-05 の直しでは、外向きの通信を使わなかった）。
+- host についての §1.2、§4、§7 の記述は、ドキュメントの要約と推測。実行した結果で直す（2026-12-06: 最小限の回と続きの回で分かったことは、§1.2 と §4 に「分かった」として足した。§7 は直していない）。§4.5 の worktree の作り方は、使い捨てのフォルダで確かめた（§8）が、その worktree で host を起動してはいない。§4.9 の Codex の `startup_timeout_sec` の位置（server ごとの項目）と名前は、ドキュメントで確かめていない（2026-12-05 の直しでは、外向きの通信を使わなかった）。
 - slapex の decision log 0053（Cursor の MCP 設定のパス）は、この作業では読んでいない。Cursor の手順を実行する前に見るとよい。
+- **2026-12-06 の確認（最小限の回と続きの回）で、測っていないもの:**
+  - C3（起動の待ちの打ち切り。§4.9）、C7 の `--linger` の回（§4.8）、C8 の自分で終わる回（§4.7）。どれもフラグの回。
+  - 全部の回: サブフォルダと worktree からの起動（§4.5）、GUI からの起動（§4.6）、Claude Code の C と `claude mcp list`、閉じ方の変種、対話の cursor-agent での手で止める回。
+  - Codex: SIGKILL で止めたとき。止まった server を、tool の呼び出しで起動し直すか。起動のしかたが2通りに変わったきっかけ（§6.2 の 7 の注）。
+  - Cursor（IDE）: 300 秒後の起動し直しが繰り返されるか（また終わったら、また 300 秒後か）。
+  - Claude Code: 「起動し直さない」と言えるのは、見ていた間（SIGTERM は止めてから reconnect まで約 10 分、SIGKILL は約 4 分）だけ。SIGKILL の回は、Cursor（IDE）の 300 秒より短い。
+  - 片付け（§7）で host の user 側に残ったもの（§6.2 の 15 は未記入）。
+- **スクリプト（`scripts/manual/host-probe/run.sh`）について、2026-12-06 の確認で分かったこと**（直すのは別の PR。この文書の手順は変えていない）:
+  - 中断された止める回（一度でも止めた回）は、スクリプトの口ではやり直せない（今回は、ユーザーの確認を得て、オーケストレーターが記録を手で戻した）。
+  - Cursor（IDE）で開くフォルダが `CHECK` であることと、その確かめ方が、案内にない。
+  - 待ちの間に host で `/mcp` を開くと、Codex の短い起動が「起動し直し」と数えられる。
+  - Cursor（IDE）の 300 秒後の起動し直しは、待ち（60 秒を2回）では捉えられない。
+  - Codex は、tool を呼ぶまで probe を動かし続けないことがあり、止める手順の前に tool を呼ぶ一歩が要る（モデルを呼ぶ）。
 
 ## 10. 結果が出たら反映する場所
 
 この文書を作ったブランチでは、どれも変更していない。
 
-- README §10 の D14（host ごとの結果、relay が返す error code、ヘッダを作るかどうか）、§11-2（cwd）、§11-3。
-- README §5.1 の Cursor の例に `type: "stdio"` が要るか（§6.2 の 16）。
-- `docs/manual-test.md` から、この文書へのリンク（CLAUDE.md は、手動の手順を `docs/manual-test.md` にまとめるとしている）。CLAUDE.md のレイアウトの説明に `tools/mcp-host-probe` を足す。
-- Codex の `startup_timeout_sec`（既定 10 秒）と、relay が 1Password の承認を待つ時間の関係（M2 の設計で扱う）。
-- Claude Code は、stdio の server の起動に 3 秒より長くかかると、新しい版での接続にならないことがある（PR #5 の再レビューが、公式ドキュメントの `/mcp` の Protocol の行の説明として挙げた。この文書の作者は原文を確かめていない）。relay は、hub の起動で 1Password の承認を待つので、最初の応答が 3 秒を超えうる。M2 の設計で、握手に答えるまでの時間を扱う。
-- Claude Code の「新しい版を尋ねるのを 7 日間省く」挙動が relay にどう効くか（relay が error を返す設計だと、利用者の環境でこの状態になりうる。§4.1 の D の回の結果で判断する。運転中に終わった後については D2 の回）。
+（2026-12-06）最小限の回と続きの回の結果を反映した（PR `m2-host-probe-results`）。各行の頭に、【済】（反映した）、【一部】（分かった分だけ反映した、または材料だけ置いた）、【未】（結果がまだない、または書く PR がまだ）を付けた。
+
+- 【済】README §10 の D14（host ごとの結果、relay が返す error code、ヘッダを作るかどうか）、§11-3。【一部】§11-2（cwd）: `CHECK` の直下で起動したときだけ分かった（4つの host とも `CHECK`）。サブフォルダと worktree は未測定（M4）。
+- 【未】README §5.1 の Cursor の例に `type: "stdio"` が要るか（§6.2 の 16）。結果は「なくても起動する」。README の例を変えるかは決まっていない（README の host ごとの行を書く PR（設計メモの Q6）が扱う。材料はメモの §15.3）。
+- 【済】`docs/manual-test.md` から、この文書へのリンク（CLAUDE.md は、手動の手順を `docs/manual-test.md` にまとめるとしている）。CLAUDE.md のレイアウトの説明に `tools/mcp-host-probe` を足す（どちらも、この直しの前に入っていた）。
+- 【未】Codex の `startup_timeout_sec`（既定 10 秒）と、relay が 1Password の承認を待つ時間の関係（M2 の設計で扱う）。C3 は未測定（フラグの回）。
+- 【未】Claude Code は、stdio の server の起動に 3 秒より長くかかると、新しい版での接続にならないことがある（PR #5 の再レビューが、公式ドキュメントの `/mcp` の Protocol の行の説明として挙げた。この文書の作者は原文を確かめていない）。relay は、hub の起動で 1Password の承認を待つので、最初の応答が 3 秒を超えうる。M2 の設計で、握手に答えるまでの時間を扱う。C3 の `probe-delay4` は未測定。
+- 【一部】Claude Code の「新しい版を尋ねるのを 7 日間省く」挙動が relay にどう効くか（relay が error を返す設計だと、利用者の環境でこの状態になりうる。§4.1 の D の回の結果で判断する。運転中に終わった後については D2 の回）。結果: 2.1.337 では、D でも D2 でも省かれなかった。README に注記するかは決まっていない（メモの §10.4）。
 - M2 の設計メモ `docs/design/m2-relay.md`（PR #37。この行を書いた時点では未 merge）の (C) の箇所。どの C がメモのどこを埋めるかは、メモの §0.8 の表の「変わる節」の列にある。§6.2 の欄との対応は、§1 の前の表。主なもの:
-  - C1、C2（§6.2 の 2〜7）: メモの §10.2 の仮の code と、§10.3 の場合分け。
-  - C8（17、18、22、23）: メモの §8 と §14 の B2（上限に当たって relay が終わった後に、host が起動し直すか）。README §5.1 の、server が終わったときの戻し方の案内（メモの §15）。
-  - C3（20）: メモの §10.4 と §14 の B1。README §5.1 の host ごとの案内（メモの §15）。
-  - C6（21）: メモの §16 の「危険」（state dir が host ごとに分かれるか）。
-  - C7（14、19）: メモの §9.1（relay の止まり方で足りるか）。
-  - C4（2 の D と D2）: メモの §10.4 の C4（README に注記するか）。
+  - 【済】C1、C2（§6.2 の 2〜7）: メモの §10.2 の仮の code と、§10.3 の場合分け。場合 2、code は `-32601` で確定。
+  - 【一部】C8（17、18、22、23）: メモの §8 と §14 の B2（上限に当たって relay が終わった後に、host が起動し直すか）。README §5.1 の、server が終わったときの戻し方の案内（メモの §15）。手で止める回（17、18）の結果を、メモの §10.4、§15.3、§16 に材料として置いた。自分で終わる回（22、23）は未測定。
+  - 【未】C3（20）: メモの §10.4 と §14 の B1。README §5.1 の host ごとの案内（メモの §15）。
+  - 【一部】C6（21）: メモの §16 の「危険」（state dir が host ごとに分かれるか）。値はメモに書いた。state dir の決め方は変えず、README の注意に書く（Q6）と、オーケストレーターが決めた（2026-12-06。メモの §14.2）。README の注意は、まだ書いていない。
+  - 【一部】C7（14、19）: メモの §9.1（relay の止まり方で足りるか）。最初の動き（14）だけ。
+  - 【一部】C4（2 の D と D2）: メモの §10.4 の C4（README に注記するか）。結果は書いた。注記するかは決まっていない。
 
 ## 11. 決めたことと理由
 
@@ -1587,3 +1650,4 @@ SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` �
 | （同）C7 は `--linger 60s` と `--linger 2s` を同じセッションで。§4.8 の閉じ方は、どれも linger の設定で行い、ふつうの閉じ方（0）を足して、フラグの回に入れる。Ctrl+C の見方を、`pgrep` から要約の `stop:` の行に替える | 60 秒は上限で、host の手順の全体を見る。2 秒は、relay の stdin の終わりでの停止の時間（メモの §6.7）。ふつうの閉じ方は、relay がいちばん出会う閉じ方。linger の probe は止められても残るので、`pgrep` では「消えたか」を見られない |
 | （同）linger 中の probe には、手順の中で signal を送らない。閉じてから 70 秒たっても残る probe（host に一度も止められていない probe）は、`stop:` の行がないことを結果に書いてから、KILL で止める | linger 中の2回目からの signal は記録されるだけで、probe は止まらない。自分で送ると、host が送ったものと見分けられなくなる。linger は最初に止められてから最大 60 秒で終わるので、70 秒後に残るのは止められていない probe で、SIGTERM を送ると、それが `stop:` の記録になる。SIGKILL なら記録は残らない（`exit` の行は `(no exit record ...)` になるので、自分で止めたことを §6.1 に書く）。KILL の行は、PR #38 の止める行と同じく、probe 本体のときだけ送る |
 | （同）§5 の C6 は、`summary` の env の行で読む。`grep` の手順は、要約に出ない値（`--record-env` の値、`__CFBundleIdentifier` など）を見るときのために残す | `summary` が値を出すのは `PATH` と6つの変数だけ（`record.go` の `summaryEnvNames`）。§4.1 と §4.6 は、それ以外の値を生のログから読む |
+| （2026-12-06）relay が `server/discover` に返す code は `-32601`（`Method not found`）。2026-07-28 のヘッダは作らない（オーケストレーターの判断） | `server/discover` を送る Claude Code と Codex が、どちらも同じプロセスで `initialize` に戻った code で、§6.3 の第一候補。`-32022` は、Codex が server を起動し直すので採らない。どの host も 2025-11-25 か 2025-06-18 で握手する（§6.3） |
