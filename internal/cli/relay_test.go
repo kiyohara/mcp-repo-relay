@@ -79,10 +79,6 @@ const (
 	// other things a test waits for. Under the race detector every process
 	// that exits with 0 sleeps about one second (D42).
 	relayWait = 90 * time.Second
-	// approvalDelay is the delay of the op mock in the tests where a relay
-	// does something while the hub waits for the approval. The test does not
-	// rely on it for its result, only for the case it means to show.
-	approvalDelay = 5 * time.Second
 	// parallelRelays is N of the completion criterion.
 	parallelRelays = 8
 )
@@ -1401,34 +1397,46 @@ func TestRelayConfigChange(t *testing.T) {
 	}
 }
 
-// TestRelayApprovalWait: while the hub waits for the approval (the delay of
-// the op mock), a second relay does not start a hub; it waits, and both
-// succeed. The second relay must start within the delay (see approvalDelay).
+// TestRelayApprovalWait: while the hub waits for the approval (the op mock
+// holds `op read` at its gate), a second relay does not start a hub; it
+// waits, and both succeed. The test opens the gate only after it saw the
+// second relay wait.
 func TestRelayApprovalWait(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			f := newRelayFixture(t, kind, fixtureOptions{})
-			f.op.SetDelay(approvalDelay)
+			f.op.SetGate()
 			env := f.env()
 			first := make(chan error, 1)
 			go func() {
 				_, err := f.sdkSession(env)
 				first <- err
 			}()
-			waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
-			stderr, err := f.sdkSession(env)
-			if err != nil {
-				t.Errorf("the second relay: %v", err)
+			waitFor(t, "op read held at the gate", func() bool { return f.op.GateWaits() == 1 })
+			second := f.start(relayStart{env: env})
+			second.request(1, "initialize", initializeParams("2025-11-25"))
+			second.waitStderr("waiting for the hub for")
+			if n := readyLines(f.dir(f.root)); n != 0 {
+				t.Fatalf("the hub was ready before the gate was opened (%d ready lines); the case is not shown", n)
 			}
+			select {
+			case err := <-first:
+				t.Fatalf("the first relay ended before the gate was opened: %v", err)
+			default:
+			}
+			f.op.OpenGate()
+
+			result(t, second.answer(1))
+			second.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+			result(t, second.call(2, "tools/list", map[string]any{}))
+			second.closeStdin()
+			second.requireExit(ExitOK)
 			if err := <-first; err != nil {
 				t.Errorf("the first relay: %v", err)
 			}
 
-			if !strings.Contains(stderr, "waiting for the hub for") {
-				t.Errorf("the second relay did not wait for the hub; stderr:\n%s", stderr)
-			}
 			if n := len(f.op.ReadCalls()); n != 1 {
 				t.Errorf("op read was called %d times, want 1", n)
 			}
@@ -1441,24 +1449,28 @@ func TestRelayApprovalWait(t *testing.T) {
 
 // TestRelayEndWhileWaiting: a relay whose stdin closes while its hub waits
 // for the approval ends with 0 and leaves the hub starting (B1 = L1); the
-// next relay uses that hub. The relay must end within the delay (see
-// approvalDelay).
+// next relay uses that hub. The op mock holds `op read` at its gate until
+// the relay has ended.
 func TestRelayEndWhileWaiting(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			f := newRelayFixture(t, kind, fixtureOptions{})
-			f.op.SetDelay(approvalDelay)
+			f.op.SetGate()
 			dir := f.dir(f.root)
 			p := f.start(relayStart{})
 			p.request(1, "initialize", initializeParams("2025-11-25"))
-			waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
+			waitFor(t, "op read held at the gate", func() bool { return f.op.GateWaits() == 1 })
 			p.closeStdin()
 			p.requireExit(ExitOK)
 			if n := readyLines(dir); n != 0 {
 				t.Fatalf("the hub was ready before the relay ended (%d ready lines); the case is not shown", n)
 			}
+			if f.lockFree(dir) {
+				t.Fatal("the hub that the relay started did not outlive it")
+			}
+			f.op.OpenGate()
 
 			f.requireSDKSession()
 			if n := len(f.op.ReadCalls()); n != 1 {

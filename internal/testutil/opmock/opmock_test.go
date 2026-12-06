@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -329,6 +330,200 @@ func TestDelay(t *testing.T) {
 	wantOpError(t, got, opmock.MsgTimeout)
 }
 
+// startRead starts `op read` with env, with its output in buffers (pipes, as
+// a caller that captures the output has), and returns once the mock has
+// recorded the call, which it does before it waits.
+func startRead(t *testing.T, m *opmock.Mock, env []string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	cmd := exec.Command(m.Path(), "read", refToken)
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	deadline := time.Now().Add(10 * time.Second)
+	for len(m.ReadCalls()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the call was not recorded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return cmd, &stdout, &stderr
+}
+
+// waitExit starts the wait for cmd; the returned function waits at most limit
+// and returns its exit code. ended reports, without waiting, whether it has
+// ended.
+func waitExit(t *testing.T, cmd *exec.Cmd) (code func(limit time.Duration) int, ended func() bool) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	code = func(limit time.Duration) int {
+		t.Helper()
+		select {
+		case <-done:
+			return cmd.ProcessState.ExitCode()
+		case <-time.After(limit):
+			t.Fatalf("op read did not end within %s", limit)
+			return -1
+		}
+	}
+	ended = func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	return code, ended
+}
+
+// waitHeld waits until n calls of `op read` have been held at the gate.
+func waitHeld(t *testing.T, m *opmock.Mock, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for m.GateWaits() < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d calls were held at the gate", m.GateWaits(), n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestGate: `op read` is held at the gate (the record of GateWaits) and
+// answers only after the test opens it. A mock that ignored the gate fails
+// at waitHeld.
+func TestGate(t *testing.T) {
+	m := opmock.New(t)
+	m.SetSecret(refToken, dummyToken)
+	m.SetGate()
+	env := m.Env(baseEnv)
+	if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "OP_MOCK_GATE=") }) ||
+		!slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "OP_MOCK_GATE_LOG=") }) ||
+		!slices.Contains(env, "OP_MOCK_GATE_LIMIT=120") {
+		t.Fatalf("Env() has no gate: %v", env)
+	}
+	if n := m.GateWaits(); n != 0 {
+		t.Fatalf("GateWaits() = %d before any call, want 0", n)
+	}
+	cmd, stdout, stderr := startRead(t, m, env)
+	exitCode, ended := waitExit(t, cmd)
+	waitHeld(t, m, 1)
+	if ended() {
+		t.Fatalf("op read ended before the gate was opened: stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+	m.OpenGate()
+	if code := exitCode(30 * time.Second); code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr: %q", code, stderr.String())
+	}
+	if stdout.String() != dummyToken+"\n" || stderr.String() != "" {
+		t.Errorf("stdout = %q, stderr = %q; want the value and nothing", stdout.String(), stderr.String())
+	}
+
+	// Open stays open: the next call answers at once, without being held.
+	if got := run(t, env, m, "read", refToken); got.code != 0 || got.stdout != dummyToken+"\n" {
+		t.Errorf("after the gate was opened: %+v", got)
+	}
+	if n := m.GateWaits(); n != 1 {
+		t.Errorf("GateWaits() = %d, want 1: the call after the opening was held", n)
+	}
+}
+
+// TestGateFail: the failure of SetFail comes after the gate, as after a
+// dialog that the user dismissed.
+func TestGateFail(t *testing.T) {
+	m := opmock.New(t)
+	m.SetSecret(refToken, dummyToken)
+	m.SetGate()
+	m.SetFail(opmock.FailDenied)
+	cmd, stdout, stderr := startRead(t, m, m.Env(baseEnv))
+	exitCode, _ := waitExit(t, cmd)
+	waitHeld(t, m, 1)
+	m.OpenGate()
+	code := exitCode(30 * time.Second)
+	wantOpError(t, result{stdout.String(), stderr.String(), code}, opmock.MsgDenied)
+}
+
+// TestGateLimit: a gate that is never opened ends `op read` as a misuse of
+// the mock once the limit has passed (here 1 second).
+func TestGateLimit(t *testing.T) {
+	m := opmock.New(t)
+	m.SetSecret(refToken, dummyToken)
+	m.SetGate()
+	env := m.Env(baseEnv)
+	for i, kv := range env {
+		if strings.HasPrefix(kv, "OP_MOCK_GATE_LIMIT=") {
+			env[i] = "OP_MOCK_GATE_LIMIT=1"
+		}
+	}
+	start := time.Now()
+	got := run(t, env, m, "read", refToken)
+	if elapsed := time.Since(start); elapsed < time.Second {
+		t.Errorf("gave up after %v, before the limit of 1s", elapsed)
+	}
+	wantMisuse(t, got)
+	if !strings.Contains(got.stderr, "the gate did not open within 1 seconds") {
+		t.Errorf("stderr = %q, want the limit of the gate", got.stderr)
+	}
+	if n := m.GateWaits(); n != 1 {
+		t.Errorf("GateWaits() = %d, want 1", n)
+	}
+}
+
+// TestGateDirGone: when the directory of the gate is removed (the end of the
+// test removes its temporary directory right after the cleanup opens the
+// gate), `op read` ends as a misuse of the mock instead of waiting for the
+// limit.
+func TestGateDirGone(t *testing.T) {
+	m := opmock.New(t)
+	m.SetSecret(refToken, dummyToken)
+	m.SetGate()
+	dir := filepath.Join(t.TempDir(), "gate")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := m.Env(baseEnv)
+	for i, kv := range env {
+		if strings.HasPrefix(kv, "OP_MOCK_GATE=") {
+			env[i] = "OP_MOCK_GATE=" + filepath.Join(dir, "op-gate")
+		}
+	}
+	cmd, stdout, stderr := startRead(t, m, env)
+	exitCode, _ := waitExit(t, cmd)
+	waitHeld(t, m, 1)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	code := exitCode(30 * time.Second)
+	wantMisuse(t, result{stdout.String(), stderr.String(), code})
+	if !strings.Contains(stderr.String(), "the directory of the gate is gone") {
+		t.Errorf("stderr = %q, want the directory of the gate", stderr.String())
+	}
+}
+
+// TestTerminatedAtGate: SIGTERM ends a mock that waits at the gate at once,
+// by the signal, with no leftover holding its output pipes.
+func TestTerminatedAtGate(t *testing.T) {
+	m := opmock.New(t)
+	m.SetSecret(refToken, dummyToken)
+	m.SetGate()
+	cmd, stdout, _ := startRead(t, m, m.Env(baseEnv))
+	waitHeld(t, m, 1)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitSignaled(t, cmd, syscall.SIGTERM)
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+}
+
 // startWaiting starts an `op read` that waits for a long time and returns
 // once the mock has recorded the call, which it does before waiting.
 func startWaiting(ctx context.Context, t *testing.T, m *opmock.Mock) (*exec.Cmd, *bytes.Buffer) {
@@ -509,6 +704,9 @@ func TestMisuse(t *testing.T) {
 		{name: "unsupported flag", args: []string{"read", "--out-file", "x", refToken}},
 		{name: "invalid OP_MOCK_FAIL", extra: []string{"OP_MOCK_FAIL=bogus"}, args: []string{"read", refToken}},
 		{name: "invalid OP_MOCK_DELAY", extra: []string{"OP_MOCK_DELAY=soon"}, args: []string{"read", refToken}},
+		{name: "invalid OP_MOCK_GATE_LIMIT", extra: []string{"OP_MOCK_GATE_LIMIT=1.5"}, args: []string{"read", refToken}},
+		{name: "zero OP_MOCK_GATE_LIMIT", extra: []string{"OP_MOCK_GATE_LIMIT=0"}, args: []string{"read", refToken}},
+		{name: "octal OP_MOCK_GATE_LIMIT", extra: []string{"OP_MOCK_GATE_LIMIT=010"}, args: []string{"read", refToken}},
 		{name: "unreadable fixtures", extra: []string{"OP_MOCK_FIXTURES=" + missing}, args: []string{"read", refToken}},
 	}
 	for _, tt := range tests {

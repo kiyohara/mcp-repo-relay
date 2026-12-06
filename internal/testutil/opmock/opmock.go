@@ -105,18 +105,27 @@ func MsgInvalidReference(ref string) string {
 // Mock is one configuration of the op mock: a fixtures file, a call log and
 // the failure settings. Each test should create its own with [New].
 //
-// SetDelay and SetFail affect environments built afterwards with Env or
-// Setenv. SetSecret takes effect immediately, because the script reads the
-// fixtures file on every call. A Mock is not safe for concurrent use, but the
-// processes it configures may call the script concurrently.
+// SetDelay, SetGate and SetFail affect environments built afterwards with Env
+// or Setenv. SetSecret and OpenGate take effect immediately, because the
+// script looks at the files on every call. A Mock is not safe for concurrent
+// use, but the processes it configures may call the script concurrently.
 type Mock struct {
 	t        testing.TB
 	binDir   string
+	dir      string
 	fixtures string
 	callLog  string
 	delay    time.Duration
+	gate     string
+	gateLog  string
 	fail     FailKind
 }
+
+// GateLimit is how long `op read` waits at a closed gate (see
+// [Mock.SetGate]) before it gives up with [ExitMockMisuse]: far longer than a
+// test waits for anything, so that only a test that failed or forgot to open
+// the gate meets it, and no waiting mock outlives such a test by much.
+const GateLimit = 2 * time.Minute
 
 // New locates the mock script and creates an empty fixtures file and call log
 // under t.TempDir().
@@ -130,6 +139,7 @@ func New(t testing.TB) *Mock {
 	m := &Mock{
 		t:        t,
 		binDir:   binDir,
+		dir:      dir,
 		fixtures: filepath.Join(dir, "op-fixtures.env"),
 		callLog:  filepath.Join(dir, "op-calls.log"),
 	}
@@ -216,6 +226,52 @@ func (m *Mock) SetDelay(d time.Duration) {
 // SetFail makes `op read` fail in the given way. FailNone removes the failure.
 func (m *Mock) SetFail(kind FailKind) { m.fail = kind }
 
+// SetGate makes `op read` wait at a closed gate, like an approval dialog that
+// the user has not answered yet, until the test calls [Mock.OpenGate]; then
+// it answers (or fails as SetFail says). A test sees that `op read` is held
+// at the gate with [Mock.GateWaits], and decides when the approval comes
+// instead of relying on a delay. The gate is opened at the end of the test
+// too; a mock that finds the directory of the gate removed (with the test's
+// temporary directory) or that waits longer than [GateLimit] gives up with
+// [ExitMockMisuse]. After a delay set with SetDelay, if any. A gate once
+// opened stays open.
+func (m *Mock) SetGate() {
+	m.gate = filepath.Join(m.dir, "op-gate")
+	m.gateLog = filepath.Join(m.dir, "op-gate.log")
+	m.t.Cleanup(m.OpenGate)
+}
+
+// GateWaits returns how many `op read` calls so far found the gate of
+// [Mock.SetGate] closed and began to wait there. The mock records this from
+// inside its wait, so a count of n means n calls were held (and may still
+// be); [Mock.ReadCalls] only says that `op read` was called.
+func (m *Mock) GateWaits() int {
+	m.t.Helper()
+	if m.gateLog == "" {
+		m.t.Fatalf("opmock: GateWaits without SetGate")
+	}
+	data, err := os.ReadFile(m.gateLog)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		m.t.Fatalf("opmock: %v", err)
+	}
+	return strings.Count(string(data), "\n")
+}
+
+// OpenGate opens the gate of [Mock.SetGate]: every `op read` that waits
+// there, and every later one, goes on. It may be called more than once.
+func (m *Mock) OpenGate() {
+	if m.gate == "" {
+		m.t.Errorf("opmock: OpenGate without SetGate")
+		return
+	}
+	if err := os.WriteFile(m.gate, nil, 0o600); err != nil {
+		m.t.Errorf("opmock: %v", err)
+	}
+}
+
 // vars returns the OP_MOCK_* variables for the current settings.
 func (m *Mock) vars() map[string]string {
 	vars := map[string]string{
@@ -224,6 +280,11 @@ func (m *Mock) vars() map[string]string {
 	}
 	if m.delay > 0 {
 		vars["OP_MOCK_DELAY"] = strconv.FormatFloat(m.delay.Seconds(), 'f', 3, 64)
+	}
+	if m.gate != "" {
+		vars["OP_MOCK_GATE"] = m.gate
+		vars["OP_MOCK_GATE_LOG"] = m.gateLog
+		vars["OP_MOCK_GATE_LIMIT"] = strconv.Itoa(int(GateLimit / time.Second))
 	}
 	if m.fail != FailNone {
 		vars["OP_MOCK_FAIL"] = string(m.fail)
@@ -261,7 +322,7 @@ func (m *Mock) Env(base []string) []string {
 func (m *Mock) Setenv(t *testing.T) {
 	t.Helper()
 	t.Setenv("PATH", m.prependPath(os.Getenv("PATH")))
-	for _, name := range []string{"OP_MOCK_FIXTURES", "OP_MOCK_CALL_LOG", "OP_MOCK_DELAY", "OP_MOCK_FAIL"} {
+	for _, name := range []string{"OP_MOCK_FIXTURES", "OP_MOCK_CALL_LOG", "OP_MOCK_DELAY", "OP_MOCK_GATE", "OP_MOCK_GATE_LOG", "OP_MOCK_GATE_LIMIT", "OP_MOCK_FAIL"} {
 		// Registers the restore of the original value, then clears it.
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
