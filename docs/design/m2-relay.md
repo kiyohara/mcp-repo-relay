@@ -323,6 +323,7 @@ func (e *Error) Unwrap() error // Err
 - 規則（stdout）: relay が stdout に書くのは、1行に1つの JSON-RPC のメッセージだけ。書き込みは1つの writer（mutex つき）を通し、エラーを見る。書けなくなったら、中継をやめて nil で戻る（host がいなくなった）。
 - 規則（stderr とエラー）: relay が書くもの（stderr、`Error` の文言、relay が作る JSON-RPC の error）に、メッセージの本文、ヘッダの値、hub か upstream が決められるバイト列、`net/http` のエラーの文言を入れない（D34 を relay にも当てる。外の package のエラーは固定の分類と型の名前だけ）。例外は、起動の失敗のときに `hub.log` から写す行（§5.7。hub が自分で書いた行だけ）。
 - relay は secret を扱わない。config の値（`[inject.*]` の値、`args`）を出さない。出してよいのは、server 名、root、config のパス、key、state dir と socket のパス、終了コード、method の名前。
+- `Options` の誤り（`Dir` か `Config` が nil、`StartBudget` か `StopBudget` が 0 以下）は、何もせずに、固定の文の KindPrecondition で終わる（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）。
 
 ### 3.3 `internal/cli`
 
@@ -507,7 +508,7 @@ L1 の引き換え:
 - 待ち方（ループ。100ms おき）:
 
 ```
-t0 = いま
+t0 = いま、期限 = t0 + StartBudget
 loop:
   socket のパスを決め直す（hub.sock が収まらないなら、毎回 socket-path の記録を読み直す。§3.1 の SocketPath）
   health が「使える」 → つなぐ（自分が起動した hub なら、失敗の記録を消し、自分の lock の fd を閉じる）
@@ -518,12 +519,15 @@ loop:
       health をもう一度見る。使えれば lock を放してつなぐ
       起動してよいかを差し込み口に聞く（運転中の起動し直しなら、§8 の口 (iii) と上限。Q5b。最初の起動では何もしない）
         だめ → lock を放し、start-failed を書かず、socket も消さずに、口が返した KindLost で終わる
-      stale な socket（と socket-path）を消し、socket のパスを決め、hub を起動する（§5.3）
+      stale な socket（と socket-path）を消し、socket のパスを決め、hub を起動する（§5.3）。期限 = 起動の時刻 + StartBudget
+      config を hub の stdin に書き切る（ctx を見ない。上限つき）
     取れない → 待つ（ほかの hub が起動中か、止まる途中）
-  いま > t0 + StartBudget → 時間切れ（下）
+  いま > 期限 → 時間切れ（下）
 ```
 
 - 擬似コードの「差し込み口に聞く」の2行は (A。レビューの後)。口の位置、だめなときの終わり方、既定（nil なら起動してよい）は §13.3 の Q4。
+- **期限の起点（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** 自分の hub がない間の期限は t0 + StartBudget で、自分で起動したら「起動の時刻 + StartBudget」に置き直す（止まる途中の古い hub を待った後でも、自分の hub に StartBudget の全部を与えるため。§8 の待ちの見積もりと合う）。`start-failed` と比べる t0 は変えない。
+- **config の書き込み（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** config は、hub を起動した直後に `ctx` を見ずに書き切ってから待つ（取り消しの直後に relay が終わると、途中で切れた config で hub が 1 で終わり、記録する者がいなくなるため）。上限（5 秒）を超えたか書き込みが失敗したら時間切れと同じ扱いにし、hub が先に終わって `EPIPE` になったら、hub の終了コードで §5.7 の扱いにする。
 - 時間切れ: 自分が起動した hub が生きていれば、SIGTERM を1回送り（hub は後始末をして止まる）、`hub.StopBudget(kind) + 2s` まで終了を待って、終了コードを §5.7 のとおりに報告する（SIGKILL は送らない。S10）。最悪は docker で約 190 秒。ほかの relay が起動した hub なら、signal を送らずに、KindStart で終わる（「別のセッションの hub が ready にならない。`hub.log` を見る」）。
 - 待ち始めに、stderr に1行: 自分が起動するときは `mcp-repo-relay: starting the hub for "<name>"; 1Password may ask for approval (waiting up to <N>s)`。ほかの hub を待つときは `... waiting for the hub for "<name>" that another session is starting`。README §6.2 の「1Password の承認待ち」に当たる（relay は、hub が secret の段にいるかを知らないので、「出うる」と書く）。
 - 待っている間も、stdin は読む（§6.2）。`server/discover` には hub を待たずに答える（§10）。ほかのメッセージは、hub につながるまで待たせる（順番を保つ。§6.6）。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う）。
@@ -551,6 +555,12 @@ relay が知るのは、自分が起動した hub の終了コードだけ（ほ
 - **1 を除くか（D48 の申し送り）:** M2 では、どの 0 でない終了でも、socket を片づけて案内を出す（同じ扱い）。違うのは案内の文と relay の終了コード（上の表）だけ。理由: M2 の「探す」は socket だけで、何も残っていなくても無害（D48 と同じ考え）。`log.Fatalf` の稀な 1（M1 のメモ §11.2）も、socket はこれで片づく。コンテナとプロセスを探して消すのは M3（§16）。
 - 起動の失敗の後は、そのまま終わる（終了コードは上の表のとおり 1 か 2）。host に送った要求（ふつうは `initialize`）には、§7.4 の error を返してから終わる。運転中に起動し直した hub の失敗（§8）も同じ表で扱う。
 - 待っていたほかの relay は、hub の終了コードを受け取れないので、`start-failed` の1行に書かれた終了コードで同じ対応をする（1 なら 1、ほかは 2。B7 = F1。§5.8）。
+- **細部（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:**
+  - `StartFailedSince` がエラー（読めない記録）を返したら、lock を放し、KindPrecondition で終わる。文には記録のパスと「消す」を書き、中身は引用しない。
+  - hub を起動できなかった（`cmd.Start` の失敗。hub は一度も動いていない）ときは、`start-failed` を書かずに lock を放し、KindPrecondition で終わる。
+  - 時間切れの SIGTERM の後、`StopBudget` の間に hub が終わらなければ、`timeout` を書き、自分の fd を閉じ、socket は消さずに（hub が lock を持っているので stale ではない）、KindStart で終わる。終わった場合も、記録は `timeout`、Kind は KindStart で、終了コードは stderr に書くだけ。
+  - 起動の前の state の失敗（`TryLock`、`RemoveStaleSocket`、`hub.log` を開くこと、など）は KindPrecondition。`MarkStartFailed` の失敗は stderr に1行を書き、もとの失敗の Kind で終わる。ready の後の `ClearStartFailed` の失敗は stderr に1行を書き、つなぐのは続ける。
+  - `hub.log` から写す行が 50 行か 16 KiB を超えるときは、末尾を残す（hub の最後のエラーの行が後ろに来るため）。1行で 16 KiB を超える行は、切らずに飛ばす。
 
 ### 5.8 起動に失敗したとき、待っていたほかの relay（B7 = F1）
 
@@ -804,7 +814,7 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 
 ### 9.3 stderr
 
-- relay が書く行は、どれも `mcp-repo-relay: ` で始まる（usage を除く）。slog は使わない（relay のログは少なく、利用者が host のログで読むので、文の形にする）。
+- relay が書く行は、どれも `mcp-repo-relay: ` で始まる（usage を除く）。slog は使わない（relay のログは少なく、利用者が host のログで読むので、文の形にする）。例外は §5.7 で `hub.log` から写す行で、hub の行をそのまま写し、前に relay の1行、最後に `hub.log` のパスの1行（どちらも接頭辞つき）を置く（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）。
 - 出すもの: 起動の待ちの1行（§5.5）、起動の失敗と `hub.log` から写した行（§5.7）、hub を失ったこと、通知の失敗（§7.2）、relay の不具合と思われる応答（§7.1）、stdin の途中で切れた行。
 - 出さないもの: §3.2 の規則のとおり。要求ごとのログは出さない（M2 では debug の口も作らない）。
 - 標準の `log` は、relay の入口で、中身を出さず固定の1行だけを出す writer に向ける（hub の `withheldLogWriter` と同じ形。relay の `http.Transport` が、hub ごしに届いた upstream のバイト列を `Unsolicited response` で引用しうるため。D34 の考えを relay に当てる）。
