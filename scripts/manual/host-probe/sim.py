@@ -1013,7 +1013,8 @@ def check_codex_redone(s, st, before, first_note):
     sess = rec.get("stop_sessions", [])
     if not sess or not sess[0].get("stops") or sess[0].get("prior_stops") != 0:
         s.fail("codex-stop: the attempt done again sent no stop: %s" % [(x.get("mode"), x.get("prior_stops")) for x in sess])
-    if not runs_after_launch(s, rec) or (att and set(b["run"] for b in att[0]["runs"]) & set(b["run"] for b in rec["runs"])):
+    if not runs_after_launch(s, rec) or (att and (not att[0]["runs"] or set(b["run"] for b in att[0]["runs"])
+                                                  & set(b["run"] for b in rec["runs"]))):
         s.fail("codex-stop: the runs of the two attempts are mixed")
     for rid in ("claude-D", "claude-D2", "claude-B-redo"):
         a, b = before["rounds"].get(rid), st["rounds"].get(rid)
