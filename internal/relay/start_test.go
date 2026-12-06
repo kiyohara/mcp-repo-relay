@@ -1311,10 +1311,12 @@ func unrecordedFallback(t *testing.T, f *fixture) string {
 
 // TestStartFallbackTaken: something already answers on the fallback socket
 // that the state directory chooses, with no record of it (a hub started by
-// hand on that path, say). It is not stale, even with this state
-// directory's lock free: the relay removes nothing, starts nothing,
-// releases the lock, and stops with KindPrecondition, without the body of
-// the answer (§5.6).
+// hand on that path, say). The relay reads it as the known path (§5.5,
+// §5.6): a usable hub of the key is used at once, and a hub of another key
+// stops the relay with KindPrecondition. Either way nothing is removed or
+// started, the lock is released, and the body of the answer stays out of
+// the relay's output. (Something that is neither, such as a socket that
+// does not answer, is TestStartSilentSocket/fallback.)
 func TestStartFallbackTaken(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1326,42 +1328,42 @@ func TestStartFallbackTaken(t *testing.T) {
 		{"503other", http.StatusServiceUnavailable, hub.Health{Status: hub.HealthStopping, Key: "0123456789abcdef"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := newFixture(t, false)
-			path := unrecordedFallback(t, b)
+			f := newFixture(t, false)
+			path := unrecordedFallback(t, f)
 			h := tc.h
 			h.Name = "body-marker"
 			if tc.same {
-				h.Key = b.dir.Key
+				h.Key = f.dir.Key
 			}
 			serveHealth(t, path, tc.status, h)
 
-			s, stderr := b.starter()
-			_, err := s.start(b.ctx, false)
-			requireKind(t, err, KindPrecondition)
-			for _, want := range []string{path, "XDG_STATE_HOME", "TMPDIR"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error %q has no %q", err, want)
+			s, stderr := f.starter()
+			got, err := s.start(f.ctx, false)
+			if tc.same {
+				if err != nil || got != path {
+					t.Fatalf("start = %q, %v; want %q (the hub that answers)", got, err, path)
+				}
+			} else {
+				// otherKeyError.
+				requireKind(t, err, KindPrecondition)
+				for _, want := range []string{path, "another hub"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q has no %q", err, want)
+					}
 				}
 			}
-			if strings.Contains(err.Error()+stderr.String(), "body-marker") {
+			out := stderr.String()
+			if err != nil {
+				out += err.Error()
+			}
+			if strings.Contains(out, "body-marker") {
 				t.Error("the body of the answer reached the relay's output")
 			}
 			if !isSocket(path) {
 				t.Error("the socket that answers was removed")
 			}
-			if n := len(b.starts()); n != 0 || !b.lockFree() {
-				t.Errorf("starts = %d, lock free %v; want 0 and free", n, b.lockFree())
-			}
-			if tc.same {
-				// The current behaviour, pinned for a decision (PR #52): the
-				// failed start recorded the fallback in socket-path, and
-				// the next relay of b reads that record and takes the
-				// usable answer there (the health does not tell whether a
-				// hub of the same key belongs to this state directory).
-				s2, _ := b.starter()
-				if p2, err := s2.start(b.ctx, false); err != nil || p2 != path {
-					t.Errorf("second start = %q, %v; want %q (the hub that answers)", p2, err, path)
-				}
+			if n := len(f.starts()); n != 0 || !f.lockFree() {
+				t.Errorf("starts = %d, lock free %v; want 0 and free", n, f.lockFree())
 			}
 		})
 	}
