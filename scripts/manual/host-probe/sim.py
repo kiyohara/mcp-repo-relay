@@ -41,7 +41,10 @@ done again right away (cursornow); not then, and stage1 again after stage 1,
 with cursor-agent's records split off cursor.jsonl first, plus the reason
 of the variants round (cursorlater); after stage 2, then the Cursor (IDE)
 stop round alone (cursorafter2); from a state shaped like the one the
-script wrote before it could do a round again (cursorcopy).
+script wrote before it could do a round again (cursorcopy); the variants
+round and the stage 2 stop round that start no probe, the stop round done
+again by stage2 after stage 2 (cursorgui); a cursor-agent.jsonl already
+there stops the redo before anything changes (cursorlater).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
@@ -901,6 +904,16 @@ def sc_cursorlater(s):
         s.fail("the scenario needs cursor-agent runs in cursor.jsonl")
     s.run("status")
     s.expect_transcript("Cursor（IDE）の回（cursor-ide）は、やり直せます", "status did not say it can be done again")
+    # A cursor-agent.jsonl already there: the redo stops before anything changes.
+    blocker = os.path.join(s.base, "log", "cursor-agent.jsonl")
+    with open(blocker, "w") as f:
+        f.write("")
+    st0 = s.state()
+    s.run("stage1")
+    if s.state() != st0 or log_size(s, "cursor.jsonl") is None:
+        s.fail("the redo changed something although cursor-agent.jsonl was there")
+    s.expect_transcript("cursor-agent.jsonl の中身を確かめて、別の名前に変えてから", "the stop did not say what to do")
+    os.remove(blocker)
     before = snapshot(s)
     s.run("stage1")
     st = check_ide_redone(s, before, "after stage 1")
@@ -940,6 +953,44 @@ def sc_cursorafter2(s):
     s.expect_transcript("Cursor（IDE）の止める回を行いますか？", "the stop round was not asked")
     s.expect_report(2, "cursor-ide-stop #1 ")
     s.expect_report(2, "cursor-ide-stop #2 ")
+
+
+def sc_cursorgui(s):
+    """The other Cursor (IDE) rounds that start no probe: the variants round (done again right
+    away), the stage 2 stop round (done again right away, again no probe, not then), then the
+    stop round done again by stage2 after stage 2."""
+    s.run("stage1")
+    st = s.state()
+    var = s.expect_round(st, "cursor-ide-variants", "done")
+    if var and (len(var.get("attempts", [])) != 1 or not runs_after_launch(s, var)):
+        s.fail("cursor-ide-variants: attempts %s, runs %d" % (var.get("attempts"), len(var["runs"])))
+    if not log_size(s, "cursor-ide-variants.jsonl"):
+        s.fail("cursor-ide-variants.jsonl missing")
+    s.run("stage2")
+    st1 = s.state()
+    rec = s.expect_round(st1, "cursor-ide-stop", "done", "0 runs")
+    if rec and (rec["runs"] or len(rec.get("attempts", [])) != 1):
+        s.fail("cursor-ide-stop after stage 2: runs %d, attempts %d" % (len(rec["runs"]), len(rec.get("attempts", []))))
+    s.run("status")
+    s.expect_transcript("Cursor（IDE）の止める回は、やり直せます", "status did not say the stop round can be done again")
+    s.run("stage2")
+    st = s.state()
+    rec = s.expect_round(st, "cursor-ide-stop", "done")
+    if rec:
+        att = rec.get("attempts", [])
+        if len(att) != 2 or any(a["runs"] for a in att) or "after stage 2" not in att[1].get("redone_why", ""):
+            s.fail("cursor-ide-stop: attempts %s" % [(len(a["runs"]), a.get("redone_why")) for a in att])
+        if not runs_after_launch(s, rec) or not rec.get("stop_sessions"):
+            s.fail("cursor-ide-stop: no run or no stop session after the redo")
+    for rid in ("claude-D", "claude-D2", "codex-stop"):
+        if st1["rounds"].get(rid) != st["rounds"].get(rid):
+            s.fail("%s changed in the stop round of Cursor (IDE)" % rid)
+    if st.get("stage2_done") != st1.get("stage2_done"):
+        s.fail("the time stage 2 was done changed")
+    if os.path.exists(os.path.join(s.base, "walkthrough-stop-session.json")):
+        s.fail("a stop session was left")
+    s.expect_transcript("Cursor（IDE）の止める回をやり直しますか？", "the stop round was not offered again")
+    s.expect_report(2, "-- round cursor-ide-stop, attempt 2 of 3: done")
 
 
 # The keys of the state after stage 1 of the real run (2026-12-06), names only: the redo
@@ -1031,6 +1082,10 @@ SCENARIOS = {
                               "codex": [{"first": "discover"}]},
                     "answers": {"gui-redo-cursor-ide": "n", "redo-cursor-ide": "y",
                                 "version": ["", "0.0.1-sim"]}}, sc_cursorcopy),
+    "cursorgui": ({"hosts": {"cursor-ide": [{"first": "discover"}, {"start": False}, {"first": "discover"},
+                                            {"start": False}, {"start": False}, {}]},
+                   "answers": {"gui-redo-cursor-ide-variants": "y", "gui-redo-cursor-ide-stop": ["y", "n"],
+                               "redo-cursor-ide-stop": "y"}}, sc_cursorgui),
 }
 
 

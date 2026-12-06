@@ -1201,6 +1201,8 @@ def stage1_cursor_again(ctx, store):
         q = "Cursor（IDE）の回をやり直しますか？" if rid == "cursor-ide" else "Cursor（IDE）の変種の回をやり直しますか？"
         if not ask_yes("redo-" + rid, q):
             return False
+        if store.round("cursor-agent") or store.round("cursor-agent-interactive"):
+            check_split_possible(ctx, store)  # before the record changes
         store.archive_attempt(rid, "no run of the probe; done again after stage 1")
         if rid == "cursor-ide" and store.round("cursor-ide-variants"):
             store.archive_attempt("cursor-ide-variants", "its base round cursor-ide was done again (the "
@@ -1387,6 +1389,18 @@ def free_log_name(ctx, stem):
         n += 1
 
 
+def check_split_possible(ctx, store):
+    """Stop (before anything is changed) when cursor-agent's records cannot be split off
+    cursor.jsonl because cursor-agent.jsonl exists too."""
+    if store.data.get("cursor_agent_log_split"):
+        return
+    if os.path.lexists(ctx.log("cursor.jsonl")) and os.path.lexists(ctx.log("cursor-agent.jsonl")):
+        raise Abort("%s に cursor.jsonl と cursor-agent.jsonl の両方があります。cursor-agent の記録を分けられないので、"
+                    "Cursor を開きません（何も変えていません。このスクリプトは、どちらのファイルも消さず、上書きしません）。"
+                    "cursor-agent.jsonl の中身を確かめて、別の名前に変えてから、もう一度実行してください。"
+                    % ctx.logdir)
+
+
 def split_cursor_agent_log(ctx, store, rid, title, strict=False):
     """cursor-agent writes cursor.jsonl too: before Cursor (IDE) opens after it, its records
     move to cursor-agent.jsonl (never overwritten). strict: stop instead of mixing them."""
@@ -1394,9 +1408,8 @@ def split_cursor_agent_log(ctx, store, rid, title, strict=False):
         return
     head(title)
     src, dst = ctx.log("cursor.jsonl"), ctx.log("cursor-agent.jsonl")
-    if strict and os.path.lexists(src) and os.path.lexists(dst):
-        raise Abort("cursor.jsonl と cursor-agent.jsonl の両方があります。cursor-agent の記録を分けられないので、"
-                    "Cursor を開きません（どちらのファイルも、そのままです）。")
+    if strict:
+        check_split_possible(ctx, store)
     owner = "cursor-agent" if store.round("cursor-agent") else rid
     rename_no_clobber(ctx, store, owner, "cursor.jsonl", "cursor-agent.jsonl")
     if os.path.lexists(dst) and not os.path.lexists(src):
