@@ -47,7 +47,10 @@ again by stage2 after stage 2 (cursorgui); a cursor-agent.jsonl already
 there stops the redo before anything changes (cursorlater). Codex closed
 before the stop helper ran (no stop sent): done again right away
 (codexnow); not then, and stage2 again after stage 2 (codexlater); the
-terminal closed with the round launched, then stage2 again (codexcut).
+terminal closed with the round launched, then stage2 again (codexcut); the
+stop helper left running at its question, and the redo waits until it
+has ended (codexleft). The report keeps the summary blocks of an earlier
+attempt (the codex ones).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
@@ -258,7 +261,8 @@ class Sim:
             self.gui.wait(30)
             self.gui = None
 
-    def drive(self, term, interrupt=None, timeout=600):
+    def drive(self, term, interrupt=None, timeout=600, pause=False):
+        """pause: return "paused" at the first question, unanswered (the terminal stays open)."""
         stop_cmd = None
         end = time.time() + timeout
         while time.time() < end:
@@ -282,6 +286,12 @@ class Sim:
                     print("\n[sim] closing the terminal while %s is open" % key, flush=True)
                     term.hangup()
                     return "interrupted"
+                if stop_cmd and (key, self.host_opens[key]) in self.cfg.get("linger_helper", []):
+                    # The user starts the stop helper, leaves it at its first question and
+                    # closes the host (the helper keeps running in the second terminal).
+                    print("\n[sim] leaving the stop helper at its first question; closing %s" % key, flush=True)
+                    self.leave_helper(stop_cmd)
+                    stop_cmd = None
                 if stop_cmd and (key, self.host_opens[key]) in self.cfg.get("skip_helper", []):
                     # The user closes the host before running the stop helper.
                     print("\n[sim] closing %s before the stop helper" % key, flush=True)
@@ -299,6 +309,8 @@ class Sim:
                     print("\n[sim] closing the terminal at the prompt %s" % qid, flush=True)
                     term.hangup()
                     return "interrupted"
+                if pause:
+                    return "paused"
                 hook = self.on_prompt.pop(qid, None)
                 if hook:
                     hook()
@@ -336,6 +348,22 @@ class Sim:
         t = Term(argv, self.env, self.dir, self.transcript)
         self.drive(t)
         t.wait()
+
+    def leave_helper(self, cmd):
+        """The stop helper started and left at its first question (it keeps the stop lock);
+        closed (the second terminal hung up) when the walk asks for that."""
+        t = Term(["/bin/bash"] + shlex.split(cmd), self.env, self.dir, self.transcript)
+        if self.drive(t, timeout=60, pause=True) != "paused":
+            self.fail("the stop helper left running did not reach a question")
+        self.left_helper = t
+
+        def close():
+            print("\n[sim] closing the second terminal (the stop helper left running)", flush=True)
+            self.left_helper = None
+            t.hangup()
+            t.wait()
+            time.sleep(1)
+        self.on_prompt["stop-helper-left"] = close
 
     def side(self, command, opts=None):
         """Another terminal, while the main one waits: run it to its end; (rc, output)."""
@@ -385,6 +413,10 @@ class Sim:
             return f.read()
 
     def checks(self):
+        if getattr(self, "left_helper", None):
+            self.fail("the walk never asked to end the stop helper left running")
+            self.left_helper.hangup()
+            self.left_helper.wait()
         tl = os.path.join(self.traps, "traps.log")
         if os.path.exists(tl):
             self.fail("a stub ran: %s" % open(tl).read().strip())
@@ -1022,6 +1054,9 @@ def check_codex_redone(s, st, before, first_note):
             s.fail("%s changed when codex-stop was done again" % rid)
     s.expect_report(2, "codex-stop #1 ")
     s.expect_report(2, "-- round codex-stop, attempt 1 of 2: done")
+    # The summary blocks of the earlier attempt too, under its own name.
+    s.expect_report(2, "--- codex-stop #1 (codex.jsonl) ---")
+    s.expect_report(2, "--- codex-stop #2 (codex.jsonl) ---")
     s.expect_transcript("2つ目のターミナルに「済みました」と出るまで、Codex を閉じないでください",
                         "the stop round did not say to keep the host open first")
     s.expect_transcript("<- いま止めるのは、この行", "the row of the pid to type was not marked")
@@ -1041,6 +1076,19 @@ def sc_codexnow(s):
     check_codex_redone(s, st, before, "right away")
     s.expect_transcript("codex-stop: この回では、probe を一度も止めていません（止めた回数 0）",
                         "the round with no stop was not told")
+
+
+def sc_codexleft(s):
+    """The stop helper started and left at its question, Codex closed (no stop), done again
+    right away: the redo waits until that helper has ended, before Codex starts again."""
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    before = {"rounds": {r: st["rounds"].get(r) for r in ("claude-D", "claude-D2", "claude-B-redo")}}
+    check_codex_redone(s, st, before, "right away")
+    # (Not asked to end it, the helper is still open at the end: checks() fails then.)
+    s.expect_transcript("前の止める手順（run.sh stop）が、まだ動いています",
+                        "the redo did not wait for the stop helper left running")
 
 
 def sc_codexlater(s):
@@ -1180,6 +1228,7 @@ SCENARIOS = {
     "codexlater": ({"skip_helper": [("codex", 2)],
                     "answers": {"stop-redo-codex-stop": "n", "redo-codex-stop": "y"}}, sc_codexlater),
     "codexcut": ({"skip_helper": [("codex", 2)], "answers": {"redo-codex-stop": "y"}}, sc_codexcut),
+    "codexleft": ({"linger_helper": [("codex", 2)], "answers": {"stop-redo-codex-stop": "y"}}, sc_codexleft),
 }
 
 
