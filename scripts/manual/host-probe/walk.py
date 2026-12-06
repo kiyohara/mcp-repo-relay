@@ -332,11 +332,16 @@ def check_removable(base, home, state_path):
     and what holds or is inside it, a link, and a folder whose state is not its own."""
     if os.path.islink(base) or not os.path.isdir(base):
         raise Abort("%s is a link or not a folder; it is not removed" % base)
-    rb = os.path.realpath(base)
-    if rb == "/" or overlaps(rb, ROOT) or os.path.commonpath([rb, os.path.realpath(home)]) == rb:
+    if not base_location_ok(base, home):
         raise Abort("refusing to remove %s (the root, HOME, or the repository)" % base)
     read_state(base, state_path)
-    return rb
+    return os.path.realpath(base)
+
+
+def base_location_ok(base, home):
+    """Not /, not HOME or above it, not the repository, inside it or above it."""
+    rb = os.path.realpath(base)
+    return not (rb == "/" or overlaps(rb, ROOT) or os.path.commonpath([rb, os.path.realpath(home)]) == rb)
 
 
 LOCK_NAME = "walkthrough.lock"
@@ -546,7 +551,9 @@ def collect(ctx, store, rid, log_name):
     t0 = parse_iso(rec["launched_at"])
     t1 = parse_iso(rec.get("ended_at"))
     log = ctx.log(log_name)
-    blocks = blocks_between(ctx, log, t0, t1 + datetime.timedelta(seconds=1) if t1 else None)
+    # No slack after the end: a probe of this round starts before its host exits, and a run
+    # just after it would be another launch (it must not count as this round's own run).
+    blocks = blocks_between(ctx, log, t0, t1)
     env_values = record_env_values(log)
     for b in blocks:
         b["record_env"] = env_values.get(b["run"], {})
@@ -554,14 +561,12 @@ def collect(ctx, store, rid, log_name):
     steps = rec["steps"]
     for i, st in enumerate(steps):
         s0, s1 = parse_iso(st.get("started")), parse_iso(st.get("ended"))
-        if s1:
-            s1 += datetime.timedelta(seconds=1)
         nxt = parse_iso(steps[i + 1].get("started")) if i + 1 < len(steps) else None
         if nxt and (s1 is None or nxt < s1):
             s1 = nxt  # a run belongs to one launch only
         if s0:
             st["runs"] = [b["run"] for b in blocks if parse_iso(b["time"]) and parse_iso(b["time"]) >= s0
-                          and (s1 is None or parse_iso(b["time"]) < s1)]
+                          and (s1 is None or parse_iso(b["time"]) <= s1)]
             for r in st["runs"]:
                 terminal_of[r] = st.get("terminal_env")
     for b in blocks:
@@ -651,14 +656,29 @@ def config_servers(ctx, key):
         return []
 
 
+def host_version_note(store, key):
+    h = store.data["hosts"].get(key) or {}
+    if not h.get("version"):
+        return "(not obtained)"
+    return "%s (taken at %s UTC, not at this launch)" % (h["version"], (h.get("version_at") or "?")[:19])
+
+
 def launch_record(ctx, store, key, args, round_vars, command=None):
     """Section 6.1: when, with which host version, and which servers were registered."""
     return {"command": command or display_command(key, args, round_vars, store),
             "vars": dict(round_vars), "started": iso(now_utc()),
-            "host_version": (store.data["hosts"].get(key) or {}).get("version") or "(not obtained)",
+            "host_version": host_version_note(store, key),
             "servers": config_servers(ctx, key),
             # The terminal's values at the launch, for row 21 (compared when collected).
             "terminal_env": {n: ctx.host_env[n] for n in ENV_COMPARED if n in ctx.host_env}}
+
+
+def take_version(ctx, store, key):
+    """Once per host, in stage 1 (before its first round). A later round reuses it: the
+    host may have updated itself since, so the launch records name the time it was taken."""
+    h = store.data["hosts"][key]
+    h["version"] = host_version(ctx, store, key)
+    h["version_at"] = iso(now_utc())
 
 
 def host_version(ctx, store, key):
@@ -821,6 +841,9 @@ def prepare(ctx):
     p = subprocess.run([ctx.probe, "help"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if "Usage:" not in (p.stdout + p.stderr):
         raise Abort("%s help did not print its usage" % ctx.probe)
+    if not base_location_ok(ctx.base, ctx.home):
+        # cleanup could not remove it later
+        raise Abort("BASE must not be /, HOME or above it, or in the repository: %s" % ctx.base)
     store = open_existing_base(ctx) if os.path.lexists(ctx.base) else None
     if store and store.data.get("prepared"):
         say("resuming with BASE=%s" % ctx.base)
@@ -1028,7 +1051,7 @@ def r_claude_a(ctx, store):
         not_run(store, rid, "claude", 1, "Claude Code had loaded this probe before; round A "
                 "counts only the first time (section 1.1)")
         return
-    store.data["hosts"]["claude"]["version"] = host_version(ctx, store, "claude")
+    take_version(ctx, store, "claude")
     store.save()
     cli_round(ctx, store, rid, "claude", 1, [([], {}, A_LINES)], "claude-code.jsonl")
     store.round(rid)["status"] = "done"
@@ -1046,7 +1069,7 @@ def r_claude_b(ctx, store):
     if resolved(rec):
         return
     if "version" not in store.data["hosts"]["claude"]:
-        store.data["hosts"]["claude"]["version"] = host_version(ctx, store, "claude")
+        take_version(ctx, store, "claude")
     write_config(ctx, store, "claude", True)
     cli_round(ctx, store, rid, "claude", 1,
               [([], {"MCP_SDK_GENERATION": "v2", "MCP_PROTOCOL_NEGOTIATION": "auto"}, B_LINES)],
@@ -1079,7 +1102,7 @@ def r_codex(ctx, store):
         return
     if resolved(store.round(rid)):
         return
-    store.data["hosts"]["codex"]["version"] = host_version(ctx, store, "codex")
+    take_version(ctx, store, "codex")
     store.save()
     rec = cli_round(ctx, store, rid, "codex", 1, [([], {}, CODEX_LINES)], "codex.jsonl")
     if not rec["runs"]:
@@ -1153,7 +1176,7 @@ def r_cursor_ide(ctx, store):
         return
     if not gui_ok_to_retry(ctx, store, rid) or resolved(store.round(rid)):
         return
-    store.data["hosts"]["cursor-ide"]["version"] = host_version(ctx, store, "cursor-ide")
+    take_version(ctx, store, "cursor-ide")
     store.save()
     gui_round(ctx, store, rid, 1, CURSOR_LINES)
     rename_no_clobber(ctx, store, rid, "cursor.jsonl", "cursor-ide.jsonl")
@@ -1205,7 +1228,7 @@ def r_cursor_agent(ctx, store):
         return
     if resolved(store.round(rid)):
         return
-    store.data["hosts"]["cursor-agent"]["version"] = host_version(ctx, store, "cursor-agent")
+    take_version(ctx, store, "cursor-agent")
     store.save()
     rec = cli_round(ctx, store, rid, "cursor-agent", 1, [
         (["mcp", "list"], {}, AGENT_LIST_LINES),

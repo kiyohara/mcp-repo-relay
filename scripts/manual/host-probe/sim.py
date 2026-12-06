@@ -26,8 +26,9 @@ version filter. Scenarios beyond the normal runs: a second terminal on the
 same BASE (lock), the refused mock host and folders (paths), a probe of
 another BASE that must not be listed or signalled (initialize), the stop
 helper closed and run again (initialize), the repeated B closed before its
-questions (resume), B without a run (bnorun), another account's HOME passed
-by a host (discover).
+questions (resume), a launch outside the script between the last confirm
+of D and its start (dblocked), B without a run (bnorun), another account's
+HOME passed by a host (discover).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
@@ -615,6 +616,7 @@ def sc_paths(s):
     real_base = os.path.join(home, "mcp-host-probe-check")
     real_rep = os.path.join(ROOT, "bin", "manual", "host-probe")
     ok = ["--sim-host", SIMHOST]
+    in_repo = os.path.join(ROOT, "host-probe-sim-base-must-not-be-made")
     cases = [
         ("another host", ["--base", s.base, "--sim-host", "/bin/echo", "--report-dir", s.reports],
          "--sim-host must be"),
@@ -627,9 +629,11 @@ def sc_paths(s):
          + ["--report-dir", os.path.join(real_rep, "x")], "keep clear"),
         ("reports above the real ones", ["--base", s.base] + ok
          + ["--report-dir", os.path.join(ROOT, "bin")], "keep clear"),
+        ("BASE in the repository", ["--base", in_repo] + ok + ["--report-dir", s.reports],
+         "BASE must not be"),
     ]
     watched = [real_base, os.path.join(real_base, "sim"), real_rep, os.path.join(real_rep, "x"),
-               s.base, s.reports]
+               s.base, s.reports, in_repo]
     before = [(p, os.path.lexists(p), os.listdir(p) if os.path.isdir(p) else None) for p in watched]
     for name, opts, want in cases:
         rc, out, r = s.side("stage1", opts=opts)
@@ -638,6 +642,25 @@ def sc_paths(s):
     after = [(p, os.path.lexists(p), os.listdir(p) if os.path.isdir(p) else None) for p in watched]
     if before != after:
         s.fail("something was written: %s" % [a for a, b in zip(after, before) if a != b])
+
+
+def sc_dblocked(s):
+    """A Claude Code launch outside the script after the last confirm of D, before Enter:
+    D must not start; the way back is offered, then D counts from the repeated B."""
+    s.run("stage1")
+    s.on_prompt["start-claude-D"] = s.extra_claude
+    s.run("stage2")
+    st = s.state()
+    if not any(n.startswith("right before D: ") and "not its own" in n for n in st["notes"]):
+        s.fail("the late extra launch was not caught right before D: %s" % st["notes"])
+    r = s.expect_round(st, "claude-B-redo", "done", "the way back")
+    if r and len(r["steps"]) != 1:
+        s.fail("claude-B-redo was launched %d times" % len(r["steps"]))
+    d = s.expect_round(st, "claude-D", "done")
+    if d and (d.get("b_round") != "claude-B-redo" or len(d["steps"]) != 1):
+        s.fail("D: counted from %s, %d launch(es)" % (d.get("b_round"), len(d["steps"])))
+    if os.path.exists(os.path.join(s.base, "walkthrough-stop-session.json")):
+        s.fail("a stop session was left")
 
 
 def sc_bnorun(s):
@@ -672,6 +695,7 @@ SCENARIOS = {
     "prepare": ({}, sc_prepare),
     "lock": ({}, sc_lock),
     "paths": ({}, sc_paths),
+    "dblocked": ({}, sc_dblocked),
     "bnorun": ({"hosts": {"claude": [{}, {"start": False}]}, "answers": {"d-without-b": "n"}}, sc_bnorun),
 }
 
@@ -762,6 +786,35 @@ def check_units(work):
     for p in ("/", home, ROOT, os.path.dirname(ROOT)):
         if not refused(walk, walk.check_removable, p, home, os.path.join(p, walk.STATE_NAME)):
             bad.append("check_removable did not refuse %s" % p)
+
+    # send_signal on a probe of "this BASE": only with its own label and log.
+    logdir = os.path.join(d, "sigbase", "log")
+    os.makedirs(logdir)
+    p = subprocess.Popen([PROBE, "serve", "--log", os.path.join(logdir, "x.jsonl"), "--label", "lab one"],
+                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+
+        class C:
+            probe = PROBE
+
+        C.logdir = logdir
+        listed = [x for x in walk.probe_processes(C()) if x["pid"] == p.pid]
+        if listed != [{"pid": p.pid, "label": "lab one", "log": "x.jsonl"}]:
+            bad.append("probe_processes: %s" % listed)
+        if walk.send_signal(C(), p.pid, "TERM", label="lab two", log="x.jsonl") or \
+                walk.send_signal(C(), p.pid, "TERM", label="lab one", log="y.jsonl"):
+            bad.append("send_signal sent with another label or log")
+        if p.poll() is not None:
+            bad.append("the probe stopped before the matching signal")
+        if not walk.send_signal(C(), p.pid, "TERM", label="lab one", log="x.jsonl"):
+            bad.append("send_signal did not send with the matching label and log")
+        else:
+            p.wait(10)
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
 
     for line in ("2.1.3 (Claude Code)", "codex-cli 0.46.0", "simhost-claude 0.0.0 (mock host)",
                  "2025.09.18-7ae6800"):
