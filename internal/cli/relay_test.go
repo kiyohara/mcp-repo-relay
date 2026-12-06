@@ -5,13 +5,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,15 +144,10 @@ type relayFixture struct {
 	stateHome string
 	tmpDir    string
 	root      string // the repo root, resolved
-
-	mu   sync.Mutex
-	keys []string // the keys whose hubs the test may have started
 }
 
 // fixtureOptions changes a fixture.
 type fixtureOptions struct {
-	// lifetime is FAKE_UPSTREAM_MAX_LIFETIME of an exec upstream; "" is 10m.
-	lifetime string
 	// ref is the reference of the token; "" is relayTokenRef.
 	ref string
 	// shortStateHome puts XDG_STATE_HOME in a short directory, so that
@@ -205,11 +204,7 @@ func (f *relayFixture) configText(o fixtureOptions) string {
 	if ref == "" {
 		ref = relayTokenRef
 	}
-	lifetime := o.lifetime
-	if lifetime == "" {
-		lifetime = "10m"
-	}
-	return strings.NewReplacer("@EXE@", strconv.Quote(f.exe), "@REF@", ref, "@LIFETIME@", lifetime).Replace(text)
+	return strings.NewReplacer("@EXE@", strconv.Quote(f.exe), "@REF@", ref, "@LIFETIME@", "10m").Replace(text)
 }
 
 // configPath returns the default server definition below root.
@@ -229,21 +224,14 @@ func (f *relayFixture) writeConfig(root, text string) {
 	}
 }
 
-// key returns the key of the server definition below root as it is now,
-// and remembers it for the cleanup.
+// key returns the key of the server definition below root as it is now.
 func (f *relayFixture) key(root string) string {
 	f.t.Helper()
 	data, err := os.ReadFile(f.configPath(root))
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	key := state.Key(root, relayName, data)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !slices.Contains(f.keys, key) {
-		f.keys = append(f.keys, key)
-	}
-	return key
+	return state.Key(root, relayName, data)
 }
 
 // dir opens the state directory of the key of root (state.Open), as the
@@ -324,10 +312,20 @@ func (f *relayFixture) command(dir string, env []string, args ...string) (*exec.
 // end in time fails the test, and gets SIGKILL. hub.log must have no report
 // of the race detector.
 func (f *relayFixture) stopHubs() {
-	f.mu.Lock()
-	keys := slices.Clone(f.keys)
-	f.mu.Unlock()
-	for _, key := range keys {
+	// Every state directory below the state home, not only those the test
+	// asked for: a test that ended early must not leave a hub behind.
+	entries, err := os.ReadDir(filepath.Join(f.stateHome, "mcp-repo-relay"))
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			f.t.Errorf("listing the state directories: %v", err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		key := entry.Name()
 		dir, err := state.Open(f.stateHome, key)
 		if err != nil {
 			f.t.Errorf("state directory of %s: %v", key, err)
@@ -349,16 +347,7 @@ func (f *relayFixture) stopHub(dir *state.Dir) {
 	// start first.
 	deadline := time.Now().Add(relayWait)
 	pid := 0
-	for {
-		lock, got, err := dir.TryLock()
-		if err != nil {
-			f.t.Errorf("lock of %s: %v", dir.Key, err)
-			return
-		}
-		if got {
-			_ = lock.Close()
-			return
-		}
+	for !f.lockFree(dir) {
 		if pid == 0 {
 			if pid = healthPID(dir); pid > 0 {
 				_ = syscall.Kill(pid, syscall.SIGTERM)
@@ -366,15 +355,50 @@ func (f *relayFixture) stopHub(dir *state.Dir) {
 			}
 		}
 		if time.Now().After(deadline) {
-			f.t.Errorf("the hub of %s did not end", dir.Key)
-			if pid > 0 {
-				f.t.Logf("sending SIGKILL to the hub of %s (pid %d)", dir.Key, pid)
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
+			f.killHub(dir, pid)
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// killHub is the last resort of stopHub: SIGKILL to the hub of dir, if the
+// lock is still held and the health still names the same process, and a
+// wait until the lock is free.
+func (f *relayFixture) killHub(dir *state.Dir, pid int) {
+	f.t.Errorf("the hub of %s did not end", dir.Key)
+	if f.lockFree(dir) {
+		return
+	}
+	again := healthPID(dir)
+	if again <= 0 || (pid > 0 && again != pid) {
+		f.t.Errorf("no hub to send SIGKILL to (health pid %d, before %d)", again, pid)
+		return
+	}
+	f.t.Logf("sending SIGKILL to the hub of %s (pid %d)", dir.Key, again)
+	_ = syscall.Kill(again, syscall.SIGKILL)
+	deadline := time.Now().Add(relayWait)
+	for !f.lockFree(dir) {
+		if time.Now().After(deadline) {
+			f.t.Errorf("the lock of %s is still held %s after SIGKILL", dir.Key, relayWait)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// lockFree reports whether nobody holds the lock of dir (it takes the lock
+// and releases it). An error fails the test and counts as free.
+func (f *relayFixture) lockFree(dir *state.Dir) bool {
+	lock, got, err := dir.TryLock()
+	if err != nil {
+		f.t.Errorf("lock of %s: %v", dir.Key, err)
+		return true
+	}
+	if got {
+		_ = lock.Close()
+	}
+	return got
 }
 
 // healthPID returns the pid in the health of the hub of dir, or 0.
@@ -448,15 +472,20 @@ func shortDir(t *testing.T, name string, extra int) string {
 		}
 		return dir
 	}
-	short, err := os.MkdirTemp("", name)
-	if err != nil {
-		t.Fatal(err)
+	// MkdirTemp makes it 0700. Below TMPDIR first; only when that is too long
+	// as well, below /tmp.
+	for _, base := range []string{"", "/tmp"} {
+		short, err := os.MkdirTemp(base, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(short) })
+		if len(short)+extra <= limit {
+			return short
+		}
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(short) })
-	if len(short)+extra > limit {
-		t.Fatalf("no short directory for a socket: %s (%d bytes more)", short, extra)
-	}
-	return short
+	t.Fatalf("no short directory for a socket of %d bytes more, below TMPDIR or /tmp", extra)
+	return ""
 }
 
 // The bytes that a socket path adds to its directory: <home>/mcp-repo-relay/
@@ -582,7 +611,7 @@ func startRelayCmd(t *testing.T, cmd *exec.Cmd, socket bool) *relayProc {
 		}
 		_ = p.stdin.Close()
 		_ = p.stdout.Close()
-		<-p.copied
+		p.waitCopied()
 		if t.Failed() {
 			t.Logf("stderr of the relay:\n%s", p.stderr.String())
 		}
@@ -639,6 +668,22 @@ func (p *relayProc) closeStdin() {
 // next returns the next line on the relay's stdout.
 func (p *relayProc) next() string {
 	p.t.Helper()
+	p.startReader()
+	select {
+	case line, ok := <-p.lines:
+		if !ok {
+			p.t.Fatalf("the relay closed stdout; stderr:\n%s", p.stderr.String())
+		}
+		return line
+	case <-time.After(relayWait):
+		p.t.Fatalf("no line from the relay in %s; stderr:\n%s", relayWait, p.stderr.String())
+		return ""
+	}
+}
+
+// startReader starts the reader of the relay's stdout, once: every line goes
+// to p.lines (and to p.seen), which is closed at the end of stdout.
+func (p *relayProc) startReader() {
 	p.readOnce.Do(func() {
 		p.lines = make(chan string, 64)
 		go func() {
@@ -656,16 +701,6 @@ func (p *relayProc) next() string {
 			}
 		}()
 	})
-	select {
-	case line, ok := <-p.lines:
-		if !ok {
-			p.t.Fatalf("the relay closed stdout; stderr:\n%s", p.stderr.String())
-		}
-		return line
-	case <-time.After(relayWait):
-		p.t.Fatalf("no line from the relay in %s; stderr:\n%s", relayWait, p.stderr.String())
-		return ""
-	}
 }
 
 // answer returns the next message on stdout that answers id.
@@ -695,11 +730,44 @@ func (p *relayProc) wait() int {
 	p.t.Helper()
 	select {
 	case <-p.done:
-		<-p.copied
+		p.waitCopied()
 		return p.cmd.ProcessState.ExitCode()
 	case <-time.After(relayWait):
 		p.t.Fatalf("the relay did not end in %s; stderr:\n%s", relayWait, p.stderr.String())
 		return -1
+	}
+}
+
+// waitCopied waits until the relay's stderr has ended (its last holder
+// closed it), at most relayWait: a descendant that kept it would hold the
+// test otherwise.
+func (p *relayProc) waitCopied() {
+	p.t.Helper()
+	select {
+	case <-p.copied:
+	case <-time.After(relayWait):
+		p.t.Errorf("the relay's stderr did not end within %s (another process holds it?)", relayWait)
+	}
+}
+
+// rest reads the relay's stdout until its end (EOF), and returns the lines
+// that were not read yet.
+func (p *relayProc) rest() []string {
+	p.t.Helper()
+	p.startReader()
+	var lines []string
+	deadline := time.After(relayWait)
+	for {
+		select {
+		case line, ok := <-p.lines:
+			if !ok {
+				return lines
+			}
+			lines = append(lines, line)
+		case <-deadline:
+			p.t.Fatalf("the relay's stdout did not end within %s; stderr:\n%s", relayWait, p.stderr.String())
+			return nil
+		}
 	}
 }
 
@@ -754,31 +822,49 @@ func initializeParams(version string) map[string]any {
 // with the injected Authorization.
 func requireEcho(t *testing.T, res map[string]any) {
 	t.Helper()
-	data, err := json.Marshal(res["structuredContent"])
+	if err := echoError(res); err != nil {
+		t.Error(err)
+	}
+}
+
+// echoError returns why res, the result of a tools/call of the echo tool, does
+// not show the injected Authorization at the upstream, or nil.
+func echoError(res any) error {
+	data, err := json.Marshal(res)
 	if err != nil {
-		t.Fatal(err)
+		return fmt.Errorf("the result of the echo tool: %w", err)
 	}
-	var echo fakeupstream.EchoResult
-	if err := json.Unmarshal(data, &echo); err != nil {
-		t.Fatal(err)
+	var raw struct {
+		StructuredContent fakeupstream.EchoResult `json:"structuredContent"`
 	}
-	if !echo.Authorization.MatchesExpected {
-		t.Errorf("the upstream did not get the injected Authorization (result %s)", data)
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("the result of the echo tool: %w", err)
 	}
+	if !raw.StructuredContent.Authorization.MatchesExpected {
+		return fmt.Errorf("the upstream did not get the injected Authorization (result %s)", data)
+	}
+	return nil
 }
 
 // ---- an MCP client of the Go SDK, as the host ----
 
-// sdkSession runs the flow of the completion criterion through a relay
-// process started by the MCP Go SDK (mcp.CommandTransport): the SDK's
-// handshake (it asks server/discover first, then initialize), tools/list,
-// and tools/call of the echo tool, whose Authorization must match. It
-// returns the exit code of the relay after the SDK closed it (stdin EOF).
-func (f *relayFixture) sdkSession(env []string) (code int, stderr string) {
-	f.t.Helper()
-	if env == nil {
-		env = f.env()
-	}
+// sdkHost is a host of the MCP Go SDK whose server is a relay process,
+// started by mcp.CommandTransport.
+type sdkHost struct {
+	cmd     *exec.Cmd
+	stderr  *syncBuffer
+	ctx     context.Context
+	cancel  context.CancelFunc
+	session *mcp.ClientSession
+}
+
+// openSDK runs the flow of the completion criterion through a new relay
+// process, and leaves the session open: the SDK's handshake (it asks
+// server/discover first, then initialize), tools/list, and tools/call of the
+// echo tool, whose Authorization must match. It returns an error instead of
+// failing the test, so that other goroutines than the test's may call it
+// (env must not be nil then); after an error the relay is ended.
+func (f *relayFixture) openSDK(env []string) (*sdkHost, error) {
 	cmd, errBuf := f.command(f.root, env, relayName)
 	f.t.Cleanup(func() {
 		if cmd.Process != nil && cmd.ProcessState == nil {
@@ -787,49 +873,77 @@ func (f *relayFixture) sdkSession(env []string) (code int, stderr string) {
 		raceexit.RequireNoReport(f.t, "stderr of the relay", errBuf.String())
 		requireNoToken(f.t, "stderr of the relay", errBuf.String())
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), relayWait)
-	defer cancel()
+	h := &sdkHost{cmd: cmd, stderr: errBuf}
+	h.ctx, h.cancel = context.WithTimeout(context.Background(), relayWait)
 	client := mcp.NewClient(&mcp.Implementation{Name: "cli-test-host", Version: "0"}, nil)
-	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: relayWait}, nil)
+	session, err := client.Connect(h.ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: relayWait}, nil)
 	if err != nil {
-		f.t.Errorf("connecting through the relay: %v; stderr:\n%s", err, errBuf.String())
-		return -1, errBuf.String()
+		h.cancel()
+		return nil, fmt.Errorf("connecting through the relay: %w; stderr:\n%s", err, errBuf.String())
 	}
-	tools, err := session.ListTools(ctx, &mcp.ListToolsParams{})
-	switch {
-	case err != nil:
-		f.t.Errorf("tools/list through the relay: %v", err)
-	case len(tools.Tools) != 1 || tools.Tools[0].Name != fakeupstream.ToolName:
-		f.t.Errorf("tools/list returned %d tools, want only %s", len(tools.Tools), fakeupstream.ToolName)
+	h.session = session
+	if err := h.flow(); err != nil {
+		_, _ = h.close()
+		return nil, fmt.Errorf("%w; stderr:\n%s", err, errBuf.String())
 	}
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: fakeupstream.ToolName})
-	if err != nil || res.IsError {
-		f.t.Errorf("tools/call through the relay: %v (error result: %v)", err, res != nil && res.IsError)
-	} else {
-		data, err := json.Marshal(res)
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		var raw map[string]any
-		if err := json.Unmarshal(data, &raw); err != nil {
-			f.t.Fatal(err)
-		}
-		requireEcho(f.t, raw)
-	}
-	_ = session.Close()
-	if cmd.ProcessState == nil {
-		f.t.Errorf("the relay did not end after the session was closed")
-		return -1, errBuf.String()
-	}
-	return cmd.ProcessState.ExitCode(), errBuf.String()
+	return h, nil
 }
 
-// requireSDKSession runs sdkSession and checks that the relay ended with 0.
+// flow is tools/list and tools/call of the echo tool.
+func (h *sdkHost) flow() error {
+	tools, err := h.session.ListTools(h.ctx, &mcp.ListToolsParams{})
+	switch {
+	case err != nil:
+		return fmt.Errorf("tools/list through the relay: %w", err)
+	case len(tools.Tools) != 1 || tools.Tools[0].Name != fakeupstream.ToolName:
+		return fmt.Errorf("tools/list returned %d tools, want only %s", len(tools.Tools), fakeupstream.ToolName)
+	}
+	res, err := h.session.CallTool(h.ctx, &mcp.CallToolParams{Name: fakeupstream.ToolName})
+	if err != nil {
+		return fmt.Errorf("tools/call through the relay: %w", err)
+	}
+	if res.IsError {
+		return errors.New("tools/call through the relay: an error result")
+	}
+	return echoError(res)
+}
+
+// close closes the session (stdin of the relay ends) and returns the exit
+// code of the relay.
+func (h *sdkHost) close() (int, error) {
+	defer h.cancel()
+	_ = h.session.Close()
+	if h.cmd.ProcessState == nil {
+		return -1, fmt.Errorf("the relay did not end after the session was closed; stderr:\n%s", h.stderr.String())
+	}
+	return h.cmd.ProcessState.ExitCode(), nil
+}
+
+// sdkSession runs the flow through a new relay process and closes it; it
+// returns an error unless all went well and the relay ended with 0, and the
+// stderr of the relay. Any goroutine may call it (env must not be nil).
+func (f *relayFixture) sdkSession(env []string) (stderr string, err error) {
+	h, err := f.openSDK(env)
+	if err != nil {
+		return "", err
+	}
+	code, err := h.close()
+	if err != nil {
+		return h.stderr.String(), err
+	}
+	if code != ExitOK {
+		return h.stderr.String(), fmt.Errorf("exit code of the relay = %d, want %d; stderr:\n%s", code, ExitOK, h.stderr.String())
+	}
+	return h.stderr.String(), nil
+}
+
+// requireSDKSession runs sdkSession in the test's goroutine, and fails the
+// test on an error.
 func (f *relayFixture) requireSDKSession() string {
 	f.t.Helper()
-	code, stderr := f.sdkSession(nil)
-	if code != ExitOK {
-		f.t.Fatalf("exit code of the relay = %d, want %d; stderr:\n%s", code, ExitOK, stderr)
+	stderr, err := f.sdkSession(f.env())
+	if err != nil {
+		f.t.Fatal(err)
 	}
 	return stderr
 }
@@ -1094,26 +1208,58 @@ func TestRelayHostSequence(t *testing.T) {
 	}
 }
 
+// relayKinds are the kinds of upstream of the completion criteria: every
+// test of §12.1 runs with both (docs/design/m2-relay.md §12.1).
+var relayKinds = []config.Kind{config.KindExec, config.KindDocker}
+
 // TestRelayParallel is the first completion criterion: N relays of the same
-// root and server start at once; all succeed, through one hub.
+// root and server start at once; all succeed, through one hub. While all N
+// sessions are open, the health of the hub that the relays use (the socket
+// recorded in their state directory, the only path a relay uses) is asked N
+// times: one positive pid every time, with the lock held.
 func TestRelayParallel(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []config.Kind{config.KindExec, config.KindDocker} {
+	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
 			f := newRelayFixture(t, kind, fixtureOptions{})
 			dir := f.dir(f.root)
 			env := f.env()
+			hosts := make([]*sdkHost, parallelRelays)
+			errs := make([]error, parallelRelays)
 			var wg sync.WaitGroup
-			for range parallelRelays {
-				wg.Go(func() {
-					if code, stderr := f.sdkSession(env); code != ExitOK {
-						t.Errorf("exit code of a relay = %d, want %d; stderr:\n%s", code, ExitOK, stderr)
-					}
-				})
+			for i := range parallelRelays {
+				wg.Go(func() { hosts[i], errs[i] = f.openSDK(env) })
 			}
 			wg.Wait()
+			for i, err := range errs {
+				if err != nil {
+					t.Errorf("relay %d: %v", i, err)
+				}
+			}
 
+			pids := map[int]int{}
+			for _, h := range hosts {
+				if h != nil {
+					pids[healthPID(dir)]++
+				}
+			}
+			if len(pids) != 1 || pids[0] != 0 {
+				t.Errorf("the health of the hub, once per open session, gave the pids %v; want one positive pid", pids)
+			}
+			if f.lockFree(dir) {
+				t.Error("nobody holds the lock of the key while the sessions are open")
+			}
+
+			for i, h := range hosts {
+				if h == nil {
+					continue
+				}
+				code, err := h.close()
+				if err != nil || code != ExitOK {
+					t.Errorf("relay %d: exit code %d (%v), want %d; stderr:\n%s", i, code, err, ExitOK, h.stderr.String())
+				}
+			}
 			if n := len(f.op.ReadCalls()); n != 1 {
 				t.Errorf("op read was called %d times, want 1", n)
 			}
@@ -1124,10 +1270,6 @@ func TestRelayParallel(t *testing.T) {
 			} else if n := len(f.docker.RunCalls()); n != 1 {
 				t.Errorf("docker run was called %d times, want 1", n)
 			}
-			// The one hub still holds the lock of the key, and answers.
-			if health, ok := dirHealth(dir); !ok || health.PID <= 0 || health.Key != dir.Key {
-				t.Errorf("health of the hub = %+v, %v; want the hub of %s", health, ok, dir.Key)
-			}
 		})
 	}
 }
@@ -1136,32 +1278,37 @@ func TestRelayParallel(t *testing.T) {
 // keys, two state directories and two hubs.
 func TestRelayRoots(t *testing.T) {
 	t.Parallel()
-	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
-	other := filepath.Join(realDir(t, t.TempDir()), "repo2")
-	data, err := os.ReadFile(f.configPath(f.root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.writeConfig(other, string(data))
+	for _, kind := range relayKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			f := newRelayFixture(t, kind, fixtureOptions{})
+			other := filepath.Join(realDir(t, t.TempDir()), "repo2")
+			data, err := os.ReadFile(f.configPath(f.root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.writeConfig(other, string(data))
 
-	f.requireSDKSession()
-	cmd, _ := f.command(t.TempDir(), f.env(), relayName, "--root", other)
-	p := startRelayCmd(t, cmd, false)
-	result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
-	p.closeStdin()
-	p.requireExit(ExitOK)
+			f.requireSDKSession()
+			cmd, _ := f.command(t.TempDir(), f.env(), relayName, "--root", other)
+			p := startRelayCmd(t, cmd, false)
+			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
+			p.closeStdin()
+			p.requireExit(ExitOK)
 
-	first, second := f.dir(f.root), f.dir(other)
-	if first.Key == second.Key || first.Path == second.Path {
-		t.Fatalf("the roots share the key %s", first.Key)
-	}
-	for _, dir := range []*state.Dir{first, second} {
-		if n := readyLines(dir); n != 1 {
-			t.Errorf("hub.log of %s has %d ready lines, want 1", dir.Key, n)
-		}
-	}
-	if n := len(f.op.ReadCalls()); n != 2 {
-		t.Errorf("op read was called %d times, want 2", n)
+			first, second := f.dir(f.root), f.dir(other)
+			if first.Key == second.Key || first.Path == second.Path {
+				t.Fatalf("the roots share the key %s", first.Key)
+			}
+			for _, dir := range []*state.Dir{first, second} {
+				if n := readyLines(dir); n != 1 {
+					t.Errorf("hub.log of %s has %d ready lines, want 1", dir.Key, n)
+				}
+			}
+			if n := len(f.op.ReadCalls()); n != 2 {
+				t.Errorf("op read was called %d times, want 2", n)
+			}
+		})
 	}
 }
 
@@ -1170,85 +1317,129 @@ func TestRelayRoots(t *testing.T) {
 // on.
 func TestRelayConfigChange(t *testing.T) {
 	t.Parallel()
-	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
-	f.requireSDKSession()
-	first := f.dir(f.root)
-	data, err := os.ReadFile(f.configPath(f.root))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.writeConfig(f.root, string(data)+"\n")
-	f.requireSDKSession()
-	second := f.dir(f.root)
+	for _, kind := range relayKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			f := newRelayFixture(t, kind, fixtureOptions{})
+			f.requireSDKSession()
+			first := f.dir(f.root)
+			data, err := os.ReadFile(f.configPath(f.root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.writeConfig(f.root, string(data)+"\n")
+			f.requireSDKSession()
+			second := f.dir(f.root)
 
-	if first.Key == second.Key {
-		t.Fatalf("the changed definition has the same key %s", first.Key)
-	}
-	if n := len(f.op.ReadCalls()); n != 2 {
-		t.Errorf("op read was called %d times, want 2", n)
-	}
-	if health, ok := dirHealth(first); !ok || health.Key != first.Key {
-		t.Errorf("the first hub does not answer any more: %+v, %v", health, ok)
+			if first.Key == second.Key {
+				t.Fatalf("the changed definition has the same key %s", first.Key)
+			}
+			if n := len(f.op.ReadCalls()); n != 2 {
+				t.Errorf("op read was called %d times, want 2", n)
+			}
+			if health, ok := dirHealth(first); !ok || health.Key != first.Key {
+				t.Errorf("the first hub does not answer any more: %+v, %v", health, ok)
+			}
+		})
 	}
 }
 
 // TestRelayApprovalWait: while the hub waits for the approval (the delay of
 // the op mock), a second relay does not start a hub; it waits, and both
-// succeed.
+// succeed. The second relay must start within the delay (see approvalDelay).
 func TestRelayApprovalWait(t *testing.T) {
 	t.Parallel()
-	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
-	f.op.SetDelay(approvalDelay)
-	env := f.env()
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		if code, stderr := f.sdkSession(env); code != ExitOK {
-			t.Errorf("exit code of the first relay = %d, want %d; stderr:\n%s", code, ExitOK, stderr)
-		}
-	})
-	waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
-	stderr := f.requireSDKSession()
-	wg.Wait()
+	for _, kind := range relayKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			f := newRelayFixture(t, kind, fixtureOptions{})
+			f.op.SetDelay(approvalDelay)
+			env := f.env()
+			first := make(chan error, 1)
+			go func() {
+				_, err := f.sdkSession(env)
+				first <- err
+			}()
+			waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
+			stderr, err := f.sdkSession(env)
+			if err != nil {
+				t.Errorf("the second relay: %v", err)
+			}
+			if err := <-first; err != nil {
+				t.Errorf("the first relay: %v", err)
+			}
 
-	if !strings.Contains(stderr, "waiting for the hub for") {
-		t.Errorf("the second relay did not wait for the hub; stderr:\n%s", stderr)
-	}
-	if n := len(f.op.ReadCalls()); n != 1 {
-		t.Errorf("op read was called %d times, want 1", n)
-	}
-	if n := readyLines(f.dir(f.root)); n != 1 {
-		t.Errorf("hub.log has %d ready lines, want 1", n)
+			if !strings.Contains(stderr, "waiting for the hub for") {
+				t.Errorf("the second relay did not wait for the hub; stderr:\n%s", stderr)
+			}
+			if n := len(f.op.ReadCalls()); n != 1 {
+				t.Errorf("op read was called %d times, want 1", n)
+			}
+			if n := readyLines(f.dir(f.root)); n != 1 {
+				t.Errorf("hub.log has %d ready lines, want 1", n)
+			}
+		})
 	}
 }
 
 // TestRelayEndWhileWaiting: a relay whose stdin closes while its hub waits
 // for the approval ends with 0 and leaves the hub starting (B1 = L1); the
-// next relay uses that hub.
+// next relay uses that hub. The relay must end within the delay (see
+// approvalDelay).
 func TestRelayEndWhileWaiting(t *testing.T) {
 	t.Parallel()
-	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
-	f.op.SetDelay(approvalDelay)
-	dir := f.dir(f.root)
-	p := f.start(relayStart{})
-	p.request(1, "initialize", initializeParams("2025-11-25"))
-	waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
-	p.closeStdin()
-	p.requireExit(ExitOK)
-	if n := readyLines(dir); n != 0 {
-		t.Fatalf("the hub was ready before the relay ended (%d ready lines); the case is not shown", n)
-	}
+	for _, kind := range relayKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			f := newRelayFixture(t, kind, fixtureOptions{})
+			f.op.SetDelay(approvalDelay)
+			dir := f.dir(f.root)
+			p := f.start(relayStart{})
+			p.request(1, "initialize", initializeParams("2025-11-25"))
+			waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
+			p.closeStdin()
+			p.requireExit(ExitOK)
+			if n := readyLines(dir); n != 0 {
+				t.Fatalf("the hub was ready before the relay ended (%d ready lines); the case is not shown", n)
+			}
 
-	f.requireSDKSession()
-	if n := len(f.op.ReadCalls()); n != 1 {
-		t.Errorf("op read was called %d times, want 1", n)
-	}
-	if n := readyLines(dir); n != 1 {
-		t.Errorf("hub.log has %d ready lines, want 1", n)
+			f.requireSDKSession()
+			if n := len(f.op.ReadCalls()); n != 1 {
+				t.Errorf("op read was called %d times, want 1", n)
+			}
+			if n := readyLines(dir); n != 1 {
+				t.Errorf("hub.log has %d ready lines, want 1", n)
+			}
+		})
 	}
 }
 
 // unsetTokenEnv is the variable of an env: reference that no relay gets.
 const unsetTokenEnv = "CLI_TEST_UNSET_TOKEN"
+
+// requireStartError checks that line is the complete error of §7.4 for a
+// start that failed, for the request with id 1: the members jsonrpc, id and
+// error, and in error the code, the message and the data, and nothing else.
+func requireStartError(t *testing.T, line string) {
+	t.Helper()
+	var msg map[string]any
+	if err := json.Unmarshal([]byte(line), &msg); err != nil {
+		t.Errorf("not JSON: %q", line)
+		return
+	}
+	want := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      float64(1),
+		"error": map[string]any{
+			"code":    float64(-32603),
+			"message": "mcp-repo-relay: the hub is not available",
+			"data":    map[string]any{"reason": "hub_unavailable", "source": "mcp-repo-relay"},
+		},
+	}
+	if !reflect.DeepEqual(msg, want) {
+		t.Errorf("answer = %s, want %v", line, want)
+	}
+}
 
 // TestRelayStartFailure: a start that fails ends the relay that started the
 // hub and the relay that waited for it, each after it answered the
@@ -1263,14 +1454,15 @@ func TestRelayStartFailure(t *testing.T) {
 		kind     config.Kind
 		ref      string
 		denied   bool
-		want     int
+		want     int // the exit code, as a number (§9.2)
 		hubLine  string
 		opCalls  int
 		waitLine string
 	}{
-		{name: "denied/exec", kind: config.KindExec, denied: true, want: ExitRelayStartFailed, hubLine: "reading a secret failed", opCalls: 1, waitLine: "failed (exit status 2)"},
-		{name: "denied/docker", kind: config.KindDocker, denied: true, want: ExitRelayStartFailed, hubLine: "reading a secret failed", opCalls: 1, waitLine: "failed (exit status 2)"},
-		{name: "exit1", kind: config.KindExec, ref: "env:" + unsetTokenEnv, want: ExitError, hubLine: "the environment variable is not set", opCalls: 0, waitLine: "failed (exit status 1)"},
+		{name: "denied/exec", kind: config.KindExec, denied: true, want: 2, hubLine: "reading a secret failed", opCalls: 1, waitLine: "failed (exit status 2)"},
+		{name: "denied/docker", kind: config.KindDocker, denied: true, want: 2, hubLine: "reading a secret failed", opCalls: 1, waitLine: "failed (exit status 2)"},
+		{name: "exit1/exec", kind: config.KindExec, ref: "env:" + unsetTokenEnv, want: 1, hubLine: "the environment variable is not set", opCalls: 0, waitLine: "failed (exit status 1)"},
+		{name: "exit1/docker", kind: config.KindDocker, ref: "env:" + unsetTokenEnv, want: 1, hubLine: "the environment variable is not set", opCalls: 0, waitLine: "failed (exit status 1)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -1280,27 +1472,49 @@ func TestRelayStartFailure(t *testing.T) {
 			}
 			dir := f.dir(f.root)
 			// Both relays wait for "another session" (the test holds the
-			// lock), with their initialize queued. Once the lock is free,
-			// one of them starts the hub; the other waits for it.
+			// lock). The answer to server/discover, sent after initialize,
+			// shows that the relay has read initialize and keeps it for
+			// the hub. Once the lock is free, one of them starts the hub;
+			// the other waits for it.
 			release := holdLock(t, dir)
 			relays := []*relayProc{f.start(relayStart{}), f.start(relayStart{})}
 			for _, p := range relays {
 				p.request(1, "initialize", initializeParams("2025-11-25"))
 				p.waitStderr("waiting for the hub for")
+				if code, _ := errorOf(t, p.call(2, "server/discover", map[string]any{})); code != -32601 {
+					t.Fatalf("server/discover: code %d, want -32601", code)
+				}
 			}
 			release()
 
 			starters := 0
 			for _, p := range relays {
-				if code, reason := errorOf(t, p.answer(1)); code != -32603 || reason != "hub_unavailable" {
-					t.Errorf("initialize: code %d, reason %q; want -32603, hub_unavailable", code, reason)
+				// Everything the relay writes to stdout until it ends: one
+				// complete error of §7.4 for initialize, and nothing else.
+				lines := p.rest()
+				if len(lines) != 1 {
+					t.Errorf("after server/discover, the relay wrote %d lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
 				}
-				p.requireExit(tt.want)
+				for _, line := range lines {
+					requireStartError(t, line)
+				}
+				if code := p.wait(); code != tt.want {
+					t.Errorf("exit code of the relay = %d, want %d; stderr:\n%s", code, tt.want, p.stderr.String())
+				}
 				stderr := p.stderr.String()
+				requireNoToken(t, "stdout of the relay", p.seen.String())
+				requireNoToken(t, "stderr of the relay", stderr)
 				if strings.Contains(stderr, "the log of the hub: ") {
 					starters++
 					if !strings.Contains(stderr, tt.hubLine) || !strings.Contains(stderr, dir.LogPath()) {
 						t.Errorf("stderr of the relay that started the hub has not the hub's line %q and hub.log:\n%s", tt.hubLine, stderr)
+					}
+					// The start writes the hub's lines and the path of
+					// hub.log; the error of the relay comes after them.
+					logLine := strings.Index(stderr, "mcp-repo-relay: the log of the hub: ")
+					errLine := strings.Index(stderr, "mcp-repo-relay: the hub for \""+relayName+"\" ")
+					if errLine < 0 || errLine < logLine {
+						t.Errorf("the error of the relay is not after the path of hub.log:\n%s", stderr)
 					}
 				} else if !strings.Contains(stderr, "that another session started "+tt.waitLine) {
 					t.Errorf("stderr of the relay that waited does not tell the failure of the other start:\n%s", stderr)
@@ -1323,67 +1537,80 @@ func TestRelayStartFailure(t *testing.T) {
 // lock, removes the stale socket and starts a new hub (§5.6).
 func TestRelayKilledHub(t *testing.T) {
 	t.Parallel()
-	// The upstream outlives the killed hub; it ends by itself.
-	f := newRelayFixture(t, config.KindExec, fixtureOptions{lifetime: "60s"})
-	dir := f.dir(f.root)
-	f.requireSDKSession()
-	pid := healthPID(dir)
-	if pid <= 0 {
-		t.Fatal("no pid in the health of the hub")
+	for _, kind := range relayKinds {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			f := newRelayFixture(t, kind, fixtureOptions{})
+			dir := f.dir(f.root)
+			f.requireSDKSession()
+			pid := healthPID(dir)
+			if pid <= 0 {
+				t.Fatal("no pid in the health of the hub")
+			}
+			// The upstream of the killed hub is left behind (its cleanup is
+			// M3's): the test ends it. The fake docker ends its containers
+			// by itself at the end of the test.
+			upstream := upstreamPID(t, dir)
+			if kind == config.KindExec {
+				t.Cleanup(func() { _ = syscall.Kill(upstream, syscall.SIGTERM) })
+			}
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the lock of the killed hub", func() bool { return f.lockFree(dir) })
+
+			f.requireSDKSession()
+			if n := len(f.op.ReadCalls()); n != 2 {
+				t.Errorf("op read was called %d times, want 2", n)
+			}
+			if got := healthPID(dir); got <= 0 || got == pid {
+				t.Errorf("pid of the new hub = %d (the killed one was %d)", got, pid)
+			}
+		})
 	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+}
+
+// upstreamPID returns the process id of the first upstream that a hub of dir
+// started, from hub.log: the upstream process (exec) or the `docker run`
+// process (docker; with the fake docker, the container).
+func upstreamPID(t *testing.T, dir *state.Dir) int {
+	t.Helper()
+	data, err := os.ReadFile(dir.LogPath())
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the lock of the killed hub", func() bool {
-		lock, got, err := dir.TryLock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got {
-			_ = lock.Close()
-		}
-		return got
-	})
-
-	f.requireSDKSession()
-	if n := len(f.op.ReadCalls()); n != 2 {
-		t.Errorf("op read was called %d times, want 2", n)
+	started := regexp.MustCompile(`msg="(?:upstream process started|docker run started)".* pid=(\d+)`)
+	m := started.FindSubmatch(data)
+	if m == nil {
+		t.Fatalf("hub.log has no start of the upstream:\n%s", data)
 	}
-	if got := healthPID(dir); got <= 0 || got == pid {
-		t.Errorf("pid of the new hub = %d (the killed one was %d)", got, pid)
+	pid, err := strconv.Atoi(string(m[1]))
+	if err != nil || pid <= 0 {
+		t.Fatalf("pid of the upstream in hub.log: %q", m[1])
 	}
+	return pid
 }
 
 // TestRelayLostHub: when the hub ends while the relay runs (its upstream
 // ended), the next request gets the error of §7.4, and the relay ends with 3
-// without starting a hub again (Q5a; Q5b adds the respawn).
+// without starting a hub again (Q5a; Q5b adds the respawn). The test ends
+// the upstream with SIGTERM once the relay has used the hub.
 func TestRelayLostHub(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []config.Kind{config.KindExec, config.KindDocker} {
+	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
-			// Long enough for initialize and tools/list after ready.
-			const lifetime = 8 * time.Second
-			f := newRelayFixture(t, kind, fixtureOptions{lifetime: lifetime.String()})
-			if f.docker != nil {
-				f.docker.SetCrashAfter(lifetime)
-			}
+			f := newRelayFixture(t, kind, fixtureOptions{})
 			dir := f.dir(f.root)
 			p := f.start(relayStart{})
 			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
 			p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 			result(t, p.call(2, "tools/list", map[string]any{}))
 
-			waitFor(t, "the end of the hub", func() bool {
-				lock, got, err := dir.TryLock()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got {
-					_ = lock.Close()
-				}
-				return got
-			})
+			if err := syscall.Kill(upstreamPID(t, dir), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the end of the hub", func() bool { return f.lockFree(dir) })
 			if code, reason := errorOf(t, p.call(3, "tools/list", map[string]any{})); code != -32603 || reason != "hub_unavailable" {
 				t.Errorf("tools/list after the end of the hub: code %d, reason %q; want -32603, hub_unavailable", code, reason)
 			}
@@ -1404,13 +1631,42 @@ func TestRelayLostHub(t *testing.T) {
 // ---- a hub of the test process, for what a real hub does not do ----
 
 // fakeHub serves the socket of a state directory as a usable hub of its key
-// (the relay then starts none): GET of the health, and POST /mcp, whose
-// answer depends on the mode.
+// (the relay then starts none): GET of the health, POST /mcp and DELETE
+// /mcp, as its mode says. What it sees goes to events, one line each.
 type fakeHub struct {
 	t      *testing.T
 	key    string
-	huge   bool        // the answer to a request is a message of hugeSize bytes
-	events *syncBuffer // "wrote\n" or "closed\n" after each unsolicited write
+	mode   fakeHubMode
+	events *syncBuffer
+}
+
+// fakeHubMode is what a fakeHub does. A request with an id gets an empty
+// result (initialize: a result of initialize) unless a field says otherwise;
+// a message without an id gets 202.
+type fakeHubMode struct {
+	// session is the Mcp-Session-Id of the answer to initialize ("": none).
+	session string
+	// hold are the ids (as JSON) that get no answer: "held <id>" when one
+	// comes, "canceled <id>" when the relay closes its connection.
+	hold []string
+	// huge are the ids that get a message of hugeSize bytes.
+	huge []string
+	// unsolicited: the answer comes late, and then bytes that nobody asked
+	// for on the idle connection: "wrote" or "closed" after each.
+	unsolicited bool
+}
+
+// Every DELETE is the event "delete <Mcp-Session-Id>", and gets 200.
+
+// event records one line of what the fake hub saw.
+func (h *fakeHub) event(line string) { _, _ = h.events.Write([]byte(line + "\n")) }
+
+// waitEvent waits until the fake hub saw line.
+func (h *fakeHub) waitEvent(line string) {
+	h.t.Helper()
+	waitFor(h.t, fmt.Sprintf("%q at the fake hub", line), func() bool {
+		return slices.Contains(strings.Split(h.events.String(), "\n"), line)
+	})
 }
 
 // hugeSize is the size of the huge answer: far more than a pipe or a socket
@@ -1418,7 +1674,7 @@ type fakeHub struct {
 const hugeSize = 16 << 20
 
 // startFakeHub listens on hub.sock of dir, which must fit.
-func startFakeHub(t *testing.T, dir *state.Dir, huge bool) *fakeHub {
+func startFakeHub(t *testing.T, dir *state.Dir, mode fakeHubMode) *fakeHub {
 	t.Helper()
 	path := filepath.Join(dir.Path, "hub.sock")
 	if found, ok, err := dir.SocketPath(hub.SocketPathLimit()); err != nil || !ok || found != path {
@@ -1428,7 +1684,7 @@ func startFakeHub(t *testing.T, dir *state.Dir, huge bool) *fakeHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &fakeHub{t: t, key: dir.Key, huge: huge, events: &syncBuffer{}}
+	h := &fakeHub{t: t, key: dir.Key, mode: mode, events: &syncBuffer{}}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var conns []net.Conn
@@ -1474,35 +1730,64 @@ func (h *fakeHub) serve(conn net.Conn) {
 			}
 			continue
 		}
+		if req.Method == http.MethodDelete {
+			h.event("delete " + req.Header.Get("Mcp-Session-Id"))
+			if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); err != nil {
+				return
+			}
+			continue
+		}
 		var msg struct {
-			ID json.RawMessage `json:"id"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 		}
 		if json.Unmarshal(body, &msg) != nil || msg.ID == nil {
 			_, _ = io.WriteString(conn, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
 			continue
 		}
-		if h.huge {
+		id := string(msg.ID)
+		switch {
+		case slices.Contains(h.mode.hold, id):
+			// No answer: the connection stays until the relay closes it.
+			h.event("held " + id)
+			_, _ = reader.Peek(1)
+			h.event("canceled " + id)
+			return
+		case slices.Contains(h.mode.huge, id):
 			h.writeHuge(conn, msg.ID)
 			return
 		}
-		// As serveUpstreamConn: answer late, so that the relay's Transport
-		// keeps the connection, then write bytes nobody asked for on it while
-		// it is idle; the Transport quotes them on the standard logger.
-		time.Sleep(200 * time.Millisecond)
-		answer := `{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"result":{}}`
-		if _, err := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(answer), answer); err != nil {
+		header := ""
+		answer := `{"jsonrpc":"2.0","id":` + id + `,"result":{}}`
+		if msg.Method == "initialize" {
+			answer = `{"jsonrpc":"2.0","id":` + id + `,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fake-hub","version":"0"}}}`
+			if h.mode.session != "" {
+				header = "Mcp-Session-Id: " + h.mode.session + "\r\n"
+			}
+		}
+		if h.mode.unsolicited {
+			// As serveUpstreamConn: answer late, so that the relay's Transport
+			// keeps the connection.
+			time.Sleep(200 * time.Millisecond)
+		}
+		if _, err := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n%sContent-Length: %d\r\n\r\n%s", header, len(answer), answer); err != nil {
 			return
 		}
+		if !h.mode.unsolicited {
+			continue
+		}
+		// Then write bytes nobody asked for on the idle connection; the
+		// Transport quotes them on the standard logger.
 		time.Sleep(100 * time.Millisecond)
 		if hubClosed(conn, reader) {
-			_, _ = h.events.Write([]byte("closed\n"))
+			h.event("closed")
 			return
 		}
 		if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nX-Leak: "+testToken+"\r\n\r\n"); err != nil {
-			_, _ = h.events.Write([]byte("closed\n"))
+			h.event("closed")
 			return
 		}
-		_, _ = h.events.Write([]byte("wrote\n"))
+		h.event("wrote")
 	}
 }
 
@@ -1527,19 +1812,20 @@ func (h *fakeHub) writeHuge(conn net.Conn, id json.RawMessage) {
 
 // fakeHubFixture is a fixture whose state home is short (hub.sock fits),
 // with a fake hub of its key.
-func fakeHubFixture(t *testing.T, huge bool) (*relayFixture, *fakeHub) {
+func fakeHubFixture(t *testing.T, mode fakeHubMode) (*relayFixture, *fakeHub) {
 	t.Helper()
 	f := newRelayFixture(t, config.KindExec, fixtureOptions{shortStateHome: true})
-	return f, startFakeHub(t, f.dir(f.root), huge)
+	return f, startFakeHub(t, f.dir(f.root), mode)
 }
 
 // TestRelayStandardLog: the relay's http.Transport quotes bytes that the
 // hub writes on an idle keep-alive connection on the standard logger; relay
 // mode writes one fixed line instead, and none of the bytes (§3.3, §9.3,
-// PR #60 D1).
+// PR #60 D1). The fixed line is all that the relay writes on stderr, once
+// at least and at most once per unsolicited write.
 func TestRelayStandardLog(t *testing.T) {
 	t.Parallel()
-	f, h := fakeHubFixture(t, false)
+	f, h := fakeHubFixture(t, fakeHubMode{unsolicited: true})
 	p := f.start(relayStart{})
 	const attempts = 5
 	for id := 1; ; id++ {
@@ -1555,47 +1841,104 @@ func TestRelayStandardLog(t *testing.T) {
 	p.waitStderr(msgRelayStandardLogWithheld)
 	p.closeStdin()
 	p.requireExit(ExitOK)
-	for _, text := range []string{"X-Leak", "Unsolicited", "HTTP/1.1"} {
-		if strings.Contains(p.stderr.String(), text) {
-			t.Errorf("stderr contains %q:\n%s", text, p.stderr.String())
+	want := strings.TrimSuffix(msgRelayStandardLogWithheld, "\n")
+	lines := strings.Split(strings.TrimSuffix(p.stderr.String(), "\n"), "\n")
+	for _, line := range lines {
+		if line != want {
+			t.Errorf("stderr has the line %q; only %q is allowed", line, want)
 		}
+	}
+	if wrote := strings.Count(h.events.String(), "wrote\n"); len(lines) > wrote {
+		t.Errorf("stderr has %d lines for %d unsolicited writes:\n%s", len(lines), wrote, p.stderr.String())
 	}
 }
 
-// TestRelaySignal: the first SIGTERM ends the relay with 0 within its bound
-// even when the host does not read stdout and a write of the relay is
-// stuck (§9.1). The host reads the first byte of a huge answer and then
-// nothing; without the bound, the relay would never end.
+// signalSession starts a relay on a fake hub with an MCP session, and leaves
+// it with one request that the hub holds (id 2): initialize (id 1) and its
+// answer, read here byte by byte, so that nothing else of stdout is read.
+func signalSession(t *testing.T, mode fakeHubMode, socket bool, extraEnv ...string) (*fakeHub, *relayProc) {
+	t.Helper()
+	mode.session = "session-1"
+	mode.hold = []string{"2"}
+	f, h := fakeHubFixture(t, mode)
+	p := f.start(relayStart{socket: socket, env: f.env(extraEnv...)})
+	p.request(1, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "test", "version": "0"}})
+	line := p.readLineRaw()
+	var msg map[string]any
+	if err := json.Unmarshal([]byte(line), &msg); err != nil {
+		t.Fatalf("the answer to initialize is not JSON: %q", line)
+	}
+	result(t, msg)
+	p.request(2, "tools/list", map[string]any{})
+	h.waitEvent("held 2")
+	return h, p
+}
+
+// TestRelaySignalCleanup: the first SIGTERM cancels what is in flight and
+// ends the MCP session with DELETE, and the relay ends with 0 (§9.1).
+func TestRelaySignalCleanup(t *testing.T) {
+	t.Parallel()
+	h, p := signalSession(t, fakeHubMode{}, false)
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	h.waitEvent("canceled 2")
+	h.waitEvent("delete session-1")
+	p.requireExit(ExitOK)
+}
+
+// stuckRelay is signalSession with a third request (id 3) whose answer is
+// huge: the host reads its first byte and then nothing, so that the write of
+// the relay is stuck and the relay's cleanup cannot end (it waits for the
+// exchanges before the DELETE).
+func stuckRelay(t *testing.T, socket bool, extraEnv ...string) (*fakeHub, *relayProc) {
+	t.Helper()
+	h, p := signalSession(t, fakeHubMode{huge: []string{"3"}}, socket, extraEnv...)
+	p.request(3, "tools/list", map[string]any{})
+	p.readFirstByte()
+	return h, p
+}
+
+// TestRelaySignal: the first SIGTERM starts the cleanup (the held request is
+// canceled) and ends the relay with 0 within its bound even when the host
+// does not read stdout and a write of the relay is stuck (§9.1).
 func TestRelaySignal(t *testing.T) {
 	t.Parallel()
 	for _, socket := range []bool{false, true} {
 		t.Run(fmt.Sprintf("socket=%v", socket), func(t *testing.T) {
 			t.Parallel()
-			f, _ := fakeHubFixture(t, true)
-			p := f.start(relayStart{socket: socket})
-			p.request(1, "tools/list", map[string]any{})
-			p.readFirstByte()
+			h, p := stuckRelay(t, socket)
+			sent := time.Now()
 			if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 				t.Fatal(err)
 			}
+			h.waitEvent("canceled 2")
 			p.requireExit(ExitOK)
+			// The bound is defaultSignalGrace; a slow machine may take a few
+			// seconds more, but not the minutes of relayWait.
+			if elapsed := time.Since(sent); elapsed > defaultSignalGrace+20*time.Second {
+				t.Errorf("the relay ended %s after the signal; the bound is %s", elapsed, defaultSignalGrace)
+			}
+			// The DELETE waits for the stuck write (proxy.stop), so it is
+			// not expected here; the log says whether it came.
+			t.Logf("DELETE of the session seen: %v", slices.Contains(strings.Split(h.events.String(), "\n"), "delete session-1"))
 		})
 	}
 }
 
 // TestRelaySecondSignal: with a bound far longer than the test, a second
-// signal ends the stuck relay at once (§9.1). The two signals are different
-// ones, so that the system does not merge them.
+// signal ends the relay at once while the cleanup of the first is stuck
+// (§9.1). The second signal is sent after the fake hub saw the cleanup
+// begin, and is a different one, so that the system does not merge them.
 func TestRelaySecondSignal(t *testing.T) {
 	t.Parallel()
-	f, _ := fakeHubFixture(t, true)
-	p := f.start(relayStart{env: f.env(relaySignalGraceEnv + "=1h")})
-	p.request(1, "tools/list", map[string]any{})
-	p.readFirstByte()
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
-		if err := p.cmd.Process.Signal(sig); err != nil {
-			t.Fatal(err)
-		}
+	h, p := stuckRelay(t, false, relaySignalGraceEnv+"=1h")
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	h.waitEvent("canceled 2")
+	if err := p.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
 	}
 	p.requireExit(ExitOK)
 }
@@ -1734,5 +2077,42 @@ func (p *relayProc) readFirstByte() {
 		}
 	case <-time.After(relayWait):
 		p.t.Fatalf("no byte on stdout in %s; stderr:\n%s", relayWait, p.stderr.String())
+	}
+}
+
+// readLineRaw reads one line of the relay's stdout byte by byte, so that
+// nothing after it is read (unlike next, whose reader reads on).
+func (p *relayProc) readLineRaw() string {
+	p.t.Helper()
+	type read struct {
+		line string
+		err  error
+	}
+	got := make(chan read, 1)
+	go func() {
+		var line []byte
+		b := make([]byte, 1)
+		for {
+			if _, err := p.stdout.Read(b); err != nil {
+				got <- read{string(line), err}
+				return
+			}
+			if b[0] == '\n' {
+				got <- read{string(line), nil}
+				return
+			}
+			line = append(line, b[0])
+		}
+	}()
+	select {
+	case r := <-got:
+		_, _ = p.seen.Write([]byte(r.line + "\n"))
+		if r.err != nil {
+			p.t.Fatalf("reading a line of stdout: %v; stderr:\n%s", r.err, p.stderr.String())
+		}
+		return r.line
+	case <-time.After(relayWait):
+		p.t.Fatalf("no line on stdout in %s; stderr:\n%s", relayWait, p.stderr.String())
+		return ""
 	}
 }

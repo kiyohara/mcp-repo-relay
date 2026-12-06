@@ -105,8 +105,20 @@ func TestRunDiscoverWhileWaiting(t *testing.T) {
 	})
 	stderr.waitFor(t, "waiting for the hub for")
 
-	if _, err := io.WriteString(stdinW, `{"jsonrpc":"2.0","id":7,"method":"server/discover","params":{}}`+"\n"); err != nil {
-		t.Fatal(err)
+	// A write to the pipe ends only when Run reads it: it has its own limit,
+	// so that a Run that does not read fails the test instead of holding it.
+	written := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(stdinW, `{"jsonrpc":"2.0","id":7,"method":"server/discover","params":{}}`+"\n")
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(waitLimit):
+		t.Fatalf("Run did not read stdin within %s", waitLimit)
 	}
 	lines := make(chan string, 1)
 	go func() {
