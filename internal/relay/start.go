@@ -435,18 +435,22 @@ func (s *starter) timedOut(ctx context.Context, h *ownHub, stderr io.Writer) err
 	o := s.o
 	_ = h.cmd.Process.Signal(syscall.SIGTERM)
 	timer := time.NewTimer(o.StopBudget)
-	ended := false
+	ended, canceled := false, false
 	select {
 	case <-h.done:
 		ended = true
 	case <-timer.C:
 	case <-ctx.Done():
+		canceled = true
 	}
 	timer.Stop()
-	if ended {
+	switch {
+	case ended:
 		what, _ := endOf(h.state)
 		fmt.Fprintf(stderr, "%sthe hub ended after SIGTERM (%s)\n", prefix, describeEnd(what))
-	} else {
+	case canceled:
+		fmt.Fprintf(stderr, "%sthe relay stopped waiting for the end of the hub after SIGTERM; it still holds the lock\n", prefix)
+	default:
 		fmt.Fprintf(stderr, "%sthe hub has not ended %s after SIGTERM; it still holds the lock\n", prefix, seconds(o.StopBudget))
 	}
 	s.record("timeout", stderr)

@@ -59,7 +59,8 @@ type roleStart struct {
 //
 // It records its start (roleStart) in <-role-dir>/starts, waits until the
 // file -role-after exists (if given), copies the file -role-log to stderr
-// (hub.log), and then, by -role-mode:
+// (hub.log), leaves a socket that nobody listens on at --socket (with
+// -role-leave-socket), and then, by -role-mode:
 //
 //   - ready: listens on --socket and answers the health with status ok and
 //     --key (503 "stopping" with -role-503), until SIGTERM (exit 0) or the
@@ -85,6 +86,7 @@ func hubRoleMain(args []string) int {
 	ignoreTerm := flags.Bool("role-ignore-term", false, "live on after SIGTERM")
 	noStdin := flags.Bool("role-no-stdin", false, "do not read stdin")
 	lockPath := flags.String("role-lock", "", "the lock file that fd 3 should be")
+	leaveSocket := flags.Bool("role-leave-socket", false, "leave a dead socket at --socket before acting")
 
 	_ = flags.String("config", "", "")
 	configStdin := flags.Bool("config-stdin", false, "")
@@ -148,6 +150,16 @@ func hubRoleMain(args []string) int {
 		if data, err := os.ReadFile(*logFrom); err == nil {
 			_, _ = os.Stderr.Write(data)
 		}
+	}
+	if *leaveSocket {
+		// A socket file that nobody listens on, as a hub that died leaves.
+		l, err := net.Listen("unix", *socket)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "relay-test-hub: cannot listen")
+			return 2
+		}
+		l.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = l.Close()
 	}
 
 	switch *mode {

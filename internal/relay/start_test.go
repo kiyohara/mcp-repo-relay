@@ -573,7 +573,8 @@ func TestStartHubEnds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, true)
-			s, stderr := f.starter(tc.args...)
+			// The role leaves a dead socket, which the relay must remove.
+			s, stderr := f.starter(append([]string{"-role-leave-socket"}, tc.args...)...)
 			if tc.docker {
 				s.o.Kind = config.KindDocker
 			}
@@ -687,10 +688,12 @@ func TestHubLogLines(t *testing.T) {
 func TestStartTimeout(t *testing.T) {
 	f := newFixture(t, true)
 	s, stderr := f.starter("-role-mode", "hang")
-	s.o.StartBudget = time.Second
+	// The role must be up (its start recorded, SIGTERM caught) before the
+	// budget runs out: a margin of seconds (§12.4).
+	s.o.StartBudget = 3 * time.Second
 	_, err := s.start(context.Background(), false)
 	requireKind(t, err, KindStart)
-	if !strings.Contains(err.Error(), "did not become ready within 1s") {
+	if !strings.Contains(err.Error(), "did not become ready within 3s") {
 		t.Errorf("error = %q", err)
 	}
 	if what := f.record(); what != "timeout" {
@@ -714,11 +717,16 @@ func TestStartTimeout(t *testing.T) {
 func TestStartTimeoutHubStays(t *testing.T) {
 	f := newFixture(t, true)
 	s, stderr := f.starter("-role-mode", "hang", "-role-503", "-role-ignore-term")
-	s.o.StartBudget = time.Second
+	// A margin of seconds for the role to be up (§12.4); the StopBudget
+	// bounds a wait for something that does not happen.
+	s.o.StartBudget = 3 * time.Second
 	s.o.StopBudget = 200 * time.Millisecond
 	_, err := s.start(context.Background(), false)
 	requireKind(t, err, KindStart)
 	starts := f.starts()
+	if len(starts) != 1 {
+		t.Fatalf("starts = %d, want 1", len(starts))
+	}
 	defer func() { _ = syscall.Kill(starts[0].PID, syscall.SIGKILL) }()
 	if what := f.record(); what != "timeout" {
 		t.Errorf("record = %q, want timeout", what)
@@ -764,7 +772,8 @@ func TestStartConfigWrite(t *testing.T) {
 		f := newFixture(t, true)
 		s, stderr := f.starter("-role-mode", "hang", "-role-no-stdin")
 		s.o.Config = big
-		s.configWriteLimit = 200 * time.Millisecond
+		// A margin of seconds for the role to be up (§12.4).
+		s.configWriteLimit = 3 * time.Second
 		_, err := s.start(context.Background(), false)
 		requireKind(t, err, KindStart)
 		if what := f.record(); what != "timeout" {
@@ -773,7 +782,7 @@ func TestStartConfigWrite(t *testing.T) {
 		if starts := f.starts(); len(starts) != 1 || !f.termed(starts[0].PID) {
 			t.Error("the hub got no SIGTERM")
 		}
-		if !strings.Contains(stderr.String(), "the server definition could not be handed to the hub (not taken within 1s)") {
+		if !strings.Contains(stderr.String(), "the server definition could not be handed to the hub (not taken within 3s)") {
 			t.Errorf("stderr:\n%s", stderr)
 		}
 	})
