@@ -767,6 +767,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 | `dev` の image を作り直す | `docker compose build dev`（`tools/dev/Dockerfile` を変えたとき） |
 | worktree に local 設定を配る | `scripts/worktree-setup.sh` |
 | 手動の確認 #40、#41（前景の hub を Ctrl-C で止める、端末を閉じる）を、準備と判定つきで流す | `scripts/manual/hub-terminal/run.sh 40` か `run.sh 41`（`python3` が要る。手順は `docs/manual-test.md` の §4） |
+| host のプロトコルの確認の、最小限の回と続きの回を、1歩ずつ進める | `scripts/manual/host-probe/run.sh stage1`、のちに `run.sh stage2`（`python3` が要る。main の checkout から実行する。手順は `docs/host-protocol-probe.md` の §1.3） |
 
 **構成と、実測で確かめたこと**（2026-11-27。Docker Desktop 29.9.2、arm64）
 
