@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -76,16 +77,26 @@ const msgRelayStandardLogWithheld = errorPrefix + "a library wrote to the standa
 
 // runRelay is relay mode: mcp-repo-relay <name> [--root <dir>] [--config
 // <file>] (docs/design/m2-relay.md §3.3, §3.5, §4, §9). In this order, it
-// catches SIGPIPE, points the standard logger at a writer that writes one
-// fixed line, catches SIGINT, SIGTERM and SIGHUP, and then, in a goroutine
-// of its own, reads the command line, finds the repo root, reads and checks
-// the server definition, opens the state directory and runs [relay.Run].
+// catches SIGPIPE, wraps stderr once in a writer with a lock, points the
+// standard logger at a writer that writes one fixed line there, catches
+// SIGINT, SIGTERM and SIGHUP, and then, in a goroutine of its own, reads the
+// command line, finds the repo root, reads and checks the server definition,
+// opens the state directory and runs [relay.Run]. The standard logger, the
+// lines of relay mode and relay.Run all write to that one locked stderr.
 //
-// The first signal cancels that work, and runRelay waits for it at most
-// signalGrace, then returns ExitOK whatever it does: a host that keeps stdout
-// open without reading can hold a write of the relay forever. A second
-// signal returns ExitOK at once (§9.1). stdin and stdout are never closed
-// here; what still reads or writes them ends with the process.
+// Once the first signal has come, the exit code is ExitOK, whatever result
+// comes after it (§9.2: stopped by a signal); a result that came before it
+// keeps its own code. The first signal cancels the work, and runRelay waits
+// for it at most signalGrace: a host that keeps stdout open without reading
+// can hold a write of the relay forever. A second signal returns at once
+// (§9.1). stdin and stdout are never closed here; what still reads or writes
+// them ends with the process.
+//
+// The signals are released (signal.Stop) when runRelay returns, so that a
+// caller in the same process gets them back; a signal that comes between
+// that and the end of the process ends it with the signal. The standard
+// logger keeps its fixed-line writer, as in the hub subcommand: a Transport
+// of the relay may still write after runRelay has returned.
 //
 // Nothing that runRelay writes holds a value of the server definition, a
 // message, or bytes that the hub or the upstream chose (§3.2, §9.3).
@@ -93,46 +104,73 @@ func runRelay(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	// As in the hub subcommand (D46): a write to stdout or stderr whose
 	// reader went away returns EPIPE instead of killing the process. The
 	// channel is never read; signal.Ignore would be inherited by the hub.
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	defer signal.Stop(sigpipe)
+
+	// One lock for every writer of stderr in this process: the standard
+	// logger, the lines of relay mode, and relay.Run (which shares it between
+	// the start and the bridge).
+	stderr = &lockedWriter{w: stderr}
 
 	// D34 for the relay: nothing reaches stderr through the standard logger
 	// but one fixed line. It is set before anything can write there, and
 	// never restored. slog.SetDefault is not used.
 	log.SetOutput(relayLogWriter{w: stderr})
 
-	// The signals are never released (no signal.Stop), as in the hub
-	// subcommand: one that comes after runRelay has returned must not turn
-	// the exit code into a death by signal. Two fit in the channel, so that
-	// the second is not lost while the first is handled.
+	// Two fit in the channel, so that the second is not lost while the first
+	// is handled.
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan int, 1)
 	go func() { done <- relayMain(ctx, args, stdin, stdout, stderr) }()
 
-	// This goroutine writes nothing: a write to stderr could block, and the
-	// bound after the first signal must hold.
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
 			timer.Stop()
 		}
 	}()
-	var grace <-chan time.Time
+	return awaitRelay(signals, done, cancel, func() <-chan time.Time {
+		timer = time.NewTimer(signalGrace)
+		return timer.C
+	})
+}
+
+// awaitRelay waits for the result of relay mode on done, and returns its exit
+// code (see runRelay). The first value on signals calls cancel and starts the
+// bound (grace); from then on the result is ExitOK, whatever done brings. A
+// result that is already on done when the first signal is handled keeps its
+// code. The second signal, or the end of the bound, returns ExitOK at once.
+// It writes nothing: a write to stderr could block, and the bound must hold.
+func awaitRelay(signals <-chan os.Signal, done <-chan int, cancel func(), grace func() <-chan time.Time) int {
+	signaled := false
+	var expired <-chan time.Time
 	for {
 		select {
 		case code := <-done:
-			return code
-		case <-signals:
-			if timer != nil {
+			if signaled {
 				return ExitOK
 			}
+			return code
+		case <-signals:
+			if signaled {
+				return ExitOK
+			}
+			select {
+			case code := <-done:
+				// The result came first.
+				return code
+			default:
+			}
+			signaled = true
 			cancel()
-			timer = time.NewTimer(signalGrace)
-			grace = timer.C
-		case <-grace:
+			expired = grace()
+		case <-expired:
 			return ExitOK
 		}
 	}
@@ -168,7 +206,9 @@ func relayMain(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 			fmt.Fprint(stderr, relayUsage)
 			return ExitOK
 		}
-		return relayUsageError(stderr, err.Error())
+		// The text of flag is not shown: it quotes the arguments, which may
+		// hold anything (line breaks too).
+		return relayUsageError(stderr, "the flags are not valid")
 	}
 	var rootSet, configSet bool
 	flags.Visit(func(f *flag.Flag) {
@@ -219,11 +259,17 @@ func relayMain(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	// a hub (and an approval of 1Password) could be asked for.
 	configPath := state.ConfigPath(root, name)
 	if configSet {
-		abs, err := filepath.Abs(*configFlag)
-		if err != nil {
-			return fail("cannot make the path of --config absolute")
+		configPath = *configFlag
+		if !filepath.IsAbs(configPath) {
+			wd, err := os.Getwd()
+			if err != nil {
+				return fail("cannot find the working directory to make the path of --config absolute")
+			}
+			// Not filepath.Abs or Join, which would clean "link/.." away
+			// before the file is opened (as state.ResolveRoot does for
+			// --root).
+			configPath = wd + string(filepath.Separator) + configPath
 		}
-		configPath = abs
 	}
 	data, err := state.ReadConfig(configPath)
 	if err != nil {
@@ -302,6 +348,19 @@ func relayUsageError(stderr io.Writer, problem string) int {
 	fmt.Fprintln(stderr, errorPrefix+problem)
 	fmt.Fprint(stderr, relayUsage)
 	return ExitError
+}
+
+// lockedWriter makes the writes of several goroutines to one writer whole
+// and one at a time.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // relayLogWriter is the output of the standard logger in relay mode: every

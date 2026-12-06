@@ -41,11 +41,32 @@ import (
 //     relayRole).
 //   - cli-test-upstream: an exec upstream for the hub, on a raw TCP listener
 //     (see upstreamMain).
+//   - cli-test-hub-reader: Run with "hub" and the rest of its arguments after
+//     the first, which names a file that Run gets as stdin; the process's own
+//     stdin is another (see hubReaderRole).
 const (
-	hubRoleArg      = "cli-test-hub"
-	relayRoleArg    = "cli-test-relay"
-	upstreamRoleArg = "cli-test-upstream"
+	hubRoleArg       = "cli-test-hub"
+	relayRoleArg     = "cli-test-relay"
+	upstreamRoleArg  = "cli-test-upstream"
+	hubReaderRoleArg = "cli-test-hub-reader"
 )
+
+// hubReaderRole is the cli-test-hub-reader role: Run gets the file args[0] as
+// its stdin, so that a hub subcommand that read the process's stdin instead
+// would be seen (TestHubConfigStdinFromRun).
+func hubReaderRole(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, hubReaderRoleArg+": no input file")
+		return 64
+	}
+	input, err := os.Open(args[0])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, hubReaderRoleArg+": cannot open the input file")
+		return 64
+	}
+	defer func() { _ = input.Close() }()
+	return Run(context.Background(), append([]string{"hub"}, args[1:]...), input, os.Stdout, os.Stderr)
+}
 
 // upstreamReadyPath is the ready_path that the upstream role answers.
 const upstreamReadyPath = "/ready"
@@ -67,6 +88,16 @@ func TestMain(m *testing.M) {
 			os.Exit(relayRole(os.Args[2:]))
 		case upstreamRoleArg:
 			os.Exit(upstreamMain(os.Args[2:]))
+		case hubReaderRoleArg:
+			os.Exit(hubReaderRole(os.Args[2:]))
+		}
+		// The test binary is run with flags only (-test.*). Anything else is
+		// a role that nothing above took: running the tests in that child
+		// would start more children of the same kind (docs/test-doubles.md,
+		// T8), so it ends here at once.
+		if !strings.HasPrefix(os.Args[1], "-") {
+			fmt.Fprintln(os.Stderr, "cli test binary: the first argument is no known role; the tests are not run")
+			os.Exit(64)
 		}
 	}
 

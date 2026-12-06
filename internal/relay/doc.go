@@ -13,6 +13,8 @@
 // other lines until the hub is there. It sends a message a second time only
 // when nothing of it reached the upstream (§7.5).
 //
-// Being implemented in M2 (README §12): the start of the hub and the bridge
-// are here; Run, which joins them, comes next.
+// [Run] joins the two: the bridge asks the start for the hub when it begins,
+// and again before it sends a message a second time. Until the respawn of
+// M2 is added (docs/design/m2-relay.md §8, Q5b), a hub that was lost while
+// the relay used it is not started again: Run ends with KindLost.
 package relay

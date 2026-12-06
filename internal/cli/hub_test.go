@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -753,4 +755,47 @@ func testSocketPath(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(dir, "h.sock")
+}
+
+// TestHubConfigStdinFromRun: with --config-stdin, the hub subcommand reads
+// the stdin that Run gets, not the process's (docs/design/m2-relay.md §3.3).
+// The child gets the definition through Run, and /dev/null as its own stdin.
+// The definition matches its digest and is wrong (no command), so the hub
+// ends with 1 at the check of the definition, after the read; had it read
+// /dev/null, it would end at the digest.
+func TestHubConfigStdinFromRun(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	definition := []byte("[upstream]\nkind = \"exec\"\n")
+	input := filepath.Join(dir, "definition")
+	if err := os.WriteFile(input, definition, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "srv.toml")
+	digest := sha256.Sum256(definition)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, hubReaderRoleArg, input,
+		"--config", configPath, "--socket", testSocketPath(t), "--key", "ab12",
+		"--config-stdin", "--config-sha256", hex.EncodeToString(digest[:]))
+	cmd.Env = []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir()}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	if code := cmd.ProcessState.ExitCode(); code != ExitError {
+		t.Fatalf("exit code = %d (%v), want %d; stderr:\n%s", code, err, ExitError, stderr.String())
+	}
+	if strings.Contains(stderr.String(), msgConfigIncomplete) || strings.Contains(stderr.String(), "from stdin") {
+		t.Errorf("the hub did not get the definition that Run got; stderr:\n%s", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), configPath) {
+		t.Errorf("stderr does not report the definition %s:\n%s", configPath, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
 }

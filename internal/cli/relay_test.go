@@ -335,6 +335,9 @@ func (f *relayFixture) stopHubs() {
 		}
 		f.stopHub(dir)
 		if data, err := os.ReadFile(dir.LogPath()); err == nil {
+			if f.t.Failed() {
+				f.t.Logf("hub.log of %s:\n%s", key, data)
+			}
 			raceexit.RequireNoReport(f.t, "hub.log of "+key, string(data))
 		}
 	}
@@ -580,6 +583,9 @@ func startRelayCmd(t *testing.T, cmd *exec.Cmd, socket bool) *relayProc {
 		_ = p.stdin.Close()
 		_ = p.stdout.Close()
 		<-p.copied
+		if t.Failed() {
+			t.Logf("stderr of the relay:\n%s", p.stderr.String())
+		}
 		raceexit.RequireNoReport(t, "stderr of the relay", p.stderr.String())
 		requireNoToken(t, "stderr of the relay", p.stderr.String())
 		requireNoToken(t, "stdout of the relay", p.seen.String())
@@ -832,14 +838,18 @@ func (f *relayFixture) requireSDKSession() string {
 
 // TestHubRoleDispatch checks the "hub" role of TestMain: the test binary
 // started as a relay starts its hub ("hub --help" here) runs the hub
-// subcommand, not the tests (§12.2).
+// subcommand, not the tests (§12.2). Without the dispatch, the guard of
+// TestMain ends the child at once, instead of running the tests again; the
+// wait has a limit all the same.
 func TestHubRoleDispatch(t *testing.T) {
 	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(exe, "hub", "--help")
+	ctx, cancel := context.WithTimeout(context.Background(), relayWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "hub", "--help")
 	cmd.Env = []string{"PATH=" + t.TempDir()}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -862,9 +872,6 @@ func TestRelayArgs(t *testing.T) {
 	t.Parallel()
 	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
 	gitLess := t.TempDir()
-	if found, ok := fakegit.Resolve(gitLess); ok {
-		t.Fatalf("git resolves to %s in an empty PATH", found)
-	}
 
 	tests := []struct {
 		name  string
@@ -878,7 +885,10 @@ func TestRelayArgs(t *testing.T) {
 		{name: "reserved status", args: []string{"status"}, want: ExitError, lines: []string{"reserved name"}},
 		{name: "dash", args: []string{"-x"}, want: ExitError, lines: []string{"mcp-repo-relay: the first argument must be a server name", "Usage:"}},
 		{name: "invalid name", args: []string{"a/b"}, want: ExitError, lines: []string{`"a/b" is not a valid server name`}},
-		{name: "unknown flag", args: []string{relayName, "--bogus"}, want: ExitError, lines: []string{"Usage:"}},
+		{name: "unknown flag", args: []string{relayName, "--bogus"}, want: ExitError, lines: []string{"mcp-repo-relay: the flags are not valid\n", "Usage:"}, not: []string{"bogus"}},
+		// The text of flag would quote the argument, line break and all.
+		{name: "flag with a line break", args: []string{relayName, "--bo\ngus=" + testToken}, want: ExitError, lines: []string{"mcp-repo-relay: the flags are not valid\n", "Usage:"}, not: []string{"gus"}},
+		{name: "flag without its value", args: []string{relayName, "--root"}, want: ExitError, lines: []string{"mcp-repo-relay: the flags are not valid\n", "Usage:"}},
 		{name: "extra argument", args: []string{relayName, "extra"}, want: ExitError, lines: []string{"unexpected arguments after the flags", "Usage:"}},
 		{name: "help", args: []string{relayName, "--help"}, want: ExitOK, lines: []string{"Usage:\n  mcp-repo-relay <name>"}},
 		{name: "empty config", args: []string{relayName, "--config", ""}, want: ExitError, lines: []string{"--config must not be empty"}},
@@ -897,10 +907,44 @@ func TestRelayArgs(t *testing.T) {
 			lines: []string{"mcp-repo-relay: " + filepath.Join("@DIR@", "bad.toml") + ": "},
 		},
 		{
+			// "link/.." is the parent of the link's target, not the working
+			// directory: the path is not cleaned before the file is opened.
+			// The definition there has an error, which shows that it is the
+			// one read; the working directory has none.
+			name: "config through a link", args: []string{relayName, "--config", "link/../srv.toml"}, want: ExitError,
+			setup: func(t *testing.T) (string, []string) {
+				base := realDir(t, t.TempDir())
+				wd, target := filepath.Join(base, "wd"), filepath.Join(base, "other", "sub")
+				for _, dir := range []string{wd, target} {
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(target, filepath.Join(wd, "link")); err != nil {
+					t.Fatal(err)
+				}
+				text := "[upstream]\nkind = \"exec\"\ncommand = \"/bin/true\"\nbogus = 1\n"
+				if err := os.WriteFile(filepath.Join(base, "other", "srv.toml"), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return wd, nil
+			},
+			lines: []string{"mcp-repo-relay: @DIR@/link/../srv.toml: "},
+			not:   []string{"no such file", "does not exist"},
+		},
+		{
 			name: "no git", args: []string{relayName}, want: ExitError,
-			setup: func(_ *testing.T) (string, []string) {
+			setup: func(t *testing.T) (string, []string) {
 				env := slices.DeleteFunc(f.env(), func(kv string) bool { return strings.HasPrefix(kv, "PATH=") })
-				return "", append(env, "PATH="+f.op.BinDir()+":"+gitLess)
+				env = append(env, "PATH="+f.op.BinDir()+":"+gitLess)
+				// The check is on the PATH that the relay uses: the one it
+				// gets, cleaned (D29).
+				clean, _ := procenv.CleanPath(env)
+				if found, ok := fakegit.Resolve(pathOf(clean)); ok {
+					t.Fatalf("git resolves to %s in the PATH of the relay", found)
+				}
+				f.op.RequireFirstInPath(t, pathOf(clean))
+				return "", env
 			},
 			lines: []string{"git is not in PATH", "use --root"},
 		},
@@ -1554,6 +1598,124 @@ func TestRelaySecondSignal(t *testing.T) {
 		}
 	}
 	p.requireExit(ExitOK)
+}
+
+// TestAwaitRelay: the exit code of relay mode around the signals (§9.1, §9.2;
+// the orchestrator's decision of 2026-12-07): a result that came before the
+// first signal keeps its code; once the first signal is handled, every
+// result is ExitOK; the end of the bound and a second signal return ExitOK
+// at once. The signals, the result and the bound are channels of the test,
+// so nothing depends on time.
+func TestAwaitRelay(t *testing.T) {
+	t.Parallel()
+
+	// run starts awaitRelay, and returns its channels and its result.
+	type run struct {
+		signals  chan os.Signal
+		done     chan int
+		expired  chan time.Time
+		canceled chan struct{}
+		graces   chan struct{} // one value per call of grace
+		code     chan int
+	}
+	start := func() *run {
+		r := &run{
+			signals:  make(chan os.Signal, 2),
+			done:     make(chan int, 1),
+			expired:  make(chan time.Time),
+			canceled: make(chan struct{}),
+			graces:   make(chan struct{}, 2),
+			code:     make(chan int, 1),
+		}
+		var once sync.Once
+		go func() {
+			r.code <- awaitRelay(r.signals, r.done, func() { once.Do(func() { close(r.canceled) }) }, func() <-chan time.Time {
+				r.graces <- struct{}{}
+				return r.expired
+			})
+		}()
+		return r
+	}
+	wait := func(t *testing.T, what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(relayWait):
+			t.Fatalf("%s: not within %s", what, relayWait)
+		}
+	}
+	requireCode := func(t *testing.T, r *run, want int) {
+		t.Helper()
+		select {
+		case got := <-r.code:
+			if got != want {
+				t.Errorf("exit code = %d, want %d", got, want)
+			}
+		case <-time.After(relayWait):
+			t.Fatalf("awaitRelay did not return within %s", relayWait)
+		}
+	}
+	signaled := func(t *testing.T, r *run) {
+		t.Helper()
+		r.signals <- syscall.SIGTERM
+		wait(t, "the cancel after the first signal", r.canceled)
+		wait(t, "the start of the bound", r.graces)
+	}
+
+	t.Run("result without a signal", func(t *testing.T) {
+		t.Parallel()
+		r := start()
+		r.done <- ExitRelayStartFailed
+		requireCode(t, r, ExitRelayStartFailed)
+	})
+	t.Run("result before the signal is handled", func(t *testing.T) {
+		t.Parallel()
+		r := &run{signals: make(chan os.Signal, 2), done: make(chan int, 1), code: make(chan int, 1)}
+		r.done <- ExitRelayLost
+		r.signals <- syscall.SIGTERM
+		canceled := false
+		r.code <- awaitRelay(r.signals, r.done, func() { canceled = true }, func() <-chan time.Time { return nil })
+		requireCode(t, r, ExitRelayLost)
+		if canceled {
+			t.Error("the work was canceled after its result had come")
+		}
+	})
+	for _, code := range []int{ExitError, ExitRelayStartFailed, ExitRelayLost} {
+		t.Run(fmt.Sprintf("result %d after the signal", code), func(t *testing.T) {
+			t.Parallel()
+			r := start()
+			signaled(t, r)
+			r.done <- code
+			requireCode(t, r, ExitOK)
+		})
+	}
+	t.Run("end of the bound", func(t *testing.T) {
+		t.Parallel()
+		r := start()
+		signaled(t, r)
+		r.expired <- time.Now()
+		requireCode(t, r, ExitOK)
+	})
+	t.Run("second signal", func(t *testing.T) {
+		t.Parallel()
+		r := start()
+		signaled(t, r)
+		r.signals <- syscall.SIGHUP
+		requireCode(t, r, ExitOK)
+		if n := len(r.graces); n != 0 {
+			t.Errorf("the bound was started %d more times", n)
+		}
+	})
+}
+
+// TestSignalGraceBound: the bound after the first signal is the limit of the
+// DELETE of the session (one second, §9.1) and a little more, never much
+// more ("about one second in all").
+func TestSignalGraceBound(t *testing.T) {
+	t.Parallel()
+	if defaultSignalGrace < time.Second || defaultSignalGrace > 2*time.Second {
+		t.Errorf("defaultSignalGrace = %s, want from 1s to 2s", defaultSignalGrace)
+	}
 }
 
 // readFirstByte reads one byte of the relay's stdout, and then nothing: a
