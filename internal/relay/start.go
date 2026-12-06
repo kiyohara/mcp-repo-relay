@@ -482,23 +482,36 @@ func (s *starter) spawn(ctx context.Context, deadline time.Time, lock *state.Loc
 // host that started it (§5.3).
 func closeOnExec() error {
 	var (
-		entries []os.DirEntry
-		err     error
+		names []string
+		err   error
 	)
 	for _, dir := range []string{"/proc/self/fd", "/dev/fd"} {
-		if entries, err = os.ReadDir(dir); err == nil {
+		if names, err = readDirNames(dir); err == nil {
 			break
 		}
 	}
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if fd, err := strconv.Atoi(e.Name()); err == nil && fd > 2 {
+	for _, name := range names {
+		if fd, err := strconv.Atoi(name); err == nil && fd > 2 {
 			syscall.CloseOnExec(fd)
 		}
 	}
 	return nil
+}
+
+// readDirNames lists the names in dir, without a stat of each entry: on
+// darwin the entries of /dev/fd have no type, so os.ReadDir would lstat each
+// one, and a descriptor that another goroutine closes in between fails the
+// whole list with EBADF.
+func readDirNames(dir string) ([]string, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Readdirnames(-1)
 }
 
 // writeConfig writes the definition to the stdin of the hub and closes it,
