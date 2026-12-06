@@ -69,11 +69,18 @@ func TestHubArgs(t *testing.T) {
 		// The flags of the relay (docs/design/m2-relay.md §3.4).
 		{"stdin without digest", []string{"--config", "c.toml", "--socket", "s", "--config-stdin"}, ExitError, "--config-sha256 is required with --config-stdin"},
 		{"digest without stdin", []string{"--config", "c.toml", "--socket", "s", "--config-sha256", strings.Repeat("0", 64)}, ExitError, "--config-sha256 is used only with --config-stdin"},
+		{"empty digest without stdin", []string{"--config", "c.toml", "--socket", "s", "--config-sha256="}, ExitError, "--config-sha256 is used only with --config-stdin"},
+		{"empty digest", []string{"--config", "c.toml", "--socket", "s", "--config-stdin", "--config-sha256="}, ExitError, "--config-sha256 must be 64 hexadecimal digits"},
 		{"digest too short", []string{"--config", "c.toml", "--socket", "s", "--config-stdin", "--config-sha256", strings.Repeat("0", 63)}, ExitError, "--config-sha256 must be 64 hexadecimal digits"},
 		{"digest too long", []string{"--config", "c.toml", "--socket", "s", "--config-stdin", "--config-sha256", strings.Repeat("0", 66)}, ExitError, "--config-sha256 must be 64 hexadecimal digits"},
 		{"digest not hex", []string{"--config", "c.toml", "--socket", "s", "--config-stdin", "--config-sha256", strings.Repeat("g", 64)}, ExitError, "--config-sha256 must be 64 hexadecimal digits"},
 		{"negative lock fd", []string{"--config", "c.toml", "--socket", "s", "--lock-fd", "-1"}, ExitError, "--lock-fd must be a descriptor number"},
 		{"lock fd not a number", []string{"--config", "c.toml", "--socket", "s", "--lock-fd", "x"}, ExitError, "invalid value"},
+		// The key: lowercase hexadecimal, at most 64 digits; empty is none.
+		{"key upper case", []string{"--config", "c.toml", "--socket", "s", "--key", "0123456789ABCDEF"}, ExitError, "--key must be lowercase hexadecimal digits"},
+		{"key too long", []string{"--config", "c.toml", "--socket", "s", "--key", strings.Repeat("a", 65)}, ExitError, "--key must be lowercase hexadecimal digits"},
+		{"key not hex", []string{"--config", "c.toml", "--socket", "s", "--key", "0123456789abcdeg"}, ExitError, "--key must be lowercase hexadecimal digits"},
+		{"key a path", []string{"--config", "c.toml", "--socket", "s", "--key", "../ab"}, ExitError, "--key must be lowercase hexadecimal digits"},
 		{"help", []string{"--help"}, ExitOK, "Usage:"},
 	}
 	for _, tt := range tests {
@@ -438,6 +445,7 @@ type hubSetup struct {
 
 	hubArgs    []string   // more arguments of the hub subcommand
 	stderrPipe bool       // the hub's stderr is a pipe (see hubProcess.closeStderr)
+	stderrGone bool       // the hub's stderr is a pipe whose read end is closed before the start
 	stdin      []byte     // what the hub reads on stdin; nil: /dev/null
 	extraFiles []*os.File // descriptors 3, 4, ... of the hub
 }
@@ -535,7 +543,18 @@ func (s *hubSetup) start() *hubProcess {
 	s.t.Cleanup(func() { raceexit.RequireNoReport(s.t, "stderr of the hub process", p.stderr.String()) })
 	cmd.Stdout = p.stdout
 	var stderrWriter *os.File
-	if s.stderrPipe {
+	switch {
+	case s.stderrGone:
+		// Every write of the hub to stderr fails with EPIPE; p.stderr stays
+		// empty.
+		r, w, err := os.Pipe()
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		_ = r.Close()
+		stderrWriter = w
+		cmd.Stderr = w
+	case s.stderrPipe:
 		// The hub writes to the pipe itself, as to a `| tee`; the test reads
 		// it until closeStderr.
 		r, w, err := os.Pipe()
@@ -545,12 +564,14 @@ func (s *hubSetup) start() *hubProcess {
 		p.stderrReader, stderrWriter = r, w
 		p.stderrCopied = make(chan struct{})
 		cmd.Stderr = w
-	} else {
+	default:
 		cmd.Stderr = p.stderr
 	}
 	err := cmd.Start()
 	if stderrWriter != nil {
 		_ = stderrWriter.Close()
+	}
+	if p.stderrReader != nil {
 		go func() {
 			_, _ = io.Copy(p.stderr, p.stderrReader)
 			close(p.stderrCopied)

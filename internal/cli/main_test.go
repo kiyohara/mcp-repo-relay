@@ -81,7 +81,8 @@ func TestMain(m *testing.M) {
 //     Transport in the hub quotes such bytes on the standard logger (D34).
 //
 // It writes nothing that it received to stderr. With -pidfile it writes its
-// process id there once it listens. With -close-after FILE it closes its
+// process id there once it listens, and with -addrfile its address
+// (host:port), before the pid file. With -close-after FILE it closes its
 // listener once FILE exists, writes "cli-test-upstream: closed", and lives on
 // (the port is no longer its own; R3 of docs/design/m2-owner-check.md §8.3).
 // It exits 1 at once with -exit, 1 when it
@@ -96,6 +97,7 @@ func upstreamMain(args []string) int {
 	slowStop := flags.Duration("slowstop", 0, "wait this long after SIGTERM before exiting")
 	unsolicited := flags.Bool("unsolicited", false, "write unsolicited bytes after a response")
 	pidFile := flags.String("pidfile", "", "write the process id to this file once listening")
+	addrFile := flags.String("addrfile", "", "write the address to this file once listening, before -pidfile")
 	closeAfter := flags.String("close-after", "", "close the listener once this file exists, and live on")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, upstreamRoleArg+": invalid flags")
@@ -117,6 +119,12 @@ func upstreamMain(args []string) int {
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "%s: listening on %s\n", upstreamRoleArg, listener.Addr())
+	if *addrFile != "" {
+		if err := os.WriteFile(*addrFile, []byte(listener.Addr().String()), 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: writing the address file failed: %v\n", upstreamRoleArg, err)
+			return 1
+		}
+	}
 	if *pidFile != "" {
 		if err := os.WriteFile(*pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: writing the pid file failed: %v\n", upstreamRoleArg, err)

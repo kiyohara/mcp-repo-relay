@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
@@ -95,6 +98,24 @@ func TestReadConfigStdin(t *testing.T) {
 	})
 }
 
+func TestValidKey(t *testing.T) {
+	for key, want := range map[string]bool{
+		"":                      true, // no key
+		testKey:                 true,
+		strings.Repeat("f", 64): true,
+		strings.Repeat("f", 65): false,
+		"0123456789ABCDEF":      false,
+		"0123456789abcdeg":      false,
+		"..":                    false,
+		"0123456789abcdef\x00":  false,
+		"-0123456789abcdef":     false,
+	} {
+		if got := validKey(key); got != want {
+			t.Errorf("validKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
 // TestHubConfigStdin gives the hub its definition on stdin, as the relay
 // does (§5.2), while the file of --config is gone: the hub starts with what
 // it read when the digest matches, and ends with ExitError and starts
@@ -163,12 +184,14 @@ func TestHubConfigStdin(t *testing.T) {
 			if health.Key != testKey || health.Name != "srv" {
 				t.Errorf("health has key %q and name %q, want %q and srv", health.Key, health.Name, testKey)
 			}
-			if line := readyLine(p.stderr.String()); !strings.HasSuffix(line, " key="+testKey+"\n") {
-				t.Errorf("the ready record %q does not end with the key; stderr:\n%s", line, p.stderr.String())
-			}
 			p.signal(syscall.SIGTERM)
 			if code := p.wait(); code != ExitOK {
 				t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
+			}
+			// After the end: only then has all that the hub wrote reached
+			// p.stderr.
+			if line := readyLine(p.stderr.String()); !strings.HasSuffix(line, " key="+testKey+"\n") {
+				t.Errorf("the ready record %q does not end with the key; stderr:\n%s", line, p.stderr.String())
 			}
 			p.requireClean()
 			requireNoSocket(t, s.sock)
@@ -177,10 +200,11 @@ func TestHubConfigStdin(t *testing.T) {
 }
 
 // TestHubWithoutKey: a hub in the foreground, without the flags of the relay,
-// has no key in its health (as in M1).
+// has no key in its health (as in M1). An empty --key is no key.
 func TestHubWithoutKey(t *testing.T) {
 	t.Parallel()
 	s := newHubSetup(t, "")
+	s.hubArgs = []string{"--key="}
 	p := s.startReady()
 	client := unixClient(s.sock)
 	resp, err := client.Get("http://hub" + hub.HealthPath)
@@ -197,12 +221,13 @@ func TestHubWithoutKey(t *testing.T) {
 	if _, ok := fields["key"]; ok {
 		t.Errorf("health has a key: %v", fields)
 	}
-	if line := readyLine(p.stderr.String()); line == "" || strings.Contains(line, "key=") {
-		t.Errorf("the ready record is %q, want one without a key", line)
-	}
 	p.signal(syscall.SIGTERM)
 	if code := p.wait(); code != ExitOK {
 		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
+	}
+	// After the end, as in TestHubConfigStdin.
+	if line := readyLine(p.stderr.String()); line == "" || strings.Contains(line, "key=") {
+		t.Errorf("the ready record is %q, want one without a key", line)
 	}
 }
 
@@ -222,8 +247,10 @@ func TestHubLockFD(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("TryLock = %v, %v; want the lock", ok, err)
 		}
-		pidFile := filepath.Join(t.TempDir(), "upstream.pid")
-		s := newHubSetup(t, `, "-pidfile", `+strconv.Quote(pidFile)+`, "-lifetime", "60s"`)
+		files := t.TempDir()
+		pidFile := filepath.Join(files, "upstream.pid")
+		addrFile := filepath.Join(files, "upstream.addr")
+		s := newHubSetup(t, `, "-pidfile", `+strconv.Quote(pidFile)+`, "-addrfile", `+strconv.Quote(addrFile)+`, "-lifetime", "60s"`)
 		s.extraFiles = []*os.File{lock.File()}
 		s.hubArgs = []string{"--lock-fd", "3"}
 		p := s.startReady()
@@ -234,6 +261,11 @@ func TestHubLockFD(t *testing.T) {
 		}
 		pid := readPID(t, pidFile)
 		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		// Read before the hub dies (the upstream writes it before the pid).
+		addr, err := os.ReadFile(addrFile)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if l, ok, err := dir.TryLock(); err != nil || ok {
 			closeLock(l)
 			t.Fatalf("TryLock while the hub runs = %v, %v; want the lock held by the hub", ok, err)
@@ -241,16 +273,18 @@ func TestHubLockFD(t *testing.T) {
 
 		p.signal(syscall.SIGKILL)
 		<-p.done
-		if err := syscall.Kill(pid, 0); err != nil {
-			t.Fatalf("the upstream (pid %d) is gone after the hub was killed (%v); the test needs it alive", pid, err)
+		// The upstream itself answers, before and after the TryLock: kill(pid,
+		// 0) would succeed for a zombie as well.
+		if err := upstreamAnswers(string(addr)); err != nil {
+			t.Fatalf("the upstream does not answer after the hub was killed (%v); the test needs it alive", err)
 		}
 		l, ok, err := dir.TryLock()
 		if err != nil || !ok {
 			t.Fatalf("TryLock after the hub was killed, with its upstream alive = %v, %v; want the lock (the upstream must not hold it)", ok, err)
 		}
 		closeLock(l)
-		if err := syscall.Kill(pid, 0); err != nil {
-			t.Errorf("the upstream (pid %d) ended during the check (%v): the check proves nothing", pid, err)
+		if err := upstreamAnswers(string(addr)); err != nil {
+			t.Errorf("the upstream stopped answering during the check (%v): the check proves nothing", err)
 		}
 	})
 
@@ -287,6 +321,84 @@ func TestHubLockFD(t *testing.T) {
 		requireLockRefused(t, p, "--lock-fd 3: the descriptor is not the relay's lock")
 		requireNothingStarted(t, s.sock, pidFile)
 	})
+}
+
+// upstreamAnswers asks the upstream role on addr for upstreamReadyPath and
+// returns nil when it answers 200.
+func upstreamAnswers(addr string) error {
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Get("http://" + addr + upstreamReadyPath)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// TestHubLockFDRange: --lock-fd takes 3 to 2147483647 only, as a usage
+// error otherwise: 0 to 2 are stdin, stdout and stderr, and a larger number
+// would be cut to another descriptor by the system call. Nothing is started.
+// The hub processes are given no descriptor (see TestHubLockFD).
+func TestHubLockFDRange(t *testing.T) {
+	t.Parallel()
+	for _, fd := range []string{"0", "2", "2147483648", "4294967298"} {
+		t.Run(fd, func(t *testing.T) {
+			t.Parallel()
+			pidFile := filepath.Join(t.TempDir(), "upstream.pid")
+			// Should the flag pass, the upstream ends at once.
+			s := newHubSetup(t, `, "-pidfile", `+strconv.Quote(pidFile)+`, "-exit"`)
+			s.hubArgs = []string{"--lock-fd", fd}
+			p := s.start()
+			if code := p.wait(); code != ExitError {
+				t.Fatalf("exit code = %d (%s), want %d; stderr:\n%s", code, p.cmd.ProcessState, ExitError, p.stderr.String())
+			}
+			want := errorPrefix + "hub: --lock-fd must be a descriptor number from 3 to 2147483647\n"
+			if got := p.stderr.String(); !strings.HasPrefix(got, want) || !strings.Contains(got, "Usage:") {
+				t.Errorf("stderr = %q, want %q and the usage", got, want)
+			}
+			p.requireClean()
+			requireNothingStarted(t, s.sock, pidFile)
+		})
+	}
+}
+
+// TestHubStderrGone: when nobody reads the hub's stderr any more, an error
+// before hub.Run still ends the hub with ExitError, not with SIGPIPE (the
+// write of the error line fails with EPIPE).
+func TestHubStderrGone(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		setup func(s *hubSetup)
+	}{
+		{"lock not open", func(s *hubSetup) { s.hubArgs = []string{"--lock-fd", "200"} }},
+		{"incomplete", func(s *hubSetup) {
+			s.stdin = []byte("[upstream]\n")
+			s.hubArgs = []string{"--config-stdin", "--config-sha256", sha256Hex([]byte("[upstream]\nkind = \"exec\"\n"))}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			pidFile := filepath.Join(t.TempDir(), "upstream.pid")
+			s := newHubSetup(t, `, "-pidfile", `+strconv.Quote(pidFile))
+			s.stderrGone = true
+			tt.setup(s)
+			p := s.start()
+			code := p.wait()
+			if status, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				t.Fatalf("the hub died of %s, want exit code %d", status.Signal(), ExitError)
+			}
+			if code != ExitError {
+				t.Fatalf("exit code = %d (%s), want %d", code, p.cmd.ProcessState, ExitError)
+			}
+			p.requireClean()
+			requireNothingStarted(t, s.sock, pidFile)
+		})
+	}
 }
 
 // openStateDir opens a state directory of the test (state.Open), for its

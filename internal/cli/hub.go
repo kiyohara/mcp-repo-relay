@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"math"
 	"os"
 	"os/signal"
 	"strings"
@@ -51,7 +52,9 @@ The relay starts the hub with these as well:
   --config-sha256 <hex>  the SHA-256 of what comes on stdin (required with
                          --config-stdin)
   --key <key>            the key of the hub, for its health and its container
+                         (lowercase hexadecimal digits, at most 64)
   --lock-fd <n>          the descriptor of the lock that the relay hands over
+                         (3 or more)
 `
 
 // Log messages of the hub subcommand.
@@ -90,8 +93,16 @@ func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 		}
 		return hubUsageError(stderr, err.Error())
 	}
-	lockFDSet := false
-	flags.Visit(func(f *flag.Flag) { lockFDSet = lockFDSet || f.Name == "lock-fd" })
+	// Whether a flag was given, also with an empty value (--config-sha256=).
+	var lockFDSet, digestSet bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "lock-fd":
+			lockFDSet = true
+		case "config-sha256":
+			digestSet = true
+		}
+	})
 	switch {
 	case flags.NArg() > 0:
 		// The arguments are not repeated: nothing is known about them.
@@ -100,12 +111,18 @@ func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 		return hubUsageError(stderr, "--config is required")
 	case *socketPath == "":
 		return hubUsageError(stderr, "--socket is required")
-	case *configStdin && *configSHA256 == "":
+	case *configStdin && !digestSet:
 		return hubUsageError(stderr, "--config-sha256 is required with --config-stdin")
-	case !*configStdin && *configSHA256 != "":
+	case !*configStdin && digestSet:
 		return hubUsageError(stderr, "--config-sha256 is used only with --config-stdin")
-	case lockFDSet && *lockFD < 0:
-		return hubUsageError(stderr, "--lock-fd must be a descriptor number (0 or more)")
+	case lockFDSet && (*lockFD < minLockFD || *lockFD > math.MaxInt32):
+		// 0 to 2 are stdin, stdout and stderr; a larger number would be cut
+		// to another descriptor by the system call. The value is not
+		// repeated.
+		return hubUsageError(stderr, fmt.Sprintf("--lock-fd must be a descriptor number from %d to %d", minLockFD, math.MaxInt32))
+	case !validKey(*key):
+		// The value is not repeated.
+		return hubUsageError(stderr, fmt.Sprintf("--key must be lowercase hexadecimal digits, at most %d", maxKeyLen))
 	}
 	var wantDigest []byte
 	if *configStdin {
@@ -115,6 +132,19 @@ func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 			return hubUsageError(stderr, "--config-sha256 must be 64 hexadecimal digits")
 		}
 	}
+
+	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
+	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
+	// stderr; when the reader goes first (`hub ... 2>&1 | tee`, Ctrl-C), the
+	// next record would kill the hub before the cleanup, leaving the upstream
+	// and the socket. Caught, such a write only returns EPIPE. The channel is
+	// never read: SIGPIPE for any fd lands there, also for a socket of a
+	// client that went away, so it must not stop the hub. signal.Ignore is
+	// not used, since SIG_IGN would be inherited by the upstream across exec.
+	// It is set before the errors of --lock-fd and --config-stdin, so that
+	// those end with ExitError as well when nobody reads stderr (the usage
+	// errors above end as in M1).
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 
 	// The lock first, before anything else runs: once a child (op, docker,
 	// the upstream) inherits the descriptor, the lock outlives the hub
@@ -133,16 +163,6 @@ func runHub(ctx context.Context, args []string, stderr io.Writer) int {
 			return ExitError
 		}
 	}
-
-	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
-	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
-	// stderr; when the reader goes first (`hub ... 2>&1 | tee`, Ctrl-C), the
-	// next record would kill the hub before the cleanup, leaving the upstream
-	// and the socket. Caught, such a write only returns EPIPE. The channel is
-	// never read: SIGPIPE for any fd lands there, also for a socket of a
-	// client that went away, so it must not stop the hub. signal.Ignore is
-	// not used, since SIG_IGN would be inherited by the upstream across exec.
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -184,6 +204,28 @@ func hubUsageError(stderr io.Writer, problem string) int {
 // flag.Visit, not by this value.
 const noLockFD = -1
 
+// minLockFD is the lowest descriptor that --lock-fd takes: 0 to 2 are stdin,
+// stdout and stderr.
+const minLockFD = 3
+
+// maxKeyLen is the longest --key: lowercase hexadecimal digits, as state.Key
+// gives (16 of them).
+const maxKeyLen = 64
+
+// validKey reports whether key is a --key that the hub takes: at most
+// maxKeyLen lowercase hexadecimal digits. Empty is no key.
+func validKey(key string) bool {
+	if len(key) > maxKeyLen {
+		return false
+	}
+	for i := range len(key) {
+		if c := key[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // msgConfigIncomplete is the error when the server definition on stdin does
 // not have the digest of --config-sha256 (docs/design/m2-relay.md §3.4): the
 // relay may have died while writing it.
@@ -203,6 +245,12 @@ const msgConfigIncomplete = "the server definition from the relay is incomplete"
 //
 // No *os.File is made for fd: its finalizer could close the descriptor, and
 // the lock has to stay until the process ends.
+//
+// syscall.CloseOnExec returns no error. fcntl(F_SETFD) fails only with EBADF,
+// when fd is not open (fcntl(2) of macOS and Linux), and the flock right
+// after it fails with EBADF then as well, so that case ends with an error
+// here and nothing is started. An fcntl that returns the error would need
+// golang.org/x/sys/unix, which go.mod has as indirect only.
 func takeLockFD(fd int) error {
 	syscall.CloseOnExec(fd)
 	for {
