@@ -158,7 +158,7 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 - host は、ターミナルの環境をそのまま受け取る（足すのは、その回の変数だけ）。host の起動の形は §4 と同じ `cd "${CHECK:?}" && [変数] host`。stdin と stdout が端末でなければ、何も起動しない。
 - 報告は `bin/manual/host-probe/report-1.txt` と `report-2.txt`（gitignore 済み）。`summary` の行と、画面で見たこと（選んで答える）を、§6.2 の項目ごとに並べる。ユーザー名、`HOME`、`TMPDIR` のランダムな部分は伏せる。結論（設計メモ §10.3 のどの場合か）は書かない。
 - 片付けは `run.sh cleanup`（§7）。残った probe の確認と、`BASE` を消す前の確認。host の user 側の状態は、§7 の案内を出すだけで、スクリプトは触らない。
-- `sim.py` は、模擬の host（`simhost.sh`）で、スクリプトそのものを確かめる（本物の host は起動しない）。host が何を見せ、何を送るかは、本物で行うまで分からない。
+- `sim.py` は、模擬の host（`simhost.sh`）で、スクリプトそのものを確かめる（本物の host は起動しない）。host が何を見せ、何を送るかは、本物で行うまで分からない（最小限の回と続きの回は、2026-12-06 に本物の host で行った。§6）。
 
 ## 2. 道具
 
@@ -1446,7 +1446,7 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 | 8 | cwd（確認用のプロジェクトの直下で起動したとき） | 確認用のフォルダ（`check`）。`repo root from cwd` も同じ | 同 | 同 | 同 |
 | 9 | cwd（サブフォルダで起動したとき。設定が見つかるかも） | 未測定（全部の回） | 未測定（同） | 未測定（同） | 未測定（同） |
 | 10 | cwd（git worktree で起動したとき） | 未測定（同） | 未測定（同） | 未測定（同） | 未測定（同） |
-| 11 | PATH と `lookup`（ターミナルから起動） | ターミナルの PATH のまま。`lookup` は `op`、`docker`、`git` が見つかり、`mcp-repo-relay` は見つからない（まだ入れていない） | 先頭に Codex 自身のフォルダがいくつか足され、その後はターミナルの PATH。`lookup` は同 | ターミナルの PATH とほぼ同じで、末尾に Cursor 自身のフォルダが足される（ターミナルのアプリのフォルダはない）。`lookup` は同 | ターミナルの PATH のまま。`lookup` は同 |
+| 11 | PATH と `lookup`（ターミナルから起動） | ターミナルの PATH のまま。`lookup` は `op`、`docker`、`git` が見つかり、`mcp-repo-relay` は見つからない（まだ入れていない） | 先頭に Codex 自身のフォルダがいくつか足され、その後はターミナルの PATH。`lookup` は同 | ターミナルの PATH とほぼ同じで、末尾に Cursor 自身のフォルダが足される（ターミナルのアプリのフォルダはない）。`lookup` は同。Cursor をどう起動したか（ターミナルからか、GUI からか）は控えていない | ターミナルの PATH のまま。`lookup` は同 |
 | 12 | PATH と `lookup`（GUI から起動。M4） | 未測定（全部の回） | 対象外 | 未測定（全部の回） | 対象外 |
 | 13 | 渡される環境変数（親の環境の全部か、一部か。host 固有の名前） | 親の環境をほぼ全部渡し、`CLAUDE_PROJECT_DIR`（確認用のフォルダ）と、`CLAUDE_CODE_*`、`CLAUDECODE`、`AI_AGENT` を足す。付けた `MCP_*` も届く（B、D、D2） | 9 個だけ（`HOME`、`LANG`、`LOGNAME`、`PATH`、`SHELL`、`TERM`、`TMPDIR`、`USER`、`__CF_USER_TEXT_ENCODING`） | 多め（ターミナルの環境の多くに、`VSCODE_*` などの Cursor 固有の名前を足したもの） | 8 個だけ（`HOME`、`LOGNAME`、`NODE_DISABLE_COMPILE_CACHE`、`PATH`、`SHELL`、`TERM`、`TMPDIR`、`USER`） |
 | 14 | 終わり方（`exit` の行）、stderr の扱い（`stdio` の行） | 閉じるときに SIGINT（`signal: interrupt`、終了コード 0）。stdio は3つとも socket | 短い起動は stdin の EOF。session の間ずっと動いていた probe は、SIGTERM（`signal: terminated`）で終わっていた（前の session の probe が、次の session が終わるまで動いていた例が1つある）。段 1 の最初の run は `exit` の記録がない。stdio は3つとも pipe | stdin の EOF。stdio は3つとも socket | stdin の EOF。stdio は3つとも socket |
@@ -1600,7 +1600,7 @@ SDK のソース（`mcp/client.go` の `Connect`）でも、`server/discover` �
 （2026-12-06）最小限の回と続きの回の結果を反映した（PR `m2-host-probe-results`）。各行の頭に、【済】（反映した）、【一部】（分かった分だけ反映した、または材料だけ置いた）、【未】（結果がまだない、または書く PR がまだ）を付けた。
 
 - 【済】README §10 の D14（host ごとの結果、relay が返す error code、ヘッダを作るかどうか）、§11-3。【一部】§11-2（cwd）: `CHECK` の直下で起動したときだけ分かった（4つの host とも `CHECK`）。サブフォルダと worktree は未測定（M4）。
-- 【未】README §5.1 の Cursor の例に `type: "stdio"` が要るか（§6.2 の 16）。結果は「なくても起動する」。README の例を変えるかは、README の host ごとの行を書く PR（設計メモの Q6。材料はメモの §15.3）。
+- 【未】README §5.1 の Cursor の例に `type: "stdio"` が要るか（§6.2 の 16）。結果は「なくても起動する」。README の例を変えるかは決まっていない（README の host ごとの行を書く PR（設計メモの Q6）が扱う。材料はメモの §15.3）。
 - 【済】`docs/manual-test.md` から、この文書へのリンク（CLAUDE.md は、手動の手順を `docs/manual-test.md` にまとめるとしている）。CLAUDE.md のレイアウトの説明に `tools/mcp-host-probe` を足す（どちらも、この直しの前に入っていた）。
 - 【未】Codex の `startup_timeout_sec`（既定 10 秒）と、relay が 1Password の承認を待つ時間の関係（M2 の設計で扱う）。C3 は未測定（フラグの回）。
 - 【未】Claude Code は、stdio の server の起動に 3 秒より長くかかると、新しい版での接続にならないことがある（PR #5 の再レビューが、公式ドキュメントの `/mcp` の Protocol の行の説明として挙げた。この文書の作者は原文を確かめていない）。relay は、hub の起動で 1Password の承認を待つので、最初の応答が 3 秒を超えうる。M2 の設計で、握手に答えるまでの時間を扱う。C3 の `probe-delay4` は未測定。

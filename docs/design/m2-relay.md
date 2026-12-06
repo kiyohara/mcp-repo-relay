@@ -133,7 +133,7 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 | C2 | どの code でも戻らない host があるか | (C)、その後ユーザーの判断 | ヘッダを作る（D14 の変更）か、その host を外すか →§10.3。**結果（同）:** どの code でも戻らない host はない（Codex は、`-32022` では server を起動し直してから `initialize` で始める）。場合 4 ではないので、ユーザーの判断は要らない。ヘッダは作らない（§10.3） |
 | C3 | host が起動の待ちをどこで打ち切るか（Codex の `startup_timeout_sec` は既定 10 秒【読んだ: probe の手順書 §4.2】。Claude Code は stdio の server の起動に 3 秒を超えると新しい版で接続しないことがある【読んだ: 手順書 §10。原文は未確認】） | (A) と (C) | **(A):** Codex の `startup_timeout_sec` を延ばす案内（150 以上）は、ドキュメントで分かっているので、確認を待たずに README §5.1 に書ける。**(C):** host が実際に打ち切るか、何秒か、ほかの host の値。案内に足すかが変わる。手順書では §4.9（結果の欄は §6.2 の 20）。probe に `--initialize-delay` が入り（PR #39）、それを使う手順は手順書の §4.9 に入った（PR #40。(A)。実装にそろえた（2026-12-06）。オーケストレーターの許可。前の版は「手順は手順書にまだない」。§10.4） →§10.4、§15。**結果（(A)。結果を反映（2026-12-06）。オーケストレーターの許可）:** 未測定（フラグの回は、まだ行っていない） |
 | C4 | Claude Code の「新しい版を尋ねるのを 7 日間省く」が relay に効くか | (C) | relay の動きは変えない見込み。README に注記するか →§10.4。**結果（同）:** 2.1.337 では、error を返してふつうに閉じた後（D）にも、運転中に server を止めた後（D2）にも、省かれなかった。README に注記するかは決まっていない（§10.4） |
-| C5 | Cursor に `type: "stdio"` が要るか | (C) | README §5.1 の例 →§15。**結果（同）:** `type` がなくても、Cursor（IDE）と cursor-agent は起動して握手した。README の例を変えるかは Q6（§15.3） |
+| C5 | Cursor に `type: "stdio"` が要るか | (C) | README §5.1 の例 →§15。**結果（同）:** `type` がなくても、Cursor（IDE）と cursor-agent は起動して握手した。README の例を変えるかは決まっていない（Q6 が書くときに扱う。§15.3） |
 | C6 | host が渡す環境（Codex の `env_vars` など）。PATH が狭いか | (C)（PATH は M4） | hub の環境は最初に起動した relay の環境（README §5.1 の注意）。relay は変えない。`HOME`、`TMPDIR`、`XDG_STATE_HOME` が host ごとに違えば、state dir と socket の置き場所の決め方（§4.3、§4.4。Q1）を直すことがありうる（B6 = I2 に添えた但し書き。§14.1） →§4.3、§10.4。**結果（同）:** §10.4。決め方を直すかは決まっていない（§16） |
 | C7 | host が relay を止める手順（stdin を閉じるか、signal か）と stderr の扱い | (C) | relay は両方に備える（§9）。確かめるのは、それで足りるか。手順書では §4.8（結果の欄は §6.2 の 14、19）。probe に `--linger` が入り（PR #39）、それを使う手順は手順書の §4.8 に入った（PR #40。(A)。実装にそろえた（2026-12-06）。オーケストレーターの許可。前の版は「手順は手順書にまだない」）。**結果（(A)。結果を反映（2026-12-06）。オーケストレーターの許可）:** 最初の動きだけ分かった（§10.4）。`--linger` の回は未測定 |
 | C8 | 運転中に server（relay）が自分で終わったとき、host がそれを自動で起動し直すか（何回、どの間隔で。利用者の操作が要るか） | (C) | relay が運転中に終わる場面（§8 の上限に当たった、session を失った）で、利用者が何をすれば戻るかの案内と、K1b の上限が効かない場合の承認の回数（host が起動し直すたびに 1 回足される。B2 の決定に添えた限定。§14.1）が変わる。relay の動きは変わらない →§8、§10.4。手順書では §4.7（probe を手で止める手順。結果の欄は §6.2 の 17、18。PR #38）。probe に、relay の終わり方にそろえて自分で終わるフラグ（`--exit-after`、`--exit-on-tool-call`、`--exit-code`、`--exit-max`）が入り（PR #39）、それを使う手順は手順書の §4.7 の「自分で終わる回」に入った（PR #40。(A)。実装にそろえた（2026-12-06）。オーケストレーターの許可。前の版は「手順は手順書にまだない」。§16）。**結果（(A)。結果を反映（2026-12-06）。オーケストレーターの許可）:** 手で止める回だけ分かった（§10.4）。自分で終わる回は未測定 |
@@ -1098,7 +1098,7 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 - 完了条件: §6、§7、§10.2、§12.3 の `relay`（中継）の行。hub は起動しない（テストの中の `hub.Server`）。hub につながる前に行を貯め、`server/discover` にはその場で答え、つながったら貯めた行を順に送る形（§6.2、§5.5 のうち中継の分。(A。レビューの後)。Codex のレビューの B-4。つながる時を差し替えられる形で確かめる）。
 - 決まり: §6、§7（本文を書き換えない、読む範囲は §6.1 の表だけ）、§10.2（`server/discover` の code と message は relay の定数1か所。値は確認の結果（§10.3 の場合 1〜3）で決める。場合 4 なら、Q3 の前にユーザーの判断を待つ）。stdout は1つの writer。stderr とエラーに出さないもの（§3.2）。keep-alive を切らず、応答を待たずに本文を送り切る（§6.3）。送り直しは §7.5 だけ（`upstream_unreachable` と `upstream_not_verified` は送り直さない。B4 = P1）。
 - 任せる: 要求ごとの goroutine と、待っている `id` の持ち方。SSE の読みの内部（`bufio` の使い方）。error の `message` の文言。
-- **host の確認の結果（2026-12-06）と、Q3 の前の決め（§14.2）:** 場合 2 で、`server/discover` に返す code は `-32601`（§10.2、§10.3）。中継と `Run` の間は非公開の口 `connect func(ctx context.Context, respawn, session bool) (string, error)` で、中継は session の有無を渡すだけで、自分では打ち切らない（打ち切りは Q5b の範囲）。`data.reason` は、session があれば `session_lost`、なければ `hub_unavailable`。`server/discover` を含む batch と、`id` のない `server/discover` は §10.2。口の名前や形は Q3 の PR で変わりうるので、Q3 の PR の本文が正。
+- **host の確認の結果（2026-12-06）と、Q3 の前の決め（§14.2）:** 場合 2 で、`server/discover` に返す code は `-32601`（§10.2、§10.3）。中継と `Run` の間は非公開の口 `connect func(ctx context.Context, respawn, session bool) (string, error)` で、中継は session の有無を渡すだけで、自分では打ち切らない（Q5b の範囲）。`data.reason` は、session があれば `session_lost`、なければ `hub_unavailable`。`server/discover` を含む batch と、`id` のない `server/discover` は §10.2。口の名前や形は Q3 の PR で変わりうるので、Q3 の PR の本文が正。
 
 **Q4（`m2-relay-start`）**
 - 触るファイル: `internal/relay/`（`start.go`、`start_test.go`、package 専用の hub の役、`types.go`）。`doc.go` と `main_test.go` の扱いは、下の「共有のファイル」。
@@ -1234,7 +1234,7 @@ M1 のメモ §10.1 の形。選ばなかった選択肢の中身と理由は §
 
 **Q3 の実装の前に、オーケストレーターが決めたこと（2026-12-06）**（合意済みの方針の範囲内。ユーザーの決定でも、メモの (A) でもない。下の「Q3 の前の決め 1〜3」は、このメモの印 (A)、(C) や、ユーザーの決定 B1〜B8 とは別の呼び名）:
 
-- **Q3 の前の決め 1（中継と `Run` の間の口）:** 中継と `Run` の間は、非公開の口 `connect func(ctx context.Context, respawn, session bool) (string, error)` でつなぐ。中継は session の有無を渡すだけで、自分では打ち切らない（打ち切るかを決めるのは `Run` の側で、Q5b の範囲。§8）。relay が作る error の `data.reason` は、session があれば `session_lost`、なければ `hub_unavailable`（§7.4、§13.3 の Q3）。
+- **Q3 の前の決め 1（中継と `Run` の間の口）:** 中継と `Run` の間は、非公開の口 `connect func(ctx context.Context, respawn, session bool) (string, error)` でつなぐ。中継は session の有無を渡すだけで、自分では打ち切らない（Q5b の範囲。§8）。relay が作る error の `data.reason` は、session があれば `session_lost`、なければ `hub_unavailable`（§7.4、§13.3 の Q3）。
 - **Q3 の前の決め 2（batch）:** `server/discover` を含む batch は、hub に送らず、batch の中の要求の各 `id` に `-32600` を返す（§6.1、§10.2）。
 - **Q3 の前の決め 3（`id` のない `server/discover`）:** hub に送らずに捨て、stderr にも出さない（§6.1、§10.2）。
 - Q3 の PR は、この節を書いた時点では、まだ出ていない。口の名前や形は Q3 の PR で変わりうるので、**Q3 の PR の本文が正**。
@@ -1321,10 +1321,10 @@ README は、この PR では変えない。入れる PR は、時期で3つに�
 |---|---|---|
 | §10 の D14 | host ごとの結果、relay が `server/discover` に返す code、ヘッダを作るか（場合 4 ならユーザーの判断の結果） | C1、C2（§10.3）。**入れた（2026-12-06。host の確認の結果を書く PR `m2-host-probe-results`）** |
 | §5.1 | ほかの host（Claude Code、Cursor）の起動の待ちの打ち切りと、要る案内 | C3。**分かったこと（2026-12-06）:** 未測定（フラグの回）。Codex の `startup_timeout_sec` の既定（10 秒）は、ドキュメントで分かっているまま |
-| §5.1 | Cursor の例に `type: "stdio"` が要るか | C5。**分かったこと（2026-12-06）:** 要らない。`type` のない server も、Cursor（IDE）3.33.23 と cursor-agent 2026.12.04-3564be9 で起動され、握手した。例から外すか、残すかは Q6 が決める（ドキュメントは必須としている） |
+| §5.1 | Cursor の例に `type: "stdio"` が要るか | C5。**分かったこと（2026-12-06）:** 要らない。`type` のない server も、Cursor（IDE）3.33.23 と cursor-agent 2026.12.04-3564be9 で起動され、握手した。例から外すか、残すかは決まっていない（Q6 が書くときに扱う。ドキュメントは必須としている） |
 | §5.1 | cwd が repo root にならない host の回避策（`--root ${workspaceFolder}` など） | U1（M4）。**分かったこと（2026-12-06）:** repo root（確認用のフォルダ）で起動したときは、4つの host とも cwd がそのフォルダだった。サブフォルダと worktree は未測定 |
 | §5.1 | server（relay）が運転中に終わったときの戻し方（host が自動で起動し直すか。起動し直すなら、そのたびに承認が出うること） | C8。**分かったこと（2026-12-06。手で止める回だけ。§10.4）:** Claude Code 2.1.337 は自動では起動し直さず、`/mcp` でその server を選んで reconnect すると戻る（`/mcp` には failed か disconnected と出る）。Cursor（IDE）3.33.23 は、SIGTERM でも SIGKILL でも 300 秒後に自動で起動し直し、利用者の操作は要らない（その間は「Needs Attention」と「Error - Show Output」。起動し直すたびに承認が出うる。B2 の限定）。Codex 0.174.0 は、起動のしかたで分かれた（§10.4）。止まった server が failed のままの形の戻し方は未測定。cursor-agent は未測定 |
-| §5.1 か §10.4 の注記 | Claude Code の「新しい版を尋ねるのを 7 日間省く」が relay に効くか | C4。**分かったこと（2026-12-06）:** 2.1.337 では、error を返した後にも、運転中に server が終わった後にも、省かれなかった。注記するかは Q6 が決める |
+| §5.1 か §10.4 の注記 | Claude Code の「新しい版を尋ねるのを 7 日間省く」が relay に効くか | C4。**分かったこと（2026-12-06）:** 2.1.337 では、error を返した後にも、運転中に server が終わった後にも、省かれなかった。注記するかは決まっていない（Q6 が書くときに扱う） |
 | §6.1（と、必要なら §4.3、§4.4 の設計メモ） | host が渡す環境で state dir と socket の置き場所が host ごとに変わるか。変わるなら、決め方の直し（Q1 の後の小さな PR）と、README の注意 | C6。**分かったこと（2026-12-06。§10.4）:** `HOME` と `TMPDIR` は、4つの host ともターミナルと同じ。`XDG_*` は、どの host も渡さなかった（ターミナルにも設定がなかった）。Codex（9 個）と cursor-agent（8 個）は、決まった少数の変数だけを渡すので、利用者がシェルで設定した `XDG_STATE_HOME` などは渡らない見込み（読み。測っていない）。`SSH_AUTH_SOCK`、`OP_*` も渡らない。決め方を直すかは決まっていない（§16）。README の注意の材料 |
 
 ### 15.4 §10 に足す設計判断の文案（R が入れる。番号は R が振る）
