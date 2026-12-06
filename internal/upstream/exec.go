@@ -335,7 +335,8 @@ func (u *execUpstream) startTerminate() {
 //  3. the dial;
 //  4. the check after the dial, on the connection that is open now.
 //
-// A failure of step 2 or 4 latches (latch), unless Stop was called first.
+// A failure of step 2 or 4 latches (latch), unless Stop was called before
+// done closed and before any latch.
 // Nothing is written to the connection here.
 func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
 	u.mu.Lock()
@@ -374,8 +375,8 @@ func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-// errStopping is what Dial returns when a check fails after Stop was called
-// and before anything latched: the listener is most likely gone because the
+// errStopping is what Dial returns when a check fails after a Stop that came
+// before done closed and before anything latched (stopFirst): the listener is most likely gone because the
 // child is being stopped, as asked. It does not wrap ErrNotVerified.
 var errStopping = errors.New("the upstream is being stopped")
 
@@ -385,8 +386,9 @@ var errStopping = errors.New("the upstream is being stopped")
 // it decides Err the way Stop does: the failure becomes Err only if done has
 // not closed and Stop has not been called.
 //
-// A failure after a call of Stop (stopFirst), with nothing latched before, is
-// not a failed owner check: the caller is stopping the child, which closes
+// A failure after a call of Stop that came before done closed and before the
+// first latch (stopFirst; a Stop after done does not count) is not a failed
+// owner check: the caller is stopping the child, which closes
 // its listener (a dial that http.Transport goes on with after the hub has
 // drained its requests ends here; docs/design/m2-owner-check.md §5.1). It
 // latches nothing, logs no error, starts no stop of its own, and returns

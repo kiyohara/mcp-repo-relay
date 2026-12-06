@@ -131,12 +131,23 @@ func TestOwnerStopDuringDial(t *testing.T) {
 			stopped := make(chan error, 1)
 			var once sync.Once
 			var hookErr error
+			// With Stop, the stop is held at its SIGTERM until release is
+			// closed: after the Dials, or when the test ends early. Nothing
+			// kills the child while the hook has it close its listener and
+			// while the Dials check. The SIGTERM itself never reaches the
+			// child (the hook decides when the listener goes away); after
+			// release, StopGrace has passed and the stop goes on to SIGKILL,
+			// or ends because the child has exited.
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			releaseStop := func() { releaseOnce.Do(func() { close(release) }) }
+			defer releaseStop()
 			hooks := defaultExecHooks
-			// The SIGTERM of the stop does not reach the child: the hook
-			// decides when the listener goes away. The stop goes on to
-			// SIGKILL after StopGrace, or ends when the child exits.
 			hooks.kill = func(pid int, sig syscall.Signal) error {
 				if sig == syscall.SIGTERM {
+					if tc.stop {
+						<-release
+					}
 					return nil
 				}
 				return syscall.Kill(pid, sig)
@@ -198,6 +209,12 @@ func TestOwnerStopDuringDial(t *testing.T) {
 			if latched != nil {
 				t.Fatalf("the failed check latched (%v) while the upstream was being stopped", latched)
 			}
+			if !tc.exit {
+				// The scene was the one of the CI run: the listener closed,
+				// the child still alive.
+				requireAlive(t, "the child", child.witness)
+			}
+			releaseStop()
 			if err := <-stopped; err != nil {
 				t.Fatalf("Stop: %v", err)
 			}

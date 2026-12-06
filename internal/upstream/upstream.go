@@ -125,9 +125,12 @@ type Upstream interface {
 	// check fails, it closes the connection, returns an error that wraps
 	// ErrNotVerified, and from then on fails every call without dialing; it
 	// also starts to stop the child, so that Done closes and Err wraps
-	// ErrNotVerified (see Err). A check that fails after a call of Stop, with
-	// nothing latched before, is not counted as a failure of the owner check
-	// (the child is closing its listener as asked): Dial closes the connection
+	// ErrNotVerified (see Err). One exception: if Stop was called before Done
+	// closed and before the first failed check latched (the call that makes
+	// Err nil), a check that fails after it is not counted as a failure of
+	// the owner check (the child is closing its listener as asked). A Stop
+	// after Done (the cleanup after an upstream that exited on its own) is not
+	// such a call. In the exception, Dial closes the connection
 	// and returns an error that does not wrap ErrNotVerified; it neither
 	// latches nor logs an error. No byte has been written to a connection that
 	// Dial returns, and none to a connection that Dial closed. The dial itself
