@@ -388,6 +388,7 @@ func CheckOwnerSupport() error
   - 契約（上の `Err` の doc comment）: **latch の自己停止は `Stop` の呼び出しに数えない。**
     - latch が `Done` より先で、それより前に `Stop` が呼ばれていなければ、`Err` は `*OwnerError`。latch の後に `Stop` が呼ばれても変わらない。latch の後、止め終わる前に子が自分で終わっても（終了コードによらず）、`*OwnerError` のまま（先に決まった原因を優先する。子の終了は、たいてい latch が送った SIGTERM の結果）。
     - `Stop` が latch より先なら、`Err` は nil（いまのまま。hub 自身が止めている途中で、`Drain` の後なので Dial はもう呼ばれない見込み）。
+      - 【(A)。main の CI で分かった（2026-12-06）。オーケストレーターの許可】`Drain` の後も、`http.Transport` が要求の後も続けていた dial（§3.1）は `Dial` の中で進み、子が `Stop` で listener を閉じた後に確認が失敗しうる（`TestHubFlow` で1回、`level=ERROR` の行が出た）。そのため、**`Stop` が呼ばれた後（`stopFirst`。それより前に latch が立っていない）の確認の失敗は、持ち主の確認の失敗に数えない**: `latch` は、`mu` の中でそれを見て、latch を立てず、error の行（§5.4）を出さず（debug の行だけ）、自分の止め方も始めず、接続を閉じて、`ErrNotVerified` を包まない非公開のエラーを返す（hub は `upstream_not_verified` にせず、`checkFailed` も立たない。`Run` の流れでは、このエラーを受ける要求はない）。`Stop` なしに子が終わった場合と、listener だけを閉じた場合（R3）は、いままでどおり確認の失敗。
     - `Done` が latch より先なら、`Err` は `*ExitError`（いまのまま。latch は何も変えない）。
     - latch の自己停止と、後の `Stop` は、1つの terminate を共有する（いまの `stopOnce`）。後の `Stop` は、その結果を返す。確かめられなければ `ErrLeftBehind` を包み、`hub.Run` は `PhaseCleanup`（終了コード 4）にする（いまの `finish` のまま）。自己停止には呼び手の `ctx` がないので、`StopGrace` の後に SIGKILL へ進む。後の `Stop` の `ctx` が終われば、そこで強制の停止に進む（いまの `force`）。
     - **どちらが先かは、`mu` の中の1か所で決める**（PR #36 のレビュー（2回目）の推奨 1。前の版の例は、latch が `mu` の中で `ownerErr` を入れた後、`mu` の外で `stopOnce` を呼ぶ形で、その間に `Stop` が先に `stopOnce` を取ると `stopFirst` が立ち、`Err` が nil になって契約と食い違った）。実装の形の例:

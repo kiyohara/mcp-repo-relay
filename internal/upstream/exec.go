@@ -335,8 +335,8 @@ func (u *execUpstream) startTerminate() {
 //  3. the dial;
 //  4. the check after the dial, on the connection that is open now.
 //
-// A failure of step 2 or 4 latches (latch). Nothing is written to the
-// connection here.
+// A failure of step 2 or 4 latches (latch), unless Stop was called first.
+// Nothing is written to the connection here.
 func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
 	u.mu.Lock()
 	latched := u.latched
@@ -374,13 +374,32 @@ func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
+// errStopping is what Dial returns when a check fails after Stop was called
+// and before anything latched: the listener is most likely gone because the
+// child is being stopped, as asked. It does not wrap ErrNotVerified.
+var errStopping = errors.New("the upstream is being stopped")
+
 // latch records a failed check of Dial and returns the error of every later
 // Dial. The first failure also logs it and starts to stop the child: the
 // port can no longer be trusted, and the hub ends (README §10 D53). Under mu
 // it decides Err the way Stop does: the failure becomes Err only if done has
 // not closed and Stop has not been called.
+//
+// A failure after a call of Stop (stopFirst), with nothing latched before, is
+// not a failed owner check: the caller is stopping the child, which closes
+// its listener (a dial that http.Transport goes on with after the hub has
+// drained its requests ends here; docs/design/m2-owner-check.md §5.1). It
+// latches nothing, logs no error, starts no stop of its own, and returns
+// errStopping. The connection is closed all the same. A child that exits or
+// closes its listener without Stop is still a failed check.
 func (u *execUpstream) latch(reason OwnerReason, when string) error {
 	u.mu.Lock()
+	if u.latched == nil && u.stopFirst {
+		u.mu.Unlock()
+		u.log.Debug("no connection to the upstream: its port was checked while it was being stopped",
+			"reason", string(reason), "port", u.port, "pid", u.pid, "when", when)
+		return errStopping
+	}
 	first := u.latched == nil
 	if first {
 		u.latched = &OwnerError{Reason: reason, Port: u.port}
