@@ -9,6 +9,7 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 - **直し: 2026-12-06（main に入った実装と、もう1本のメモにそろえた。文書だけ）。** 印「(A)。実装にそろえた（2026-12-06）。オーケストレーターの許可」を付けた。設計は新しく決めていない。§7.1、§7.5、§11.2 の 2: `upstream_not_verified` は、どの method でも誰にも届いていない（GET の例外を外した。transport が書いた後に送り直した要求が確認で断られたら `upstream_unreachable`。もう1本の §5.4）。§7.1、§8、§11.2 の 9、§11.3 の 4、§13.3 の Q5b: 確認で止めた hub は、子を止めきれなければ終了コード 4 で終わり、固定の行は同じに出る。hub が自分で止め始めた後の確認の失敗では出ない（PR #51）。§5.5、§5.7: 実装の細部（lock を取る前の問い合わせの長さ、socket のパスを決める順、時間切れの Kind、`hub.log` から写す範囲の終わり）。§0.8、§10.4、§14.3、§16: 手順書（PR #40、#55）と D74 の後の状態。§15.4: D-relay-retry（README の D66）が成り立つことの注。続けて、オーケストレーターの判断（印「(A)。オーケストレーターの判断（2026-12-06）」）を入れた: §8 の口 (iii) の範囲と見分け方（§16 の未決の項を閉じ、§13.3 の Q5b から指す）と、§16 の「upstream が自分で終わる瞬間に、dial の確認が重なる」（受け入れる）。
 - **直し: 2026-12-06（MCP host の確認の結果を反映した。文書だけ）。** ユーザーが 2026-12-06 に、手順書の最小限の回と続きの回を、本物の host で行った（結果は手順書 §6）。印「(A)。結果を反映（2026-12-06）。オーケストレーターの許可」を付けた。§0.8、§10.1〜§10.4: 結果（§10.3 の場合 2。code は `-32601` で確定。ヘッダは作らない）。§10.4、§16: relay への意味を、決定ではなく材料として。C6 の件は、オーケストレーターの判断（state dir の決め方は変えず、README の注意に書く。§14.2）として。§15.3: 分かった事実（Q6 の材料）。§14.3: 「MCP host の確認」を済んだ形に。§14.2: Q3 の実装の前にオーケストレーターが決めた3点と、C6 の扱い（2026-12-06。§6.1、§10.2、§13.3 の Q3 から指す）。あわせて、上の「直し: 2026-12-06（main に入った実装と…）」と本文の印の日付を直した（前の版は 2026-12-07 と書いていた。どれも 2026-12-06 の誤り）。
 - **直し: 2026-12-07（Q3（PR #60）で決まったことと読みを入れた。文書だけ）。** 設計の決まりは変えていない。§14.2: Q3 の実装の中でオーケストレーターが決めたこと（D8、P7、標準の `log`、Codex のレビューの終え方）と、PR #60 の本文の外で決めたこと（Q5a の前の決め、M3 で見直す2件。PR #60 から来た申し送りとは分けて書いた）。§6.1、§6.2、§6.4〜§6.7、§7.1〜§7.5、§10.2: 実装で分かった読み（印「Q3 の実装で分かった（2026-12-07）」。正は main のコードと PR #60 の本文。読みは、PR #61 の Codex の照らし合わせで、main のコードに合わせて直した）。前からの文を、印を付けずに実装に合わせて書き直したのは、§6.4 の session の 404 の文、§6.5 の表の1行目と4行目、§7.4 の例、`http_error` と `message_too_large` の行、code の文、「要求ごとに1回だけ」の文（前の版は、それぞれ「session を持っているときに、応答が 404 なら」、「202、本文なし」と「その要求の失敗」だけ、「X-Relay-Error の code。あれば」、印のない 2xx でない応答だけ、「この場合だけ code は `-32600`」、「`-32603` にそろえる」、「同じ `id` に2つの応答を返さない」）。§13.3: Q3 の確定した形と、Q5a、Q5b への申し送り。§16: M3 のレビューで見直す2件。§0.1 の S1 と §13.1: merge 済みの行に、PR の番号と日付（日本時間）の印。Q5a と Q5b の行: Q3 の待ちが終わったこと。
+- **直し: 2026-12-07（Q5a（PR #62）で決まったことと分かったことを入れた。文書だけ）。** 正は main のコード、PR #62 の本文、そのコメントの順。§5.7 の細部: 「Q5a も付け替えない」を取り下げた（オーケストレーターの判断（2026-12-07）。取り消し線で残した）。§9.1、§9.2: signal の後に届いた結果は終了コード 0（同じ判断）と、入口の確定した形。§3.3、§9.3: 入口の順番、stderr の包み方、フラグの誤り、相対の `--config`、`cli.Run` の `stdin`。§5.3: F1（`closeOnExec` の fd の一覧の取り方。Q4 の不具合を PR #62 で直した）。§12.1: health の `pid` の欄は直接には見ていないことと、代わりに見ているもの。§13.1、§13.3: Q5a は merge 済み、触ったファイルの実績、Q5b への申し送り。§14.2: 「Q5a の前に決めたこと」に確定した形を添えた。§16: Q5a の分かっている限り。§17: F1 の実測。PR #63 の Codex の照らし合わせで、実装に合わせて直した: signal の後の終了コードの文（オーケストレーターの確定の文）、§0.1 の S13 と §9.1 の前からの文（`DELETE` の期限 1 秒と入口の上限 1.5 秒を分けた。`main.go` の文）、§5.5 と §5.7 の表の前置き（config の引き渡しと、signal の後の 0）、§12.1（health の確かめ方と、`server/discover` の答えに `data` がないこと）、§12.2 の振り分けの文（確定した形を足した）、§13.1 の Q5a の行。前からの文を書き換えたのは、§0.1 の S13、§9.1 の2文、§12.1 の `server/discover` の行（この3か所は、前の版をその場に書いた）と、§9.2 の 0 の行（前の版は「signal で止まった」と、Kind の欄の「（nil）」だけ）、§13.1 の Q5a の行（前の版は「終了コード 3 で終わることだけを見る」）。
 - 対の設計メモ: `docs/design/m2-owner-check.md`（D53 の listener の持ち主の確認。hub と upstream の側。M2 の最初の PR）。このメモはその中身を設計しない。2本の間の取り決めは §11。
 - 前提: README §3〜§8、§10（D1〜D53）、§11、§12 の M2 と M3、§14、§15。`docs/design/m1-hub.md`（M2 への申し送りの全部）。`progress.md` §2、§4。`docs/host-protocol-probe.md`、`docs/investigation/m0-github-mcp-server.md`、`docs/test-doubles.md`、`docs/manual-test.md`。main（`5324d30`）のコード。
 - 印: **【実測】** はこのメモの作業で試したこと（条件は §17）。**【読んだ】** はコード、文書、仕様を読んだだけのこと（出どころを添える）。**【推測】** は試しても読んでもいないこと。ほかの人の実測は、出どころを添えて「PR #37 のレビューの実測」「調査の実測（`docs/investigation/m1-hub-entry-refusals.md`。調査のワーカー1人の実測で、レビューは経ていない）」と書く。印のない細部は、合意済みの方針の範囲内でここで決めたもの（§0 の (A)）。**（B1 = L1）** などは、ユーザーが 2026-12-05 に決めたこと（§14.1）。**(A。レビューの後)** は、2026-12-05 の決定の差分のレビュー（PR #37 のコメント）の後に足した (A) で、まだレビューを経ていない。
@@ -35,7 +36,7 @@ M2（README §12）の relay の側の設計。M1 の `docs/design/m1-hub.md` �
 | S10 | hub を止める側は、全体の上限を待ってから SIGKILL | (A) | relay が hub を止めるのは、自分が起動した hub が待つ時間を超えたときの SIGTERM だけ。SIGKILL は送らない →§5.5 |
 | S11 | relay を子として起動するテストの harness は `raceexit.RequireNoReport`。relay の役には `GORACE` を渡さない（D42） | (A) | relay の stderr に加えて、切り離した hub の `hub.log` も渡す →§12.2 |
 | S12 | hub が返した失敗と、途中で切れた応答を、host にどう返すか | (A) | relay が作る JSON-RPC の error の形を決めた（code -32603 と `data`）→§7 |
-| S13 | relay の signal の扱い（`internal/cli` の入口で捕まえる。止まり方が違うなら hub の処理を流用しない） | (A) | relay の入口で捕まえる。1回目で穏やかに止まり（最大 1 秒）、2回目ですぐ終わる。SIGPIPE は hub と同じ形で受ける →§9 |
+| S13 | relay の signal の扱い（`internal/cli` の入口で捕まえる。止まり方が違うなら hub の処理を流用しない） | (A) | relay の入口で捕まえる。1回目で穏やかに止まり（`DELETE` 自体の期限は 1 秒、入口は最大 1.5 秒待つ。送る条件は §16。前の版は「最大 1 秒」）、2回目ですぐ終わる。SIGPIPE は hub と同じ形で受ける →§9 |
 
 ### 0.2 README §12 の M2 の「relay が hub の応答を読むときの決まり」
 
@@ -339,6 +340,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 - relay の入口（`runRelay`。§9）は、`args[0]` が予約名でもフラグでもなければ、それを server 名として扱う。いまの `default` の分岐を置き換える。
 - relay の入口でやること（順番）: SIGPIPE を受ける（D46 と同じ形）、標準の `log` を中身を出さない writer に向ける（D34 と同じ形。relay の `http.Transport` が hub ごしに届いた upstream のバイト列を引用しうるため）、signal を捕まえる（§9.1）、フラグ、root、config の読み込みと `config.Parse`（誤りは relay が出して終了コード 1。hub を起動しない）、`state.Open`、`relay.Run`。
 - 終了コードの対応は §9.2。
+- **確定した形（Q5a の実装。PR #62。2026-12-07）:**
+  - 入口（`runRelay`）の順番: SIGPIPE を受ける、stderr を1回だけ lock つきの writer で包む、標準の `log` をその writer に固定の1行を書く writer に向ける、SIGINT、SIGTERM、SIGHUP を捕まえる。その後、別の goroutine（`relayMain`）で、フラグ、repo root（`--root` か、`CleanPath` を通した PATH での `git rev-parse`）、config の読み込みと `config.Parse`（hub を求める前）、key、state dir、`relay.Run`。signal の扱いは §9.1、stderr は §9.3。
+  - 相対の `--config` は、作業フォルダを前に付けるだけで、`..` を消さずに開く（`filepath.Abs` や `Join` で `link/..` を消すと、開くファイルが変わりうるため。`--root` の `state.ResolveRoot` と同じ。§4.2。PR #62 のレビューの I5）。
+  - `cli.Run` の `stdin` は、hub のサブコマンドにも渡る（`runHub`）。`--config-stdin` は `os.Stdin` ではなく、この `stdin` を読む（§3.4。PR #62 のレビューの I6）。
+  - `relay.Options.Env` には、cli が `os.Environ()` を渡す（nil だと hub の環境が空になるため。§5.3）。
 
 ### 3.4 hub の側に足す口（このメモが決める分）
 
@@ -496,6 +502,7 @@ L1 の引き換え:
 - stdin は §5.2 の pipe、stdout と stderr は `hub.log`（`O_WRONLY|O_APPEND|O_CREATE`、0600）の `*os.File`。`*os.File` なので Go は pipe を作らずに fd を直接渡す。relay が終わっても、hub のログは失われず、読まれずに詰まることもない（M1 のメモ §8 の申し送り）。
 - relay の stdin と stdout（host との pipe）は hub に継がれない（Go は close-on-exec の立った fd を継がせない。立っていない fd には、下の1文のとおり起動の前に立てる。(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。relay が終われば、hub が生きていても host は relay の stdout の EOF を見る【実測: 切り離した子を残して親が終わると、host の役は約 200ms（親の寿命）で EOF を読んだ。Linux と macOS】。
   - relay は、hub を起動する直前に、自分の 3 以上の fd のすべてに close-on-exec を立てる（Go は close-on-exec のない fd を子に継がせるので、host から close-on-exec なしで継いだ fd が hub に渡らないように。hub が受けるのは 0〜2 と、`ExtraFiles` で渡す lock だけ）（(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
+  - **fd の一覧は、名前だけを読む（F1。Q5a の PR #62 のコミット `6b0610b` で直した Q4 の不具合。2026-12-07。オーケストレーターの許可）:** `closeOnExec` は、`/proc/self/fd`（読めなければ `/dev/fd`）を `os.Open` と `Readdirnames(-1)`（`readDirNames`）で読み、項目ごとの stat をしない。前は `os.ReadDir` で読んでいた。darwin の `/dev/fd` の項目には種類がないので、`os.ReadDir` は名前ごとに `lstat` を呼び、一覧を取ってから `lstat` までの間にほかの goroutine が閉じた fd で `EBADF`（「ない」ではない）を受けて、一覧の全体が失敗していた。relay は KindPrecondition（「cannot list the open descriptors of the relay to start the hub」）で終わり、待っていた要求は `hub_unavailable` を受けた。Linux の `/proc/self/fd` は種類を返すので、`lstat` を呼ばず、起きない。一覧を取った後に閉じられた fd は、`syscall.CloseOnExec` が誤りを無視するか、Go が新しく開いた fd（もとから close-on-exec が立っている）に立てるだけで、前と同じに扱える（PR #62 の本文の F1）。回帰のテストは `internal/relay` の `TestCloseOnExecWhileClosing`。数字は §17。
 - relay は、自分が起動した hub を goroutine で `Wait` し、終了コードを受け取る（relay が生きている間だけ。setsid した子の終了コードも親が受け取れる【実測】）。relay が先に終われば、hub は init（launchd）の子になり、そちらが回収する。二重 fork はしない。
 - spawn の直前に、`hub.log` の大きさを控える（§5.7 で、その回の行だけを読むため）。
 
@@ -538,7 +545,7 @@ loop:
 - **config の書き込み（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** config は、hub を起動した直後に `ctx` を見ずに書き切ってから待つ（取り消しの直後に relay が終わると、途中で切れた config で hub が 1 で終わり、記録する者がいなくなるため）。上限（5 秒）を超えたか書き込みが失敗したら時間切れと同じ扱いにし、hub が先に終わって `EPIPE` になったら、hub の終了コードで §5.7 の扱いにする。
 - 時間切れ: 自分が起動した hub が生きていれば、SIGTERM を1回送り（hub は後始末をして止まる）、`hub.StopBudget(kind) + 2s` まで終了を待って、記録は `timeout`、Kind は KindStart で終わる（hub の終了コードは stderr に書くだけ。§5.7 の細部）（SIGKILL は送らない。S10）（(A)。実装にそろえた（2026-12-06）。オーケストレーターの許可。前の版は「終了コードを §5.7 のとおりに報告する」で、§5.7 の細部の「終わった場合も KindStart」と食い違って読めた。`internal/relay/start.go` の `timedOut`）。最悪は docker で約 190 秒。ほかの relay が起動した hub なら、signal を送らずに、KindStart で終わる（「別のセッションの hub が ready にならない。`hub.log` を見る」）。
 - 待ち始めに、stderr に1行: 自分が起動するときは `mcp-repo-relay: starting the hub for "<name>"; 1Password may ask for approval (waiting up to <N>s)`。ほかの hub を待つときは `... waiting for the hub for "<name>" that another session is starting`。README §6.2 の「1Password の承認待ち」に当たる（relay は、hub が secret の段にいるかを知らないので、「出うる」と書く）。
-- 待っている間も、stdin は読む（§6.2）。`server/discover` は hub を待たずに扱う（単独で `id` のあるものには、すぐ答える。batch と `id` のないものは §10.2 の決まりのとおり）。ほかのメッセージは、hub につながるまで待たせる（順番を保つ。§6.6）。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う）。
+- 待っている間も、stdin は読む（§6.2）。`server/discover` は hub を待たずに扱う（単独で `id` のあるものには、すぐ答える。batch と `id` のないものは §10.2 の決まりのとおり）。ほかのメッセージは、hub につながるまで待たせる（順番を保つ。§6.6）。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う。これは config を全部 hub に引き渡せた場合。引き渡しの途中で relay のプロセスが終わった場合は §16 の Q5a の分かっている限り）。
 
 ### 5.6 stale な socket と、kill -9 の後
 
@@ -551,6 +558,8 @@ loop:
 
 relay が知るのは、自分が起動した hub の終了コードだけ（ほかの relay が起動した hub は、lock が空くことで分かる）。
 
+下の表の終了コードは、ふつうの終わり（signal を扱う前に結果が出た場合）の対応。入口が最初の signal を扱った後に届いた結果は、どの Kind でも終了コード 0（§9.2 の「signal の後の結果」）。
+
 | hub の終了 | relay の扱い |
 |---|---|
 | 0 | 起こらないはず（ready の前の取り消し）。KindStart（終了コード 2） |
@@ -562,13 +571,13 @@ relay が知るのは、自分が起動した hub の終了コードだけ（ほ
 - **行の選び方（契約）:** slog の text の行は、行頭が `time=<値> level=<値> ` の形（M1 の hub の CLI。`slog.TextHandler`）。**行頭の2つ目の欄がちょうど `level=WARN` か `level=ERROR` のときだけ**写す（行のどこかに `level=ERROR` があるか、では選ばない。`level=INFO msg="upstream output" line="... level=ERROR ..."` のような upstream の出力の行を写さないため）。`mcp-repo-relay: ` は行頭で比べる（upstream の出力の行は `time=` で始まるので当たらない）。どちらでもない行（panic の stack など）は写さない。テストは §12.3。
 - 写す行を絞る理由: hub が自分で書く行（WARN、ERROR、エラーの行）は、D34 で secret と upstream のバイト列を含まない。`level=INFO` の `upstream output`（upstream の出力。解決した secret だけを伏せたもの）は含みうるので写さない（host は relay の stderr を自分のログに残す）。`op` が失敗したときの `Detail`（ERROR の行）は写す（D39。前景の hub でも stderr に出るもの）。
 - **1 を除くか（D48 の申し送り）:** M2 では、どの 0 でない終了でも、socket を片づけて案内を出す（同じ扱い）。違うのは案内の文と relay の終了コード（上の表）だけ。理由: M2 の「探す」は socket だけで、何も残っていなくても無害（D48 と同じ考え）。`log.Fatalf` の稀な 1（M1 のメモ §11.2）も、socket はこれで片づく。コンテナとプロセスを探して消すのは M3（§16）。
-- 起動の失敗の後は、そのまま終わる（終了コードは上の表のとおり 1 か 2）。host に送った要求（ふつうは `initialize`）には、§7.4 の error を返してから終わる。運転中に起動し直した hub の失敗（§8）も同じ表で扱う。
+- 起動の失敗の後は、そのまま終わる（終了コードは上の表のとおり 1 か 2。signal を扱った後なら 0。§9.2）。host に送った要求（ふつうは `initialize`）には、§7.4 の error を返してから終わる。運転中に起動し直した hub の失敗（§8）も同じ表で扱う。
 - 待っていたほかの relay は、hub の終了コードを受け取れないので、`start-failed` の1行に書かれた終了コードで同じ対応をする（1 なら 1、ほかは 2。B7 = F1。§5.8）。
 - **細部（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:**
   - `StartFailedSince` がエラー（読めない記録）を返したら、lock を放し、KindPrecondition で終わる。文には記録のパスを書き、中身は引用しない。形の違う記録には「消す」の案内を添え、読み出しの失敗（開けない、読めない、大きさの上限を超える）には失敗の分類か上限だけを添え、「消す」は書かない（(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの許可。前の版は、どちらにも「消す」を書く形だった）。
   - hub を起動できなかった（`cmd.Start` の失敗。hub は一度も動いていない）ときは、`start-failed` を書かずに lock を放し、KindPrecondition で終わる。
   - 時間切れの SIGTERM の後、`StopBudget` の間に hub が終わらなければ、`timeout` を書き、自分の fd を閉じ、socket は消さずに（hub が lock を持っているので stale ではない）、KindStart で終わる。終わった場合も、記録は `timeout`、Kind は KindStart で、終了コードは stderr に書くだけ。
-  - SIGTERM を送った後の終わりの待ちの間に `ctx` が終わったら、待ちをすぐにやめ、`timeout` を書いて KindStart で終わる（時間切れが先に決まったので、取り消しの扱い（SIGTERM を送る前なら、SIGTERM も記録もなしに `ctx.Err()` を返す）にはせず、Q5a も付け替えない）（(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの判断）。
+  - SIGTERM を送った後の終わりの待ちの間に `ctx` が終わったら、待ちをすぐにやめ、`timeout` を書いて KindStart で終わる（時間切れが先に決まったので、取り消しの扱い（SIGTERM を送る前なら、SIGTERM も記録もなしに `ctx.Err()` を返す）にはしない）（(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの判断）。~~Q5a も付け替えない~~（この部分は、オーケストレーターが 2026-12-07 に取り下げた。PR #62 のレビューの I1）。starter の動き（`timeout` を書き、KindStart を返し、stderr に行を書く）は、そのまま。変わったのは relay のプロセスの終了コードだけで、§9.2 の「signal の後の結果」の決まりで 0 になる: 中継（`proxy.go`）は、`ctx` が終わった後の `connect` の失敗を捨てて nil を返し（§13.3 の Q5a）、入口は、最初の signal を扱うときにまだ届いていなかった結果を、どれも終了コード 0 にする（§9.1、§9.2）。`connect` の `ctx` は、stdin の終わりでも中継が取り消す。そのときも中継は `connect` の戻りを待って受け取り、その値を捨てて（`stopConnect`）、nil を返す（`stop`）ので、終了コードは前から 0。取り下げの理由: §9.2 は「signal で止まった = 0」。付け替えないことを守るには `proxy.go` に例外の経路が要り、それで得るものは終了コードだけ。起動の失敗は、`start-failed` の記録と stderr の行で伝わる。
   - 起動の前の state の失敗（`TryLock`、`RemoveStaleSocket`、`hub.log` を開くこと、など）は KindPrecondition。`MarkStartFailed` の失敗は stderr に1行を書き、もとの失敗の Kind で終わる。ready の後の `ClearStartFailed` の失敗は stderr に1行を書き、つなぐのは続ける。
   - `hub.log` から写す行が 50 行か 16 KiB を超えるときは、末尾を残す（hub の最後のエラーの行が後ろに来るため）。1行で 16 KiB を超える行は、切らずに飛ばす。
 
@@ -832,9 +841,17 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 
 ### 9.1 signal（S13、D45 の relay の分）
 
-- relay の入口（`internal/cli` の `runRelay`）で捕まえる（D45 と同じ理由: テストが入口を直接呼ぶ）。`main.go` は変えない。
-- SIGINT、SIGTERM、SIGHUP: 1回目で穏やかに止まる（stdin を読むのをやめ、待っている要求を取り消し、session があれば DELETE を送って（期限 1 秒）、終了コード 0）。全体の上限は約 1 秒。**2回目は、すぐに終わる**（hub と違い、relay には最後まで済ませる後始末がない。hub は止めない）。hub の処理（`stopOnSignals`）は流用しない（2回目を無視する作りなので）。
+- relay の入口（`internal/cli` の `runRelay`）で捕まえる（D45 と同じ理由: テストが入口を直接呼ぶ）。signal の扱いは `main.go` に置かない（前の版は「`main.go` は変えない」。PR #62 は、`cli.Run` に `stdin` を渡すために `main.go` を変えたが、signal は置いていない）。
+- SIGINT、SIGTERM、SIGHUP: 1回目で穏やかに止まる（stdin を読むのをやめ、待っている要求を取り消し、§6.7 の形で `DELETE` を試みて（`DELETE` 自体の期限は 1 秒。送れない場合は §16）、終了コード 0）。入口は、それを最大 1.5 秒待つ（下の `signalGrace`）。前の版は「session があれば DELETE を送って（期限 1 秒）」「全体の上限は約 1 秒」（Q5a の実装に合わせて直した。2026-12-07。PR #63 の Codex の照らし合わせ）。**2回目は、すぐに終わる**（hub と違い、relay には最後まで済ませる後始末がない。hub は止めない）。hub の処理（`stopOnSignals`）は流用しない（2回目を無視する作りなので）。
 - hub の起動を待っている間の signal も同じ（hub は止めない。§5.5）。
+- **入口の確定した形（Q5a の実装。PR #62。2026-12-07）:**
+  - 1回目の signal: 入口は仕事を取り消し（`cancel()`）、入口の仕事（`relayMain`。その中の `relay.Run`）が戻るのを、最大 `signalGrace`（既定は `defaultSignalGrace` の 1.5 秒。`DELETE` の 1 秒と余裕。`internal/cli/relay.go`）待つ。上限を過ぎたら、待たずに終了コード 0 で戻る（stdout を読まない host が、relay の書き込みを止めうるため）。
+  - 2回目の signal: すぐに終了コード 0 で戻る（後始末の途中でも）。
+  - 1回目の signal の `DELETE` は、§6.7 の形で試みる。stdout への書き込みが詰まっている間は送られない（§16 の Q5a の分かっている限り）。
+  - **signal の後の終了コード（オーケストレーターが 2026-12-07 に決めた。PR #62 のレビューの I1、I3）:** 入口が最初の signal を扱うときに、すでに届いていた結果は、その終了コード。それより後に届いた結果、2回目の signal、猶予の満了は、どれも終了コード 0（後に届いた結果は、`relay.Run` の `*relay.Error` も、入口の手順の失敗も）。実装では、`awaitRelay` が signal を受けたときに `done` を待たずに1回だけ確かめ、空なら印を立ててから `cancel()` を呼ぶ。そのため、確かめた後で `cancel()` の前に届いた結果も 0 になる（`internal/cli/relay.go`）。signal と結果がほぼ同時なら、確かめた時点で届いていた結果だけが、その終了コードになる（その結果は signal で起きたものではなく、外からは「結果が先に来た」と区別できない）。§5.7 の細部の「Q5a も付け替えない」は、これで取り下げた。
+  - `os.Stdin` と `os.Stdout` は閉じない。まだ読み書きしているものは、プロセスの終わりとともに終わる。
+  - signal の channel は、入口が戻るときに `signal.Stop` で放す（同じプロセスで呼んだ側に返すため）。入口が放すのは、自分の2つの channel（SIGPIPE と、止まる signal）だけ。入口が戻ってからプロセスが終わるまでに来た signal は、ふつうの CLI では既定の動き（止まる signal ではプロセスの終わり）になり、プロセスが signal で終わりうる（§16）。
+  - 標準の `log` の向け先は、入口が戻っても戻さない（hub の入口と同じ。relay の `http.Transport` が、その後にも書きうるため。§9.3）。
 - SIGPIPE: D46 と同じ形（誰も読まない channel で `Notify`）。stdout と stderr の書き込みは EPIPE を返すだけになる。
 - relay は、自分が起動した hub に signal を送らない。例外は §5.5 の時間切れの SIGTERM だけ。
 
@@ -842,11 +859,12 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 
 | 終了コード | 意味 | `relay.Error` の Kind |
 |---|---|---|
-| 0 | stdin が閉じた、host が stdout を閉じた、signal で止まった | （nil） |
+| 0 | stdin が閉じた、host が stdout を閉じた、signal で止まった（入口が signal を扱った後は、Kind と結果の有無を問わない。下の「signal の後の結果」） | （nil。signal を扱った後は、どの Kind でも） |
 | 1 | コマンドラインの誤り、予約名、repo root が分からない、config がない・読めない・誤り、state dir が自分だけのものでない、socket のパスが収まらない、socket に別の key の hub がいる、**hub が ready の前に終了コード 1 で終わった**（自分が起動した hub か、`start-failed` の記録で知った別のセッションの hub。運転中の起動し直しのときも） | KindPrecondition（と cli 自身の誤り） |
 | 2 | hub を ready にできなかった（hub が ready の前に 1 以外で終わった、待つ時間を超えた、別のセッションの起動が 1 以外で失敗した。運転中の起動し直しのときも） | KindStart |
 | 3 | 運転中に hub か session を失い、続けられない（§6.4、§8。起動し直さない場面と、起動し直しの上限に当たった場面） | KindLost |
 
+- **signal の後の結果（オーケストレーターが 2026-12-07 に決めた。§9.1）:** 入口が最初の signal を扱うときに、すでに届いていた結果は、その終了コード。それより後に届いた結果、2回目の signal、猶予の満了は、どれも終了コード 0（「signal で止まった」）。上の表の Kind と、結果があるかによらない。中継は、`ctx` が終わった後の `connect` の失敗を捨てて nil を返し（§13.3 の Q5a）、入口の手順（`relayMain` の `fail` を通る失敗）も、`ctx` が終わった後は stderr に書かずに 0 を返す（`internal/cli/relay.go`）。starter が stderr に書いた行と、`start-failed` の記録は残る（§5.7）。
 - `--help` は 0（hub と同じ）。README §8 の「0 = 正常、1 = 設定や前提のエラー、2 = hub の起動失敗や承認 timeout」に合う。3 は足す（§15）。
 - host は終了コードをふつう見ない【推測】。利用者に見えるのは stderr（host のログ）。
 
@@ -856,6 +874,9 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 - 出すもの: 起動の待ちの1行（§5.5）、起動の失敗と `hub.log` から写した行（§5.7）、hub を失ったこと、通知の失敗（§7.2）、relay の不具合と思われる応答（§7.1）、stdin の途中で切れた行。
 - 出さないもの: §3.2 の規則のとおり。要求ごとのログは出さない（M2 では debug の口も作らない）。
 - 標準の `log` は、relay の入口で、中身を出さず固定の1行だけを出す writer に向ける（hub の `withheldLogWriter` と同じ形。relay の `http.Transport` が、hub ごしに届いた upstream のバイト列を `Unsolicited response` で引用しうるため。D34 の考えを relay に当てる）。
+- **入口の確定した形（Q5a の実装。PR #62。2026-12-07）:** 入口は stderr を1回だけ lock つきの writer で包み、標準の `log` の writer（固定の1行 `msgRelayStandardLogWithheld` を書く `relayLogWriter`）、cli の診断の行、`relay.Options.Stderr` が、その同じ writer に書く（オーケストレーターが 2026-12-07 に決めた。PR #62 のレビューの I7）。`relay.Run` の中の包み（起動と中継が共有する lock つきの writer。§13.3 の Q5a）も残る（同じく、オーケストレーターの判断）。`slog.SetDefault` は使わない。
+- **フラグの誤り（Q5a の実装。PR #62 のレビューの I4 を受けて直した形）:** `flags.Parse` が失敗したとき、`flag` の文言（引数を引用し、改行も含みうる）は出さず、固定の1行（「the flags are not valid」）と usage を出して終了コード 1。フラグの後の余分な引数、明示的に空の `--config`、`-` で始まる最初の引数も、引数を写さずに、それぞれ別の固定の1行と usage で終了コード 1（§3.5）。relay のフラグの `--help` は usage を出して 0。第1引数の `-h`、`--help`、`--version` は、relay の入口より先に `cli.Run` が扱う。
+- `*relay.Error` でないエラー（`relay.Run` の契約の外）は、型の名前だけを出して終了コード 1（`relayExitCode`）。
 
 ## 10. プロトコルの版（D14。(C)）
 
@@ -991,7 +1012,7 @@ README §12 の M2 の完了条件を、relay のプロセスを相手に自動�
 
 | テスト | 確かめること |
 |---|---|
-| 並列の N 個 | 同じ root と server 名の relay を N 個（8）同時に起動し、それぞれで MCP Go SDK の client（`mcp.CommandTransport` で relay を子として起動する。host の役）から `initialize` → `tools/list` → `tools/call echo_headers`。全部が成功し、`authorization.matches_expected` が true。hub は1つ: op のモックの `op read` の呼び出しが1回、upstream の起動が1回（exec は `hub.log` の `hub is ready` の行が1つ、docker は偽の `docker` の `RunCalls()` の `run` が1回）、health の `pid` が全部の relay で同じ |
+| 並列の N 個 | 同じ root と server 名の relay を N 個（8）同時に起動し、それぞれで MCP Go SDK の client（`mcp.CommandTransport` で relay を子として起動する。host の役）から `initialize` → `tools/list` → `tools/call echo_headers`。全部が成功し、`authorization.matches_expected` が true。hub は1つ: op のモックの `op read` の呼び出しが1回、upstream の起動が1回（exec は `hub.log` の `hub is ready` の行が1つ、docker は偽の `docker` の `RunCalls()` の `run` が1回）、health の `pid` が全部の relay で同じ（Q5a の実装で確かめた形は、期待する state dir の socket の health が、8 つの session が開いている間の8回とも同じ正の `pid`。表の下） |
 | 別の repo root | root を2つ（`--root` か偽の `git`）にすると、key と state dir が2つ、hub が2つ（`op read` が2回） |
 | config を変える | 1つ目の relay の後で config の内容を変えると（空白でもよい）、次の relay は別の key で別の hub を起動する。前の hub は動いたまま（テストの後片づけで止める） |
 | 承認を待つ間 | op のモックに遅延（`SetDelay`）を付け、その間に2つ目の relay を起動すると、2つ目は hub を起動せずに待ち、両方が成功する（`op read` は1回） |
@@ -1000,13 +1021,15 @@ README §12 の M2 の完了条件を、relay のプロセスを相手に自動�
 | kill -9 の後 | hub に SIGKILL を送る。次の relay は lock を取り、stale な socket を消して新しい hub を起動し、成功する（M3 の完了条件の後半の先取り） |
 | 運転中に hub が終わる（Q5b。Q5a では、終了コード 3 で終わることを見る） | `FAKE_UPSTREAM_MAX_LIFETIME`（exec）か `crash_after`（docker）で upstream を終わらせ、hub が終了コード 3 で終わった後の次の要求で、relay が hub を起動し直して成功する（B2 = K1。`op read` は2回。本番の既定の上限（10 分に 3 回）のままで通る）。`respawns` に1行が書かれる。session を持つ upstream の場合は、偽 upstream が session を発行しないので、relay の単体のテスト（§12.3）で見る |
 | 起動し直しの上限と口 (iii)（Q5b） | **K1b:** 上限の欄（`RespawnWindow`、`MaxRespawns`）は、`internal/cli` の非公開の変数で、テストの役の入口だけが `Run` の前に設定する（本番の入口には口を作らない）。2つの relay で、上限（テストでは窓の中に 1 回）に当たった後の次の要求で、どちらの relay も起動し直さずに、その要求に error を返して終了コード 3（`op read` は2回）。**口 (iii):** `hub.log` に `level=ERROR` の固定の行（§8）を書いてから終わる hub の役で、次の要求で relay が起動し直さずに終了コード 3（上限には当たっていない）。同じ文を `level=INFO` の upstream の出力の行の中に書いた役では、印にならずに起動し直す。**上限に当たったとき（(A。レビューの後)）:** `respawns` を書き直さない（上限に当たる前と同じ内容のまま）。relay の stderr の1行に `respawns` のパスが入る（§8 の直し方の案内） |
-| `server/discover` | host の役が `server/discover` を送ると、hub を待たずに（op のモックの遅延の間に）§10.2 の定数の code（と `data`）の error が返り、hub には届かない（偽 upstream の記録にない）。期待値は定数から取る（確定した値 `-32601`。2026-12-06 の C1、C2 の結果で、§10.3 の場合 2。前の版は「仮の値は `-32601`。場合 3 なら別の code に替わる」） |
+| `server/discover` | host の役が `server/discover` を送ると、hub を待たずに（op のモックの遅延の間に）§10.2 の定数の code の error（単独の要求への答えに `data` はない。§10.2。前の版は「（と `data`）」）が返り、hub には届かない（偽 upstream の記録にない）。期待値: `internal/relay` のテストは、主に定数（`discoverCode`、`discoverAnswer`）から取る（`TestClassify` の表は、答えの行を `-32601` で直に書く）。`internal/cli` のテストは `-32601` を直に書く（Q5a の実績。PR #62。前の版は「期待値は定数から取る」）（確定した値 `-32601`。2026-12-06 の C1、C2 の結果で、§10.3 の場合 2。前の版は「仮の値は `-32601`。場合 3 なら別の code に替わる」） |
 | secret と upstream のバイト列 | relay の stderr の全文と、relay が作った error の全文に、ダミーの token（`github_pat_dummy...`）のどの 8 文字以上の部分列も現れない（成功、起動の失敗、運転中の失敗のそれぞれ） |
+
+- **「health の `pid` が全部の relay で同じ」の確かめ方（Q5a の実装。PR #62 の本文の完了条件の表。2026-12-07）:** それぞれの relay が health で見た `pid` は、relay の外から見えない（聞く口がなく、製品に口は足さない。オーケストレーターの判断（2026-12-07））。そのため、この欄は直接には確かめていない。`TestRelayParallel/{exec,docker}` が代わりに見ているもの: `op read` が1回、upstream の起動が1回。テストは、root と server 名から期待する state dir を1つ開き、8 つの session が全部開いている間に、テストの側から、その state dir の socket の health を8回聞く。8回とも同じ正の `pid` が返る。その state dir の lock が持たれている。その `pid` に SIGTERM を送ると、lock が空く。state dir と socket の総数と、それぞれの relay が受けた `pid` は数えていない。
 
 ### 12.2 harness（relay を子として起動する）
 
 - relay の役: テスト用バイナリ自身を、第1引数 `cli-test-relay` で起動し直す。`TestMain` は `Run(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)` を呼ぶ（main と同じ。relay の処理を役のコードに書き足さない）。
-- **hub の役（自己起動の行き先）:** relay は本番と同じく `[os.Executable(), "hub", ...]` で hub を起動する。テスト用バイナリでは、これは `<test binary> hub ...` になるので、`internal/cli` の `TestMain` は、**第1引数が `hub` なら `Run(ctx, os.Args[1:], ...)` を呼ぶ**（main と同じ形）。これを忘れると、子がテストをもう一度走らせて自分の子を起動する（`docs/test-doubles.md` の T8 と同じ危険）ので、`TestMain` の最初に置き、役の振り分けを確かめるテストを1つ置く。`internal/relay` の単体のテストは、`Options.HubCommand` を差し替えて、package 専用の役に向ける。
+- **hub の役（自己起動の行き先）:** relay は本番と同じく `[os.Executable(), "hub", ...]` で hub を起動する。テスト用バイナリでは、これは `<test binary> hub ...` になるので、`internal/cli` の `TestMain` は、**第1引数が `hub` なら `Run(ctx, os.Args[1:], ...)` を呼ぶ**（main と同じ形）。この振り分けと、知らない役を断る処理（下）の両方がなければ、子がテストをもう一度走らせて自分の子を起動する（`docs/test-doubles.md` の T8 と同じ危険）ので、`TestMain` の最初に置き、役の振り分けを確かめるテストを1つ置く（前の版は「これを忘れると、子がテストをもう一度走らせて」）。確定した形（Q5a。PR #62）: `hub` の振り分けを外しても、いまの `TestMain` は、どの役にも当たらず `-` で始まらない第1引数を、`m.Run` の前に終了コード 64 で終わらせるので、子がテストを走らせ直すことはない（`TestHubRoleDispatch` が振り分けを確かめる。§13.3 の Q5a）。`internal/relay` の単体のテストは、`Options.HubCommand` を差し替えて、package 専用の役に向ける。
 - 環境: `os.Environ()` を使わず、必要なものだけ（PATH の先頭に op のモックと偽の `docker` と偽の `git`、`HOME`、`TMPDIR`、`XDG_STATE_HOME`）。**`op`、`docker`、`git` の解決先を、実行の前に確かめる**（`opmock.RequireFirstInPath`、`fakedocker.RequireFirstInPath`、偽の `git` の同じ形の helper）。relay と hub（製品のコード）には `GORACE` を渡さない（D42）。偽 upstream と偽の `docker` には `raceexit.Entry` を足す（いまの helper のとおり）。
 - **出力の確かめ:** relay の stderr と、各 state dir の `hub.log` を、`raceexit.RequireNoReport` に渡す（hub は切り離されているので、race の報告は `hub.log` に出る）。
 - **後片づけ:** 切り離した hub は harness の外に出て、M2 には idle timeout がないので、自分では終わらない。各テストは `t.Cleanup` で、作った state dir ごとに、**後片づけの時点で** health を聞いて `pid` を取り、lock が持たれている（`TryLock` が取れない）ことを確かめてから、その `pid` に SIGTERM を送り（pid の使い回しで別のプロセスに送らないため。lock が空いていれば hub はもういないので送らない）、lock が取れる（hub が終わった）まで `hub.StopBudget(kind) + 5s` 待つ。取れなければテストを失敗にする（kill -9 は最後の手段として送り、その旨をログに出す）。`fakeupstream` と偽の `docker` の寿命の上限（10 分）は、そのまま保険として残る。`relay`（起動）のテストは、health の `pid` でなく、テストが起動した hub を起動の時から追跡し、その hub だけに SIGTERM を送って終わりを待つ（`Wait` を済ませた子には送らないので、pid の使い回しに当たらない）（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
@@ -1056,8 +1079,8 @@ B6 = I2（2026-12-05 の決定）の形。最初の PR は、もう1本のメモ
 | Q2 | `m2-hub-relay-hooks` | `internal/hub/`（`run.go`、`run_docker.go`、`server.go`、`socket.go`、`budget.go`（新規））、`internal/cli/hub.go`、式の部品の定数を公開する `internal/secret/op.go`、`internal/upstream/upstream.go`、`docker.go`（§13.3 の Q2）。B8 = H1 の `Connection: close` もこの PR | **Q1 と O2 の merge の後**（O2 とは同じファイル。Q1 の `state.MaxConfigBytes` と `TryLock` を使う） | **先に進める**（左右されない） | §3.4、§12.3 の `hub` と `cli`（hub のフラグ）の行、B8 のテスト。**merge 済み（PR #49。2026-12-06）** |
 | Q3 | `m2-relay-proxy` | `internal/relay/`（`doc.go`、`proxy.go`、`message.go`、`sse.go`、`errors.go`、`main_test.go`、`proxy_test.go`。Q4 より先なら `types.go` も。実績（PR #60）では、`main_test.go` と `types.go` は変更なし） | Q2（定数）と、**host の確認の結果**（C1 と C2 の結果が出れば始めてよい。場合 4 ならユーザーの判断の後。オーケストレーターの読み。§13.3 の Q3） | **待つ**（`server/discover` に返す code（§10.2）と、§6.1 の読む範囲が、host が最初に送るものに左右される。Q7 が増えるのは、場合 4（§10.3）でヘッダを作ると決めたときだけ）。**2026-12-06 に C1 と C2 の結果が出て、待ちは終わった**（場合 2。code は `-32601`。Q7 は増えない。§10.3） | §6、§7、§10.2、§12.3 の `relay`（中継）の行。**merge 済み（PR #60。2026-12-07。§13.3 の Q3）** |
 | Q4 | `m2-relay-start` | `internal/relay/`（`start.go`、`start_test.go`、package 専用の hub の役、`types.go`（§3.2 の `Options`、`Kind`、`Error`。Q3 と共有）） | Q1、Q2。Q3 と並行してよい（共有のファイルの扱いは §13.3 の Q4） | **先に進める**（C3 で作りは変わらない） | §5、§12.3 の `relay`（起動）の行。**merge 済み（PR #52。2026-12-06）** |
-| Q5a | `m2-relay-cli` | `internal/cli/`（`cli.go`、`relay.go`（新規）、`main_test.go`、`relay_test.go`）、`cmd/mcp-repo-relay/main.go`、`internal/relay/relay.go` | Q3、Q4 | **待つ**（中身は左右されないが、Q3 に依る。待つのは、host の確認ではなく Q3 の実装の PR）。Q3 は 2026-12-07 に merge され（PR #60）、待ちは終わった | §3.3、§3.5、§9、§12.1（「運転中に hub が終わる」は終了コード 3 で終わることだけを見る。「起動し直しの上限と口 (iii)」は Q5b）、§12.2。**M2 の完了条件のテストが Linux と macOS（`--race`）で通る** |
-| Q5b | `m2-relay-respawn` | `internal/relay/relay.go`（と、そのテスト）、`internal/cli/relay_test.go` | Q5a | **待つ**（中身は C8 に左右されないが、Q3 に依る。待つのは、host の確認ではなく Q3 の実装の PR）。Q3 は 2026-12-07 に merge され（PR #60）、Q3 の待ちは終わった（Q5b は Q5a を待つ） | §8、§12.1 の「運転中に hub が終わる」と「起動し直しの上限と口 (iii)」の行 |
+| Q5a | `m2-relay-cli` | `internal/cli/`（`cli.go`、`relay.go`（新規）、`main_test.go`、`relay_test.go`）、`cmd/mcp-repo-relay/main.go`、`internal/relay/relay.go`。実績（PR #62）は §13.3 の Q5a | Q3、Q4 | **待つ**（中身は左右されないが、Q3 に依る。待つのは、host の確認ではなく Q3 の実装の PR）。Q3 は 2026-12-07 に merge され（PR #60）、待ちは終わった | §3.3、§3.5、§9、§12.1（「運転中に hub が終わる」は、起動し直さずに終了コード 3 で終わることを見る。実績の `TestRelayLostHub` は、次の要求への error（`-32603`、`hub_unavailable`）、stderr の「does not start it again」、`op read` が1回のままであることも見る。「起動し直しの上限と口 (iii)」は Q5b）、§12.2。**M2 の完了条件のテストが Linux と macOS（`--race`）で通る**。**merge 済み（PR #62。2026-12-07。§13.3 の Q5a）** |
+| Q5b | `m2-relay-respawn` | `internal/relay/relay.go`（と、そのテスト）、`internal/cli/relay_test.go` | Q5a | **待つ**（中身は C8 に左右されないが、Q3 に依る。待つのは、host の確認ではなく Q3 の実装の PR）。Q3 は 2026-12-07 に merge され（PR #60）、Q3 の待ちは終わった（Q5b は Q5a を待つ）。Q5a も 2026-12-07 に merge され（PR #62）、待ちは終わった | §8、§12.1 の「運転中に hub が終わる」と「起動し直しの上限と口 (iii)」の行 |
 | Q6 | `m2-readme` | `README.md`、`docs/manual-test.md` | Q5b の後。host ごとの行は、host の確認の結果の後 | **一部が待つ**（§15.3 の行） | §15.2 と §15.3 の全部 |
 
 - host の確認の結果が出たら: 場合 1〜3（§10.3）は、Q3 の定数（§10.2）を決める。場合 4 なら、Q3 の前に、ヘッダを作るかをユーザーが決める。Q7 `m2-relay-mcp-headers` が増えるのは、場合 4 で「作る」を選んだときだけ（§6.1 の範囲の変更）。C6 で state dir の置き場所の決め方を直すことになれば、Q1 の後の小さな PR（Q1 の前なら Q1 の中で）。**結果（2026-12-06）:** 場合 2。定数の code は `-32601` で、Q3 の実装の前に、オーケストレーターが決めた（§10.2、§14.2。前の版は「Q3 の中で決める」）。Q7 は増えない。C6 では state dir の決め方を直さない（オーケストレーターの判断。§14.2）。
@@ -1142,6 +1165,11 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 - 完了条件: 表（§13.1）の行のとおり。**M2 の完了条件のテストが Linux と macOS（`--race`）で通る。** Q4 の外に置いた、起動の待ちと中継を組み合わせた形（hub を待つ間の `server/discover` の即答、起動の失敗で §7.4 の error を返してから終わること）も、ここで確かめる（(A。レビューの後)。§13.3 の Q4）。
 - 決まり: §3.3、§3.5（予約名。B3 = N1）、§9。`cli.Run` の引数に stdin を足す（`internal/cli` の既存のテストも直す）。`TestMain` の `hub` の振り分け（§12.2）。運転中に hub を失ったら、起動し直さずに KindLost で終わる（Q5b で起動し直しを足す。Q5a の merge から Q5b の merge までの main は、K3 と同じ動き）。
 - 任せる: relay のフラグの解析の細部（`flag` の使い方）。
+- **merge 済み（PR #62。2026-12-07）。確定した形:**
+  - `internal/relay/relay.go` の `Run(ctx, Options) error`: options を確かめ（stdin を読む前に KindPrecondition）、`Stderr` を1回だけ lock つきの writer で包んで起動と中継に渡し、`connect` を `starter.start(ctx, respawn)` にして中継を走らせる。Q5b までは、`allowStart` に `refuseRespawn` を置き、`respawn=true` を KindLost（「does not start it again」）で断る。`connect` は `session` の引数を使わない。
+  - 入口（`internal/cli/relay.go` の `runRelay`、`awaitRelay`、`relayMain`）は §3.3、§9.1、§9.3。`TestMain` は、第1引数の `hub` を、ほかの何より先に `Run` に振り分け（§12.2）、どの役にも当たらず `-` で始まらない第1引数では、テストを走らせずに、テスト用バイナリをすぐに終了コード 64 で終わらせる（suite を子で走らせ直さないため）。
+  - 実績の触ったファイル（PR #62）: 割り当ての `internal/cli/`（`cli.go`、`relay.go`、`main_test.go`、`relay_test.go`）、`cmd/mcp-repo-relay/main.go`、`internal/relay/relay.go`。`relay.go` のテストの `internal/relay/relay_test.go`（新規）も足した（割り当てには書かれていなかった）。割り当ての外で触ったもの: `internal/relay/start.go`（`closeOnExec` の一覧の取り方だけ。F1。§5.3）と `start_test.go`、`internal/relay/doc.go`（`Run` の説明）、`internal/cli/hub.go`（`runHub` が `stdin` を受ける。§3.3）と `hub_test.go`、`internal/cli/cli_test.go`。このうち、PR #62 の本文がオーケストレーターの許可として明記しているのは、`start.go` の一覧の取り方だけ。
+  - 決まりにない点で、オーケストレーターが 2026-12-07 に決めたこと: signal の後の終了コード（§9.1、§9.2。§5.7 の細部の「Q5a も付け替えない」の取り下げ）、stderr の包み方（§9.3）、§12.1 の health の `pid` のために製品に口を足さないこと（§12.1）、Q5a の分かっている限りの扱い（§16）。
 - **Q3 からの申し送り（PR #60 の本文の「Notes for Q5a」の要点。2026-12-07）:**
   - `run` が返すのは、nil（stdin が終わった、`ctx` が終わった、stdout が壊れた。`connect` が失敗しても、親の `ctx` がすでに終わっていれば nil）、`connect` の失敗（下の「`connect` が失敗したら」）、または upstream が session を終えたとき（`Mcp-Session-Id` を付けて送った POST への印のない 404。§6.4）の KindLost の `*Error`。`run` は自分の goroutine を待って戻るが、stdin の読みの goroutine だけは、stdin が閉じるまで `Read` に留まりうる。
   - `connect` は、`run` の始めに `respawn=false, session=false`（最初の起動）ですぐ呼ばれ、メッセージを2回目に送る前（§7.5 の (1)、(2)）に `respawn=true` で呼ばれる。`session` は、中継が `Mcp-Session-Id` を持っているか。呼び出しは重ならない。中継が終わると `ctx` は取り消され、そのときの `ctx.Err()` は失敗ではない。中身は `starter.start(ctx, respawn)` が自然で、`allowStart` で `respawn=true` を KindLost で断れる（ここまでが PR #60 の申し送り）。Q5a の決まり（運転中は起動し直さない）は、この形にする（オーケストレーターが 2026-12-07 に決めた。§14.2 の「Q5a の前に決めたこと」の 1）。`start` は、既知の socket の hub がまだ使えるかを `allowStart` より先に見るので、再利用できれば口を呼ばずにそのまま使う。口が断るのは、新しい起動の許可が要るときだけ（新しく選ぶ fallback の socket の確認は、口の後。`internal/relay/start.go`）。
@@ -1157,6 +1185,11 @@ B6 = I2 の形。host の確認を待たずに進めるのは、第1波から第
 - 口 (iii) の範囲、境目、行の見分け方、印の決め方は §8 の「範囲と見分け方」のとおり（(A)。オーケストレーターの判断（2026-12-06））。
 - 任せる: `hub.log` の末尾を読む大きさの上限の値（64 KiB 以上。§8）、stderr の文言。
 - **Q3 からの申し送り（PR #60 の本文の「Notes for Q5b」の要点。2026-12-07）:** 「session を持つ relay は起動し直さない」（§8）は `relay.go` に置く。`connect` の `session` を読み、true なら `allowStart` から KindLost で断る。中継は、session を持つときの error の `reason` に、すでに `session_lost` を使っている。`proxy.go` は変えなくてよい。中継は、失った hub ごと（世代ごと）に `connect(ctx, true, …)` を1回呼ぶ。すでに替わった hub で失敗したメッセージは、もう呼ばずに新しい hub に送る。そのため、起動し直しの記録（K1b）が見るのは、失った hub と relay ごとに1回の起動で、失敗した要求ごとではない。例外は D8（§14.2）: 確かめの間か、送り直すメッセージが待ち行列を出る前に session の有無が変わると、いまの有無で `connect(ctx, true, session)` をもう一度呼ぶので、1つの hub について2回になりうる（session が来た場合、2回目は `session=true`。既知の socket の hub を再利用できれば `start` は口を呼ばないので、Q5b が KindLost で断るのは、新しい起動の許可が要るときだけ。§13.3 の Q5a）。比べるのは有無だけで、待ち行列を出てからヘッダを読むまでの間の変化は見ない（§14.2 の D8 の例外）。
+- **Q5a からの申し送り（PR #62 の本文の「Notes for Q5b」の要点。2026-12-07）:**
+  - 差し替える場所は `internal/relay/relay.go` の `refuseRespawn`。`allowStart(respawn)` に、起動し直しの上限（K1b。`RespawnsWithin`、`RecordRespawn`）と口 (iii) を入れる。
+  - 上限の値（`relay.Options` の `RespawnWindow`、`MaxRespawns`）の渡し方は、`signalGrace` にならえる: `internal/cli` の非公開の変数にし、`relay_test.go` の `relayRole` だけが、`Run` の前に環境変数から設定する（§12.1 の「起動し直しの上限と口 (iii)」の行と同じ形）。
+  - `TestRelayLostHub` は、いまは終了コード 3 と「does not start it again」を見ている。Q5b で、起動し直しが成功する形に変え、§12.1 の上限と口 (iii) の行を足す。
+  - `connect` は、いま `session` の引数を使っていない。session を失った場合（`session_lost`）に要るかもしれない。
 
 **Q6（`m2-readme`）**
 - 触るファイル: `README.md`、`docs/manual-test.md`（§16 の M4 の項目）。
@@ -1284,11 +1317,11 @@ M1 のメモ §10.1 の形。選ばなかった選択肢の中身と理由は §
 
 **PR #60 の本文から来たのは、申し送りまで**（「Notes for Q5a」と「Notes for Q5b」。§13.3 の Q5a、Q5b）: `allowStart` の使い方（`respawn=true` を KindLost で断る口にする。session を持つときは Q5b で断る）、`Run` が stderr を1回だけ包むこと、stdin と stdout の扱いは Q5a で決めること。
 
-**Q5a の前に、オーケストレーターが決めたこと（2026-12-07。PR #60 の後）**（同じく、合意済みの方針の範囲内。Q5a の実装の PR で形が変わりうるので、**Q5a の PR の本文が正**）:
+**Q5a の前に、オーケストレーターが決めたこと（2026-12-07。PR #60 の後）**（同じく、合意済みの方針の範囲内。~~Q5a の実装の PR で形が変わりうるので、**Q5a の PR の本文が正**~~ Q5a は PR #62 で main に入った（2026-12-07）。確定した形は下の各項目の後ろと、§3.3、§9.1、§9.3、§13.3 の Q5a）:
 
-1. Q5a の間は、差し込み口（`start.go` の `allowStart`）で、`respawn=true` の起動を KindLost で断る（運転中に hub を失ったら起動し直さずに終わる。§13.3 の Q5a）。PR #60 の申し送りの使い方を、Q5a の決まりとして採った。
-2. `Run` が `Options.Stderr` を1回だけ lock つきの writer で包み、起動（starter）と中継に同じものを渡す。PR #60 の申し送りを、そのまま採った。
-3. PR #60 が Q5a に残した stdin と stdout の扱いを、次の形に決めた。`os.Stdin` と `os.Stdout` は閉じない。`relay.Run` が戻ったら、入口が終了コードを返し、プロセスの終了に任せる。1回目の signal の後は、入口が上限（§9.1 の「全体で約 1 秒」に合う定数）を持ち、`Run` が戻らなくても終了コード 0 で戻る。2回目の signal では、すぐに戻る（§9.1）。
+1. Q5a の間は、差し込み口（`start.go` の `allowStart`）で、`respawn=true` の起動を KindLost で断る（運転中に hub を失ったら起動し直さずに終わる。ただし、既知の socket に使える hub があれば（ほかの relay が起動し直した hub など）、口を呼ばずにそれを使う。§13.3 の Q5a）。PR #60 の申し送りの使い方を、Q5a の決まりとして採った。確定した形: `internal/relay/relay.go` の `refuseRespawn`。
+2. `Run` が `Options.Stderr` を1回だけ lock つきの writer で包み、起動（starter）と中継に同じものを渡す。PR #60 の申し送りを、そのまま採った。確定した形: そのとおり。そのうえ、入口が stderr を1回だけ包み、標準の `log` の writer、cli の診断、`relay.Options.Stderr` が同じものを使う（オーケストレーターが 2026-12-07 に、PR #62 のレビューの I7 で決めた。`relay.Run` の中の包みも残る。§9.3）。
+3. PR #60 が Q5a に残した stdin と stdout の扱いを、次の形に決めた。`os.Stdin` と `os.Stdout` は閉じない。`relay.Run` が戻ったら、入口が終了コードを返し、プロセスの終了に任せる。1回目の signal の後は、入口が上限（§9.1 の「全体で約 1 秒」に合う定数）を持ち、`Run` が戻らなくても終了コード 0 で戻る。2回目の signal では、すぐに戻る（§9.1）。確定した形: そのとおり。上限の定数は `defaultSignalGrace`（1.5 秒）。signal の後に届いた結果の終了コードは、オーケストレーターが 2026-12-07 に、PR #62 のレビューの I1、I3 で決めた（§9.1、§9.2）。
 
 ### 14.3 決まっていないこと
 
@@ -1439,6 +1472,11 @@ README は、この PR では変えない。入れる PR は、時期で3つに�
 - **Q3（PR #60）の分かっている限りのうち、M3 のレビューで見直す2件**（PR #60 のコメントでは M3 の候補。割り当ては §14.2 の「PR #60 の本文の外で決めたこと」。9件の全部は PR #60 の本文の「Known limits」。§14.2）:
   - **起動の失敗のとき、先に読んだ1行に error が返らない**（Codex の3回目のレビューの 2）: hub を起動している間に待ち行列がいっぱい（1024 行か 64 MiB）になると、中継が1行、読みの goroutine がもう1行を持つ（§6.2）。そこで起動が失敗すると、読みの goroutine が持っている行は error を受けない。本物の host は、`initialize` の答えの前に、それほど多くの要求を送らない。
   - **4xx の batch に、別の POST の `id` が混ざると、その `id` に答えが2回返りうる**（同じく 5）: upstream が、まだ待っている別の POST の `id` への error を、ある POST の 4xx の答えに入れ、§7.2 の渡す条件（§6.4 の session の 404 でないことを含む）も満たすと、batch はそのまま渡され、その `id` は、自分の POST が早く終わったときに2つ目の答え（`response_incomplete`）を受けうる。relay は、hub のメッセージが答える `id` を POST をまたいで確かめない（2xx でも同じ。本文を書き換えないため。§6.1）。
+- **Q5a（PR #62）の分かっている限り**（中身は PR #62 の本文の「Known limits」。扱いは、オーケストレーターが 2026-12-07 に決めた。この節に置くが、M3 のレビューの候補は3つ目だけで、ほかの3つは M3 に割り当てていない）:
+  - **大きな config の引き渡しの途中の signal**（PR #62 のレビューの I2。直さない）: config が pipe より大きく（ふつうの config は数 KiB）、新しい hub が読み終える前に signal が来ると、relay の書き込み（`writeConfig`）は取り消しの後も続くが、入口は 1.5 秒の上限（§9.1）で戻る。relay のプロセスが、全量を pipe に書き終える前に終わった場合に、hub は途中で切れた config を読む（書き終えていれば、digest は合う）。digest が合わないので、hub はそれで起動せずに 1 で終わり（§5.2 の設計どおり）、次の relay が新しい hub を起動する。入口の上限は 1.5 秒のまま。
+  - **入口が戻ってからプロセスが終わるまでの signal:** 入口は自分の signal の channel をもう放してある（`signal.Stop`。§9.1）ので、ふつうの CLI では既定の動きになり、プロセスが signal で終わりうる。race detector のもとでは、プロセスの終わりが約 1 秒待つので、この間が長い。
+  - **stdout への書き込みが詰まっている間の1回目の signal では、`DELETE` が送られない**（直さない。**M3 のレビューの候補**）: 中継の `(*loop).stop`（`proxy.go`）は、送っている途中のものを取り消した後に、その全部が終わるのを待ち（`cancelExchanges`）、それから `deleteSession` を呼ぶ。stdout への書き込みで止まった exchange は終わらないので、入口の上限（§9.1）までに待ちが終わらなければ、プロセスは `DELETE` なしで終わる。実装に応答の長さの判定はなく、host が stdout を開いたまま読まずに、stdout への書き込みが止まっていれば起きる（テストの再現は、大きな答えを途中まで書かせた形）。残るのは upstream の側の session 1つ。`TestRelaySignal` の2つの subtest は「DELETE of the session seen: false」をログに出す（出すだけで、どちらも期待していない）。stdout を読む `TestRelaySignalCleanup` は `DELETE` を見る。直すなら `proxy.go` の `(*loop).stop` の順番を変える。
+  - **承認待ちのテストの 5 秒の窓**（PR #62 のレビューの S2）: `TestRelayApprovalWait` では2つ目の relay が、`TestRelayEndWhileWaiting` では relay の終わりが、op のモックの 5 秒の遅延（`approvalDelay`）の中に収まる必要がある（exec と docker の両方）。テストが握る承認の門を op のモックに足す、別の小さな PR（`m2-opmock-gate`）で直す。
 
 **M4 への申し送り**（`docs/manual-test.md` に足す案。Q6 か、M4 の前の PR で）
 - 本物の MCP host から relay を起動して使う（手順書の host ごとに）。host が起動の途中で relay を打ち切ったとき、hub が起動を続け、次の起動でそれが使われる（承認が1回）こと（C3、B1 = L1）。
@@ -1463,6 +1501,13 @@ README は、この PR では変えない。入れる PR は、時期で3つに�
 | E7 | §3.1〜§3.4 の宣言（直した後の版）を一時 package（state、relay、hub、cli の4つ。本体は panic、M1 の型は代わりの型）に写し、`go vet` にかける（直しの作業。一時 package はコミットしていない）。2026-12-05 の直し（B2 の欄の `RespawnWindow`、`MaxRespawns`、`state` の `RespawnsWithin`、`RecordRespawn`、コメントの確定）の後にも、同じ形でかけ直した（cli の一時 package から、ほかの3つの宣言を使う形にした）。再レビューへの直し（`RecordRespawn` のコメントに書き直しの決まりを足した。宣言は同じ）の後にも、もう一度かけ直した | 通った（3回とも） | - |
 
 PR #37 のレビューの実測（このメモの作業ではない。PR #37 のコメント）: E1〜E3 を Linux と macOS で再現した。relay の役が hub を起動した直後に SIGKILL で死んでも、hub が lock を持ち続けた。hub が持っている間に `hub.lock` を消すと、新しい relay が lock を取れた（§5.1 の決まりの根拠）。2回目のレビュー（直しの差分のレビュー）では、子に fd 3 で渡した記述の `flock(LOCK_EX|LOCK_NB)` は、親が lock を持つのと同じ記述なら通り、同じファイルの別の記述なら `EWOULDBLOCK`、関係のない lock されていないファイルなら通った（Linux と macOS。§3.4 の `--lock-fd` の検査の根拠）。また、keep-alive を切ると hub の 503 が `EPIPE` に化けることを、Linux と macOS で再現した（16 KiB と 300 KiB、各 20 回。keep-alive なら 20/20 で 503）。
+
+Q5a（PR #62）の F1 の実測（このメモの作業ではない。PR #62 の本文の F1。2026-12-07。§5.3）:
+- オーケストレーターが、macOS の `--race -test.count=10` の実行で、`TestRelayHostSequence/exec/socket/2025-06-18` の id 2 が 0.14 秒で `hub_unavailable` を受けたのを1回見た。
+- 再現: `scripts/test-darwin.sh --race ./internal/cli -- -test.run TestRelayHostSequence -test.count=100` で、400 の subtest のうち 9 が失敗した。どれも relay が「cannot list the open descriptors of the relay to start the hub (system error 9)」を書いていた（KindPrecondition）。
+- 使い捨ての確かめ（macOS。8 つの goroutine がファイルを開いて閉じる間に、一覧を 20000 回）: `os.ReadDir("/dev/fd")` は 14608 回、「bad file descriptor」で失敗した。`Open` と `Readdirnames(-1)` は 0 回。
+- 回帰のテスト `TestCloseOnExecWhileClosing`（8 つの goroutine の間に `closeOnExec` を 2000 回。時間でなく回数で数える）: macOS で、直す前は 2000 回のうち 1490 回が失敗した（「fstatat /dev/fd: bad file descriptor」）。直した後は通る。Linux は、どちらでも通る。
+- 直した後の同じ 100 回の実行: 400 の subtest がすべて通った。
 
 読んだだけのこと（【読んだ】の出どころ）:
 - MCP の仕様 2025-11-25 の Transports（stdio、Sending Messages、Listening、Resumability、Session Management、Protocol Version Header）と Lifecycle（Shutdown、Timeouts）。2026-12-04 に公開のページを読んだ。
