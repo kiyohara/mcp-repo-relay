@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -110,11 +111,29 @@ func (b *bridge) wait() error {
 	return b.result
 }
 
-// send writes one line to the relay's stdin.
+// send writes one line to the relay's stdin, and returns once the relay has
+// read it. The write is bounded by waitLimit; a write that is still blocked
+// then ends when the test closes the pipe.
 func (b *bridge) send(line string) {
 	b.t.Helper()
-	if _, err := io.WriteString(b.stdin, line+"\n"); err != nil {
-		b.t.Fatalf("writing to the relay's stdin: %v", err)
+	b.sendRaw(line + "\n")
+}
+
+// sendRaw writes s to the relay's stdin as it is, like send.
+func (b *bridge) sendRaw(s string) {
+	b.t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(b.stdin, s)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			b.t.Fatalf("writing to the relay's stdin: %v", err)
+		}
+	case <-time.After(waitLimit):
+		b.t.Fatalf("the relay did not read a line of stdin within %s", waitLimit)
 	}
 }
 
@@ -617,6 +636,16 @@ func releaser(t *testing.T) (ch chan struct{}, release func()) {
 	return ch, release
 }
 
+// waitClosed waits until ch is closed, bounded by waitLimit.
+func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(waitLimit):
+		t.Fatalf("%s did not happen within %s", what, waitLimit)
+	}
+}
+
 // collect reads n messages and returns them by id.
 func (b *bridge) collect(n int) map[string]rpcOut {
 	b.t.Helper()
@@ -828,9 +857,7 @@ func TestProxyStdinLines(t *testing.T) {
 	b.send(sized(3, limit))
 	requireResult(t, b.nextMsg(), "3")
 	// A last line without a line break is dropped.
-	if _, err := io.WriteString(b.stdin, request(4, "tools/list")); err != nil {
-		t.Fatal(err)
-	}
+	b.sendRaw(request(4, "tools/list"))
 	b.closeStdin()
 	if err := b.wait(); err != nil {
 		t.Fatal(err)
@@ -979,20 +1006,25 @@ func TestProxySessionLost(t *testing.T) {
 type fakeHub struct {
 	mu       sync.Mutex
 	counts   map[string]int
+	headers  map[string]http.Header // of the last request, by method
 	handlers map[string]func(w http.ResponseWriter, id json.RawMessage, body []byte)
 }
 
 func newFakeHub(t *testing.T) (*fakeHub, string) {
 	t.Helper()
-	f := &fakeHub{counts: map[string]int{}, handlers: map[string]func(http.ResponseWriter, json.RawMessage, []byte){}}
+	f := &fakeHub{counts: map[string]int{}, headers: map[string]http.Header{}, handlers: map[string]func(http.ResponseWriter, json.RawMessage, []byte){}}
 	socket := serveFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		method, id := methodOf(body)
-		if bytes.HasPrefix(body, []byte("[")) {
+		switch {
+		case r.Method != http.MethodPost:
+			method = r.Method
+		case bytes.HasPrefix(body, []byte("[")):
 			method = "batch"
 		}
 		f.mu.Lock()
 		f.counts[method]++
+		f.headers[method] = r.Header.Clone()
 		handler := f.handlers[method]
 		f.mu.Unlock()
 		if handler == nil {
@@ -1012,6 +1044,12 @@ func (f *fakeHub) count(method string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.counts[method]
+}
+
+func (f *fakeHub) header(method string) http.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.headers[method]
 }
 
 func writeSSE(w http.ResponseWriter, chunks ...string) {
@@ -1064,8 +1102,9 @@ func TestProxyResponses(t *testing.T) {
 
 // TestProxyNotificationWaits: the line after a notification goes only once
 // the hub answered the notification, not after the deadline. A relay that
-// sends early is caught when its request reaches the upstream before the
-// release; without timing, the test cannot wait for that.
+// sends early is caught here when its request reaches the upstream before
+// the answer to the notification; without timing, the test cannot wait for
+// that. TestExchangeGate checks the rule itself, step by step.
 func TestProxyNotificationWaits(t *testing.T) {
 	up := newTestUpstream(t)
 	release, releaseNow := releaser(t)
@@ -1080,6 +1119,8 @@ func TestProxyNotificationWaits(t *testing.T) {
 			case <-release:
 			case <-r.Context().Done():
 			}
+			// Cleared only by the answer to the notification.
+			blocked.Store(false)
 			w.WriteHeader(http.StatusAccepted)
 			return true
 		case "tools/list":
@@ -1090,12 +1131,30 @@ func TestProxyNotificationWaits(t *testing.T) {
 		return false
 	}
 	h := newTestHub(t, up.url(t), nil)
-	b := startBridge(t, connectTo(h.socket).connect, nil)
+	gated := make(chan bool, 8)
+	b := startBridge(t, connectTo(h.socket).connect, func(p *proxy) {
+		p.gotLine = func(g bool) { gated <- g }
+	})
+	nextGated := func() bool {
+		t.Helper()
+		select {
+		case g := <-gated:
+			return g
+		case <-time.After(waitLimit):
+			t.Fatalf("the main loop did not receive a line within %s", waitLimit)
+			return false
+		}
+	}
 
 	b.send(notification("notifications/slow"))
-	<-arrived
+	nextGated()
+	waitClosed(t, arrived, "the notification at the upstream")
 	b.send(request(1, "tools/list"))
-	blocked.Store(false)
+	// The main loop has tools/list while the notification has no status:
+	// it must still be waiting for the notification's "go on" (§6.6).
+	if !nextGated() {
+		t.Fatal("the main loop went on before the notification was answered")
+	}
 	releaseNow()
 	b.send(request(2, "ping"))
 	got := b.collect(2)
@@ -1104,7 +1163,13 @@ func TestProxyNotificationWaits(t *testing.T) {
 	if early.Load() {
 		t.Fatal("tools/list reached the upstream before the notification was answered")
 	}
-	if m := up.methods(); !slices.Equal(m, []string{"notifications/slow", "tools/list", "ping"}) {
+	// tools/list and ping are two requests in flight: their order at the
+	// upstream is not kept (§6.6).
+	m := up.methods()
+	if len(m) != 3 || m[0] != "notifications/slow" {
+		t.Fatalf("upstream got %v", m)
+	}
+	if rest := slices.Sorted(slices.Values(m[1:])); !slices.Equal(rest, []string{"ping", "tools/list"}) {
 		t.Fatalf("upstream got %v", m)
 	}
 	if stderr := b.stderr.String(); strings.Contains(stderr, "in time") {
@@ -1340,6 +1405,258 @@ func TestProxyIncomplete(t *testing.T) {
 	requireNoToken(t, "stderr", b.stderr.String())
 }
 
+// jsonBody answers with status and body as application/json.
+func jsonBody(status int, body string) func(http.ResponseWriter, json.RawMessage, []byte) {
+	return func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// TestProxyIDsByValue: an answer of the hub matches a request by the value of
+// its id, not by its spelling (P1): no error follows the answer, and the
+// version of the answer to initialize is kept.
+func TestProxyIDsByValue(t *testing.T) {
+	f, socket := newFakeHub(t)
+	f.handlers["initialize"] = jsonBody(http.StatusOK, `{"jsonrpc":"2.0","id":1.0,"result":{"protocolVersion":"2025-06-18"}}`)
+	f.handlers["escaped"] = jsonBody(http.StatusOK, `{"jsonrpc":"2.0","id":"a<b","result":{}}`)
+	b := startBridge(t, connectTo(socket).connect, nil)
+	b.send(initializeRequest(1, "2025-06-18"))
+	if m := b.nextMsg(); m.Error != nil || m.Result == nil {
+		t.Fatalf("answer to initialize %s", m.raw)
+	}
+	b.send(`{"jsonrpc":"2.0","id":"a<b","method":"escaped"}`)
+	if m := b.nextMsg(); m.Error != nil || m.Result == nil {
+		t.Fatalf("answer to escaped %s", m.raw)
+	}
+	b.send(request(2, "sync"))
+	requireResult(t, b.nextMsg(), "2")
+	if v := f.header("sync").Get("MCP-Protocol-Version"); v != "2025-06-18" {
+		t.Fatalf("MCP-Protocol-Version %q", v)
+	}
+}
+
+// TestProxyNotAMessage: an answer of the hub that is valid JSON but not a
+// JSON-RPC message is not written (P3, §6.5): the request gets
+// response_incomplete.
+func TestProxyNotAMessage(t *testing.T) {
+	f, socket := newFakeHub(t)
+	f.handlers["null"] = jsonBody(http.StatusOK, "null")
+	f.handlers["number"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) { writeSSE(w, "data: 42\n\n") }
+	f.handlers["mixed"] = jsonBody(http.StatusOK, `[{"jsonrpc":"2.0","id":3,"result":{}},5]`)
+	b := startBridge(t, connectTo(socket).connect, nil)
+	for i, method := range []string{"null", "number", "mixed"} {
+		b.send(request(i+1, method))
+		requireError(t, b.nextMsg(), fmt.Sprint(i+1), reasonResponseIncomplete, http.StatusOK, "")
+	}
+}
+
+// TestProxyAcceptedWithBody: only a 202 without a body has no messages
+// (§6.5; P5). A 202 with a body is read by its content type, also when its
+// length is not known.
+func TestProxyAcceptedWithBody(t *testing.T) {
+	f, socket := newFakeHub(t)
+	accepted := func(contentType string, flush bool, body func(id json.RawMessage) string) func(http.ResponseWriter, json.RawMessage, []byte) {
+		return func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+			w.Header().Set("Content-Type", contentType)
+			w.WriteHeader(http.StatusAccepted)
+			if fl, ok := w.(http.Flusher); ok && flush {
+				fl.Flush()
+			}
+			_, _ = io.WriteString(w, body(id))
+		}
+	}
+	answer := func(id json.RawMessage) string { return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, id) }
+	f.handlers["json"] = accepted("application/json", false, answer)
+	f.handlers["chunked"] = accepted("application/json", true, answer)
+	f.handlers["empty"] = accepted("text/plain", true, func(json.RawMessage) string { return "" })
+	f.handlers["text"] = accepted("text/plain", true, func(json.RawMessage) string { return "accepted" })
+	// P5 of the second review: a 202 of another content type whose length
+	// says it has a body is http_error at once; the body is not waited for.
+	release, _ := releaser(t)
+	f.handlers["sized"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Length", "1")
+		w.WriteHeader(http.StatusAccepted)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-release
+	}
+	b := startBridge(t, connectTo(socket).connect, nil)
+	b.send(request(1, "json"))
+	requireResult(t, b.nextMsg(), "1")
+	b.send(request(2, "chunked"))
+	requireResult(t, b.nextMsg(), "2")
+	b.send(request(3, "empty"))
+	requireError(t, b.nextMsg(), "3", reasonResponseIncomplete, http.StatusAccepted, "")
+	b.send(request(4, "text"))
+	requireError(t, b.nextMsg(), "4", reasonHTTPError, http.StatusAccepted, "")
+	b.send(request(5, "sync"))
+	requireResult(t, b.nextMsg(), "5")
+	b.send(request(6, "sized"))
+	requireError(t, b.nextMsg(), "6", reasonHTTPError, http.StatusAccepted, "")
+}
+
+// TestProxyBatchHTTPError: an unmarked answer that is not 2xx, whose body
+// answers requests of a batch with errors, passes those on; the other
+// requests get http_error (§7.2; P6).
+func TestProxyBatchHTTPError(t *testing.T) {
+	f, socket := newFakeHub(t)
+	var calls atomic.Int32
+	f.handlers["batch"] = func(w http.ResponseWriter, id json.RawMessage, body []byte) {
+		switch calls.Add(1) {
+		case 1:
+			jsonBody(http.StatusBadRequest, `{"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"bad params"}}`)(w, id, body)
+		case 2:
+			jsonBody(http.StatusBadRequest, `[{"jsonrpc":"2.0","id":20,"error":{"code":-32602,"message":"a"}},{"jsonrpc":"2.0","id":21,"error":{"code":-32602,"message":"b"}}]`)(w, id, body)
+		case 3:
+			// An id that does not wait is passed on as it is, as in a 2xx.
+			jsonBody(http.StatusBadRequest, `[{"jsonrpc":"2.0","id":40,"error":{"code":-32602,"message":"a"}},{"jsonrpc":"2.0","id":99,"error":{"code":-32602,"message":"b"}}]`)(w, id, body)
+		default:
+			// Two answers for one id: not passed on (one answer per id).
+			jsonBody(http.StatusBadRequest, `[{"jsonrpc":"2.0","id":50,"error":{"code":-32602,"message":"a"}},{"jsonrpc":"2.0","id":50,"error":{"code":-32602,"message":"b"}}]`)(w, id, body)
+		}
+	}
+	b := startBridge(t, connectTo(socket).connect, nil)
+	b.send(`[{"jsonrpc":"2.0","id":10,"method":"a"},{"jsonrpc":"2.0","id":11,"method":"b"}]`)
+	if got, want := string(b.next()), `{"jsonrpc":"2.0","id":10,"error":{"code":-32602,"message":"bad params"}}`+"\n"; got != want {
+		t.Fatalf("stdout %q, want %q", got, want)
+	}
+	requireError(t, b.nextMsg(), "11", reasonHTTPError, http.StatusBadRequest, "")
+	b.send(`[{"jsonrpc":"2.0","id":20,"method":"a"},{"jsonrpc":"2.0","id":21,"method":"b"}]`)
+	if got, want := string(b.next()), `[{"jsonrpc":"2.0","id":20,"error":{"code":-32602,"message":"a"}},{"jsonrpc":"2.0","id":21,"error":{"code":-32602,"message":"b"}}]`+"\n"; got != want {
+		t.Fatalf("stdout %q, want %q", got, want)
+	}
+	b.send(request(30, "sync"))
+	requireResult(t, b.nextMsg(), "30")
+	// P6 of the second review: the waiting ids are used one per element.
+	b.send(`[{"jsonrpc":"2.0","id":40,"method":"a"},{"jsonrpc":"2.0","id":41,"method":"b"}]`)
+	if got, want := string(b.next()), `[{"jsonrpc":"2.0","id":40,"error":{"code":-32602,"message":"a"}},{"jsonrpc":"2.0","id":99,"error":{"code":-32602,"message":"b"}}]`+"\n"; got != want {
+		t.Fatalf("stdout %q, want %q", got, want)
+	}
+	requireError(t, b.nextMsg(), "41", reasonHTTPError, http.StatusBadRequest, "")
+	b.send(`[{"jsonrpc":"2.0","id":50,"method":"a"},{"jsonrpc":"2.0","id":51,"method":"b"}]`)
+	got := b.collect(2)
+	requireError(t, got["50"], "50", reasonHTTPError, http.StatusBadRequest, "")
+	requireError(t, got["51"], "51", reasonHTTPError, http.StatusBadRequest, "")
+	b.send(request(60, "sync"))
+	requireResult(t, b.nextMsg(), "60")
+}
+
+// TestProxyMarkWithoutBody: the mark of the hub is enough (§7.1): the relay
+// acts on the headers, and does not wait for a body that does not end (P4).
+// The same for the 404 of a lost session (§6.4).
+func TestProxyMarkWithoutBody(t *testing.T) {
+	f, socket := newFakeHub(t)
+	release, _ := releaser(t)
+	stalled := func(mark string, status int) func(http.ResponseWriter, json.RawMessage, []byte) {
+		return func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+			if mark != "" {
+				w.Header().Set(hub.RelayErrorHeader, mark)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"error":`)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-release
+		}
+	}
+	f.handlers["initialize"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		writeResult(w, id, map[string]any{"protocolVersion": "2025-11-25"})
+	}
+	f.handlers["shutting"] = stalled(hub.CodeShuttingDown, http.StatusServiceUnavailable)
+	f.handlers["exited"] = stalled(hub.CodeUpstreamExited, http.StatusServiceUnavailable)
+	f.handlers["gone"] = stalled("", http.StatusNotFound)
+	b := startBridge(t, connectTo(socket).connect, nil)
+	b.send(request(1, "shutting"))
+	requireError(t, b.nextMsg(), "1", reasonHubError, http.StatusServiceUnavailable, hub.CodeShuttingDown)
+	b.send(request(2, "exited"))
+	requireError(t, b.nextMsg(), "2", reasonHubError, http.StatusServiceUnavailable, hub.CodeUpstreamExited)
+	b.send(initializeRequest(3, "2025-11-25"))
+	requireResult(t, b.nextMsg(), "3")
+	b.send(request(4, "gone"))
+	requireError(t, b.nextMsg(), "4", reasonSessionLost, http.StatusNotFound, "")
+	var re *Error
+	if err := b.wait(); !errors.As(err, &re) || re.Kind != KindLost {
+		t.Fatalf("run = %v, want KindLost", err)
+	}
+}
+
+// TestProxyInitializeNotForHeader: an answer to initialize whose
+// Mcp-Session-Id or protocolVersion cannot be sent in a header is not passed
+// on: the request gets response_incomplete (§7.3, §7.4) before anything of
+// the answer is on stdout, stderr has a fixed line without the value, nothing
+// is kept, and the relay goes on (the orchestrator's decision on P7,
+// 2026-12-07). A session id that is not visible ASCII comes through the
+// transport when its bytes are not control bytes (here: non-ASCII).
+func TestProxyInitializeNotForHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name, session, version string
+		// form: "" (one object), "array" (the answer in an array), "sse"
+		// (an SSE event with an id).
+		form string
+	}{
+		{"session", "qq-é", "2025-11-25", ""},
+		{"sessionspace", "qq 1", "2025-11-25", ""},
+		{"version", "qq-1", "qq-2025é", ""},
+		{"emptyversion", "", "", ""},
+		{"array", "qq-1", "", "array"},
+		{"sse", "qq-1", "qq-2025é", "sse"},
+		// The header is there, with an empty value (P7).
+		{"emptysession", "-", "2025-11-25", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, socket := newFakeHub(t)
+			f.handlers["initialize"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+				switch tc.session {
+				case "":
+				case "-":
+					w.Header()["Mcp-Session-Id"] = []string{""}
+				default:
+					w.Header().Set("Mcp-Session-Id", tc.session)
+				}
+				answer, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": tc.version}})
+				switch tc.form {
+				case "array":
+					jsonBody(http.StatusOK, "["+string(answer)+"]")(w, id, nil)
+				case "sse":
+					writeSSE(w, "id: 7\ndata: "+string(answer)+"\n\n")
+				default:
+					writeResult(w, id, map[string]any{"protocolVersion": tc.version})
+				}
+			}
+			b := startBridge(t, connectTo(socket).connect, nil)
+			b.send(initializeRequest(1, "2025-11-25"))
+			requireError(t, b.nextMsg(), "1", reasonResponseIncomplete, http.StatusOK, "")
+			b.send(request(2, "tools/list"))
+			requireResult(t, b.nextMsg(), "2")
+			h := f.header("tools/list")
+			if v := h.Values("Mcp-Session-Id"); len(v) != 0 {
+				t.Fatalf("tools/list carried Mcp-Session-Id %q", v)
+			}
+			if v := h.Values("MCP-Protocol-Version"); len(v) != 0 {
+				t.Fatalf("tools/list carried MCP-Protocol-Version %q", v)
+			}
+			stderr := b.stderr.String()
+			if !strings.Contains(stderr, "cannot be sent in a header") || strings.Count(stderr, "\n") != 1 {
+				t.Fatalf("stderr, want the one fixed line: %q", stderr)
+			}
+			if strings.Contains(stderr, "qq") || strings.Contains(stderr, "2025") {
+				t.Fatalf("stderr repeats a value of the hub: %q", stderr)
+			}
+			b.closeStdin()
+			if err := b.wait(); err != nil {
+				t.Fatalf("run = %v, want nil (the relay goes on)", err)
+			}
+		})
+	}
+}
+
 // --- Sending again (§7.5) -------------------------------------------------
 
 // TestProxyRetry: a message is sent again once, after a look at the hub,
@@ -1507,6 +1824,116 @@ func TestProxyRetry(t *testing.T) {
 	}
 }
 
+// TestProxyLookWithSession: a look at the hub is shared only while the session
+// state is the one it was asked with (the orchestrator's decision on D8,
+// 2026-12-07). The answer to initialize, with a session, comes while the look
+// that a message sent again asked for without a session still runs; before
+// that message goes again, connect is asked once more, with the session.
+func TestProxyLookWithSession(t *testing.T) {
+	f, socket := newFakeHub(t)
+	initRelease, answerInit := releaser(t)
+	lookGate, openLook := releaser(t)
+	f.handlers["initialize"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+		<-initRelease
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		writeResult(w, id, map[string]any{"protocolVersion": "2025-11-25"})
+	}
+	var exited atomic.Int32
+	f.handlers["exited"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+		if exited.Add(1) == 1 {
+			w.Header().Set(hub.RelayErrorHeader, hub.CodeUpstreamExited)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeResult(w, id, map[string]any{})
+	}
+	var mu sync.Mutex
+	var calls []connectCall
+	looking := make(chan struct{})
+	connect := func(ctx context.Context, respawn, session bool) (string, error) {
+		mu.Lock()
+		calls = append(calls, connectCall{respawn: respawn, session: session})
+		n := len(calls)
+		mu.Unlock()
+		if n == 2 {
+			close(looking)
+			select {
+			case <-lookGate:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		return socket, nil
+	}
+	b := startBridge(t, connect, nil)
+
+	b.send(initializeRequest(1, "2025-11-25"))
+	b.send(request(2, "exited"))
+	waitClosed(t, looking, "the look at the hub after upstream_exited")
+	answerInit()
+	requireResult(t, b.nextMsg(), "1")
+	openLook()
+	requireResult(t, b.nextMsg(), "2")
+
+	mu.Lock()
+	got := slices.Clone(calls)
+	mu.Unlock()
+	want := []connectCall{{respawn: false, session: false}, {respawn: true, session: false}, {respawn: true, session: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("connect calls = %v, want %v", got, want)
+	}
+	if n := exited.Load(); n != 2 {
+		t.Fatalf("the message reached the hub %d times, want 2", n)
+	}
+}
+
+// TestProxyLookWithSessionLater: the same, when the message fails on the old
+// hub only after the look without a session has ended and the session came.
+func TestProxyLookWithSessionLater(t *testing.T) {
+	f, socket := newFakeHub(t)
+	initRelease, answerInit := releaser(t)
+	slowRelease, answerSlow := releaser(t)
+	f.handlers["initialize"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+		<-initRelease
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		writeResult(w, id, map[string]any{"protocolVersion": "2025-11-25"})
+	}
+	exitOnce := func(wait <-chan struct{}) func(http.ResponseWriter, json.RawMessage, []byte) {
+		var n atomic.Int32
+		return func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+			if n.Add(1) == 1 {
+				<-wait
+				w.Header().Set(hub.RelayErrorHeader, hub.CodeUpstreamExited)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			writeResult(w, id, map[string]any{})
+		}
+	}
+	now := make(chan struct{})
+	close(now)
+	f.handlers["slow"] = exitOnce(slowRelease)
+	f.handlers["exited"] = exitOnce(now)
+	c := connectTo(socket)
+	b := startBridge(t, c.connect, nil)
+
+	// Both go to the first hub; "exited" makes the relay look at the hub
+	// (no session yet) and use it again, while "slow" still waits there.
+	b.send(initializeRequest(1, "2025-11-25"))
+	b.send(request(2, "slow"))
+	b.send(request(3, "exited"))
+	requireResult(t, b.nextMsg(), "3")
+	answerInit()
+	requireResult(t, b.nextMsg(), "1")
+	answerSlow()
+	requireResult(t, b.nextMsg(), "2")
+
+	want := []connectCall{{respawn: false, session: false}, {respawn: true, session: false}, {respawn: true, session: true}}
+	if got := c.callList(); !slices.Equal(got, want) {
+		t.Fatalf("connect calls = %v, want %v", got, want)
+	}
+}
+
 // TestProxyKeepAliveExited sends requests of 16 KiB and 300 KiB to a hub
 // whose upstream has exited: every one is read as 503 upstream_exited, none
 // as a failed write (the relay keeps the connection alive; §6.3, §12.3).
@@ -1515,17 +1942,39 @@ func TestProxyKeepAliveExited(t *testing.T) {
 	h := newTestHub(t, up.url(t), nil)
 	close(h.upstreamDone)
 	c := connectTo(h.socket)
-	b := startBridge(t, c.connect, nil)
+	var mu sync.Mutex
+	var causes []failure
+	b := startBridge(t, c.connect, func(p *proxy) {
+		p.retried = func(cause failure) {
+			mu.Lock()
+			causes = append(causes, cause)
+			mu.Unlock()
+		}
+	})
 	id := 0
 	for _, size := range []int{16 << 10, 300 << 10} {
 		for range 20 {
 			id++
 			b.send(sized(id, size))
+			// The second attempt.
 			requireError(t, b.nextMsg(), fmt.Sprint(id), reasonHubError, http.StatusServiceUnavailable, hub.CodeUpstreamExited)
 		}
 	}
 	if n := len(c.callList()); n != 1+id {
 		t.Fatalf("%d connect calls, want %d", n, 1+id)
+	}
+	// The first attempt of every request was read as the hub's refusal, not
+	// as a write that failed (T2).
+	mu.Lock()
+	defer mu.Unlock()
+	want := failure{reason: reasonHubError, status: http.StatusServiceUnavailable, relayError: hub.CodeUpstreamExited}
+	if len(causes) != id {
+		t.Fatalf("%d messages sent again, want %d", len(causes), id)
+	}
+	for i, cause := range causes {
+		if cause != want {
+			t.Errorf("request %d was sent again for %+v, want %+v", i+1, cause, want)
+		}
 	}
 	if s := b.stderr.String(); s != "" {
 		t.Fatalf("stderr: %q", s)
@@ -1537,8 +1986,10 @@ func TestProxyKeepAliveExited(t *testing.T) {
 func TestProxyNotifyTimeout(t *testing.T) {
 	up := newTestUpstream(t)
 	release, _ := releaser(t)
+	arrived := make(chan struct{})
 	up.hook = func(_ http.ResponseWriter, r *http.Request, c upstreamCall) bool {
 		if c.method == "notifications/stuck" {
+			close(arrived)
 			select {
 			case <-release:
 			case <-r.Context().Done():
@@ -1548,8 +1999,29 @@ func TestProxyNotifyTimeout(t *testing.T) {
 		return false
 	}
 	h := newTestHub(t, up.url(t), nil)
-	b := startBridge(t, connectTo(h.socket).connect, func(p *proxy) { p.notifyTimeout = 50 * time.Millisecond })
+	// The deadline is ended by the test, once the notification is at the
+	// upstream (T3).
+	var mu sync.Mutex
+	var fire func()
+	armed := make(chan struct{})
+	b := startBridge(t, connectTo(h.socket).connect, func(p *proxy) {
+		p.afterFunc = func(_ time.Duration, f func()) func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if fire == nil {
+				fire = f
+				close(armed)
+			}
+			return func() bool { return true }
+		}
+	})
 	b.send(notification("notifications/stuck"))
+	waitClosed(t, arrived, "the notification at the upstream")
+	waitClosed(t, armed, "the deadline of the notification")
+	mu.Lock()
+	f := fire
+	mu.Unlock()
+	f()
 	b.send(request(1, "tools/list"))
 	requireResult(t, b.nextMsg(), "1")
 	b.stderr.waitFor(t, `the hub did not answer the notification "notifications/stuck" in time`)
@@ -1571,10 +2043,17 @@ func TestProxyStdinEnd(t *testing.T) {
 			return false
 		}
 		h := newTestHub(t, up.url(t), nil)
-		b := startBridge(t, connectTo(h.socket).connect, func(p *proxy) { p.endGrace = waitLimit })
+		grace := make(chan struct{})
+		b := startBridge(t, connectTo(h.socket).connect, func(p *proxy) {
+			p.endGrace = waitLimit
+			p.graceStarted = func() { close(grace) }
+		})
 		b.send(request(1, "tools/call"))
 		up.waitCalls(t, 1)
 		b.closeStdin()
+		// The answer comes only once the relay waits after the end of
+		// stdin (T3).
+		waitClosed(t, grace, "the wait after the end of stdin")
 		releaseNow()
 		requireResult(t, b.nextMsg(), "1")
 		if err := b.wait(); err != nil {
@@ -1600,7 +2079,7 @@ func TestProxyStdinEnd(t *testing.T) {
 		if err := b.wait(); err != nil {
 			t.Fatal(err)
 		}
-		<-canceled
+		waitClosed(t, canceled, "the cancellation at the upstream")
 		b.noMore()
 	})
 }
@@ -1629,12 +2108,34 @@ func TestProxySignal(t *testing.T) {
 	if err := b.wait(); err != nil {
 		t.Fatal(err)
 	}
-	<-canceled
+	waitClosed(t, canceled, "the cancellation at the upstream")
 	b.noMore()
 	calls := up.waitCalls(t, 3)
 	if last := calls[len(calls)-1]; last.httpMethod != http.MethodDelete || last.header.Get("Mcp-Session-Id") != "sess-1" {
 		t.Fatalf("last upstream request %s %v", last.httpMethod, last.header)
 	}
+}
+
+// TestProxySignalDuringStream: a signal while the answer of a request is
+// being read cancels the request without an answer (§6.7, §9.1): the end of
+// the stream that the cancellation causes is not a response_incomplete.
+func TestProxySignalDuringStream(t *testing.T) {
+	f, socket := newFakeHub(t)
+	release, _ := releaser(t)
+	f.handlers["stream"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+		writeSSE(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")
+		<-release
+	}
+	b := startBridge(t, connectTo(socket).connect, nil)
+	b.send(request(1, "stream"))
+	if m := b.nextMsg(); m.Method != "notifications/progress" {
+		t.Fatalf("stdout %s", m.raw)
+	}
+	b.cancel()
+	if err := b.wait(); err != nil {
+		t.Fatal(err)
+	}
+	b.noMore()
 }
 
 // TestProxyStdoutFails: when stdout cannot be written, the relay stops, the
@@ -1659,7 +2160,7 @@ func TestProxyStdoutFails(t *testing.T) {
 	if err := b.wait(); err != nil {
 		t.Fatal(err)
 	}
-	<-canceled
+	waitClosed(t, canceled, "the cancellation at the upstream")
 }
 
 // TestProxyEndWhileConnecting: when stdin ends or ctx ends while the relay
@@ -1681,7 +2182,7 @@ func TestProxyEndWhileConnecting(t *testing.T) {
 			if err := b.wait(); err != nil {
 				t.Fatal(err)
 			}
-			<-c.canceled
+			waitClosed(t, c.canceled, "the cancellation of connect")
 			b.noMore()
 		})
 	}
@@ -1715,6 +2216,604 @@ func TestProxyFirstConnectFails(t *testing.T) {
 	b.noMore()
 }
 
+// TestProxyEndWhileWaiting: while the relay waits for the status of a
+// notification (§6.6), it still sees the end of stdin, and the end of the
+// relay that another exchange brings (D2). The deadline of the notification
+// is longer than the test.
+func TestProxyEndWhileWaiting(t *testing.T) {
+	t.Run("stdin", func(t *testing.T) {
+		f, socket := newFakeHub(t)
+		release, _ := releaser(t)
+		arrived := make(chan struct{})
+		f.handlers["notifications/stalled"] = func(http.ResponseWriter, json.RawMessage, []byte) {
+			close(arrived)
+			<-release
+		}
+		grace := make(chan struct{})
+		b := startBridge(t, connectTo(socket).connect, func(p *proxy) {
+			p.notifyTimeout = 2 * waitLimit
+			p.endGrace = time.Millisecond
+			p.graceStarted = func() { close(grace) }
+		})
+		b.send(notification("notifications/stalled"))
+		waitClosed(t, arrived, "the notification at the hub")
+		b.closeStdin()
+		waitClosed(t, grace, "the wait after the end of stdin")
+		if err := b.wait(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("lost", func(t *testing.T) {
+		f, socket := newFakeHub(t)
+		release, _ := releaser(t)
+		gone, goneNow := releaser(t)
+		heldArrived, stalledArrived := make(chan struct{}), make(chan struct{})
+		f.handlers["initialize"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			writeResult(w, id, map[string]any{"protocolVersion": "2025-11-25"})
+		}
+		f.handlers["held"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+			close(heldArrived)
+			<-gone
+			w.WriteHeader(http.StatusNotFound)
+		}
+		f.handlers["notifications/stalled"] = func(http.ResponseWriter, json.RawMessage, []byte) {
+			close(stalledArrived)
+			<-release
+		}
+		b := startBridge(t, connectTo(socket).connect, func(p *proxy) { p.notifyTimeout = 2 * waitLimit })
+		b.send(initializeRequest(1, "2025-11-25"))
+		requireResult(t, b.nextMsg(), "1")
+		b.send(request(2, "held"))
+		waitClosed(t, heldArrived, "the request at the hub")
+		b.send(notification("notifications/stalled"))
+		waitClosed(t, stalledArrived, "the notification at the hub")
+		goneNow()
+		requireError(t, b.nextMsg(), "2", reasonSessionLost, http.StatusNotFound, "")
+		var re *Error
+		if err := b.wait(); !errors.As(err, &re) || re.Kind != KindLost {
+			t.Fatalf("run = %v, want KindLost", err)
+		}
+	})
+}
+
+// TestProxyDeleteWhileLooking: when stdin ends while the relay looks at the
+// hub again before it sends a message a second time, the session is still
+// ended with DELETE, on the hub it had (§6.7; D7).
+func TestProxyDeleteWhileLooking(t *testing.T) {
+	f, socket := newFakeHub(t)
+	f.handlers["initialize"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		writeResult(w, id, map[string]any{"protocolVersion": "2025-11-25"})
+	}
+	f.handlers["exited"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+		w.Header().Set(hub.RelayErrorHeader, hub.CodeUpstreamExited)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	var calls atomic.Int32
+	looking := make(chan struct{})
+	connect := func(ctx context.Context, _, _ bool) (string, error) {
+		if calls.Add(1) == 1 {
+			return socket, nil
+		}
+		close(looking)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	b := startBridge(t, connect, nil)
+	b.send(initializeRequest(1, "2025-11-25"))
+	requireResult(t, b.nextMsg(), "1")
+	b.send(request(2, "exited"))
+	waitClosed(t, looking, "the second look at the hub")
+	b.closeStdin()
+	if err := b.wait(); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(http.MethodDelete); n != 1 {
+		t.Fatalf("DELETE reached the hub %d times, want 1", n)
+	}
+	if s := f.header(http.MethodDelete).Get("Mcp-Session-Id"); s != "sess-1" {
+		t.Fatalf("DELETE with session %q", s)
+	}
+}
+
+// bigRequest returns a request of 8 MiB: more than a socket holds, so that its
+// write does not end while the hub does not read it.
+func bigRequest(id int) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"pad":"%s"}}`, id, strings.Repeat("x", 8<<20))
+}
+
+// stuckHub serves a fake hub that never reads a request body over 1 MiB and
+// never answers it (arrived is closed when the first one is there), and
+// answers the others with answer.
+func stuckHub(t *testing.T, answer func(w http.ResponseWriter, r *http.Request, id json.RawMessage)) (socket string, arrived chan struct{}) {
+	t.Helper()
+	release, _ := releaser(t)
+	arrived = make(chan struct{})
+	var once sync.Once
+	socket = serveFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > 1<<20 {
+			once.Do(func() { close(arrived) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		_, id := methodOf(body)
+		answer(w, r, id)
+	})
+	return socket, arrived
+}
+
+// TestProxyEndWhileWriteStuck: while the write of a request does not end (the
+// hub does not read it) and the next line waits, the end of stdin still
+// starts the wait after it (§6.7; the rest of D2 in the second review).
+func TestProxyEndWhileWriteStuck(t *testing.T) {
+	socket, arrived := stuckHub(t, func(w http.ResponseWriter, _ *http.Request, id json.RawMessage) {
+		writeResult(w, id, map[string]any{})
+	})
+	grace := make(chan struct{})
+	gated := make(chan bool, 8)
+	b := startBridge(t, connectTo(socket).connect, func(p *proxy) {
+		p.endGrace = time.Millisecond
+		p.graceStarted = func() { close(grace) }
+		p.gotLine = func(g bool) { gated <- g }
+	})
+	nextGated := func() bool {
+		t.Helper()
+		select {
+		case g := <-gated:
+			return g
+		case <-time.After(waitLimit):
+			t.Fatalf("the main loop did not receive a line within %s", waitLimit)
+			return false
+		}
+	}
+	b.send(bigRequest(1))
+	nextGated()
+	waitClosed(t, arrived, "the big request at the hub")
+	b.send(request(2, "ping"))
+	if !nextGated() {
+		t.Fatal("the next line was taken while the request was being written")
+	}
+	b.closeStdin()
+	waitClosed(t, grace, "the wait after the end of stdin")
+	if err := b.wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestProxyLookFailsWhileWriteStuck: while the write of a request does not
+// end, a look at the hub that another exchange asked for, and that fails,
+// still ends the relay with its error (N1 of the second review).
+func TestProxyLookFailsWhileWriteStuck(t *testing.T) {
+	exitGate, exitNow := releaser(t)
+	socket, arrived := stuckHub(t, func(w http.ResponseWriter, r *http.Request, _ json.RawMessage) {
+		select {
+		case <-exitGate:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set(hub.RelayErrorHeader, hub.CodeUpstreamExited)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	lost := &Error{Kind: KindLost, Err: errors.New("test: the hub is gone")}
+	c := connectTo(socket)
+	c.answers = append(c.answers, connectAnswer{err: lost})
+	b := startBridge(t, c.connect, nil)
+	b.send(request(1, "tools/call"))
+	b.send(bigRequest(2))
+	waitClosed(t, arrived, "the big request at the hub")
+	exitNow()
+	got := b.collect(2)
+	requireError(t, got["1"], "1", reasonHubUnavailable, 0, "")
+	requireError(t, got["2"], "2", reasonHubUnavailable, 0, "")
+	if err := b.wait(); err != lost { //nolint:errorlint // the very value of connect
+		t.Fatalf("run = %v, want the error of connect", err)
+	}
+}
+
+// TestProxyDeleteBeforeInitializeAnswer: a session id that came with the
+// headers of the answer to initialize is ended with DELETE, also when the
+// relay ends before the answer itself came (N3 of the second review).
+func TestProxyDeleteBeforeInitializeAnswer(t *testing.T) {
+	f, socket := newFakeHub(t)
+	release, _ := releaser(t)
+	f.handlers["initialize"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-release
+	}
+	b := startBridge(t, connectTo(socket).connect, func(p *proxy) { p.endGrace = time.Millisecond })
+	b.send(initializeRequest(1, "2025-11-25"))
+	if m := b.nextMsg(); m.Method != "notifications/progress" {
+		t.Fatalf("stdout got %+v first", m)
+	}
+	b.closeStdin()
+	if err := b.wait(); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(http.MethodDelete); n != 1 {
+		t.Fatalf("DELETE reached the hub %d times, want 1", n)
+	}
+	if s := f.header(http.MethodDelete).Get("Mcp-Session-Id"); s != "sess-1" {
+		t.Fatalf("DELETE with session %q", s)
+	}
+}
+
+// TestProxyLookWithSessionQueued: two messages sent again share a look at the
+// hub without a session; the session comes after the first of them went
+// again. Before the second goes, connect is asked again, with the session
+// (the rest of D8 in the second review).
+func TestProxyLookWithSessionQueued(t *testing.T) {
+	f, socket := newFakeHub(t)
+	initGate, answerInit := releaser(t)
+	rGate, failR := releaser(t)
+	nGate, failN := releaser(t)
+	n2Gate, answerN2 := releaser(t)
+	n2Arrived := make(chan struct{})
+	f.handlers["initialize"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+		<-initGate
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		writeResult(w, id, map[string]any{"protocolVersion": "2025-11-25"})
+	}
+	var rCalls, nCalls atomic.Int32
+	f.handlers["slow"] = func(w http.ResponseWriter, id json.RawMessage, _ []byte) {
+		if rCalls.Add(1) == 1 {
+			<-rGate
+			w.Header().Set(hub.RelayErrorHeader, hub.CodeUpstreamExited)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeResult(w, id, map[string]any{})
+	}
+	f.handlers["notifications/x"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+		if nCalls.Add(1) == 1 {
+			<-nGate
+			w.Header().Set(hub.RelayErrorHeader, hub.CodeUpstreamExited)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		close(n2Arrived)
+		<-n2Gate
+		w.WriteHeader(http.StatusAccepted)
+	}
+	var mu sync.Mutex
+	var calls []connectCall
+	looking := make(chan struct{})
+	lookGate, openLook := releaser(t)
+	connect := func(ctx context.Context, respawn, session bool) (string, error) {
+		mu.Lock()
+		calls = append(calls, connectCall{respawn: respawn, session: session})
+		n := len(calls)
+		mu.Unlock()
+		if n == 2 {
+			close(looking)
+			select {
+			case <-lookGate:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		return socket, nil
+	}
+	b := startBridge(t, connect, nil)
+
+	b.send(initializeRequest(1, "2025-11-25"))
+	b.send(request(2, "slow"))
+	b.send(notification("notifications/x"))
+	// The request fails first: the relay looks at the hub (no session).
+	failR()
+	waitClosed(t, looking, "the look at the hub")
+	// The notification fails on the same hub: it shares that look.
+	failN()
+	openLook()
+	// The notification goes again first; while it waits for its status,
+	// the session comes.
+	waitClosed(t, n2Arrived, "the notification sent again")
+	answerInit()
+	requireResult(t, b.nextMsg(), "1")
+	answerN2()
+	requireResult(t, b.nextMsg(), "2")
+
+	mu.Lock()
+	got := slices.Clone(calls)
+	mu.Unlock()
+	want := []connectCall{{respawn: false, session: false}, {respawn: true, session: false}, {respawn: true, session: true}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("connect calls = %v, want %v", got, want)
+	}
+}
+
+// TestProxyQueueBudget: while the hub is not there, the lines that wait stay
+// within the budget of bytes (§6.2; D6): a line that does not fit is not
+// taken into the queue until the hub is there. The main loop holds it, and
+// the stdin reader holds at most one more line, read ahead.
+func TestProxyQueueBudget(t *testing.T) {
+	up := newTestUpstream(t)
+	h := newTestHub(t, up.url(t), nil)
+	c := connectTo(h.socket)
+	c.gate = make(chan struct{})
+	var mu sync.Mutex
+	most := 0
+	second := make(chan struct{})
+	var lines atomic.Int32
+	b := startBridge(t, c.connect, func(p *proxy) {
+		p.maxQueued = 100
+		p.onQueue = func(_, bytes int) {
+			mu.Lock()
+			most = max(most, bytes)
+			mu.Unlock()
+		}
+		p.gotLine = func(bool) {
+			if lines.Add(1) == 2 {
+				close(second)
+			}
+		}
+	})
+	b.send(sized(1, 60))
+	b.send(sized(2, 60))
+	// The main loop has the second line before the hub is there.
+	waitClosed(t, second, "the second line at the main loop")
+	close(c.gate)
+	got := b.collect(2)
+	requireResult(t, got["1"], "1")
+	requireResult(t, got["2"], "2")
+	mu.Lock()
+	defer mu.Unlock()
+	if most > 100 {
+		t.Fatalf("%d bytes waited for the hub, over the budget of 100", most)
+	}
+}
+
+// TestProxyStderrOneWriter: the lines of the stdin reader and of the
+// exchanges go to stderr through one writer (D10): Options.Stderr may be a
+// plain bytes.Buffer. A second writer is what the race detector sees.
+func TestProxyStderrOneWriter(t *testing.T) {
+	f, socket := newFakeHub(t)
+	release, releaseNow := releaser(t)
+	arrived := make(chan struct{})
+	f.handlers["notifications/bad"] = func(w http.ResponseWriter, _ json.RawMessage, _ []byte) {
+		close(arrived)
+		<-release
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+	var stderr bytes.Buffer
+	inR, inW := io.Pipe()
+	t.Cleanup(func() { _ = inR.Close(); _ = inW.Close() })
+	p := newProxy(Options{Stdin: inR, Stdout: io.Discard, Stderr: &stderr}, connectTo(socket).connect)
+	// The wait after the end of stdin lasts until the notification is
+	// answered: the end of stdin may come first.
+	p.endGrace = 2 * waitLimit
+	done := make(chan error, 1)
+	go func() { done <- p.run(context.Background()) }()
+	go func() { _, _ = io.WriteString(inW, notification("notifications/bad")+"\n") }()
+	// The notification is at the hub (sent: the hub was there), so the end
+	// of stdin cannot come before it. Then the reader (the last line) and
+	// the exchange (the status) write to stderr, in no fixed order.
+	waitClosed(t, arrived, "the notification at the hub")
+	go func() {
+		_, _ = io.WriteString(inW, "partial")
+		_ = inW.Close()
+	}()
+	releaseNow()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(waitLimit):
+		t.Fatalf("the relay did not end within %s", waitLimit)
+	}
+	s := stderr.String()
+	for _, want := range []string{"HTTP status 500", "had no line break"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("stderr %q has no %q", s, want)
+		}
+	}
+}
+
+// gateStep runs f, a callback of the transport, and reports whether the
+// exchange let the main loop go on in it. The "go on" goes over an
+// unbuffered channel, so the answer does not depend on timing.
+func gateStep(t *testing.T, x *exchange, f func()) bool {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		f()
+		close(done)
+	}()
+	select {
+	case <-x.progress:
+		waitClosed(t, done, "the end of the callback")
+		return true
+	case <-done:
+		return false
+	case <-time.After(waitLimit):
+		t.Fatalf("the callback did not return within %s", waitLimit)
+	}
+	return false
+}
+
+// TestExchangeGate: when the main loop may go on after a message (§6.6),
+// with the callbacks of the transport called by hand (T1, D3). A request
+// goes on once it was written to the end; while an attempt writes it, a
+// response that came first does not let it go on. A notification goes on
+// with its status, not with its write.
+func TestExchangeGate(t *testing.T) {
+	p := newProxy(Options{Stdout: io.Discard}, nil)
+	exchangeFor := func(line string) (*exchange, *httptrace.ClientTrace) {
+		_, _, msg := classify([]byte(line))
+		x := p.newExchange(context.Background(), &queued{msg: msg}, 1)
+		return x, x.trace()
+	}
+	failed := httptrace.WroteRequestInfo{Err: errors.New("test: the write failed")}
+
+	x, tr := exchangeFor(request(1, "tools/call"))
+	tr.GotConn(httptrace.GotConnInfo{})
+	if x.writeWait() == nil {
+		t.Fatal("a request may go on while it is being written")
+	}
+	if gateStep(t, x, func() { tr.WroteRequest(failed) }) {
+		t.Fatal("a write that failed let the main loop go on")
+	}
+	if x.writeWait() != nil {
+		t.Fatal("the attempt ended, but the request still waits for it")
+	}
+	tr.GotConn(httptrace.GotConnInfo{}) // the transport tries again
+	wait := x.writeWait()
+	if wait == nil {
+		t.Fatal("a request may go on while it is being written again")
+	}
+	if !gateStep(t, x, func() { tr.WroteRequest(httptrace.WroteRequestInfo{}) }) {
+		t.Fatal("a request written to the end did not let the main loop go on")
+	}
+	select {
+	case <-wait:
+	default:
+		t.Fatal("the end of the write was not told")
+	}
+
+	n, tn := exchangeFor(notification("notifications/x"))
+	tn.GotConn(httptrace.GotConnInfo{})
+	if gateStep(t, n, func() { tn.WroteRequest(httptrace.WroteRequestInfo{}) }) {
+		t.Fatal("a notification went on when it was written")
+	}
+}
+
+// TestExchangeStatusBeforeWritten: a request whose status comes while its body
+// is still being written does not let the main loop go on at the status
+// (§6.6; review D3). The fake hub answers with an SSE stream at once, without
+// reading the body (8 MiB, more than a socket holds), and holds the stream
+// open after a first event. That event reaches stdout while the "go on" must
+// not have been given; the answer and the end of the stream come after the
+// release, and only then the "go on".
+func TestExchangeStatusBeforeWritten(t *testing.T) {
+	release, releaseNow := releaser(t)
+	socket := serveFakeHub(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n")
+	})
+	outR, outW := io.Pipe()
+	t.Cleanup(func() { _ = outW.Close(); _ = outR.Close() })
+	lines := make(chan []byte, 4)
+	go func() {
+		r := bufio.NewReader(outR)
+		for {
+			line, err := r.ReadBytes('\n')
+			if len(line) > 0 {
+				lines <- line
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	p := newProxy(Options{Stdout: outW}, nil)
+	transport := newHubTransport(socket)
+	t.Cleanup(transport.CloseIdleConnections)
+	pad := strings.Repeat("x", 8<<20)
+	_, _, msg := classify([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"pad":"` + pad + `"}}`))
+	x := p.newExchange(context.Background(), &queued{msg: msg}, 1)
+	t.Cleanup(func() { x.cancel(nil) })
+	p.wg.Add(1)
+	go p.runExchange(x, transport)
+
+	select {
+	case <-x.progress:
+		t.Fatal("the main loop was let go on at the status, while the request was still being written")
+	case line := <-lines:
+		if !strings.Contains(string(line), "notifications/progress") {
+			t.Fatalf("stdout got %q first", line)
+		}
+	case <-time.After(waitLimit):
+		t.Fatalf("no event of the stream within %s", waitLimit)
+	}
+	releaseNow()
+	select {
+	case ev := <-x.progress:
+		if ev != nil {
+			t.Fatalf("the exchange handed over %+v", *ev)
+		}
+	case <-time.After(waitLimit):
+		t.Fatalf("no \"go on\" after the end of the stream within %s", waitLimit)
+	}
+	select {
+	case line := <-lines:
+		if !strings.Contains(string(line), `"id":1`) {
+			t.Fatalf("stdout got %q, want the answer to id 1", line)
+		}
+	case <-time.After(waitLimit):
+		t.Fatalf("no answer to id 1 on stdout within %s", waitLimit)
+	}
+	ended := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(ended)
+	}()
+	waitClosed(t, ended, "the end of the exchange")
+}
+
+// TestExchangeOneAnswer: a request gets one answer (§7.4; D4). Once a
+// message is handed over to be sent again, the end of the exchange answers
+// none of its requests, and a closed exchange hands nothing over; once the
+// relay answered a request, the hub's answer is not written for it, and the
+// other way round.
+func TestExchangeOneAnswer(t *testing.T) {
+	var out bytes.Buffer
+	p := newProxy(Options{Stdout: &out}, nil)
+	exchangeFor := func(id int) *exchange {
+		_, _, msg := classify([]byte(request(id, "tools/call")))
+		return p.newExchange(context.Background(), &queued{msg: msg}, 1)
+	}
+	lost := failure{reason: reasonSessionLost}
+	lines := func() []string { return strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") }
+
+	x := exchangeFor(1)
+	if !x.claimForRetry() {
+		t.Fatal("an open exchange did not hand over its requests")
+	}
+	x.close(&lost)
+	if out.Len() != 0 {
+		t.Fatalf("the end answered a request that was handed over: %s", out.String())
+	}
+	closed := exchangeFor(2)
+	closed.close(nil)
+	if closed.claimForRetry() {
+		t.Fatal("a closed exchange handed over its requests")
+	}
+
+	y := exchangeFor(3)
+	y.close(&lost)
+	if r := y.deliver([]byte(`{"jsonrpc":"2.0","id":3,"result":{}}`)); r != stopped {
+		t.Fatalf("deliver after close = %d", r)
+	}
+	z := exchangeFor(4)
+	z.deliver([]byte(`{"jsonrpc":"2.0","id":4,"result":{}}`))
+	z.close(&lost)
+	got := lines()
+	if len(got) != 2 || !strings.Contains(got[0], `"id":3,"error"`) || got[1] != `{"jsonrpc":"2.0","id":4,"result":{}}` {
+		t.Fatalf("stdout %q", got)
+	}
+}
+
 // --- Pieces ---------------------------------------------------------------
 
 func TestClassify(t *testing.T) {
@@ -1738,6 +2837,12 @@ func TestClassify(t *testing.T) {
 		{line: `[{"jsonrpc":"2.0","id":1,"method":"a"},2,{"jsonrpc":"2.0","method":"n"},{"jsonrpc":"2.0","id":3,"method":"b"}]`, kind: lineSend, ids: []string{"1", "3"}},
 		{line: `[]`, kind: lineSend},
 		{line: `[{"jsonrpc":"2.0","method":"server/discover"},{"jsonrpc":"2.0","id":4,"method":"b"}]`, kind: lineAnswer, answers: []string{`{"jsonrpc":"2.0","id":4,"error":{"code":-32600,"message":"mcp-repo-relay: the message is not a valid JSON-RPC request","data":{"source":"mcp-repo-relay","reason":"invalid_request"}}}`}},
+		// Member names are matched exactly, as JSON-RPC does (P2), after
+		// their escapes are read.
+		{line: `{"jsonrpc":"2.0","id":1,"method":"server/discover","Method":"ping"}`, kind: lineAnswer, answers: []string{`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"` + discoverMessage + `"}}`}},
+		{line: `{"jsonrpc":"2.0","ID":1,"method":"tools/list"}`, kind: lineSend},
+		{line: `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, kind: lineSend, ids: []string{"2"}},
+		{line: `{"jsonrpc":"2.0","id":3,"METHOD":"initialize","method":"x"}`, kind: lineSend, ids: []string{"3"}},
 	} {
 		kind, answers, msg := classify([]byte(tc.line))
 		if kind != tc.kind {
@@ -1766,35 +2871,116 @@ func TestClassify(t *testing.T) {
 
 func TestReadHubMessage(t *testing.T) {
 	for _, tc := range []struct {
-		msg string
-		ids []string
+		msg    string
+		ok     bool
+		ids    []string
+		errors bool
 	}{
-		{`{"jsonrpc":"2.0","id":1,"result":null}`, []string{"1"}},
-		{`{"jsonrpc":"2.0","id":"x","error":{"code":1,"message":"m"}}`, []string{`"x"`}},
-		{`{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage"}`, nil},
-		{`{"jsonrpc":"2.0","method":"notifications/progress"}`, nil},
-		{`{"jsonrpc":"2.0","id":1}`, nil},
-		{`[{"jsonrpc":"2.0","id":1,"result":{}},3,{"jsonrpc":"2.0","id":2,"error":{}}]`, []string{"1", "2"}},
+		{`{"jsonrpc":"2.0","id":1,"result":null}`, true, []string{"1"}, false},
+		{`{"jsonrpc":"2.0","id":"x","error":{"code":1,"message":"m"}}`, true, []string{`"x"`}, true},
+		{`{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage"}`, true, nil, false},
+		{`{"jsonrpc":"2.0","method":"notifications/progress"}`, true, nil, false},
+		{`[{"jsonrpc":"2.0","id":1,"error":{}},{"jsonrpc":"2.0","id":2,"error":{}}]`, true, []string{"1", "2"}, true},
+		{`[{"jsonrpc":"2.0","id":1,"result":{}},{"jsonrpc":"2.0","id":2,"error":{}}]`, true, []string{"1", "2"}, false},
+		// Not a JSON-RPC message (P3): nothing of it is written.
+		{`{"jsonrpc":"2.0","id":1}`, false, nil, false},
+		{`null`, false, nil, false},
+		{`42`, false, nil, false},
+		{`[]`, false, nil, false},
+		{`[{"jsonrpc":"2.0","id":1,"result":{}},3]`, false, nil, false},
+		// Exact member names (P2).
+		{`{"jsonrpc":"2.0","id":1,"Result":{}}`, false, nil, false},
+		{`{"jsonrpc":"2.0","ID":1,"result":{}}`, false, nil, false},
+		{`{"jsonrpc":"2.0","id":1,"result":{},"Method":"x"}`, true, []string{"1"}, false},
 	} {
+		hm, ok := readHubMessage([]byte(tc.msg))
+		if ok != tc.ok {
+			t.Errorf("%s: ok %v, want %v", tc.msg, ok, tc.ok)
+			continue
+		}
 		var ids []string
-		for _, id := range readHubMessage([]byte(tc.msg)).answered {
+		for _, id := range hm.answered {
 			ids = append(ids, string(id))
 		}
-		if !slices.Equal(ids, tc.ids) {
-			t.Errorf("%s: %q, want %q", tc.msg, ids, tc.ids)
+		if !slices.Equal(ids, tc.ids) || hm.errorsOnly != tc.errors {
+			t.Errorf("%s: %q (errors only %v), want %q (%v)", tc.msg, ids, hm.errorsOnly, tc.ids, tc.errors)
 		}
 	}
-	if v, ok := protocolVersion([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`)); !ok || v != "2025-06-18" {
-		t.Errorf("protocolVersion = %q, %v", v, ok)
+	one := idKey(json.RawMessage("1"))
+	for _, tc := range []struct{ msg, want string }{
+		{`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`, "2025-06-18"},
+		{`{"jsonrpc":"2.0","id":1.0,"result":{"protocolVersion":"2025-06-18"}}`, "2025-06-18"},
+		// Present, but not for a header (P7): the caller decides.
+		{`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"a\nb"}}`, "a\nb"},
+		{`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":""}}`, ""},
+		// In a batch (P7): the element that answers the id.
+		{`[{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"x"}},{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":""}}]`, ""},
+		{`[{"jsonrpc":"2.0","method":"n"},{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}]`, "2025-06-18"},
+	} {
+		if v, ok := protocolVersion([]byte(tc.msg), one); !ok || v != tc.want {
+			t.Errorf("%s: protocolVersion = %q, %v, want %q", tc.msg, v, ok, tc.want)
+		}
 	}
 	for _, msg := range []string{
 		`{"jsonrpc":"2.0","id":1,"result":{}}`,
 		`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":7}}`,
-		`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"a\nb"}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":null}}`, // N2: no version
 		`{"jsonrpc":"2.0","id":1,"error":{}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"ProtocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","id":1,"Result":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-06-18"}}`,
+		`[{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-06-18"}}]`,
 	} {
-		if v, ok := protocolVersion([]byte(msg)); ok {
+		if v, ok := protocolVersion([]byte(msg), one); ok {
 			t.Errorf("%s: protocolVersion %q", msg, v)
+		}
+	}
+}
+
+// TestIDKey: ids are compared by value (P1): a string by its characters, a
+// number by its value, whatever their spelling.
+func TestIDKey(t *testing.T) {
+	for _, same := range [][]string{
+		{`"a"`, `"a"`, ` "a" `},
+		{`"a<b"`, `"a<b"`},
+		{`1`, `1.0`, `10e-1`, `1E0`, `0.1e1`, `1e+0`},
+		{`0`, `-0`, `0.000`, `0e5`},
+		{`-25`, `-2.5e1`, `-250e-1`},
+		{`null`, ` null`},
+	} {
+		for _, id := range same[1:] {
+			if idKey(json.RawMessage(id)) != idKey(json.RawMessage(same[0])) {
+				t.Errorf("idKey(%s) = %q, idKey(%s) = %q", id, idKey(json.RawMessage(id)), same[0], idKey(json.RawMessage(same[0])))
+			}
+		}
+	}
+	for _, pair := range [][2]string{
+		{`1`, `"1"`}, {`1`, `2`}, {`1`, `-1`}, {`10`, `1`}, {`1e999999999`, `1e999999998`}, {`"a"`, `"A"`}, {`null`, `"null"`},
+	} {
+		if idKey(json.RawMessage(pair[0])) == idKey(json.RawMessage(pair[1])) {
+			t.Errorf("idKey(%s) = idKey(%s)", pair[0], pair[1])
+		}
+	}
+	// An exponent too large to read cheaply keeps its spelling.
+	if k := idKey(json.RawMessage(`1e99999999999999999999`)); !strings.Contains(k, "99999999999999999999") {
+		t.Errorf("idKey of a huge exponent = %q", k)
+	}
+}
+
+// TestHeaderSafe: a value is sent as a header when it is visible ASCII, of
+// any length (P7; §6.4 sets no limit).
+func TestHeaderSafe(t *testing.T) {
+	for v, want := range map[string]bool{
+		"sess-1":                    true,
+		strings.Repeat("s", 1025):   true,
+		strings.Repeat("s", 64<<10): true,
+		"":                          false,
+		"a b":                       false,
+		"a\x7f":                     false,
+		"caf\xc3\xa9":               false,
+	} {
+		if headerSafe(v) != want {
+			t.Errorf("headerSafe(%.20q) = %v", v, !want)
 		}
 	}
 }
@@ -1832,6 +3018,26 @@ func TestSSEReader(t *testing.T) {
 	joined := newSSEReader(strings.NewReader("data: "+strings.Repeat("x", 40)+"\ndata: "+strings.Repeat("x", 40)+"\n\n"), 64)
 	if _, err := joined.next(); !errors.Is(err, errEventTooLarge) {
 		t.Fatalf("joined over the limit: %v", err)
+	}
+	// Every line of an event counts against the limit, not only its data
+	// (P8).
+	named := newSSEReader(strings.NewReader("event: "+strings.Repeat("x", 40)+"\nid: "+strings.Repeat("y", 40)+"\ndata: a\n\n"), 64)
+	if _, err := named.next(); !errors.Is(err, errEventTooLarge) {
+		t.Fatalf("event lines over the limit: %v", err)
+	}
+	// One byte order mark at the start of the stream is ignored (the
+	// standard; P8); later ones are not.
+	bom := newSSEReader(strings.NewReader("\xef\xbb\xbfdata: one\n\n\xef\xbb\xbfdata: two\n\ndata: three\n\n"), 64)
+	var events []string
+	for {
+		data, err := bom.next()
+		if err != nil {
+			break
+		}
+		events = append(events, string(data))
+	}
+	if !slices.Equal(events, []string{"one", "three"}) {
+		t.Fatalf("events with a BOM %q", events)
 	}
 }
 
