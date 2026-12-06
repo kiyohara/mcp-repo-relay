@@ -478,7 +478,7 @@ L1 の引き換え:
 
 ### 5.2 config を hub に渡す口
 
-- relay は、hub を `hub --config <path> --config-stdin --config-sha256 <hex> --name <name> --key <key> --socket <path> --lock-fd 3` で起動し、hub の stdin（pipe）に、key の計算に使った内容をそのまま書いて閉じる（`exec.Cmd.Stdin` に `bytes.Reader`）。hub（cli）は EOF まで読み、sha256 を照らし合わせてから `RunOptions.ConfigData` に渡す（§3.4）。
+- relay は、hub を `hub --config <path> --config-stdin --config-sha256 <hex> --name <name> --key <key> --socket <path> --lock-fd 3` で起動し、hub の stdin（pipe）に、key の計算に使った内容をそのまま書いて閉じる（`exec.Cmd.Stdin` に `os.Pipe` の読む側を渡し、relay が書く側に上限つきで書く。§5.5 の config の書き込み。(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの許可。前の版は `bytes.Reader`）。hub（cli）は EOF まで読み、sha256 を照らし合わせてから `RunOptions.ConfigData` に渡す（§3.4）。
 - 理由: README §12 の「内容を渡す口」のまま。hub が読む内容は、relay が key を計算した内容と、必ず同じになる（間に編集が入っても）。relay が書いている途中で死んでも、hub は digest が合わないので、途中までの config で起動しない。
 - 採らなかった案: hub がファイルを読み、digest だけを照らし合わせる。digest が違えば終了コード 1 にする。作りは小さいが、編集と起動が重なると起動が失敗する（利用者は host で server を起動し直す）。README の文言（内容を渡す）からも外れる。
 - 引き換え: README §6.2 の「stdio は `/dev/null` と log へ」の stdin が pipe になる（hub は config を読んだら stdin を使わない）。§15 に案。
@@ -490,7 +490,8 @@ L1 の引き換え:
 - `SysProcAttr{Setsid: true}`: hub は新しい session の leader になり、制御端末を持たない【実測: 子の sid と pgid が自分の pid になる。Linux と macOS】。**理由は切り離しだけ**（README §6.2 の「`setsid` で detach」）: host の端末や process group への signal は hub に届かない（D43 の SIGHUP は、端末からは来ない）。relay が終わっても hub は動き続ける。
   - 持ち主の確認（D53）の前提ではない。もう1本の判断点 7 が (e)（hub が upstream の子を `Setsid`（子だけの session）で起動する）に決まり、守りの境界は upstream の子の session になった。hub が session leader であることは、確認の前提でなくなった（もう1本の §1.2、§7。前提にする形（(a)〜(c)）に伴うものは、採らなかった案。§14.4）。
 - stdin は §5.2 の pipe、stdout と stderr は `hub.log`（`O_WRONLY|O_APPEND|O_CREATE`、0600）の `*os.File`。`*os.File` なので Go は pipe を作らずに fd を直接渡す。relay が終わっても、hub のログは失われず、読まれずに詰まることもない（M1 のメモ §8 の申し送り）。
-- relay の stdin と stdout（host との pipe）は hub に継がれない（Go は `ExtraFiles` 以外の fd を継がせない）。relay が終われば、hub が生きていても host は relay の stdout の EOF を見る【実測: 切り離した子を残して親が終わると、host の役は約 200ms（親の寿命）で EOF を読んだ。Linux と macOS】。
+- relay の stdin と stdout（host との pipe）は hub に継がれない（Go は close-on-exec の立った fd を継がせない。立っていない fd には、下の1文のとおり起動の前に立てる。(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。relay が終われば、hub が生きていても host は relay の stdout の EOF を見る【実測: 切り離した子を残して親が終わると、host の役は約 200ms（親の寿命）で EOF を読んだ。Linux と macOS】。
+  - relay は、hub を起動する直前に、自分の 3 以上の fd のすべてに close-on-exec を立てる（Go は close-on-exec のない fd を子に継がせるので、host から close-on-exec なしで継いだ fd が hub に渡らないように。hub が受けるのは 0〜2 と、`ExtraFiles` で渡す lock だけ）（(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - relay は、自分が起動した hub を goroutine で `Wait` し、終了コードを受け取る（relay が生きている間だけ。setsid した子の終了コードも親が受け取れる【実測】）。relay が先に終われば、hub は init（launchd）の子になり、そちらが回収する。二重 fork はしない。
 - spawn の直前に、`hub.log` の大きさを控える（§5.7 で、その回の行だけを読むため）。
 
@@ -501,6 +502,7 @@ L1 の引き換え:
 - **待つ:** 接続できない（ENOENT、ECONNREFUSED）、503（`stopping`、`upstream_exited`。印はない。M1 のメモ §6.1）、期限切れ。
 - **止まる（終了コード 1）:** 200 か 503 で、`key` が自分の key と違う（空も含む）。ほかの key の hub、または前景で動かした hub が、このパスで listen している。socket は消さない。
 - 本文は 4 KiB まで読む。JSON でなければ「待つ」と同じに扱い、期限まで待つ（壊れた応答で止まらない）。
+- リダイレクトはたどらず、最初の応答で判断する（3xx は「待つ」）。本文が 4 KiB を超えれば、先頭が正しい JSON でも「待つ」と同じに扱う（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 
 ### 5.5 待つ時間と、待ち方
 
@@ -522,9 +524,11 @@ loop:
       stale な socket（と socket-path）を消し、socket のパスを決め、hub を起動する（§5.3）。期限 = 起動の時刻 + StartBudget
       config を hub の stdin に書き切る（ctx を見ない。上限つき）
     取れない → 待つ（ほかの hub が起動中か、止まる途中）
-  いま > 期限 → 時間切れ（下）
+  いま >= 期限 → 時間切れ（下）。期限の後は、新しい問い合わせを始めず、lock を取らず、起動しない（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）
 ```
 
+- **期限の決まり（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）:** 期限は待つのをやめる時点で、期限の前に始めた health の問い合わせが期限をまたいで「使える」と答えたら、それを使う（lock の前でも、lock の中でも同じ。lock の中の問い合わせは、期限の前に lock を取ったときだけ始まる）。lock の中の問い合わせは、残りの時間で短くせず 1 秒のまま（短く切ると、答えの遅い socket を stale と取り違えうる）、期限は差し込み口の前と、hub を起動する直前に見る。
+- **既知のパスと、選んだ代わりの socket（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）:** lock の中で、記録や `hub.sock` の既知のパスに「使える」hub がいれば、それを使う（擬似コードの「health をもう一度見る」）。代わりの socket を選び直したときは、古い記録と同じパスでも、選んだ後にもう一度見て、何かがいれば（「使える」でも）使わずに止まる（§5.6）。
 - 擬似コードの「差し込み口に聞く」の2行は (A。レビューの後)。口の位置、だめなときの終わり方、既定（nil なら起動してよい）は §13.3 の Q4。
 - **期限の起点（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** 自分の hub がない間の期限は t0 + StartBudget で、自分で起動したら「起動の時刻 + StartBudget」に置き直す（止まる途中の古い hub を待った後でも、自分の hub に StartBudget の全部を与えるため。§8 の待ちの見積もりと合う）。`start-failed` と比べる t0 は変えない。
 - **config の書き込み（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** config は、hub を起動した直後に `ctx` を見ずに書き切ってから待つ（取り消しの直後に relay が終わると、途中で切れた config で hub が 1 で終わり、記録する者がいなくなるため）。上限（5 秒）を超えたか書き込みが失敗したら時間切れと同じ扱いにし、hub が先に終わって `EPIPE` になったら、hub の終了コードで §5.7 の扱いにする。
@@ -535,6 +539,7 @@ loop:
 ### 5.6 stale な socket と、kill -9 の後
 
 - lock が取れたときに socket（または `socket-path` の記録の先）が残っていれば、それは stale。`state.RemoveStaleSocket`（socket の種類のときだけ消す。普通のファイルや symlink ならエラーで止まる）。消す前に health をもう一度見るのは、lock を持たない hub（前景の hub を誤って同じパスに向けた場合）を消さないため（§5.4 の「止まる」になる）。
+- lock の中で見た socket に何かがいれば、stale ではないとして、何も消さず、起動せず、lock を放して KindPrecondition で終わる（`XDG_STATE_HOME` か `TMPDIR` を変える案内。本文は出さない）。「何もいない」と読むのは、接続できなかった（`ENOENT`、`ECONNREFUSED`）ときだけ。接続はできたが答えが読めなかった（時間切れ、途中で切れた）ときと、ほかの失敗は、「何かがいる」と読む。既知のパスでは「使える」hub は使い（§5.5）、選び直した代わりの socket では、古い記録と同じパスでも選んだ後に見て、「使える」でも使わずに止まる（同じ key の state dir どうしが、1つの TMPDIR の下で同じパスを使うため）。起動の失敗の後に socket を消すときも、同じ読み方で、何かがいれば残す（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - hub が kill -9 されたとき: lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。次の relay は lock を取り、stale な socket を消して、新しい hub を起動する。残った upstream（exec の子と、コンテナ）は残る（M3 の掃除。コンテナには `mcp-repo-relay.key=<key>` の label がある）。新しい hub は新しい port（exec）と新しいコンテナ名（D50）を使うので、ぶつからない。
 - この規則（取れたら stale）は、B1 = L1 だから成り立つ（採らなかった L2 では、lock が取れても hub が起動中でありうる）。
 
@@ -556,9 +561,10 @@ relay が知るのは、自分が起動した hub の終了コードだけ（ほ
 - 起動の失敗の後は、そのまま終わる（終了コードは上の表のとおり 1 か 2）。host に送った要求（ふつうは `initialize`）には、§7.4 の error を返してから終わる。運転中に起動し直した hub の失敗（§8）も同じ表で扱う。
 - 待っていたほかの relay は、hub の終了コードを受け取れないので、`start-failed` の1行に書かれた終了コードで同じ対応をする（1 なら 1、ほかは 2。B7 = F1。§5.8）。
 - **細部（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:**
-  - `StartFailedSince` がエラー（読めない記録）を返したら、lock を放し、KindPrecondition で終わる。文には記録のパスと「消す」を書き、中身は引用しない。
+  - `StartFailedSince` がエラー（読めない記録）を返したら、lock を放し、KindPrecondition で終わる。文には記録のパスを書き、中身は引用しない。形の違う記録には「消す」の案内を添え、読み出しの失敗（開けない、読めない、大きさの上限を超える）には失敗の分類か上限だけを添え、「消す」は書かない（(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの許可。前の版は、どちらにも「消す」を書く形だった）。
   - hub を起動できなかった（`cmd.Start` の失敗。hub は一度も動いていない）ときは、`start-failed` を書かずに lock を放し、KindPrecondition で終わる。
   - 時間切れの SIGTERM の後、`StopBudget` の間に hub が終わらなければ、`timeout` を書き、自分の fd を閉じ、socket は消さずに（hub が lock を持っているので stale ではない）、KindStart で終わる。終わった場合も、記録は `timeout`、Kind は KindStart で、終了コードは stderr に書くだけ。
+  - SIGTERM を送った後の終わりの待ちの間に `ctx` が終わったら、待ちをすぐにやめ、`timeout` を書いて KindStart で終わる（時間切れが先に決まったので、取り消しの扱い（SIGTERM を送る前なら、SIGTERM も記録もなしに `ctx.Err()` を返す）にはせず、Q5a も付け替えない）（(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの判断）。
   - 起動の前の state の失敗（`TryLock`、`RemoveStaleSocket`、`hub.log` を開くこと、など）は KindPrecondition。`MarkStartFailed` の失敗は stderr に1行を書き、もとの失敗の Kind で終わる。ready の後の `ClearStartFailed` の失敗は stderr に1行を書き、つなぐのは続ける。
   - `hub.log` から写す行が 50 行か 16 KiB を超えるときは、末尾を残す（hub の最後のエラーの行が後ろに来るため）。1行で 16 KiB を超える行は、切らずに飛ばす。
 
@@ -931,7 +937,7 @@ README §12 の M2 の完了条件を、relay のプロセスを相手に自動�
 - **hub の役（自己起動の行き先）:** relay は本番と同じく `[os.Executable(), "hub", ...]` で hub を起動する。テスト用バイナリでは、これは `<test binary> hub ...` になるので、`internal/cli` の `TestMain` は、**第1引数が `hub` なら `Run(ctx, os.Args[1:], ...)` を呼ぶ**（main と同じ形）。これを忘れると、子がテストをもう一度走らせて自分の子を起動する（`docs/test-doubles.md` の T8 と同じ危険）ので、`TestMain` の最初に置き、役の振り分けを確かめるテストを1つ置く。`internal/relay` の単体のテストは、`Options.HubCommand` を差し替えて、package 専用の役に向ける。
 - 環境: `os.Environ()` を使わず、必要なものだけ（PATH の先頭に op のモックと偽の `docker` と偽の `git`、`HOME`、`TMPDIR`、`XDG_STATE_HOME`）。**`op`、`docker`、`git` の解決先を、実行の前に確かめる**（`opmock.RequireFirstInPath`、`fakedocker.RequireFirstInPath`、偽の `git` の同じ形の helper）。relay と hub（製品のコード）には `GORACE` を渡さない（D42）。偽 upstream と偽の `docker` には `raceexit.Entry` を足す（いまの helper のとおり）。
 - **出力の確かめ:** relay の stderr と、各 state dir の `hub.log` を、`raceexit.RequireNoReport` に渡す（hub は切り離されているので、race の報告は `hub.log` に出る）。
-- **後片づけ:** 切り離した hub は harness の外に出て、M2 には idle timeout がないので、自分では終わらない。各テストは `t.Cleanup` で、作った state dir ごとに、**後片づけの時点で** health を聞いて `pid` を取り、lock が持たれている（`TryLock` が取れない）ことを確かめてから、その `pid` に SIGTERM を送り（pid の使い回しで別のプロセスに送らないため。lock が空いていれば hub はもういないので送らない）、lock が取れる（hub が終わった）まで `hub.StopBudget(kind) + 5s` 待つ。取れなければテストを失敗にする（kill -9 は最後の手段として送り、その旨をログに出す）。`fakeupstream` と偽の `docker` の寿命の上限（10 分）は、そのまま保険として残る。
+- **後片づけ:** 切り離した hub は harness の外に出て、M2 には idle timeout がないので、自分では終わらない。各テストは `t.Cleanup` で、作った state dir ごとに、**後片づけの時点で** health を聞いて `pid` を取り、lock が持たれている（`TryLock` が取れない）ことを確かめてから、その `pid` に SIGTERM を送り（pid の使い回しで別のプロセスに送らないため。lock が空いていれば hub はもういないので送らない）、lock が取れる（hub が終わった）まで `hub.StopBudget(kind) + 5s` 待つ。取れなければテストを失敗にする（kill -9 は最後の手段として送り、その旨をログに出す）。`fakeupstream` と偽の `docker` の寿命の上限（10 分）は、そのまま保険として残る。`relay`（起動）のテストは、health の `pid` でなく、テストが起動した hub を起動の時から追跡し、その hub だけに SIGTERM を送って終わりを待つ（`Wait` を済ませた子には送らないので、pid の使い回しに当たらない）（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - state dir とソケット: `XDG_STATE_HOME` を `t.TempDir()` の下にすると、macOS では `hub.sock` が上限を超え、§4.4 の代わりの置き場所（`TMPDIR` の下）を通る。**これをふつうの経路として試す**ため、`TMPDIR` もテストが作った短いフォルダ（`os.MkdirTemp` の短い名前、0700、`t.Cleanup` で消す。CLAUDE.md の「上限に収まらないときに限り」に当たる）にする。`hub.sock` に収まる経路は、`XDG_STATE_HOME` も短いフォルダにした別のテストで試す。
 
 ### 12.3 単体のテスト

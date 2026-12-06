@@ -57,7 +57,8 @@ type roleStart struct {
 // HubCommand plus the flags of the hub, so it accepts both its own flags
 // (-role-*, set in HubCommand) and the hub's.
 //
-// It records its start (roleStart) in <-role-dir>/starts, waits until the
+// It closes its stdin without reading it (with -role-close-stdin), records
+// its start (roleStart) in <-role-dir>/starts, waits until the
 // file -role-after exists (if given), copies the file -role-log to stderr
 // (hub.log), leaves a socket that nobody listens on at --socket (with
 // -role-leave-socket), and then, by -role-mode:
@@ -87,6 +88,7 @@ func hubRoleMain(args []string) int {
 	noStdin := flags.Bool("role-no-stdin", false, "do not read stdin")
 	lockPath := flags.String("role-lock", "", "the lock file that fd 3 should be")
 	leaveSocket := flags.Bool("role-leave-socket", false, "leave a dead socket at --socket before acting")
+	closeStdin := flags.Bool("role-close-stdin", false, "close stdin at once, without reading it")
 
 	_ = flags.String("config", "", "")
 	configStdin := flags.Bool("config-stdin", false, "")
@@ -100,9 +102,12 @@ func hubRoleMain(args []string) int {
 		return 2
 	}
 
+	if *closeStdin {
+		_ = os.Stdin.Close()
+	}
 	rec := roleStart{PID: os.Getpid(), Pgrp: syscall.Getpgrp(), Args: args, Env: os.Environ()}
 	rec.Dir, _ = os.Getwd()
-	if *configStdin && !*noStdin {
+	if *configStdin && !*noStdin && !*closeStdin {
 		data, _ := io.ReadAll(os.Stdin)
 		sum := sha256.Sum256(data)
 		rec.ConfigSHA256 = hex.EncodeToString(sum[:])

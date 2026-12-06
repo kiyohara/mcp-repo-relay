@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -97,31 +98,64 @@ type fixture struct {
 	dir     *state.Dir
 	env     []string
 	config  []byte
+	// ctx is canceled first in the cleanup, so that no relay of the test
+	// goes on.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu    sync.Mutex
+	procs []trackedProc
+	// runs are the goroutines of run.
+	runs sync.WaitGroup
 }
+
+// trackedProc is a hub process that the test started (through a relay, or
+// by hand), from the moment it was started. done is closed once it was
+// waited for, so a signal never reaches a reused pid.
+type trackedProc struct {
+	p    *os.Process
+	done <-chan struct{}
+}
+
+// stateHomeExtra is what <home>/mcp-repo-relay/<key>/hub.sock adds to the
+// length of home.
+const stateHomeExtra = len("/mcp-repo-relay/") + 16 + len("/hub.sock")
 
 // newFixture makes a state directory whose hub.sock fits into the socket
 // path limit (fits) or not (the fallback below TMPDIR is used then).
-func newFixture(t *testing.T, fits bool) *fixture {
+func newFixture(t *testing.T, fits bool) *fixture { return makeFixture(t, fits, nil) }
+
+// makeFixture is newFixture; with share, the new state directory has
+// share's root, definition (so the same key) and TMPDIR.
+func makeFixture(t *testing.T, fits bool, share *fixture) *fixture {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, exe: exe, root: t.TempDir(), roleDir: t.TempDir(), tmp: shortDir(t)}
+	f := &fixture{t: t, exe: exe, roleDir: t.TempDir()}
+	f.ctx, f.cancel = context.WithCancel(context.Background())
 	limit := hub.SocketPathLimit()
+	if share != nil {
+		f.root, f.tmp, f.config = share.root, share.tmp, share.config
+	} else {
+		f.root = t.TempDir()
+		f.config = []byte("[upstream]\nkind = \"exec\"\ncommand = [\"true\"]\n")
+		// The fallback socket <TMPDIR>/mcp-repo-relay-<uid>/<key>.sock.
+		fallback := len(fmt.Sprintf("/mcp-repo-relay-%d/", os.Geteuid())) + 16 + len(".sock")
+		f.tmp = socketDir(t, "t", fallback)
+	}
 	var home string
 	if fits {
-		home = shortDir(t)
+		home = socketDir(t, "h", stateHomeExtra)
 	} else {
-		// <home>/mcp-repo-relay/<key>/hub.sock is len(home) + 41 bytes.
 		base := t.TempDir()
-		pad := max(limit-40-len(base)-1, 1)
+		pad := max(limit-stateHomeExtra-len(base), 1)
 		home = filepath.Join(base, strings.Repeat("h", pad))
 		if err := os.Mkdir(home, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	f.config = []byte("[upstream]\nkind = \"exec\"\ncommand = [\"true\"]\n")
 	f.dir, err = state.Open(home, state.Key(f.root, testName, f.config))
 	if err != nil {
 		t.Fatal(err)
@@ -134,15 +168,29 @@ func newFixture(t *testing.T, fits bool) *fixture {
 	return f
 }
 
-// shortDir makes a private directory with a short path, removed at the end:
-// the paths of sockets below t.TempDir() can be over the limit of macOS.
-func shortDir(t *testing.T) string {
+// socketDir returns a private (0700) directory in which a socket path of
+// extra more bytes fits: <t.TempDir()>/<name> when that is short enough,
+// and otherwise a directory with a short name made by os.MkdirTemp and
+// removed at the end of the test (the paths below t.TempDir() can be over
+// the limit of macOS).
+func socketDir(t *testing.T, name string, extra int) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "q4")
+	limit := hub.SocketPathLimit()
+	dir := filepath.Join(t.TempDir(), name)
+	if len(dir)+extra <= limit {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	dir, err := os.MkdirTemp("", "q")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if len(dir)+extra > limit {
+		t.Fatalf("no short directory for a socket: %s", dir)
+	}
 	return dir
 }
 
@@ -153,19 +201,55 @@ func (f *fixture) ownSocket() string { return filepath.Join(f.dir.Path, "hub.soc
 func (f *fixture) starter(roleArgs ...string) (*starter, *stderrBuffer) {
 	stderr := newStderrBuffer()
 	command := append([]string{f.exe, hubRoleArg, "-role-dir", f.roleDir, "-role-lock", f.dir.LockPath()}, roleArgs...)
-	return &starter{o: Options{
-		Name:        testName,
-		Root:        f.root,
-		ConfigPath:  filepath.Join(f.root, testName+".toml"),
-		Config:      f.config,
-		Kind:        config.KindExec,
-		Dir:         f.dir,
-		Env:         f.env,
-		HubCommand:  command,
-		StartBudget: 2 * time.Minute,
-		StopBudget:  30 * time.Second,
-		Stderr:      stderr,
-	}}, stderr
+	return &starter{
+		o: Options{
+			Name:        testName,
+			Root:        f.root,
+			ConfigPath:  filepath.Join(f.root, testName+".toml"),
+			Config:      f.config,
+			Kind:        config.KindExec,
+			Dir:         f.dir,
+			Env:         f.env,
+			HubCommand:  command,
+			StartBudget: 2 * time.Minute,
+			StopBudget:  30 * time.Second,
+			Stderr:      stderr,
+		},
+		spawned: f.track,
+	}, stderr
+}
+
+// track keeps a hub process that a relay of the test started.
+func (f *fixture) track(p *os.Process, done <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.procs = append(f.procs, trackedProc{p, done})
+}
+
+// tracked returns the hub processes started so far.
+func (f *fixture) tracked() []trackedProc {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.procs)
+}
+
+// startByHand starts the hub role with args as a relay would (Setsid,
+// extra files from fd 3), outside a relay, and tracks it.
+func (f *fixture) startByHand(extra []*os.File, args ...string) {
+	f.t.Helper()
+	cmd := exec.Command(f.exe, append([]string{hubRoleArg, "-role-dir", f.roleDir, "-role-lock", f.dir.LockPath()}, args...)...)
+	cmd.Env = f.env
+	cmd.ExtraFiles = extra
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	f.track(cmd.Process, done)
 }
 
 // starts returns the starts that the roles recorded.
@@ -259,20 +343,38 @@ func (f *fixture) record() string {
 	return what
 }
 
-// cleanup stops the roles that still hold the lock, and checks hub.log for
-// reports of the race detector.
+// cleanup cancels the relays of the test and waits until their goroutines
+// have returned, so that every hub process they started is tracked. Then it
+// stops the hub processes that have not ended (a process that was waited
+// for gets no signal), waits for their end, and checks hub.log for reports
+// of the race detector.
 func (f *fixture) cleanup() {
-	starts := f.starts()
-	if len(starts) > 0 && !f.lockFree() {
-		// Only while the lock is held: a role is alive then.
-		for _, s := range starts {
-			_ = syscall.Kill(s.PID, syscall.SIGTERM)
-		}
-		if !f.waitLockFree(20 * time.Second) {
-			for _, s := range starts {
-				_ = syscall.Kill(s.PID, syscall.SIGKILL)
+	f.cancel()
+	returned := make(chan struct{})
+	go func() {
+		f.runs.Wait()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(waitLimit):
+		f.t.Errorf("a relay of the test did not return within %s after the cancel", waitLimit)
+	}
+	procs := f.tracked()
+	for _, p := range procs {
+		_ = p.p.Signal(syscall.SIGTERM)
+	}
+	for _, p := range procs {
+		select {
+		case <-p.done:
+		case <-time.After(20 * time.Second):
+			_ = p.p.Signal(syscall.SIGKILL)
+			f.t.Errorf("a hub process did not end on SIGTERM; it was killed")
+			select {
+			case <-p.done:
+			case <-time.After(10 * time.Second):
+				f.t.Errorf("a hub process was not reaped after SIGKILL")
 			}
-			f.t.Errorf("a role did not end on SIGTERM; it was killed")
 		}
 	}
 	if data, err := os.ReadFile(f.dir.LogPath()); err == nil {
@@ -280,15 +382,51 @@ func (f *fixture) cleanup() {
 	}
 }
 
+// stop sends sig to every hub process of the test and waits for their end.
+func (f *fixture) stop(sig syscall.Signal) {
+	f.t.Helper()
+	for _, p := range f.tracked() {
+		_ = p.p.Signal(sig)
+		select {
+		case <-p.done:
+		case <-time.After(waitLimit):
+			f.t.Fatal("a hub process did not end")
+		}
+	}
+}
+
+// testClock is a clock for the deadlines that the test sets.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newTestClock() *testClock { return &testClock{t: time.Now()} }
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
+}
+
 type startResult struct {
 	path string
 	err  error
 }
 
-// run runs s.start in a goroutine.
-func run(ctx context.Context, s *starter, respawn bool) <-chan startResult {
+// run runs s.start in a goroutine that the cleanup waits for. ctx must come
+// from f.ctx, so that the cleanup's cancel ends it.
+func (f *fixture) run(ctx context.Context, s *starter, respawn bool) <-chan startResult {
 	ch := make(chan startResult, 1)
+	f.runs.Add(1)
 	go func() {
+		defer f.runs.Done()
 		path, err := s.start(ctx, respawn)
 		ch <- startResult{path, err}
 	}()
@@ -322,20 +460,67 @@ func requireKind(t *testing.T, err error, kind Kind) {
 // serveHealth answers the health on a socket at path, as a hub would.
 func serveHealth(t *testing.T, path string, status int, h hub.Health) {
 	t.Helper()
+	serveHTTP(t, path, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(h)
+	})
+}
+
+// serveHTTP serves handler on a socket at path until the end of the test.
+func serveHTTP(t *testing.T, path string, handler http.HandlerFunc) {
+	t.Helper()
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(h)
-		}),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 	go func() { _ = server.Serve(l) }()
 	t.Cleanup(func() { _ = server.Close() })
+}
+
+// silentSocket listens on path and takes the connections, but never answers,
+// until the end of the test.
+func silentSocket(t *testing.T, path string) {
+	t.Helper()
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = l.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+}
+
+// writeHook is a writer that calls itself with what is written.
+type writeHook func(p []byte)
+
+func (h writeHook) Write(p []byte) (int, error) {
+	h(p)
+	return len(p), nil
 }
 
 // staleSocket leaves a socket at path that nobody listens on.
@@ -387,7 +572,7 @@ func TestStartReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, stderr := f.starter()
-	path, err := s.start(context.Background(), false)
+	path, err := s.start(f.ctx, false)
 	if err != nil {
 		t.Fatalf("start: %v\n%s", err, stderr)
 	}
@@ -440,7 +625,7 @@ func TestStartReady(t *testing.T) {
 	}
 
 	s2, stderr2 := f.starter()
-	path2, err := s2.start(context.Background(), false)
+	path2, err := s2.start(f.ctx, false)
 	if err != nil || path2 != f.ownSocket() {
 		t.Fatalf("second relay: %q, %v", path2, err)
 	}
@@ -448,7 +633,7 @@ func TestStartReady(t *testing.T) {
 		t.Fatalf("second relay: starts = %d, stderr %q; want 1 and nothing", n, stderr2)
 	}
 
-	_ = syscall.Kill(r.PID, syscall.SIGTERM)
+	f.stop(syscall.SIGTERM)
 	if !f.waitLockFree(waitLimit) {
 		t.Fatal("the lock stays held after the hub ended")
 	}
@@ -468,7 +653,7 @@ func evalSymlinks(t *testing.T, path string) string {
 func TestStartFallback(t *testing.T) {
 	f := newFixture(t, false)
 	s, stderr := f.starter()
-	path, err := s.start(context.Background(), false)
+	path, err := s.start(f.ctx, false)
 	if err != nil {
 		t.Fatalf("start: %v\n%s", err, stderr)
 	}
@@ -480,7 +665,7 @@ func TestStartFallback(t *testing.T) {
 		t.Fatalf("SocketPath = %q, %v, %v; want the recorded %q", recorded, ok, err, path)
 	}
 	s2, _ := f.starter()
-	if path2, err := s2.start(context.Background(), false); err != nil || path2 != path {
+	if path2, err := s2.start(f.ctx, false); err != nil || path2 != path {
 		t.Fatalf("second relay: %q, %v", path2, err)
 	}
 	if n := len(f.starts()); n != 1 {
@@ -495,7 +680,7 @@ func TestStartRereadsRecord(t *testing.T) {
 	lock := f.takeLock()
 	defer func() { _ = lock.Close() }()
 	s, stderr := f.starter()
-	ch := run(context.Background(), s, false)
+	ch := f.run(f.ctx, s, false)
 	stderr.waitFor(t, `waiting for the hub for "srv" that another session is starting`)
 
 	path, err := f.dir.ChooseFallbackSocket(f.env, hub.SocketPathLimit())
@@ -528,7 +713,7 @@ func TestStartOtherKey(t *testing.T) {
 			f := newFixture(t, true)
 			serveHealth(t, f.ownSocket(), tc.status, hub.Health{Status: hub.HealthOK, Key: tc.key})
 			s, _ := f.starter()
-			_, err := s.start(context.Background(), false)
+			_, err := s.start(f.ctx, false)
 			requireKind(t, err, KindPrecondition)
 			if !strings.Contains(err.Error(), f.ownSocket()) {
 				t.Errorf("error %q does not name the socket", err)
@@ -549,7 +734,7 @@ func TestStartStaleSocket(t *testing.T) {
 	f := newFixture(t, true)
 	staleSocket(t, f.ownSocket())
 	s, stderr := f.starter()
-	if _, err := s.start(context.Background(), false); err != nil {
+	if _, err := s.start(f.ctx, false); err != nil {
 		t.Fatalf("start: %v\n%s", err, stderr)
 	}
 }
@@ -578,7 +763,7 @@ func TestStartHubEnds(t *testing.T) {
 			if tc.docker {
 				s.o.Kind = config.KindDocker
 			}
-			_, err := s.start(context.Background(), false)
+			_, err := s.start(f.ctx, false)
 			requireKind(t, err, tc.kind)
 			if !strings.Contains(err.Error(), tc.text) {
 				t.Errorf("error = %q, want %q in it", err, tc.text)
@@ -624,7 +809,7 @@ func TestStartLogCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, stderr := f.starter("-role-mode", "exit", "-role-exit", "2", "-role-log", logFile)
-	_, err := s.start(context.Background(), false)
+	_, err := s.start(f.ctx, false)
 	requireKind(t, err, KindStart)
 
 	want := prefix + `starting the hub for "srv"; 1Password may ask for approval (waiting up to 120s)` + "\n" +
@@ -644,12 +829,14 @@ func TestStartLogCopy(t *testing.T) {
 // last line without a line break counts.
 func TestHubLogLines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.log")
+	var end int64
 	write := func(head string, lines []string, tail string) int64 {
 		t.Helper()
 		data := head + strings.Join(lines, "\n") + tail
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		end = int64(len(data))
 		return int64(len(head))
 	}
 	numbered := func(n, size int) []string {
@@ -663,23 +850,45 @@ func TestHubLogLines(t *testing.T) {
 
 	all := numbered(60, 0)
 	offset := write("time=t level=ERROR msg=before\n", all, "\n")
-	got, err := hubLogLines(path, offset)
+	got, err := hubLogLines(path, offset, end)
 	if err != nil || !slices.Equal(got, all[10:]) {
 		t.Fatalf("60 lines: %v, %q; want the last 50", err, got)
 	}
 
 	big := numbered(20, 1000)
 	write("", big, "\n")
-	got, _ = hubLogLines(path, 0)
+	got, _ = hubLogLines(path, 0, end)
 	if !slices.Equal(got, big[4:]) {
 		t.Fatalf("20 lines of 1000 bytes: kept %d, want the last 16", len(got))
 	}
 
+	first, last := "time=t level=WARN msg=first", "time=t level=WARN msg=last"
 	long := "time=t level=ERROR msg=" + strings.Repeat("y", maxCopiedBytes)
-	write("", []string{"time=t level=WARN msg=first", long, "time=t level=WARN msg=last"}, "")
-	got, _ = hubLogLines(path, 0)
-	if !slices.Equal(got, []string{"time=t level=WARN msg=first", "time=t level=WARN msg=last"}) {
+	write("", []string{first, long, last}, "")
+	got, _ = hubLogLines(path, 0, end)
+	if !slices.Equal(got, []string{first, last}) {
 		t.Fatalf("long line: %q", got)
+	}
+
+	// A line of exactly the limit does not fit with its line break: it is
+	// skipped, and the lines kept before stay.
+	exact := "time=t level=ERROR msg=" + strings.Repeat("z", maxCopiedBytes-len("time=t level=ERROR msg="))
+	write("", []string{first, exact, last}, "\n")
+	got, _ = hubLogLines(path, 0, end)
+	if !slices.Equal(got, []string{first, last}) {
+		t.Fatalf("line of exactly %d bytes: kept %d lines, want the two short ones", maxCopiedBytes, len(got))
+	}
+
+	// Only the range of this start: what was written after its end (by a
+	// hub that started later) is not read.
+	write("", []string{first}, "\n")
+	stop := end
+	if err := appendFile(path, []byte(last+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = hubLogLines(path, 0, stop)
+	if !slices.Equal(got, []string{first}) {
+		t.Fatalf("range: %q; want only the line before the end", got)
 	}
 }
 
@@ -691,7 +900,7 @@ func TestStartTimeout(t *testing.T) {
 	// The role must be up (its start recorded, SIGTERM caught) before the
 	// budget runs out: a margin of seconds (§12.4).
 	s.o.StartBudget = 3 * time.Second
-	_, err := s.start(context.Background(), false)
+	_, err := s.start(f.ctx, false)
 	requireKind(t, err, KindStart)
 	if !strings.Contains(err.Error(), "did not become ready within 3s") {
 		t.Errorf("error = %q", err)
@@ -721,13 +930,13 @@ func TestStartTimeoutHubStays(t *testing.T) {
 	// bounds a wait for something that does not happen.
 	s.o.StartBudget = 3 * time.Second
 	s.o.StopBudget = 200 * time.Millisecond
-	_, err := s.start(context.Background(), false)
+	_, err := s.start(f.ctx, false)
 	requireKind(t, err, KindStart)
 	starts := f.starts()
 	if len(starts) != 1 {
 		t.Fatalf("starts = %d, want 1", len(starts))
 	}
-	defer func() { _ = syscall.Kill(starts[0].PID, syscall.SIGKILL) }()
+	defer f.stop(syscall.SIGKILL)
 	if what := f.record(); what != "timeout" {
 		t.Errorf("record = %q, want timeout", what)
 	}
@@ -753,7 +962,7 @@ func TestStartTimeoutOther(t *testing.T) {
 	defer func() { _ = lock.Close() }()
 	s, _ := f.starter()
 	s.o.StartBudget = time.Second
-	_, err := s.start(context.Background(), false)
+	_, err := s.start(f.ctx, false)
 	requireKind(t, err, KindStart)
 	if want := fmt.Sprintf(`the hub for "srv" that another session is starting did not become ready within 1s; see %q`, f.dir.LogPath()); err.Error() != want {
 		t.Errorf("error = %q, want %q", err, want)
@@ -774,7 +983,7 @@ func TestStartConfigWrite(t *testing.T) {
 		s.o.Config = big
 		// A margin of seconds for the role to be up (§12.4).
 		s.configWriteLimit = 3 * time.Second
-		_, err := s.start(context.Background(), false)
+		_, err := s.start(f.ctx, false)
 		requireKind(t, err, KindStart)
 		if what := f.record(); what != "timeout" {
 			t.Errorf("record = %q, want timeout", what)
@@ -791,10 +1000,32 @@ func TestStartConfigWrite(t *testing.T) {
 		f := newFixture(t, true)
 		s, _ := f.starter("-role-mode", "exit", "-role-exit", "2", "-role-no-stdin")
 		s.o.Config = big
-		_, err := s.start(context.Background(), false)
+		_, err := s.start(f.ctx, false)
 		requireKind(t, err, KindStart)
 		if what := f.record(); what != "exit 2" {
 			t.Errorf("record = %q, want exit 2", what)
+		}
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		// The hub closes its stdin and goes on to be ready: the definition
+		// was not handed over (a broken pipe of a hub that runs), and the
+		// ready answer of that hub is not taken.
+		f := newFixture(t, true)
+		s, stderr := f.starter("-role-close-stdin")
+		s.o.Config = big
+		// A margin of seconds for the role to be up (§12.4).
+		s.configWriteLimit = 3 * time.Second
+		_, err := s.start(f.ctx, false)
+		requireKind(t, err, KindStart)
+		if what := f.record(); what != "timeout" {
+			t.Errorf("record = %q, want timeout", what)
+		}
+		if starts := f.starts(); len(starts) != 1 || !f.termed(starts[0].PID) {
+			t.Error("the hub got no SIGTERM")
+		}
+		if !strings.Contains(stderr.String(), "the server definition could not be handed to the hub (it closed its stdin)") {
+			t.Errorf("stderr:\n%s", stderr)
 		}
 	})
 }
@@ -805,10 +1036,10 @@ func TestStartShared(t *testing.T) {
 	f := newFixture(t, true)
 	release := filepath.Join(f.roleDir, "release")
 	a, _ := f.starter("-role-after", release)
-	chA := run(context.Background(), a, false)
+	chA := f.run(f.ctx, a, false)
 	f.waitStarts(1)
 	b, stderrB := f.starter("-role-after", release)
-	chB := run(context.Background(), b, false)
+	chB := f.run(f.ctx, b, false)
 	stderrB.waitFor(t, `waiting for the hub for "srv" that another session is starting`)
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -836,10 +1067,10 @@ func TestStartWaitersEnd(t *testing.T) {
 			release := filepath.Join(f.roleDir, "release")
 			args := []string{"-role-mode", "exit", "-role-exit", tc.code, "-role-after", release}
 			a, _ := f.starter(args...)
-			chA := run(context.Background(), a, false)
+			chA := f.run(f.ctx, a, false)
 			f.waitStarts(1)
 			b, stderrB := f.starter(args...)
-			chB := run(context.Background(), b, false)
+			chB := f.run(f.ctx, b, false)
 			stderrB.waitFor(t, "that another session is starting")
 			if err := os.WriteFile(release, nil, 0o600); err != nil {
 				t.Fatal(err)
@@ -864,8 +1095,8 @@ func TestStartCancel(t *testing.T) {
 	f := newFixture(t, true)
 	release := filepath.Join(f.roleDir, "release")
 	a, _ := f.starter("-role-after", release)
-	ctx, cancel := context.WithCancel(context.Background())
-	chA := run(ctx, a, false)
+	ctx, cancel := context.WithCancel(f.ctx)
+	chA := f.run(ctx, a, false)
 	starts := f.waitStarts(1)
 	cancel()
 	if r := await(t, chA); !errors.Is(r.err, context.Canceled) {
@@ -878,7 +1109,7 @@ func TestStartCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := f.starter()
-	if path, err := b.start(context.Background(), false); err != nil || path != f.ownSocket() {
+	if path, err := b.start(f.ctx, false); err != nil || path != f.ownSocket() {
 		t.Fatalf("next relay: %q, %v", path, err)
 	}
 	if n := len(f.starts()); n != 1 || f.termed(starts[0].PID) || f.record() != "" {
@@ -900,7 +1131,7 @@ func TestStartAllow(t *testing.T) {
 			held = !f.lockFree()
 			return deny
 		}
-		_, err := s.start(context.Background(), true)
+		_, err := s.start(f.ctx, true)
 		var e *Error
 		if !errors.As(err, &e) || e != deny {
 			t.Fatalf("err = %v, want the hook's error", err)
@@ -923,11 +1154,38 @@ func TestStartAllow(t *testing.T) {
 			calls = append(calls, respawn)
 			return nil
 		}
-		if _, err := s.start(context.Background(), false); err != nil {
+		if _, err := s.start(f.ctx, false); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(calls, []bool{false}) || len(f.starts()) != 1 {
 			t.Fatalf("calls = %v, starts = %d; want [false] and 1", calls, len(f.starts()))
+		}
+	})
+
+	t.Run("expired", func(t *testing.T) {
+		// The deadline passes during the look with the lock held: the hook
+		// is not asked, and nothing is started.
+		f := newFixture(t, true)
+		s, _ := f.starter()
+		c := newTestClock()
+		s.now = c.now
+		t0 := c.now()
+		looks, calls := 0, 0
+		s.health = func(context.Context, string, string, time.Duration) (health, bool) {
+			looks++
+			if looks == 2 {
+				c.set(t0.Add(s.o.StartBudget))
+			}
+			return healthWait, false
+		}
+		s.allowStart = func(bool) *Error {
+			calls++
+			return nil
+		}
+		_, err := s.start(f.ctx, false)
+		requireKind(t, err, KindStart)
+		if looks != 2 || calls != 0 || len(f.starts()) != 0 || !f.lockFree() {
+			t.Fatalf("looks = %d, calls = %d, starts = %d, lock free %v; want 2, 0, 0, free", looks, calls, len(f.starts()), f.lockFree())
 		}
 	})
 
@@ -940,7 +1198,7 @@ func TestStartAllow(t *testing.T) {
 			calls++
 			return nil
 		}
-		ch := run(context.Background(), s, false)
+		ch := f.run(f.ctx, s, false)
 		stderr.waitFor(t, "that another session is starting")
 		if err := f.dir.MarkStartFailed("exit 2"); err != nil {
 			t.Fatal(err)
@@ -961,24 +1219,13 @@ func TestStartAfterNewSuccess(t *testing.T) {
 	f := newFixture(t, true)
 	lock := f.takeLock()
 	w, stderr := f.starter()
-	ch := run(context.Background(), w, false)
+	ch := f.run(f.ctx, w, false)
 	stderr.waitFor(t, "that another session is starting")
 	if err := f.dir.MarkStartFailed("exit 2"); err != nil {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(f.exe, hubRoleArg, "-role-dir", f.roleDir, "-role-lock", f.dir.LockPath(),
-		"--name", testName, "--key", f.dir.Key, "--socket", f.ownSocket(), "--lock-fd", "3")
-	cmd.Env = f.env
-	cmd.ExtraFiles = []*os.File{lock.File()}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		_ = cmd.Wait()
-	})
+	f.startByHand([]*os.File{lock.File()}, "--name", testName, "--key", f.dir.Key, "--socket", f.ownSocket(), "--lock-fd", "3")
 	_ = lock.Close()
 
 	r := await(t, ch)
@@ -1000,7 +1247,7 @@ func TestStartBadRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := f.starter()
-	_, err := s.start(context.Background(), false)
+	_, err := s.start(f.ctx, false)
 	requireKind(t, err, KindPrecondition)
 	if !strings.Contains(err.Error(), record) || strings.Contains(err.Error(), "garbage") {
 		t.Errorf("error = %q", err)
@@ -1016,7 +1263,7 @@ func TestStartCannotRun(t *testing.T) {
 	f := newFixture(t, true)
 	s, _ := f.starter()
 	s.o.HubCommand = []string{filepath.Join(t.TempDir(), "missing")}
-	_, err := s.start(context.Background(), false)
+	_, err := s.start(f.ctx, false)
 	requireKind(t, err, KindPrecondition)
 	if !strings.Contains(err.Error(), "cannot start the hub") {
 		t.Errorf("error = %q", err)
@@ -1038,10 +1285,483 @@ func TestStartOptions(t *testing.T) {
 			f := newFixture(t, true)
 			s, _ := f.starter()
 			change(&s.o)
-			_, err := s.start(context.Background(), false)
+			_, err := s.start(f.ctx, false)
 			requireKind(t, err, KindPrecondition)
 			if _, err := os.Lstat(f.dir.LogPath()); !errors.Is(err, fs.ErrNotExist) || len(f.starts()) != 0 {
 				t.Fatalf("something was done: hub.log %v, starts %d", err, len(f.starts()))
+			}
+		})
+	}
+}
+
+// TestStartSharedFallback: two state directories of one key under one
+// TMPDIR have the same fallback socket. Whatever answers there for the other
+// state directory is not stale, even with this state directory's lock free:
+// the relay removes nothing, starts nothing, releases the lock, and stops
+// with KindPrecondition, without the body of the answer (§5.6).
+func TestStartSharedFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		h      hub.Health
+		same   bool
+	}{
+		{"200same", http.StatusOK, hub.Health{Status: hub.HealthOK}, true},
+		{"503other", http.StatusServiceUnavailable, hub.Health{Status: hub.HealthStopping, Key: "0123456789abcdef"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newFixture(t, false)
+			b := makeFixture(t, false, a)
+			if a.dir.Key != b.dir.Key || a.dir.Path == b.dir.Path {
+				t.Fatal("the fixtures are not two state directories of one key")
+			}
+			path, err := a.dir.ChooseFallbackSocket(a.env, hub.SocketPathLimit())
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := tc.h
+			h.Name = "body-marker"
+			if tc.same {
+				h.Key = a.dir.Key
+			}
+			serveHealth(t, path, tc.status, h)
+
+			s, stderr := b.starter()
+			_, err = s.start(b.ctx, false)
+			requireKind(t, err, KindPrecondition)
+			for _, want := range []string{path, "XDG_STATE_HOME", "TMPDIR"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q has no %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error()+stderr.String(), "body-marker") {
+				t.Error("the body of the answer reached the relay's output")
+			}
+			if !isSocket(path) {
+				t.Error("the socket of the other state directory was removed")
+			}
+			if n := len(b.starts()); n != 0 || !b.lockFree() {
+				t.Errorf("starts = %d, lock free %v; want 0 and free", n, b.lockFree())
+			}
+			if tc.same {
+				// The current behaviour, pinned for a decision (PR #52): the
+				// failed start recorded the fallback in socket-path, and
+				// the next relay of b reads that record and takes the
+				// usable answer of a's hub (the health does not tell the
+				// state directory of a hub of the same key).
+				s2, _ := b.starter()
+				if p2, err := s2.start(b.ctx, false); err != nil || p2 != path {
+					t.Errorf("second start = %q, %v; want %q (a's hub)", p2, err, path)
+				}
+			}
+		})
+	}
+}
+
+// TestStartEndedSocketAnswers: something else comes to answer on the socket
+// while the hub of the relay starts. The relay waits on (the answer of
+// another key is not its hub's), and when its hub ends it records the end
+// and leaves the socket that answers (§5.6, §5.7).
+func TestStartEndedSocketAnswers(t *testing.T) {
+	for name, listen := range map[string]func(t *testing.T, path string){
+		"otherkey": func(t *testing.T, path string) {
+			serveHealth(t, path, http.StatusOK, hub.Health{Status: hub.HealthOK, Key: "0123456789abcdef"})
+		},
+		// Something that takes the connection and does not answer is there
+		// too: only a socket that refuses the connection is stale.
+		"silent": silentSocket,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, true)
+			release := filepath.Join(f.roleDir, "release")
+			s, stderr := f.starter("-role-mode", "exit", "-role-exit", "2", "-role-after", release)
+			ch := f.run(f.ctx, s, false)
+			f.waitStarts(1)
+			listen(t, f.ownSocket())
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			requireKind(t, await(t, ch).err, KindStart)
+			if what := f.record(); what != "exit 2" {
+				t.Errorf("record = %q, want exit 2", what)
+			}
+			if !isSocket(f.ownSocket()) {
+				t.Error("the socket that answers was removed")
+			}
+			if !strings.Contains(stderr.String(), "something else answers on the socket") {
+				t.Errorf("stderr:\n%s", stderr)
+			}
+		})
+	}
+}
+
+// TestStartSilentSocket: with the lock free, a socket that takes the
+// connection but gives no answer (a hub of another state directory that is
+// slow to answer) is not stale: the relay removes nothing, starts nothing,
+// releases the lock and stops with KindPrecondition (§5.6). Only a refused
+// connection, or no socket, counts as nobody there.
+func TestStartSilentSocket(t *testing.T) {
+	check := func(t *testing.T, f *fixture, path string, err error) {
+		t.Helper()
+		requireKind(t, err, KindPrecondition)
+		if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "XDG_STATE_HOME") {
+			t.Errorf("error = %q", err)
+		}
+		if !isSocket(path) {
+			t.Error("the socket was removed")
+		}
+		if n := len(f.starts()); n != 0 || !f.lockFree() {
+			t.Errorf("starts = %d, lock free %v; want 0 and free", n, f.lockFree())
+		}
+	}
+
+	t.Run("own", func(t *testing.T) {
+		f := newFixture(t, true)
+		silentSocket(t, f.ownSocket())
+		s, _ := f.starter()
+		_, err := s.start(f.ctx, false)
+		check(t, f, f.ownSocket(), err)
+	})
+
+	t.Run("fallback", func(t *testing.T) {
+		a := newFixture(t, false)
+		b := makeFixture(t, false, a)
+		path, err := a.dir.ChooseFallbackSocket(a.env, hub.SocketPathLimit())
+		if err != nil {
+			t.Fatal(err)
+		}
+		silentSocket(t, path)
+		s, _ := b.starter()
+		_, err = s.start(b.ctx, false)
+		check(t, b, path, err)
+	})
+}
+
+// TestStartBeforeSpawn: ctx is done, or the deadline passes, after the last
+// checks of the steps under the lock (here: while the relay writes its
+// "starting" line, as a stderr that blocks would). The relay looks again
+// right before the start of the hub: nothing is started, the lock is
+// released, and no record is written.
+func TestStartBeforeSpawn(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) {
+		f := newFixture(t, true)
+		s, _ := f.starter()
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		s.o.Stderr = writeHook(func(p []byte) {
+			if bytes.Contains(p, []byte("starting the hub")) {
+				cancel()
+			}
+		})
+		if _, err := s.start(ctx, false); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if n := len(f.tracked()); n != 0 || f.record() != "" || !f.lockFree() {
+			t.Fatalf("hubs started = %d, record %q, lock free %v; want 0, none, free", n, f.record(), f.lockFree())
+		}
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		f := newFixture(t, true)
+		s, _ := f.starter()
+		c := newTestClock()
+		s.now = c.now
+		t0 := c.now()
+		s.o.Stderr = writeHook(func(p []byte) {
+			if bytes.Contains(p, []byte("starting the hub")) {
+				c.set(t0.Add(s.o.StartBudget))
+			}
+		})
+		_, err := s.start(f.ctx, false)
+		requireKind(t, err, KindStart)
+		if n := len(f.tracked()); n != 0 || f.record() != "" || !f.lockFree() {
+			t.Fatalf("hubs started = %d, record %q, lock free %v; want 0, none, free", n, f.record(), f.lockFree())
+		}
+	})
+}
+
+// TestStartCancelInHealth: ctx is done while the relay looks at the health
+// (§5.5): it returns ctx.Err() on the return of the look, before it takes the
+// lock (the first look) or before it removes a stale socket and starts the
+// hub (the look with the lock held).
+func TestStartCancelInHealth(t *testing.T) {
+	for _, call := range []int{1, 2} {
+		t.Run(strconv.Itoa(call), func(t *testing.T) {
+			f := newFixture(t, true)
+			staleSocket(t, f.ownSocket())
+			s, _ := f.starter()
+			ctx, cancel := context.WithCancel(f.ctx)
+			defer cancel()
+			calls := 0
+			s.health = func(context.Context, string, string, time.Duration) (health, bool) {
+				calls++
+				if calls == call {
+					cancel()
+				}
+				return healthWait, false
+			}
+			_, err := s.start(ctx, false)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+			if n := len(f.starts()); calls != call || n != 0 || !isSocket(f.ownSocket()) || !f.lockFree() {
+				t.Fatalf("looks = %d, starts = %d, socket kept %v, lock free %v; want %d, 0, kept, free",
+					calls, n, isSocket(f.ownSocket()), f.lockFree(), call)
+			}
+		})
+	}
+}
+
+// TestStartCancelInWrite: ctx is done while the relay writes the definition
+// to a hub that does not take it. On the return of the write, the relay
+// returns ctx.Err() without stopping the hub (no SIGTERM, no record); the hub
+// keeps the lock.
+func TestStartCancelInWrite(t *testing.T) {
+	f := newFixture(t, true)
+	s, stderr := f.starter("-role-mode", "hang", "-role-no-stdin")
+	s.o.Config = bytes.Repeat([]byte("#\n"), state.MaxConfigBytes/2)
+	s.configWriteLimit = time.Second
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	// Done right after the start of the hub, before the write.
+	s.spawned = func(p *os.Process, done <-chan struct{}) {
+		f.track(p, done)
+		cancel()
+	}
+	_, err := s.start(ctx, false)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	starts := f.waitStarts(1)
+	if f.termed(starts[0].PID) || f.record() != "" || f.lockFree() {
+		t.Fatalf("SIGTERM %v, record %q, lock free %v; want none, none, held by the hub",
+			f.termed(starts[0].PID), f.record(), f.lockFree())
+	}
+	// ctx is looked at on the return of the write, before the failure of
+	// the write is handled (not only right before the SIGTERM).
+	if strings.Contains(stderr.String(), "could not be handed") {
+		t.Errorf("the failed write was handled after the cancel:\n%s", stderr)
+	}
+}
+
+// TestStartCancelBeforeTerm: when ctx is done by the time the relay would
+// stop its hub that did not become ready in time, it sends no SIGTERM,
+// writes no record, and returns ctx.Err(); the hub keeps the lock.
+func TestStartCancelBeforeTerm(t *testing.T) {
+	f := newFixture(t, true)
+	s, stderr := f.starter("-role-mode", "hang")
+	lock := f.takeLock()
+	h, err := s.spawn(f.ctx, time.Now().Add(time.Hour), lock, f.ownSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeConfig(h); err != nil {
+		t.Fatal(err)
+	}
+	starts := f.waitStarts(1)
+	ctx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	if err := s.timedOut(ctx, h, stderr); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if f.termed(starts[0].PID) || f.record() != "" || f.lockFree() {
+		t.Fatalf("SIGTERM %v, record %q, lock free %v; want none, none, held by the hub",
+			f.termed(starts[0].PID), f.record(), f.lockFree())
+	}
+}
+
+// TestStartInheritedFD: a descriptor that the process of the relay holds
+// without close-on-exec does not reach the hub (§5.3): the read end of a pipe
+// sees EOF once the test closes the write end, while the hub runs.
+func TestStartInheritedFD(t *testing.T) {
+	f := newFixture(t, true)
+	var p [2]int
+	if err := syscall.Pipe(p[:]); err != nil {
+		t.Fatal(err)
+	}
+	syscall.CloseOnExec(p[0])
+	if err := syscall.SetNonblock(p[0], true); err != nil {
+		t.Fatal(err)
+	}
+	r := os.NewFile(uintptr(p[0]), "pipe")
+	defer func() { _ = r.Close() }()
+	writeEnd := p[1]
+	defer func() {
+		if writeEnd >= 0 {
+			_ = syscall.Close(writeEnd)
+		}
+	}()
+
+	s, stderr := f.starter()
+	if _, err := s.start(f.ctx, false); err != nil {
+		t.Fatalf("start: %v\n%s", err, stderr)
+	}
+	if err := syscall.Close(writeEnd); err != nil {
+		t.Fatal(err)
+	}
+	writeEnd = -1
+	if err := r.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("read = %d, %v; want EOF (the hub holds the write end)", n, err)
+	}
+	if f.lockFree() {
+		t.Fatal("the lock is free: the hub does not run")
+	}
+}
+
+// TestStartDeadline: the deadline of the wait, by the clock of the relay
+// and not by timing (§5.5). A lock freed just before the deadline is taken
+// and the hub started; one freed just after it is not (no start after the
+// deadline). A usable answer of the own hub that comes after the deadline is
+// not taken. A look is bounded by the time left.
+func TestStartDeadline(t *testing.T) {
+	setup := func(t *testing.T, roleArgs ...string) (*fixture, *starter, *stderrBuffer, *testClock, time.Time) {
+		f := newFixture(t, true)
+		s, stderr := f.starter(roleArgs...)
+		c := newTestClock()
+		s.now = c.now
+		return f, s, stderr, c, c.now()
+	}
+
+	for _, tc := range []struct {
+		name  string
+		after time.Duration
+		ok    bool
+	}{
+		{"lockbefore", -time.Nanosecond, true},
+		{"lockafter", time.Nanosecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, s, stderr, c, t0 := setup(t)
+			lock := f.takeLock()
+			t.Cleanup(func() { _ = lock.Close() })
+			budget := s.o.StartBudget
+			var free, freed atomic.Bool
+			var looksAfter atomic.Int32
+			s.health = func(ctx context.Context, path, key string, timeout time.Duration) (health, bool) {
+				if free.CompareAndSwap(true, false) {
+					// Within one round: the clock moves and the lock is
+					// freed between the look and the try of the lock.
+					c.set(t0.Add(budget + tc.after))
+					_ = lock.Close()
+					freed.Store(true)
+					return healthWait, false
+				}
+				if freed.Load() {
+					looksAfter.Add(1)
+				}
+				return checkHealth(ctx, path, key, timeout)
+			}
+			ch := f.run(f.ctx, s, false)
+			stderr.waitFor(t, "that another session is starting")
+			free.Store(true)
+			r := await(t, ch)
+			// No look after the one that freed the lock: a look with the
+			// lock held would mean that the relay took the lock.
+			if n := looksAfter.Load(); !tc.ok && n != 0 {
+				t.Errorf("looks after the lock was freed = %d, want 0 (the lock was taken)", n)
+			}
+			if tc.ok {
+				if r.err != nil || r.path != f.ownSocket() || len(f.starts()) != 1 {
+					t.Fatalf("start = %q, %v, starts %d; want the own socket and 1", r.path, r.err, len(f.starts()))
+				}
+				return
+			}
+			requireKind(t, r.err, KindStart)
+			if !strings.Contains(r.err.Error(), "that another session is starting did not become ready") {
+				t.Errorf("error = %q", r.err)
+			}
+			if n := len(f.starts()); n != 0 || f.record() != "" {
+				t.Fatalf("starts = %d, record %q; want 0 and none", n, f.record())
+			}
+		})
+	}
+
+	t.Run("readyacross", func(t *testing.T) {
+		// A look begun before the deadline answers usable after it: the
+		// answer is used (the deadline is when the wait stops; it does not
+		// throw away an answer that came).
+		f, s, stderr, c, t0 := setup(t)
+		budget := s.o.StartBudget
+		s.health = func(ctx context.Context, path, key string, timeout time.Duration) (health, bool) {
+			h, present := checkHealth(ctx, path, key, timeout)
+			if h == healthUsable && len(f.tracked()) > 0 {
+				// The own hub's answer comes after its deadline.
+				c.set(t0.Add(budget + time.Nanosecond))
+			}
+			return h, present
+		}
+		path, err := s.start(f.ctx, false)
+		if err != nil || path != f.ownSocket() {
+			t.Fatalf("start = %q, %v; want the own socket\n%s", path, err, stderr)
+		}
+		starts := f.starts()
+		if len(starts) != 1 || f.termed(starts[0].PID) || f.record() != "" {
+			t.Fatalf("starts = %d, record %q; want one hub without SIGTERM, and no record", len(starts), f.record())
+		}
+	})
+
+	t.Run("bounded", func(t *testing.T) {
+		f, s, _, c, t0 := setup(t)
+		lock := f.takeLock()
+		t.Cleanup(func() { _ = lock.Close() })
+		budget := s.o.StartBudget
+		var timeouts []time.Duration
+		s.health = func(_ context.Context, _, _ string, timeout time.Duration) (health, bool) {
+			timeouts = append(timeouts, timeout)
+			switch len(timeouts) {
+			case 1:
+				c.set(t0.Add(budget - 250*time.Millisecond))
+			case 2:
+				c.set(t0.Add(budget + time.Nanosecond))
+			}
+			return healthWait, false
+		}
+		_, err := s.start(f.ctx, false)
+		requireKind(t, err, KindStart)
+		if !slices.Equal(timeouts, []time.Duration{healthTimeout, 250 * time.Millisecond}) {
+			t.Fatalf("timeouts of the looks = %v, want [%v 250ms]", timeouts, healthTimeout)
+		}
+	})
+}
+
+// TestCheckHealth: one look at the health judges the first response: a
+// redirect is not followed, and a body over the limit is not used even when
+// its head is a usable answer.
+func TestCheckHealth(t *testing.T) {
+	const key = "0123456789abcdef"
+	usable, err := json.Marshal(hub.Health{Status: hub.HealthOK, Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := func(n int) []byte {
+		return append(slices.Clone(usable), bytes.Repeat([]byte(" "), n-len(usable))...)
+	}
+	body := func(data []byte) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }
+	}
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		want    health
+	}{
+		{"redirect", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == hub.HealthPath {
+				http.Redirect(w, r, "/ok", http.StatusFound)
+				return
+			}
+			_, _ = w.Write(usable)
+		}, healthWait},
+		{"limit", body(padded(maxHealthBody)), healthUsable},
+		{"overlimit", body(padded(maxHealthBody + 1)), healthWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(socketDir(t, "s", len("/h.sock")), "h.sock")
+			serveHTTP(t, path, tc.handler)
+			if h, answered := checkHealth(context.Background(), path, key, waitLimit); h != tc.want || !answered {
+				t.Fatalf("checkHealth = %d, %v; want %d, true", h, answered, tc.want)
 			}
 		})
 	}

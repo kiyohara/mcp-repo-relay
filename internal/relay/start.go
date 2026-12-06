@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -72,6 +73,33 @@ type starter struct {
 	// configWriteLimit bounds the write of the definition to the hub's
 	// stdin; 0 means defaultConfigWriteLimit. Tests make it shorter.
 	configWriteLimit time.Duration
+
+	// Seams for the tests; nil means the real thing.
+	//
+	// now is the clock of the deadlines (time.Now).
+	now func() time.Time
+	// health looks at the health of a socket (checkHealth).
+	health func(ctx context.Context, path, key string, timeout time.Duration) (health, bool)
+	// spawned is told of every hub that this relay started, with a channel
+	// that is closed once the relay has waited for its end.
+	spawned func(p *os.Process, done <-chan struct{})
+}
+
+// clock returns the time of the deadlines.
+func (s *starter) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// look looks at the health of the socket at path once, for at most timeout.
+// present tells whether something may be there (checkHealth).
+func (s *starter) look(ctx context.Context, path string, timeout time.Duration) (h health, present bool) {
+	if s.health != nil {
+		return s.health(ctx, path, s.o.Dir.Key, timeout)
+	}
+	return checkHealth(ctx, path, s.o.Dir.Key, timeout)
 }
 
 // health is what one look at the health of a socket gives (§5.4).
@@ -123,22 +151,40 @@ func (s *starter) start(ctx context.Context, respawn bool) (string, error) {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	t0 := time.Now()
+	t0 := s.clock()
 	// Without a hub of its own, the wait ends at t0 + StartBudget; once it
-	// starts one, at the start of that hub + StartBudget (§5.5).
+	// starts one, at the start of that hub + StartBudget (§5.5). The
+	// deadline is when the wait stops: from then on no look is begun, no
+	// lock taken and nothing spawned, but a look begun before it that
+	// answers usable is used. A look is bounded by the time left.
 	deadline := t0.Add(o.StartBudget)
+	expired := func() bool { return !s.clock().Before(deadline) }
+	lookTimeout := func() time.Duration { return min(healthTimeout, deadline.Sub(s.clock())) }
 	limit := hub.SocketPathLimit()
 	waiting := false
 	var own *ownHub
+	end := func() error {
+		if own != nil {
+			return s.timedOut(ctx, own, stderr)
+		}
+		return s.waitTimedOut()
+	}
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", s.abandon(own, err)
 		}
+		if expired() {
+			return "", end()
+		}
 		if own != nil {
 			// The relay holds the lock, and only a holder writes the record
 			// of the socket: the path of its own hub stays.
-			if checkHealth(ctx, own.socket, o.Dir.Key) == healthUsable {
+			h, _ := s.look(ctx, own.socket, lookTimeout())
+			if err := ctx.Err(); err != nil {
+				return "", s.abandon(own, err)
+			}
+			if h == healthUsable {
 				s.ready(own, stderr)
 				return own.socket, nil
 			}
@@ -153,19 +199,26 @@ func (s *starter) start(ctx context.Context, respawn bool) (string, error) {
 				return "", &Error{Kind: KindPrecondition, Err: err}
 			}
 			if ok {
-				switch checkHealth(ctx, path, o.Dir.Key) {
+				h, _ := s.look(ctx, path, lookTimeout())
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+				switch h {
 				case healthUsable:
 					return path, nil
 				case healthOtherKey:
 					return "", otherKeyError(path)
 				}
 			}
+			if expired() {
+				return "", end()
+			}
 			lock, got, err := o.Dir.TryLock()
 			if err != nil {
 				return "", &Error{Kind: KindPrecondition, Err: err}
 			}
 			if got {
-				socket, h, err := s.underLock(ctx, lock, t0, respawn, stderr)
+				socket, h, err := s.underLock(ctx, lock, t0, deadline, respawn, stderr)
 				if err != nil {
 					return "", err
 				}
@@ -173,11 +226,23 @@ func (s *starter) start(ctx context.Context, respawn bool) (string, error) {
 					return socket, nil
 				}
 				own = h
-				deadline = time.Now().Add(o.StartBudget)
-				if err := s.writeConfig(own); err != nil {
-					// The hub did not take the definition in time: it is
-					// handled as the end of the wait (§5.5).
-					fmt.Fprintf(stderr, "%sthe server definition could not be handed to the hub (%s)\n", prefix, err)
+				deadline = s.clock().Add(o.StartBudget)
+				werr := s.writeConfig(own)
+				if err := ctx.Err(); err != nil {
+					return "", s.abandon(own, err)
+				}
+				select {
+				case <-own.done:
+					// It ended before it took the definition, or right
+					// after: its exit code decides (§5.7).
+					return "", s.failed(own, stderr)
+				default:
+				}
+				if werr != nil {
+					// The hub did not take the definition in time, or
+					// closed its stdin and runs on: it is handled as the end
+					// of the wait (§5.5).
+					fmt.Fprintf(stderr, "%sthe server definition could not be handed to the hub (%s)\n", prefix, werr)
 					return "", s.timedOut(ctx, own, stderr)
 				}
 				continue
@@ -188,32 +253,36 @@ func (s *starter) start(ctx context.Context, respawn bool) (string, error) {
 			}
 		}
 
-		if time.Now().After(deadline) {
-			if own != nil {
-				return "", s.timedOut(ctx, own, stderr)
-			}
-			return "", &Error{Kind: KindStart, Err: fmt.Errorf("the hub for %q that another session is starting did not become ready within %s; see %q", o.Name, seconds(o.StartBudget), o.Dir.LogPath())}
-		}
-
 		var done <-chan struct{}
 		if own != nil {
 			done = own.done
 		}
-		timer := time.NewTimer(pollInterval)
-		select {
-		case <-ctx.Done():
-		case <-done:
-		case <-timer.C:
+		if pause := min(pollInterval, deadline.Sub(s.clock())); pause > 0 {
+			timer := time.NewTimer(pause)
+			select {
+			case <-ctx.Done():
+			case <-done:
+			case <-timer.C:
+			}
+			timer.Stop()
 		}
-		timer.Stop()
 	}
+}
+
+// waitTimedOut is the end of a wait for a hub that another session starts.
+func (s *starter) waitTimedOut() error {
+	o := s.o
+	return &Error{Kind: KindStart, Err: fmt.Errorf("the hub for %q that another session is starting did not become ready within %s; see %q", o.Name, seconds(o.StartBudget), o.Dir.LogPath())}
 }
 
 // underLock does the steps of §5.5 for a relay that has just taken the lock.
 // It returns the socket of a usable hub (the lock is released then), or the
 // hub that it started (the lock is kept, and handed to the hub), or an
-// error (the lock is released then).
-func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0 time.Time, respawn bool, stderr io.Writer) (string, *ownHub, error) {
+// error (the lock is released then; ctx.Err() when ctx is done).
+//
+// Its looks are not shortened by the deadline: a look cut short could take
+// a socket that answers for stale. The deadline is checked before the spawn.
+func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0, deadline time.Time, respawn bool, stderr io.Writer) (string, *ownHub, error) {
 	o := s.o
 	release := func() { _ = lock.Close() }
 
@@ -234,16 +303,37 @@ func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0 time.Time,
 		return "", nil, &Error{Kind: KindPrecondition, Err: err}
 	}
 	if ok {
-		switch checkHealth(ctx, old, o.Dir.Key) {
-		case healthUsable:
+		// The known path: a usable hub there is used (§5.5). Anything else
+		// that may be there is not stale (§5.6).
+		h, present := s.look(ctx, old, healthTimeout)
+		if err := ctx.Err(); err != nil {
+			release()
+			return "", nil, err
+		}
+		switch {
+		case h == healthUsable:
 			release()
 			return old, nil, nil
-		case healthOtherKey:
+		case h == healthOtherKey:
 			release()
 			return "", nil, otherKeyError(old)
+		case present:
+			release()
+			return "", nil, foreignError(old)
 		}
 	}
 
+	// The deadline and ctx are checked before the hook too, so that a yes of
+	// the hook is not followed by no start for these reasons (a look at a
+	// new fallback socket, and a cancel after the hook, still can).
+	if !s.clock().Before(deadline) {
+		release()
+		return "", nil, s.waitTimedOut()
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return "", nil, err
+	}
 	if s.allowStart != nil {
 		if e := s.allowStart(respawn); e != nil {
 			release()
@@ -251,27 +341,56 @@ func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0 time.Time,
 		}
 	}
 
-	// The lock is free, so no hub of the key is alive: whatever is left at
-	// the socket is stale (§5.6).
-	if ok {
-		if err := state.RemoveStaleSocket(old); err != nil {
-			release()
-			return "", nil, &Error{Kind: KindPrecondition, Err: err}
-		}
-	}
 	socket := old
 	if !ok || filepath.Dir(old) != o.Dir.Path {
 		// hub.sock does not fit: choose the fallback again and record it
-		// (§4.4). The old record was read above, so its socket is gone.
+		// (§4.4). The old record was read above.
 		socket, err = o.Dir.ChooseFallbackSocket(o.Env, limit)
 		if err != nil {
 			release()
 			return "", nil, &Error{Kind: KindPrecondition, Err: err}
 		}
+		// The fallback just chosen, even when it is the path of the old
+		// record, is looked at again: it is shared by the state directories
+		// of the key under one TMPDIR, so whatever may be there is not
+		// stale, as this state directory's lock says nothing about it. A
+		// usable answer is refused too: it is not a hub of this state
+		// directory (§5.6).
+		_, present := s.look(ctx, socket, healthTimeout)
+		if err := ctx.Err(); err != nil {
+			release()
+			return "", nil, err
+		}
+		if present {
+			release()
+			return "", nil, foreignError(socket)
+		}
 	}
 
+	// The lock is free and nobody is there (no socket, or a refused
+	// connection), so no hub of the key is alive: whatever is left at the
+	// sockets is stale (§5.6).
+	stale := []string{socket}
+	if ok && old != socket {
+		stale = append(stale, old)
+	}
+	for _, path := range stale {
+		if err := state.RemoveStaleSocket(path); err != nil {
+			release()
+			return "", nil, &Error{Kind: KindPrecondition, Err: err}
+		}
+	}
+
+	if !s.clock().Before(deadline) {
+		release()
+		return "", nil, s.waitTimedOut()
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return "", nil, err
+	}
 	fmt.Fprintf(stderr, "%sstarting the hub for %q; 1Password may ask for approval (waiting up to %s)\n", prefix, o.Name, seconds(o.StartBudget))
-	h, err := s.spawn(lock, socket)
+	h, err := s.spawn(ctx, deadline, lock, socket)
 	if err != nil {
 		release()
 		return "", nil, err
@@ -280,8 +399,10 @@ func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0 time.Time,
 }
 
 // spawn starts the hub (§5.3). On an error nothing was started, and the
-// caller releases the lock; no record is written (nothing ran).
-func (s *starter) spawn(lock *state.Lock, socket string) (*ownHub, error) {
+// caller releases the lock; no record is written (nothing ran). Right
+// before the start it looks at ctx and the deadline once more (the lines
+// before can block on stderr): ctx.Err(), or the end of the wait.
+func (s *starter) spawn(ctx context.Context, deadline time.Time, lock *state.Lock, socket string) (*ownHub, error) {
 	o := s.o
 	command := o.HubCommand
 	if len(command) == 0 {
@@ -332,6 +453,18 @@ func (s *starter) spawn(lock *state.Lock, socket string) (*ownHub, error) {
 	// signals to the host's terminal or process group do not reach it, and
 	// it outlives the relay (§5.3).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := closeOnExec(); err != nil {
+		_ = configWriter.Close()
+		return nil, &Error{Kind: KindPrecondition, Err: fmt.Errorf("cannot list the open descriptors of the relay to start the hub (%s)", errorClass(err))}
+	}
+	if err := ctx.Err(); err != nil {
+		_ = configWriter.Close()
+		return nil, err
+	}
+	if !s.clock().Before(deadline) {
+		_ = configWriter.Close()
+		return nil, s.waitTimedOut()
+	}
 	if err := cmd.Start(); err != nil {
 		_ = configWriter.Close()
 		return nil, &Error{Kind: KindPrecondition, Err: fmt.Errorf("cannot start the hub for %q (%s)", o.Name, errorClass(err))}
@@ -352,15 +485,46 @@ func (s *starter) spawn(lock *state.Lock, socket string) (*ownHub, error) {
 		h.state = cmd.ProcessState
 		close(h.done)
 	}()
+	if s.spawned != nil {
+		s.spawned(cmd.Process, h.done)
+	}
 	return h, nil
+}
+
+// closeOnExec marks every open descriptor of this process from 3 up as
+// close-on-exec, so that the hub gets only its stdin, stdout, stderr and the
+// lock (exec gives it copies of those). Go opens its own descriptors so
+// already; this is for those that the relay got without the flag, from the
+// host that started it (§5.3).
+func closeOnExec() error {
+	var (
+		entries []os.DirEntry
+		err     error
+	)
+	for _, dir := range []string{"/proc/self/fd", "/dev/fd"} {
+		if entries, err = os.ReadDir(dir); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if fd, err := strconv.Atoi(e.Name()); err == nil && fd > 2 {
+			syscall.CloseOnExec(fd)
+		}
+	}
+	return nil
 }
 
 // writeConfig writes the definition to the stdin of the hub and closes it,
 // within the limit, whatever ctx says: the write is part of the start (a
 // relay that went away in the middle would leave the hub with a cut
 // definition, which it refuses with exit code 1, with nobody to record it).
-// A broken pipe means that the hub ended first: that is not an error here,
-// the wait then sees the end of the hub (§5.7).
+// A broken pipe means that the hub closed its stdin: writeConfig then waits,
+// for the limit once more, for the end of the hub (not for ctx). A hub that
+// ended is not an error here (the caller sees its end, §5.7); one that runs
+// on is.
 func (s *starter) writeConfig(h *ownHub) error {
 	limit := s.configWriteLimit
 	if limit <= 0 {
@@ -375,7 +539,14 @@ func (s *starter) writeConfig(h *ownHub) error {
 	if _, err := w.Write(s.o.Config); err != nil {
 		switch {
 		case errors.Is(err, syscall.EPIPE):
-			return nil
+			timer := time.NewTimer(limit)
+			defer timer.Stop()
+			select {
+			case <-h.done:
+				return nil
+			case <-timer.C:
+				return errors.New("it closed its stdin")
+			}
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			return fmt.Errorf("not taken within %s", seconds(limit))
 		default:
@@ -416,11 +587,10 @@ func (s *starter) failed(h *ownHub, stderr io.Writer) error {
 	o := s.o
 	what, code := endOf(h.state)
 	s.record(what, stderr)
-	if err := state.RemoveStaleSocket(h.socket); err != nil {
-		fmt.Fprintf(stderr, "%s%s\n", prefix, err)
-	}
+	s.removeStale(h.socket, stderr)
+	end, endErr := hubLogEnd(o.Dir.LogPath())
 	_ = h.lock.Close()
-	copyHubLog(stderr, o.Dir.LogPath(), h.logOffset)
+	copyHubLog(stderr, o.Dir.LogPath(), h.logOffset, end, endErr)
 	if code == 1 {
 		return &Error{Kind: KindPrecondition, Err: fmt.Errorf("the hub for %q did not start (exit status 1): the server definition or a precondition is wrong", o.Name)}
 	}
@@ -431,8 +601,15 @@ func (s *starter) failed(h *ownHub, stderr io.Writer) error {
 // (§5.5, §5.7): one SIGTERM, a wait for its end of at most StopBudget, and
 // the record "timeout". The socket is removed only when the hub has ended:
 // a hub that still runs holds the lock, so its socket is not stale.
+//
+// When ctx is done before the SIGTERM, it does none of that and returns
+// ctx.Err() as abandon does. Once the SIGTERM is sent, a ctx that is done
+// ends the wait for the end of the hub, and the rest is done (§5.5).
 func (s *starter) timedOut(ctx context.Context, h *ownHub, stderr io.Writer) error {
 	o := s.o
+	if err := ctx.Err(); err != nil {
+		return s.abandon(h, err)
+	}
 	_ = h.cmd.Process.Signal(syscall.SIGTERM)
 	timer := time.NewTimer(o.StopBudget)
 	ended, canceled := false, false
@@ -455,13 +632,25 @@ func (s *starter) timedOut(ctx context.Context, h *ownHub, stderr io.Writer) err
 	}
 	s.record("timeout", stderr)
 	if ended {
-		if err := state.RemoveStaleSocket(h.socket); err != nil {
-			fmt.Fprintf(stderr, "%s%s\n", prefix, err)
-		}
+		s.removeStale(h.socket, stderr)
 	}
+	end, endErr := hubLogEnd(o.Dir.LogPath())
 	_ = h.lock.Close()
-	copyHubLog(stderr, o.Dir.LogPath(), h.logOffset)
+	copyHubLog(stderr, o.Dir.LogPath(), h.logOffset, end, endErr)
 	return &Error{Kind: KindStart, Err: fmt.Errorf("the hub for %q did not become ready within %s; %s", o.Name, seconds(o.StartBudget), leftBehind(o))}
+}
+
+// removeStale removes the socket of a hub of this relay that has ended,
+// unless something may be there (it answers, or takes the connection without
+// an answer): that is not stale (§5.6).
+func (s *starter) removeStale(path string, stderr io.Writer) {
+	if _, present := s.look(context.Background(), path, healthTimeout); present {
+		fmt.Fprintf(stderr, "%ssomething else answers on the socket %q; it was left in place\n", prefix, path)
+		return
+	}
+	if err := state.RemoveStaleSocket(path); err != nil {
+		fmt.Fprintf(stderr, "%s%s\n", prefix, err)
+	}
 }
 
 // record writes the record of a failed start. Its failure is reported, and
@@ -488,6 +677,14 @@ func otherStartFailed(o Options, line string) error {
 // (in the foreground), listens on the socket. The socket is left alone.
 func otherKeyError(path string) error {
 	return &Error{Kind: KindPrecondition, Err: fmt.Errorf("another hub (of another server definition, or one started by hand) listens on %q; stop it", path)}
+}
+
+// foreignError is the end when something answers on the socket while this
+// state directory's lock is free: not a hub of this state directory (one of
+// another state directory, as the fallback socket is shared under one
+// TMPDIR, or one started by hand). Nothing is removed or started (§5.6).
+func foreignError(path string) error {
+	return &Error{Kind: KindPrecondition, Err: fmt.Errorf("something answers on the socket %q, but no hub of this state directory runs (a hub of another state directory, or one started by hand); use another XDG_STATE_HOME or TMPDIR, or stop it", path)}
 }
 
 // leftBehind is the hint after a hub that may have started something.
@@ -545,56 +742,83 @@ func checkOptions(o Options) error {
 }
 
 // checkHealth looks once at the health of the hub on the unix socket at
-// path (§5.4).
-func checkHealth(ctx context.Context, path, key string) health {
+// path (§5.4). It judges the first response: a redirect is not followed, and
+// a body over maxHealthBody is not used.
+//
+// present is false only when nobody can be there: no socket (ENOENT) or a
+// refused connection (ECONNREFUSED). A connection that was taken, whatever
+// came of it (no answer in time, a cut answer), and a dial that failed in
+// another way, mean that something may be there (§5.6).
+func checkHealth(ctx context.Context, path, key string, timeout time.Duration) (_ health, present bool) {
+	// nobody is set when the dial finds nobody there. The dial runs in a
+	// goroutine of the transport that can outlive Do.
+	var nobody atomic.Bool
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "unix", path)
+			c, err := d.DialContext(ctx, "unix", path)
+			if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+				nobody.Store(true)
+			}
+			return c, err
 		},
 		DisableKeepAlives: true,
 	}
 	defer transport.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://hub"+hub.HealthPath, http.NoBody)
 	if err != nil {
-		return healthWait
+		return healthWait, true
 	}
-	resp, err := (&http.Client{Transport: transport}).Do(req)
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return healthWait
+		return healthWait, !nobody.Load()
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
-		return healthWait
+		return healthWait, true
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHealthBody))
-	if err != nil {
-		return healthWait
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxHealthBody+1))
+	if err != nil || len(body) > maxHealthBody {
+		return healthWait, true
 	}
 	var h hub.Health
 	if err := json.Unmarshal(body, &h); err != nil {
-		return healthWait
+		return healthWait, true
 	}
 	switch {
 	case h.Key != key:
-		return healthOtherKey
+		return healthOtherKey, true
 	case resp.StatusCode == http.StatusOK && h.Status == hub.HealthOK:
-		return healthUsable
+		return healthUsable, true
 	}
-	return healthWait
+	return healthWait, true
 }
 
 // copyHubLog copies to w the lines of hub.log after offset that the hub
 // wrote itself about problems (§5.7): the slog lines whose second field is
 // exactly level=WARN or level=ERROR, and the lines that start with
 // "mcp-repo-relay: ". Only the last ones that fit into maxCopiedLines and
-// maxCopiedBytes are kept; a single line longer than maxCopiedBytes is
-// skipped. A line of the relay comes before them, and one with the path of
-// hub.log last.
-func copyHubLog(w io.Writer, path string, offset int64) {
-	lines, err := hubLogLines(path, offset)
+// maxCopiedBytes are kept; a single line that does not fit into
+// maxCopiedBytes with its line break is skipped. Only the range from offset
+// to end is read: end is the size of hub.log that hubLogEnd took before the
+// relay closed its descriptor of the lock, so the lines of a hub that the
+// next holder starts are not copied (endErr is the failure of hubLogEnd). A
+// line of the relay comes before them, and one with the path of hub.log
+// last.
+func copyHubLog(w io.Writer, path string, offset, end int64, endErr error) {
+	var lines []string
+	err := endErr
+	if err == nil {
+		lines, err = hubLogLines(path, offset, end)
+	}
 	switch {
 	case err != nil:
 		fmt.Fprintf(w, "%sthe log of the hub could not be read (%s)\n", prefix, errorClass(err))
@@ -609,24 +833,33 @@ func copyHubLog(w io.Writer, path string, offset int64) {
 	fmt.Fprintf(w, "%sthe log of the hub: %q\n", prefix, path)
 }
 
-// hubLogLines returns the lines that copyHubLog copies.
-func hubLogLines(path string, offset int64) ([]string, error) {
+// hubLogEnd returns the size of hub.log now.
+func hubLogEnd(path string) (int64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
+}
+
+// hubLogLines returns the lines that copyHubLog copies, from the range of
+// hub.log between offset and end.
+func hubLogLines(path string, offset, end int64) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-	r := bufio.NewReaderSize(f, maxCopiedBytes+1)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, offset, max(end-offset, 0)), maxCopiedBytes+1)
 	var (
 		kept  []string
 		total int
 	)
 	for {
 		line, tooLong, err := readLine(r)
-		if line != nil && !tooLong && copiedLine(line) {
+		// A line that does not fit with its line break is skipped before
+		// the kept lines are trimmed, so it does not push them out.
+		if line != nil && !tooLong && len(line)+1 <= maxCopiedBytes && copiedLine(line) {
 			kept = append(kept, string(line))
 			total += len(line) + 1
 			for len(kept) > maxCopiedLines || total > maxCopiedBytes {
