@@ -31,18 +31,51 @@
 #
 # This script uses no shell variable of its own: an exported variable of the
 # terminal with the same name would reach the hosts with the script's value.
+#
+# What it shows in the terminal is in Japanese, at the user's request (the
+# repository's rule is English output); the reports stay in English.
 set -u
 
 case "${1:-help}" in
 help | -h | --help)
-	sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+	cat <<'EOF'
+docs/host-protocol-probe.md の MCP host の確認を、自分のターミナルで1歩ずつ進めます。
+段 1 は最小限の回、段 2 は続きの回です（手順書の §1.1）。確認用のフォルダを準備し（§3）、
+手順のとおりに各 host を起動し、起動の前に host の画面ですることを出します。probe の記録は
+"mcp-host-probe summary" で読み、オーケストレーターに渡す報告を書きます。
+
+使い方:  scripts/manual/host-probe/run.sh stage1    最小限の回
+         scripts/manual/host-probe/run.sh stage2    続きの回（B から 7 日以内）
+         scripts/manual/host-probe/run.sh stop      段 2 が案内したときに、2つ目のターミナルで
+         scripts/manual/host-probe/run.sh status    済んだこと、次にすること
+         scripts/manual/host-probe/run.sh cleanup   §7: 残った probe を確かめてから、BASE を消す
+         scripts/manual/host-probe/run.sh help
+
+オプション（コマンドの前に書く）: --base DIR（既定は ~/mcp-host-probe-check）。
+報告は、リポジトリの bin/manual/host-probe/report-1.txt と report-2.txt に書きます
+（bin/ は git の対象外）。報告の中のユーザー名は伏せます。
+
+main の checkout から実行してください。消すことのある worktree からは実行しません。
+設定ファイルが、この checkout の bin/mcp-host-probe の絶対パスを持ち、段 2 と片付けも
+それを使います。
+
+host は、このターミナルの環境をそのまま受け取ります。足すのは、手順がその回に設定する
+変数だけです。何もインストールせず、op も Docker も使いません（probe を作るスクリプトを、
+頼まれたときに実行するのは別）。stdin か stdout が端末でなければ、実行しません。
+
+模擬（このフォルダの sim.py）は、同じ手順を、このフォルダの模擬の host
+（--sim-host simhost.sh）を相手に進めます。host を名前で探すことはありません。
+
+このスクリプトは、自分のシェル変数を使いません。同じ名前の変数がターミナルで export
+されていると、スクリプトの値のまま host に届いてしまうためです。
+EOF
 	exit 0
 	;;
 esac
 
 if [ ! -t 0 ] || [ ! -t 1 ]; then
-	echo "[host-probe] stdin and stdout must be a terminal; nothing was started." >&2
-	echo "[host-probe] run this yourself, in a terminal window." >&2
+	echo "[host-probe] stdin と stdout が端末ではありません。何も起動していません。" >&2
+	echo "[host-probe] ターミナルのウィンドウで、自分で実行してください。" >&2
 	exit 1
 fi
 
@@ -50,11 +83,11 @@ fi
 # to install the Command Line Tools when they are missing: treat that as
 # missing too, and install nothing.
 if ! command -v python3 >/dev/null 2>&1; then
-	echo "[host-probe] python3 is not available; these steps need it (nothing was installed)" >&2
+	echo "[host-probe] python3 がありません。この手順には python3 が要ります（何もインストールしていません）" >&2
 	exit 1
 fi
 if [ "$(command -v python3)" = "/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
-	echo "[host-probe] python3 is not available; these steps need it (nothing was installed)" >&2
+	echo "[host-probe] python3 がありません。この手順には python3 が要ります（何もインストールしていません）" >&2
 	exit 1
 fi
 
