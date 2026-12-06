@@ -350,7 +350,21 @@ class Store:
     def new_round(self, rid, key, stage):
         rec = {"id": rid, "host": key, "stage": stage, "status": "pending", "steps": [],
                "answers": {}, "runs": [], "notes": []}
+        old = self.data["rounds"].get(rid)
+        if old and old.get("attempts"):
+            rec["attempts"] = old["attempts"]  # the earlier attempts of a round done again stay
         self.data["rounds"][rid] = rec
+        return rec
+
+    def archive_attempt(self, rid, why):
+        """Keep the round as it is now as an earlier attempt, and start it afresh (pending)."""
+        old = self.data["rounds"][rid]
+        prev = {k: v for k, v in old.items() if k != "attempts"}
+        prev["redone_at"] = iso(now_utc())
+        prev["redone_why"] = why
+        old.setdefault("attempts", []).append(prev)
+        rec = self.new_round(rid, old["host"], old["stage"])
+        self.save()
         return rec
 
 
@@ -733,12 +747,20 @@ def take_version(ctx, store, key):
     """Once per host, in stage 1 (before its first round). A later round reuses it: the
     host may have updated itself since, so the launch records name the time it was taken."""
     h = store.data["hosts"][key]
-    h["version"] = host_version(ctx, store, key)
+    v = host_version(ctx, store, key, h.get("version"))
+    if v is None:
+        return  # Cursor (IDE) asked again and left empty: the earlier answer stays
+    h["version"] = v
     h["version_at"] = iso(now_utc())
 
 
-def host_version(ctx, store, key):
+def host_version(ctx, store, key, earlier=None):
     if key == "cursor-ide":
+        if earlier and earlier != "(not given)":
+            # Asked again when a round is done again: Cursor may have updated itself since.
+            v = ask_text("version", "Cursor の版（メニューの Cursor > About Cursor。空なら、前の答え（%s）のままにします）"
+                         % earlier)
+            return v or None
         v = ask_text("version", "Cursor の版（メニューの Cursor > About Cursor。空なら飛ばします）")
         return v or "(not given)"
     cmd = host_command(ctx, store, key) + ["--version"]
@@ -823,6 +845,31 @@ def gui_round(ctx, store, rid, stage, lines, inline=None):
     rec = store.round(rid)
     rec["answers"].update(ask_observations("cursor-ide"))
     return rec
+
+
+NO_LAUNCH_NOTE = "no launch of the probe in this round (0 runs); not done again then"
+
+
+def gui_round_until(ctx, store, rid, stage, lines, inline=None, before_again=None):
+    """gui_round; when Cursor started no probe in it, say so and ask whether to do it again
+    (the attempt is kept in the round's "attempts"). before_again runs before each new try."""
+    while True:
+        rec = gui_round(ctx, store, rid, stage, lines, inline)
+        if rec["runs"]:
+            return rec
+        head("%s: Cursor（IDE）は、この回で probe を一度も起動しませんでした（起動 0 回）" % rid)
+        say("Agents のウィンドウで開いた、または MCP server が無効のまま、のことがあります。")
+        say("やり直すと、この回の記録（起動 0 回、答え、時刻）は「前の試み」として残ります。")
+        say("やり直さなければ、起動 0 回として記録して進みます（後から %s でやり直せます）。"
+            % ctx.command_line("stage1" if stage == 1 else "stage2"))
+        if not ask_yes("gui-redo-" + rid, "%s の回を、いまやり直しますか？" % rid):
+            rec["notes"].append(NO_LAUNCH_NOTE)
+            store.save()
+            return rec
+        rec["status"] = "done"
+        store.archive_attempt(rid, "no run of the probe; done again right away")
+        if before_again:
+            before_again()
 
 
 def ask_observations(key):
@@ -1066,7 +1113,11 @@ def interrupted_cli(ctx, store, rid, key, retry_ok):
     if c == "collect":
         finish_interrupted(ctx, store, rid, log_name, "interrupted after the launch; collected later")
         return False
+    rec = store.round(rid)
     del store.data["rounds"][rid]
+    if rec.get("attempts"):
+        # A round done again before: its earlier attempts stay (the interrupted one does not).
+        store.new_round(rid, rec["host"], rec["stage"])["attempts"] = rec["attempts"]
     store.save()
     return True
 
@@ -1075,8 +1126,9 @@ def stage1(ctx):
     check_round_vars_unset(ctx)
     store = prepare(ctx)
     if store.data.get("stage1_done"):
-        say("段 1 は済んでいます（%s）。次: %s" % (store.data["stage1_done"], ctx.command_line("stage2")))
-        write_report(ctx, store, 1)
+        if not stage1_cursor_again(ctx, store):
+            say("段 1 は済んでいます（%s）。次: %s" % (store.data["stage1_done"], ctx.command_line("stage2")))
+            write_report(ctx, store, 1)
         return
     for rid in STAGE1_ROUNDS:
         STAGE1_FUNCS[rid](ctx, store)
@@ -1101,6 +1153,73 @@ def print_d_deadline(store):
         % (local(t + SEVEN_DAYS), iso(t + SEVEN_DAYS)[:16], b_name_ja(bid)))
     say("安全なのは、B と同じ日に、間を空けずに D を行うことです（その間、Claude Code をほかで使わない）。")
     say("D までは、確認用のフォルダで Claude Code を起動しないでください（そこで claude mcp list も実行しない）。")
+
+
+CURSOR_STAGE1 = ["cursor-ide", "cursor-ide-variants"]
+
+
+def cursor_redo_candidate(store):
+    """The stage 1 Cursor (IDE) round that can be done again, judged from the record alone:
+    done with no run of the probe (the variants round only when its base round had runs)."""
+    if not used(store, "cursor-ide"):
+        return None
+    base, var = store.round("cursor-ide"), store.round("cursor-ide-variants")
+    if base and base["status"] == "done" and not base["runs"]:
+        return "cursor-ide"
+    if base and base["runs"] and var and var["status"] == "done" and not var["runs"]:
+        return "cursor-ide-variants"
+    return None
+
+
+def cursor_stop_again(store):
+    """Whether the stop round of Cursor (IDE) can be done (again) after stage 2: "not-run"
+    (stage 1 had no run then, and has one now) or "no-run" (done with no run of the probe)."""
+    rec = store.round("cursor-ide-stop")
+    if not used(store, "cursor-ide") or not rec:
+        return None
+    if rec["status"] == "not-run" and stage1_had_runs(store, CURSOR_STAGE1):
+        return "not-run"
+    if rec["status"] == "done" and not rec["runs"]:
+        return "no-run"
+    return None
+
+
+def stage1_cursor_again(ctx, store):
+    """After stage 1: do a Cursor (IDE) round again that started no probe (asked first), or go
+    on with such a redo that stopped. Only the Cursor (IDE) rounds; stage1_done stays."""
+    started = [r for r in CURSOR_STAGE1 if store.round(r) and store.round(r)["status"] in ("pending", "launched")]
+    if started:
+        head("Cursor（IDE）の回のやり直しが、途中で止まっていました。続けます")
+    else:
+        rid = cursor_redo_candidate(store)
+        if not rid:
+            return False
+        head("段 1 は済んでいます（%s）" % store.data["stage1_done"])
+        say("ただし、%s の回では、Cursor（IDE）が probe を一度も起動しませんでした（起動 0 回）。" % rid)
+        say("この回だけをやり直せます。ほかの回（Claude Code、Codex、cursor-agent）には触りません。")
+        say("1回目の記録（起動 0 回、答え、時刻）は、「前の試み」として残ります。")
+        q = "Cursor（IDE）の回をやり直しますか？" if rid == "cursor-ide" else "Cursor（IDE）の変種の回をやり直しますか？"
+        if not ask_yes("redo-" + rid, q):
+            return False
+        store.archive_attempt(rid, "no run of the probe; done again after stage 1")
+        if rid == "cursor-ide" and store.round("cursor-ide-variants"):
+            store.archive_attempt("cursor-ide-variants", "its base round cursor-ide was done again (the "
+                                  "base round had no run, so this round was not measured)")
+    r_cursor_ide(ctx, store)
+    write_report(ctx, store, 1)
+    r_cursor_ide_variants(ctx, store)
+    write_report(ctx, store, 1)
+    head("Cursor（IDE）の回が済みました")
+    say("報告: %s" % report_path(ctx, 1))
+    print_d_deadline(store)
+    if cursor_stop_again(store):
+        say("段 2 の Cursor（IDE）の止める回は、次で行えます（段 2 のほかの回は、やり直しません）: %s"
+            % ctx.command_line("stage2"))
+    elif store.data.get("stage2_done"):
+        say("段 2 は済んでいます。最後に: %s" % ctx.command_line("cleanup"))
+    else:
+        say("次: %s" % ctx.command_line("stage2"))
+    return True
 
 
 def r_claude_a(ctx, store):
@@ -1226,11 +1345,25 @@ def r_codex_variants(ctx, store):
     store.save()
 
 
-CURSOR_LINES = [
+# The window names are from Cursor's forum and help pages, not checked on a real Cursor:
+# the guidance says "のはずです" and what to do when a name is not found.
+CURSOR_WINDOW_LINES = [
+    "Cursor には、エディタ（IDE）のウィンドウと、Agents のウィンドウがあります。この回は、エディタのウィンドウで",
+    "行います（前の確認では、Agents のウィンドウでフォルダを選んでも probe は起動せず、MCP server の一覧も出ませんでした）。",
+    "- 見分け方: エディタのウィンドウは VS Code と同じ形で、左にファイルの一覧（Explorer）があり、ファイルを開いて",
+    "  編集できるはずです。Agents のウィンドウは、エージェント（チャット）の一覧が中心の画面です。",
+    "- エディタのウィンドウの開き方: メニューの File > Open Editor Window（版によっては Open Cursor Editor Window）、",
+    "  またはコマンドパレット（Cmd+Shift+P）の Open Editor Window のはずです。見つからなければ、メニューと",
+    "  コマンドパレットで Editor を含む項目を探します。エディタのウィンドウが空で開いたら、そこでフォルダを開きます。",
+]
+CURSOR_LINES = CURSOR_WINDOW_LINES + [
     "Cursor ですること（§4.3 の 2〜5）:",
-    "1. File > Open Folder で、上のフォルダを開きます。trust を聞かれたら、許可します。",
-    "2. 設定の MCP server の一覧を開きます。probe と probe-notype が並んでいるはずです。",
+    "1. エディタのウィンドウの File > Open Folder で、上のフォルダを開きます。trust を聞かれたら、許可します。",
+    "2. MCP server の一覧を開きます。左のサイドバーの Customize の MCPs、または Cursor Settings の Tools & MCP の",
+    "   はずです（版によって名前が違います）。probe と probe-notype が並んでいるはずです。",
     "   無効なら、2つとも有効にします（この2つだけ）。",
+    "   一覧に probe も probe-notype も出ないときは、Cursor を終了せずに（この回を終えずに）1 に戻り、",
+    "   エディタのウィンドウでこのフォルダを開いているかを確かめます。",
     "3. tool の一覧（probe_ping）が出るか、エラーが出るかを見ます。ログは、Output パネル",
     "   （Cmd+Shift+U）の「MCP Logs」です。probe は止めません。プロンプトは送りません。",
     "4. Cursor を終了します。",
@@ -1244,16 +1377,61 @@ def gui_ok_to_retry(ctx, store, rid):
     return True
 
 
+def free_log_name(ctx, stem):
+    """stem.jsonl, or stem-2.jsonl, stem-3.jsonl ... when it exists (a round done again)."""
+    n = 1
+    while True:
+        name = "%s.jsonl" % stem if n == 1 else "%s-%d.jsonl" % (stem, n)
+        if not os.path.lexists(ctx.log(name)):
+            return name
+        n += 1
+
+
+def split_cursor_agent_log(ctx, store, rid, title, strict=False):
+    """cursor-agent writes cursor.jsonl too: before Cursor (IDE) opens after it, its records
+    move to cursor-agent.jsonl (never overwritten). strict: stop instead of mixing them."""
+    if store.data.get("cursor_agent_log_split"):
+        return
+    head(title)
+    src, dst = ctx.log("cursor.jsonl"), ctx.log("cursor-agent.jsonl")
+    if strict and os.path.lexists(src) and os.path.lexists(dst):
+        raise Abort("cursor.jsonl と cursor-agent.jsonl の両方があります。cursor-agent の記録を分けられないので、"
+                    "Cursor を開きません（どちらのファイルも、そのままです）。")
+    owner = "cursor-agent" if store.round("cursor-agent") else rid
+    rename_no_clobber(ctx, store, owner, "cursor.jsonl", "cursor-agent.jsonl")
+    if os.path.lexists(dst) and not os.path.lexists(src):
+        for r in ("cursor-agent", "cursor-agent-interactive"):
+            rec = store.round(r)
+            if rec and rec.get("log") == "cursor.jsonl":
+                rec["log"] = "cursor-agent.jsonl"
+    store.data["cursor_agent_log_split"] = True
+    store.save()
+
+
+def before_cursor_opens(ctx, store, rid):
+    """A stage 1 Cursor (IDE) round done again after cursor-agent ran (cursor-agent comes
+    after Cursor (IDE) in stage 1): keep the two hosts' records apart."""
+    if store.round("cursor-agent") or store.round("cursor-agent-interactive"):
+        split_cursor_agent_log(ctx, store, rid, "Cursor を開く前に、cursor-agent の記録を分けます",
+                               strict=True)
+
+
 def r_cursor_ide(ctx, store):
     rid = "cursor-ide"
     if not used(store, "cursor-ide"):
         return
     if not gui_ok_to_retry(ctx, store, rid) or resolved(store.round(rid)):
         return
-    take_version(ctx, store, "cursor-ide")
-    store.save()
-    gui_round(ctx, store, rid, 1, CURSOR_LINES)
-    rename_no_clobber(ctx, store, rid, "cursor.jsonl", "cursor-ide.jsonl")
+    before_cursor_opens(ctx, store, rid)
+    if store.data["configs"].get("cursor") != "probe only":
+        write_config(ctx, store, "cursor", False)  # done again after the variants: probe only
+
+    def version():
+        take_version(ctx, store, "cursor-ide")
+        store.save()
+    version()
+    gui_round_until(ctx, store, rid, 1, CURSOR_LINES, before_again=version)
+    rename_no_clobber(ctx, store, rid, "cursor.jsonl", free_log_name(ctx, "cursor-ide"))
     store.round(rid)["status"] = "done"
     store.save()
 
@@ -1269,7 +1447,10 @@ def r_cursor_ide_variants(ctx, store):
     if not need:
         reason = "no first message of cursor or cursor notype was server/discover"
         shown = "cursor と cursor notype の first message は、どれも server/discover ではありませんでした"
-        if other:
+        if base and not base["runs"]:
+            reason = "the probe never started in the base round (cursor-ide): not measured"
+            shown = "もとの回（cursor-ide）で、probe が起動しませんでした（測っていません）"
+        elif other:
             reason = ("the first message was another method (%s): the variants do not apply "
                       "(section 6.3, last row)" % first_message(other[0]))
             shown = ("first message は別のメソッド（%s）でした。変種は当てはまりません"
@@ -1277,10 +1458,11 @@ def r_cursor_ide_variants(ctx, store):
         not_run(store, rid, "cursor-ide", 1, reason, shown)
         return
     say("Cursor は server/discover から始まりました。続けて変種の回を行います（§4.3）。")
+    before_cursor_opens(ctx, store, rid)
     write_config(ctx, store, "cursor", True)
-    gui_round(ctx, store, rid, 1, CURSOR_LINES + [
+    gui_round_until(ctx, store, rid, 1, CURSOR_LINES + [
         "probe-32022 と probe-32603 は新しい server です。これらも有効にします。"])
-    rename_no_clobber(ctx, store, rid, "cursor.jsonl", "cursor-ide-variants.jsonl")
+    rename_no_clobber(ctx, store, rid, "cursor.jsonl", free_log_name(ctx, "cursor-ide-variants"))
     store.round(rid)["status"] = "done"
     store.save()
 
@@ -1345,8 +1527,9 @@ def stage2(ctx):
     if not os.access(ctx.probe, os.X_OK):
         raise Abort("probe がありません: %s" % ctx.probe)
     if store.data.get("stage2_done"):
-        say("段 2 は済んでいます（%s）。最後に: %s" % (store.data["stage2_done"], ctx.command_line("cleanup")))
-        write_report(ctx, store, 2)
+        if not stage2_cursor_again(ctx, store):
+            say("段 2 は済んでいます（%s）。最後に: %s" % (store.data["stage2_done"], ctx.command_line("cleanup")))
+            write_report(ctx, store, 2)
         return
     if read_session(ctx):
         say("前の実行の、止める手順のセッションが残っていました。いま閉じます。")
@@ -1362,6 +1545,40 @@ def stage2(ctx):
     head("段 2 が済みました")
     say("報告: %s" % report_path(ctx, 2))
     say("必要なものを写し終えたら: %s" % ctx.command_line("cleanup"))
+
+
+def stage2_cursor_again(ctx, store):
+    """After stage 2: the stop round of Cursor (IDE) only (asked first), when it was not run
+    because stage 1 had no run (and now it has), or started no probe. stage2_done stays."""
+    rec = store.round("cursor-ide-stop")
+    started = rec is not None and rec["status"] in ("pending", "launched")
+    why = cursor_stop_again(store)
+    if not started and not why:
+        return False
+    if started:
+        head("Cursor（IDE）の止める回のやり直しが、途中で止まっていました。続けます")
+    else:
+        head("段 2 は済んでいます（%s）" % store.data["stage2_done"])
+        if why == "not-run":
+            say("Cursor（IDE）の止める回は、段 1 で probe が起動しなかったので、行っていません。")
+            say("段 1 の Cursor（IDE）の回をやり直したので、いま行えます。")
+            q = "Cursor（IDE）の止める回を行いますか？"
+        else:
+            say("Cursor（IDE）の止める回では、Cursor が probe を一度も起動しませんでした（起動 0 回）。")
+            say("1回目の記録は、「前の試み」として残ります。")
+            q = "Cursor（IDE）の止める回をやり直しますか？"
+        say("段 2 のほかの回（Claude Code の D、D2、Codex の止める回）は、やり直しません。")
+        if not ask_yes("redo-cursor-ide-stop", q):
+            return False
+    if read_session(ctx):
+        say("前の実行の、止める手順のセッションが残っていました。いま閉じます。")
+        close_session(ctx, store)
+    s2_cursor(ctx, store, again=not started)  # an interrupted one is collected, not repeated unasked
+    write_report(ctx, store, 2)
+    head("Cursor（IDE）の止める回が済みました")
+    say("報告: %s" % report_path(ctx, 2))
+    say("必要なものを写し終えたら: %s" % ctx.command_line("cleanup"))
+    return True
 
 
 def last_b(store):
@@ -1719,7 +1936,9 @@ def s2_codex(ctx, store):
     store.save()
 
 
-def s2_cursor(ctx, store):
+def s2_cursor(ctx, store, again=False):
+    """again: asked after stage 2 (stage2_cursor_again); a round that started no probe is
+    then done again. A round not run because stage 1 had no run is done once stage 1 has one."""
     rid = "cursor-ide-stop"
     if not used(store, "cursor-ide"):
         return
@@ -1727,20 +1946,21 @@ def s2_cursor(ctx, store):
     if rec and rec["status"] == "launched":
         finish_interrupted(ctx, store, rid, "cursor.jsonl", "interrupted after the launch")
         close_session(ctx, store, rid)
+    why = cursor_stop_again(store)
+    if why == "not-run":
+        store.archive_attempt(rid, "not run then (stage 1 had no run of the probe); the stage 1 "
+                              "round of Cursor (IDE) was done again since")
+    elif why == "no-run" and again:
+        store.archive_attempt(rid, "no run of the probe; done again after stage 2")
     if resolved(store.round(rid)):
         return
-    if not stage1_had_runs(store, ["cursor-ide", "cursor-ide-variants"]):
+    if not stage1_had_runs(store, CURSOR_STAGE1):
         not_run(store, rid, "cursor-ide", 2, "Cursor (IDE) never started the probe in stage 1",
                 "段 1 で、Cursor（IDE）は probe を一度も起動しませんでした")
         return
     store.new_round(rid, "cursor-ide", 2)
     store.save()
-    if not store.data.get("cursor_agent_log_split"):
-        head("§4.7: Cursor を開き直す前に、cursor-agent の記録を分けます")
-        owner = "cursor-agent" if store.round("cursor-agent") else rid
-        rename_no_clobber(ctx, store, owner, "cursor.jsonl", "cursor-agent.jsonl")
-        store.data["cursor_agent_log_split"] = True
-        store.save()
+    split_cursor_agent_log(ctx, store, rid, "§4.7: Cursor を開き直す前に、cursor-agent の記録を分けます")
 
     def inline():
         wait_enter("gui-ready", "Cursor で probe と probe-notype が接続済みと出たら、Enter を押してください")
@@ -1756,16 +1976,19 @@ def s2_cursor(ctx, store):
                                               command="Cursor: File > Open Folder > %s (again)" % ctx.check))
             rec["steps"][-1]["note"] = "opened again for SIGKILL (section 4.7 step 7 (a))"
             store.save()
-            wait_enter("gui-reopen", "Cursor でフォルダをもう一度開き、probe と probe-notype が"
+            wait_enter("gui-reopen", "Cursor のエディタのウィンドウでフォルダをもう一度開き、probe と probe-notype が"
                        "接続済みと出たら、Enter を押してください")
             new_session(ctx, store, rid, "cursor-ide", "sigkill-first", rec["steps"][-1])
             stop_steps(ctx, inline=True)
             close_session(ctx, store, rid)
 
-    gui_round(ctx, store, rid, 2, [
+    gui_round_until(ctx, store, rid, 2, CURSOR_WINDOW_LINES + [
         "Cursor ですること（§4.3 の 2〜4、その後に §4.7）:",
-        "1. File > Open Folder で、上のフォルダを開きます。聞かれたら trust を許可します。MCP server の",
-        "   一覧で、probe と probe-notype が有効なことを確かめます（この2つだけ）。プロンプトは送りません。",
+        "1. エディタのウィンドウの File > Open Folder で、上のフォルダを開きます。聞かれたら trust を許可します。",
+        "   MCP server の一覧（左のサイドバーの Customize の MCPs、または Cursor Settings の Tools & MCP の",
+        "   はずです）で、probe と probe-notype が有効なことを確かめます（この2つだけ）。プロンプトは送りません。",
+        "   一覧に probe も probe-notype も出ないときは、Cursor を終了せずに、エディタのウィンドウで",
+        "   このフォルダを開いているかを確かめます。",
         "2. このターミナルに戻ります。§4.7 の止める手順は、ここで進めます。",
     ], inline=inline)
     store.round(rid)["status"] = "done"
@@ -2310,18 +2533,39 @@ def host_section(ctx, store, key, rids):
     if not h.get("use"):
         lines.append("  not checked (not found, or skipped by the user)")
         return lines
-    lines.append("  1  version: %s" % h.get("version", "(not taken)"))
+    taken = "%s (taken at %s UTC, before a round, not at its launch)" % (
+        h.get("version"), (h.get("version_at") or "?")[:19]) if h.get("version") else "(not taken)"
+    if not any(run_clients(store.round(r)) for r in rids if store.round(r)):
+        lines.append("  1  version: %s" % taken)
     for rid in rids:
         rec = store.round(rid)
         if not rec:
             continue
-        lines.append("  -- round %s: %s" % (rid, rec["status"]))
+        for i, a in enumerate(rec.get("attempts", [])):
+            lines.append("  -- round %s, attempt %d of %d: %s; done again at %s UTC (%s)" % (
+                rid, i + 1, len(rec["attempts"]) + 1, a["status"], a.get("redone_at", "?")[:19],
+                a.get("redone_why", "")))
+            for note in a.get("notes", []):
+                lines.append("     note: %s" % note)
+            if a["status"] != "not-run":
+                lines.append("     launched %s, ended %s; runs: %d; seen: %s" % (
+                    (a.get("launched_at") or "-")[:19], (a.get("ended_at") or "-")[:19], len(a.get("runs", [])),
+                    ", ".join("%s=%s" % kv for kv in sorted(a.get("answers", {}).items())) or "-"))
+                for s in a.get("stop_sessions", []):
+                    lines += stop_section(s)
+        lines.append("  -- round %s: %s%s" % (rid, rec["status"], (", attempt %d of %d" % (
+            len(rec["attempts"]) + 1, len(rec["attempts"]) + 1)) if rec.get("attempts") else ""))
         for note in rec["notes"]:
             lines.append("     note: %s" % note)
         if rec["status"] == "not-run":
             continue
         runs = rec["runs"]
-        clients = sorted(set(b["fields"].get("client", "") for b in runs))
+        clients = run_clients(rec)
+        if clients:
+            lines.append("  1  version: client %s (the client line of this round's runs); taken earlier: %s"
+                         % (", ".join(clients), taken))
+        elif any(run_clients(store.round(r)) for r in rids if store.round(r)):
+            lines.append("  1  version: %s" % taken)
         lines.append("  1  client: %s" % (", ".join(clients) or "(no run)"))
         if not runs:
             lines.append("  2  (no run of the probe was recorded)")
@@ -2389,6 +2633,46 @@ def stop_section(s):
     return lines
 
 
+def round_attempts(rid, rec):
+    """(name, record) of a round's earlier attempts (kept when it was done again), then of
+    the round as it is now; the names are "rid #1", "rid #2" ... when there are attempts."""
+    att = rec.get("attempts", [])
+    if not att:
+        return [(rid, rec)]
+    return [("%s #%d" % (rid, i + 1), a) for i, a in enumerate(att)] + [("%s #%d" % (rid, len(att) + 1), rec)]
+
+
+def run_clients(rec, run_ids=None):
+    """The client lines (clientInfo, as the probe recorded it) of a round's runs: what the
+    host reported at the launch itself, unlike the version taken at the start of the stage."""
+    return sorted(set(b["fields"].get("client", "") for b in rec.get("runs", [])
+                      if run_ids is None or b["run"] in run_ids) - {""})
+
+
+def launch_lines(name, rec):
+    """Section 6.1, the launches of one round (or one attempt of it)."""
+    out = []
+    if rec.get("redone_at"):
+        out.append("  %-24s %s; done again at %s UTC (%s)" % (
+            name, rec["status"], rec["redone_at"][:19], rec.get("redone_why", "")))
+    if not rec.get("steps"):
+        out.append("  %-24s %s (no launch)" % (name, rec["status"]))
+    for st in rec.get("steps", []):
+        out.append("  %-24s %s  %s" % (name, st.get("started", "")[:19], st["command"]))
+        taken = st.get("host_version", "(not recorded)")
+        clients = run_clients(rec, st.get("runs", []))
+        version = ("client %s (the client line of its runs); taken earlier: %s" % (", ".join(clients), taken)
+                   if clients else taken)
+        out.append("  %-24s   version: %s; servers: %s; exit code: %s" % (
+            "", version, ", ".join(st.get("servers", [])) or "-", st.get("exit_code", "-")))
+        out.append("  %-24s   runs: %s%s" % ("", ", ".join(st.get("runs", [])) or "(none)",
+                                            "; " + st["note"] if st.get("note") else ""))
+        if st.get("probes_before"):
+            out.append("  %-24s   probes already running before this launch (not targets): %s" % (
+                "", ", ".join("pid %d (%s)" % (p["pid"], p["label"]) for p in st["probes_before"])))
+    return out
+
+
 def write_report(ctx, store, stage):
     rids_by_host = {
         1: {"claude": ["claude-A", "claude-B"], "codex": ["codex", "codex-prompt", "codex-variants"],
@@ -2422,18 +2706,8 @@ def write_report(ctx, store, stage):
             rec = store.round(rid)
             if not rec:
                 continue
-            if not rec.get("steps"):
-                out.append("  %-24s %s (no launch)" % (rid, rec["status"]))
-            for st in rec.get("steps", []):
-                out.append("  %-24s %s  %s" % (rid, st.get("started", "")[:19], st["command"]))
-                out.append("  %-24s   version: %s; servers: %s; exit code: %s" % (
-                    "", st.get("host_version", "(not recorded)"), ", ".join(st.get("servers", [])) or "-",
-                    st.get("exit_code", "-")))
-                out.append("  %-24s   runs: %s%s" % ("", ", ".join(st.get("runs", [])) or "(none)",
-                                                    "; " + st["note"] if st.get("note") else ""))
-                if st.get("probes_before"):
-                    out.append("  %-24s   probes already running before this launch (not targets): %s" % (
-                        "", ", ".join("pid %d (%s)" % (p["pid"], p["label"]) for p in st["probes_before"])))
+            for name, r in round_attempts(rid, rec):
+                out += launch_lines(name, r)
     out += ["", "== section 6.2 items, per host (rows: 1 version/client, 2 first message, 3 version,",
             "   4-6 the server/discover lines, 7 runs, 8 cwd, 11 PATH, 13 env, 14 exit/stdio,",
             "   15 what the user saw, 16 notype, 17/18 the manual stop, 21 HOME/TMPDIR/XDG) =="]
@@ -2481,9 +2755,20 @@ def status(ctx):
     for rid in STAGE1_ROUNDS + ["codex-prompt", "cursor-agent-interactive", "claude-B-redo"] + STAGE2_ROUNDS:
         rec = store.round(rid)
         if rec:
-            say("%-26s %-9s %s" % (rid, rec["status"], rec.get("launched_at", "")))
+            att = rec.get("attempts", [])
+            say("%-26s %-9s %s%s" % (rid, rec["status"], rec.get("launched_at", ""),
+                                     "（前の試み %d 回。報告に残っています）" % len(att) if att else ""))
+            if rec["status"] == "done" and not rec["runs"] and rec["host"] == "cursor-ide":
+                say("%-26s (起動 0 回: Cursor は probe を一度も起動しませんでした)" % "")
     say("段 1: %s" % (store.data.get("stage1_done") or "済んでいません"))
     say("段 2: %s" % (store.data.get("stage2_done") or "済んでいません"))
+    if store.data.get("stage1_done") and cursor_redo_candidate(store):
+        say("Cursor（IDE）の回（%s）は、やり直せます: %s"
+            % (cursor_redo_candidate(store), ctx.command_line("stage1")))
+    why = cursor_stop_again(store) if store.data.get("stage1_done") else None
+    if why:
+        say("Cursor（IDE）の止める回は、%s: %s" % ("行えます" if why == "not-run" else "やり直せます",
+                                              ctx.command_line("stage2")))
     print_d_deadline(store)
 
 
