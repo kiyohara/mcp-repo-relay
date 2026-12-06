@@ -527,7 +527,7 @@ mcp-repo-relay version
 | D68 | relay は key の計算に使った config の内容を hub の stdin で渡し、sha256 を引数で渡す。hub は照らし合わせ、違えば何も起動せずに終わる（2026-12-05。設計メモ `docs/design/m2-relay.md` §5.2 が決めた） | hub が読む内容が、relay が key を計算した内容と必ず同じになる |
 | D69 | relay は本文を書き換えず、作り直さない。読むのは設計メモ `docs/design/m2-relay.md` §6.1 の表のものだけ（`id`、`method`、`initialize` の応答の版、`Mcp-Session-Id`）。stdout には `json.Compact` を通して1行で書く（2026-12-05。設計メモが決めた） | D14、D21 の範囲の言い直し |
 | D70 | relay は hub への接続で keep-alive を切らず、応答を待たずに本文を送り切る（2026-12-05。設計メモ `docs/design/m2-relay.md` §6.3 が決めた） | 切ると、hub の 503 と 413 が書き込みのエラーに化けうる（調査 `docs/investigation/m1-hub-entry-refusals.md`） |
-| D71 | relay が作る error は code `-32603` と `data.reason`。hub と upstream のバイト列を入れない（2026-12-05。設計メモ `docs/design/m2-relay.md` §7.4 が決めた） | D34 を relay に当てる |
+| D71 | relay が作る error は code `-32603` と `data.reason`。hub と upstream のバイト列を入れない（2026-12-05。設計メモ `docs/design/m2-relay.md` §7.4 が決めた）。code の例外（`-32700`、`-32600`）は設計メモ §7.4、`server/discover` への答え（D14 の `-32601`。`data` なし）は同 §10.2 のとおり（2026-12-07。Q3（PR #60）の実装にそろえて、例外があることを書き足した） | D34 を relay に当てる |
 | D72 | socket が state dir に収まらなければ `TMPDIR` の下の 0700 のフォルダに置き、選んだパスを state dir に記録する（2026-12-05。設計メモ `docs/design/m2-relay.md` §4.4 が決めた） | host ごとに `TMPDIR` が違っても、同じ state dir の relay が同じ socket を使う |
 | D73 | relay の signal は入口で捕まえ、1回目で穏やかに、2回目ですぐ止まる。hub は止めない（2026-12-05。設計メモ `docs/design/m2-relay.md` §9.1 が決めた） | relay には最後まで済ませる後始末がない |
 | D74 | §7 の「docker 方式の port」の行の、docker 方式を勧める文を、中立の文に置き換える。token を注入する upstream に、exec 方式と docker 方式のどちらを勧めるかは、M4 で本物の Docker を確かめるまで決めない（2026-12-06。ユーザーの決定） | 勧めの根拠（docker 方式には起動のときの窓がない）は、本物の Docker で確かめていない前提に立っている。exec 方式には listener の持ち主の確認（D53）が入り、テストで確かめた。採らなかった案: 勧めたままにして、見直しの条件から「exec に確認が入ったとき」だけを外す |
