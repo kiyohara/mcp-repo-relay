@@ -31,12 +31,18 @@ again (initialize), the repeated B closed before its questions (resume), a
 launch outside the script between the last confirm of D and its start, and
 `stop` before D starts (dblocked), a probe of this BASE left from an earlier
 round (leftover), B stopped while its host ran (bend), B without a run
-(bnorun), another account's HOME passed by a host (discover).
+(bnorun), another account's HOME passed by a host (discover). The guidance
+of run.sh is Japanese: typed answers in Japanese, with no LANG (initialize)
+and with LANG=C (discover), must reach the state and the reports intact;
+full-width answers (an IME left on: y/n, numbers, the pid, DELETE) must
+count, and a wrong y/n or number answer is asked again with a line saying
+what to type (noreturn, initialize).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
 """
 import argparse
+import codecs
 import json
 import os
 import pty
@@ -71,6 +77,15 @@ DEFAULT_ANSWERS = {
     "interrupted-*": "1", "leftover": "1", "kill-which": "1", "d-kill": "1", "d-first": "1",
     "use-*": "y", "which-*": "1",
 }
+# Typed answers in Japanese (the user may type them so): they must reach the state and the reports intact.
+JA_NOTES = "確認の画面が2回出た（日本語のメモ）"
+JA_SCREEN = "切断と表示された"
+JA_HOW = "/mcp の probe の行で再接続"
+
+
+def to_fullwidth(s):
+    """ASCII letters and digits as an IME left on types them (U+FF01..FF5E)."""
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in s)
 
 
 class Term:
@@ -81,7 +96,9 @@ class Term:
             os.execve(argv[0], argv, env)
         self.buf = ""
         self.recent = ""
-        self.out = open(transcript, "a")
+        self.out = open(transcript, "a", encoding="utf-8")
+        # The guidance is Japanese: a character may be split across two reads.
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.closed = False
 
     def pump(self, timeout=0.2):
@@ -98,7 +115,7 @@ class Term:
         if not data:
             self.closed = True
             return False
-        text = data.decode(errors="replace")
+        text = self.decoder.decode(data)
         self.buf += text
         self.recent = (self.recent + text)[-20000:]
         self.out.write(text)
@@ -159,7 +176,7 @@ class Sim:
                     "HOST_PROBE_SIM_MULTILINE": "first line\nsecond line=with equals\n",
                     "HOST_PROBE_SIM_EMPTY": ""}
         if not cfg.get("no_lang"):
-            self.env["LANG"] = "en_US.UTF-8"
+            self.env["LANG"] = cfg.get("lang", "en_US.UTF-8")
         self.opts = ["--base", self.base, "--sim-host", SIMHOST, "--report-dir", self.reports,
                      "--sim-wait", str(cfg.get("wait", 1))]
         self.transcript = os.path.join(self.dir, "transcript.txt")
@@ -177,7 +194,9 @@ class Sim:
 
     def answer(self, qid, kind, term):
         if qid == "pid":
-            return self.pick_pid(term.recent)
+            pid = self.pick_pid(term.recent)
+            # Typed with an IME left on: full-width digits, a full-width space around them.
+            return "　" + to_fullwidth(pid) + "　" if self.cfg.get("fullwidth_pid") else pid
         if qid.startswith("gui-start-"):
             return ("", "gui-open")
         if qid == "gui-quit":
@@ -188,7 +207,11 @@ class Sim:
             return ("", "gui-close")
         for k in (qid, qid.split("-")[0] + "-*"):
             if k in self.answers:
-                return self.answers[k]
+                a = self.answers[k]
+                if isinstance(a, list):
+                    # Answers in turn (a wrong one first, then the asked-again prompt); the last stays.
+                    return a.pop(0) if len(a) > 1 else a[0]
+                return a
         if kind.startswith("choose"):
             return "1"
         if kind == "y/n":
@@ -196,9 +219,9 @@ class Sim:
         return ""
 
     def pick_pid(self, recent):
-        i = recent.rfind("== stop ")
+        i = recent.rfind("== 止める: ")
         part = recent[i:] if i >= 0 else recent
-        m = re.findall(r"with label '([^']*)'", part)
+        m = re.findall(r"label '([^']*)' の probe の pid", part)
         want = m[-1] if m else ""
         rows = re.findall(r"pid (\d+)\s+label (.*?)\s+log (\S+)", part)
         for pid, label, _ in reversed(rows):
@@ -332,8 +355,19 @@ class Sim:
         return env
 
     def state(self):
-        with open(os.path.join(self.base, "walkthrough-state.json")) as f:
+        with open(os.path.join(self.base, "walkthrough-state.json"), encoding="utf-8") as f:
             return json.load(f)
+
+    def transcript_text(self):
+        with open(self.transcript, encoding="utf-8") as f:
+            return f.read()
+
+    def report_text(self, stage):
+        p = os.path.join(self.reports, "report-%d.txt" % stage)
+        if not os.path.exists(p):
+            return None
+        with open(p, encoding="utf-8") as f:
+            return f.read()
 
     def checks(self):
         tl = os.path.join(self.traps, "traps.log")
@@ -353,11 +387,11 @@ class Sim:
         if m:
             secret_bits += [m.group(1) + "/" + m.group(2)]
         secret_bits += self.cfg.get("extra_secrets", [])
-        for name in ("report-1.txt", "report-2.txt"):
-            p = os.path.join(self.reports, name)
-            if not os.path.exists(p):
+        for stage in (1, 2):
+            name = "report-%d.txt" % stage
+            text = self.report_text(stage)
+            if text is None:
                 continue
-            text = open(p).read()
             for bit in secret_bits:
                 if bit and bit in text:
                     self.fail("%s holds %r" % (name, bit[:4] + "..."))
@@ -394,9 +428,12 @@ class Sim:
         return rec
 
     def expect_report(self, stage, text):
-        p = os.path.join(self.reports, "report-%d.txt" % stage)
-        if not os.path.exists(p) or text not in open(p).read():
+        if text not in (self.report_text(stage) or ""):
             self.fail("report-%d.txt has no %r" % (stage, text))
+
+    def expect_transcript(self, text, what):
+        if text not in self.transcript_text():
+            self.fail("%s (the transcript has no %r)" % (what, text))
 
 
 def first(rec, label):
@@ -434,7 +471,7 @@ def check_foreign(s, p):
         s.fail("send_signal sent to a probe of another BASE")
     if p.poll() is not None:
         s.fail("the probe of another BASE was stopped")
-    if re.search(r"pid %d\s" % p.pid, open(s.transcript).read()):
+    if re.search(r"pid %d\s" % p.pid, s.transcript_text()):
         s.fail("the probe of another BASE was shown to the user")
 
 
@@ -483,8 +520,8 @@ def initialize_checks(s):
         s.fail("claude-D stops: %s" % [(x["label"], x["signal"]) for x in cl])
     if cl and sorted(cl[0].get("watch", {})) != ["after-screen", "model", "screen", "wait-1", "wait-2"]:
         s.fail("claude-D first stop, stages: %s" % cl[0].get("watch"))
-    if "resuming: the stops of this round so far (1 of at most 5)" not in open(s.transcript).read():
-        s.fail("the resumed helper did not show the stop sent before")
+    s.expect_transcript("続きから: この回でこれまでに止めたもの（1 回。上限 5 回）",
+                        "the resumed helper did not show the stop sent before")
     if not os.path.exists(os.path.join(s.base, "log", "cursor-agent.jsonl")):
         s.fail("cursor-agent.jsonl was not split off")
     a = st["rounds"]["claude-A"]["steps"][0]
@@ -495,6 +532,13 @@ def initialize_checks(s):
     s.expect_report(1, "== section 6.1: the launches")
     s.expect_report(1, "21 env TMPDIR:")
     s.expect_report(2, "SIGKILL")
+    # Japanese typed answers, with no LANG (this scenario): kept as typed in the state and reports.
+    if st["rounds"]["claude-A"]["answers"].get("notes") != JA_NOTES:
+        s.fail("the Japanese note in the state: %r" % st["rounds"]["claude-A"]["answers"].get("notes"))
+    s.expect_report(1, "notes=" + JA_NOTES)
+    if cl and cl[0].get("screen_note") != JA_SCREEN:
+        s.fail("the Japanese screen note in the state: %r" % cl[0].get("screen_note"))
+    s.expect_report(2, JA_SCREEN)
 
 
 def sc_discover(s):
@@ -522,6 +566,10 @@ def sc_discover(s):
     restore = st["rounds"]["cursor-ide-stop"]["stop_sessions"][0].get("restore") or {}
     if restore.get("result") != "done" or "new_runs" not in restore:
         s.fail("step 7 (b) was not recorded: %s" % restore)
+    # A Japanese answer with LANG=C (this scenario), through the JSON of 7 (b) in the report.
+    if restore.get("how") != JA_HOW:
+        s.fail("the Japanese answer of 7 (b) in the state: %r" % restore.get("how"))
+    s.expect_report(2, '"how": "%s"' % JA_HOW)
     s.expect_report(2, "== round D and round D2")
     s.expect_report(1, "5  -32022: codex 32022: answered with error -32022; next: initialize")
 
@@ -529,6 +577,16 @@ def sc_discover(s):
 def sc_noreturn(s):
     s.run("stage1")
     st = s.state()
+    # The full-width answers counted (y, n, Y, 1), and a wrong y/n answer was asked again
+    # with a line saying what to type (twice: "maybe", then "はい").
+    if st.get("claude_loaded_before") is not False or not all(h.get("use") for h in st["hosts"].values()):
+        s.fail("full-width y/n answers: loaded before %r, hosts %s" % (st.get("claude_loaded_before"), st["hosts"]))
+    a = st["rounds"].get("claude-A", {}).get("answers", {})
+    if a.get("trust") != "allowed":
+        s.fail("the full-width number answer: trust %r" % a.get("trust"))
+    if s.transcript_text().count("y か n を入力してください") != 2:
+        s.fail("a wrong y/n answer was not followed by the line saying what to type (twice)")
+    s.expect_transcript("1 から 4 の数字を入力してください", "a wrong number answer was not asked again")
     s.expect_round(st, "codex-variants", "done")
     s.expect_report(1, "codex 32603: answered with error -32603; next: nothing")
     s.expect_report(1, "claude-code 32022: answered with error -32022; next: nothing")
@@ -545,8 +603,7 @@ def sc_nostart(s):
         s.fail("the interactive cursor-agent recorded no run")
     s.expect_report(1, "(no run of the probe was recorded)")
     s.run("status")
-    if "stage 1: 20" not in open(s.transcript).read():
-        s.fail("status did not show stage 1 as finished")
+    s.expect_transcript("段 1: 20", "status did not show stage 1 as finished")
 
 
 def sc_prepare(s):
@@ -572,8 +629,7 @@ def sc_resume(s):
     if a and len(a["steps"]) != 1:
         s.fail("claude-A was launched %d times" % len(a["steps"]))
     s.expect_round(st, "codex", "done")
-    if "stage 1 is complete" not in open(s.transcript).read():
-        s.fail("the last stage1 did not say it was complete")
+    s.expect_transcript("段 1 は済んでいます", "the last stage1 did not say it was complete")
     s.extra_claude()
     # The repeated B is closed, then the terminal is closed at its first question.
     s.run("stage2", interrupt=("prompt", "trust"))
@@ -590,8 +646,7 @@ def sc_resume(s):
         s.fail("D counted from %s, not the repeated B" % d.get("b_round"))
     if not any("Claude Code run(s) of the probe after round B" in n for n in st["notes"]):
         s.fail("the extra launch was not noticed: %s" % st["notes"])
-    if "7 days after round B (again)" not in open(s.transcript).read():
-        s.fail("status did not count the deadline from the repeated B")
+    s.expect_transcript("B の回（もう一度）から 7 日です", "status did not count the deadline from the repeated B")
     s.expect_report(2, "round D counts from round B (again)")
 
 
@@ -605,14 +660,14 @@ def sc_lock(s):
     s.on_prompt["start-claude-A"] = others
     s.run("stage1")
     for c, (rc, out, r) in sorted(res.items()):
-        if rc != 1 or "another terminal is running" not in out:
+        if rc != 1 or "が実行中です。ここでは何も起動していません" not in out:
             s.fail("%s in a second terminal: rc %s, %r" % (c, rc, out[-200:]))
     st = s.state()
     a = s.expect_round(st, "claude-A", "done")
     if a and len(a["steps"]) != 1:
         s.fail("claude-A was launched %d times" % len(a["steps"]))
     rc, out, _ = s.side("stop")
-    if rc != 1 or "no stage is running" not in out:
+    if rc != 1 or "実行中の段はありません" not in out:
         s.fail("stop with no stage running: rc %s, %r" % (rc, out[-200:]))
 
 
@@ -624,24 +679,25 @@ def sc_paths(s):
     real_rep = os.path.join(ROOT, "bin", "manual", "host-probe")
     ok = ["--sim-host", SIMHOST]
     in_repo = os.path.join(ROOT, "host-probe-sim-base-must-not-be-made")
+    keep = "と重ならない場所で行います"  # the refusal: keep clear of the real run's folders
     cases = [
         ("another host", ["--base", s.base, "--sim-host", "/bin/echo", "--report-dir", s.reports],
-         "--sim-host must be"),
-        ("BASE = the real BASE", ["--base", real_base] + ok + ["--report-dir", s.reports], "keep clear"),
+         "--sim-host は"),
+        ("BASE = the real BASE", ["--base", real_base] + ok + ["--report-dir", s.reports], keep),
         ("BASE inside the real BASE", ["--base", os.path.join(real_base, "sim")] + ok
-         + ["--report-dir", s.reports], "keep clear"),
-        ("BASE above the real BASE", ["--base", home] + ok + ["--report-dir", s.reports], "keep clear"),
-        ("reports = the real ones", ["--base", s.base] + ok + ["--report-dir", real_rep], "keep clear"),
+         + ["--report-dir", s.reports], keep),
+        ("BASE above the real BASE", ["--base", home] + ok + ["--report-dir", s.reports], keep),
+        ("reports = the real ones", ["--base", s.base] + ok + ["--report-dir", real_rep], keep),
         ("reports inside the real ones", ["--base", s.base] + ok
-         + ["--report-dir", os.path.join(real_rep, "x")], "keep clear"),
+         + ["--report-dir", os.path.join(real_rep, "x")], keep),
         ("reports above the real ones", ["--base", s.base] + ok
-         + ["--report-dir", os.path.join(ROOT, "bin")], "keep clear"),
+         + ["--report-dir", os.path.join(ROOT, "bin")], keep),
         ("BASE in the repository", ["--base", in_repo] + ok + ["--report-dir", s.reports],
-         "BASE must not be"),
+         "BASE には、/、HOME とその上、リポジトリの中は使えません"),
         ("reports = the real ones, in other case", ["--base", s.base] + ok
-         + ["--report-dir", os.path.join(ROOT, "BIN", "Manual", "Host-Probe")], "keep clear"),
+         + ["--report-dir", os.path.join(ROOT, "BIN", "Manual", "Host-Probe")], keep),
         ("BASE = the real BASE, in other case", ["--base", os.path.join(home, "MCP-HOST-PROBE-CHECK")]
-         + ok + ["--report-dir", s.reports], "keep clear"),
+         + ok + ["--report-dir", s.reports], keep),
     ]
     watched = [real_base, os.path.join(real_base, "sim"), real_rep, os.path.join(real_rep, "x"),
                s.base, s.reports, in_repo]
@@ -668,7 +724,7 @@ def sc_dblocked(s):
     s.on_prompt["start-claude-D"] = before_d
     s.run("stage2")
     rc, out, _ = early.get("stop", (None, "", None))
-    if rc != 1 or "no host of stage 2 is waiting" not in out:
+    if rc != 1 or "待っている段 2 の host はありません" not in out:
         s.fail("stop before the D launch: rc %s, %r" % (rc, out[-200:]))
     st = s.state()
     if not any(n.startswith("right before D: ") and "not its own" in n for n in st["notes"]):
@@ -708,8 +764,8 @@ def sc_leftover(s):
                 s.fail("codex-stop sessions: %s (step 7 (a) must not pick the left probe)"
                        % [x.get("mode") for x in sess])
         s.expect_report(2, "probes already running before this launch (not targets): pid %d (codex)" % left.pid)
-        if "left from before the launch, not a target: pid %d" % left.pid not in open(s.transcript).read():
-            s.fail("the probe left from before was not shown to the user")
+        s.expect_transcript("起動の前からの残りで、止める相手にしません: pid %d" % left.pid,
+                            "the probe left from before was not shown to the user")
     finally:
         left.kill()
         left.wait()
@@ -747,7 +803,9 @@ def sc_bnorun(s):
 
 
 SCENARIOS = {
-    "initialize": ({"no_lang": True, "helper_interrupt": ("prompt", "screen")}, sc_initialize),
+    "initialize": ({"no_lang": True, "helper_interrupt": ("prompt", "screen"), "fullwidth_pid": True,
+                    "answers": {"notes": JA_NOTES, "screen-note": JA_SCREEN,
+                                "delete-base": "　" + to_fullwidth("DELETE")}}, sc_initialize),
     "discover": ({"hosts": {
         "claude": [{}, {"first": "discover"}, {"first": "discover"},
                    {"first": "discover", "first_by": {"probe": "initialize"}}],
@@ -755,10 +813,15 @@ SCENARIOS = {
                   {"first": "discover"}, {"first": "discover", "restart": 1}],
         "cursor-ide": [{"first": "discover"}],
         "cursor-agent": [{"first": "discover"}],
-    }, "answers": {"d-kill": "1", "restore": "1"}, "extra_secrets": ["simotheruser"]}, sc_discover),
+    }, "answers": {"d-kill": "1", "restore": "1", "restore-how": JA_HOW}, "lang": "C",
+        "extra_secrets": ["simotheruser"]}, sc_discover),
     "noreturn": ({"hosts": {
         "claude": [{}, {"first": "discover", "noreturn": [-32022, -32603]}],
         "codex": [{"first": "discover"}, {"first": "discover", "noreturn": [-32603]}],
+    }, "answers": {
+        # An IME left on: full-width answers, and an answer that is neither y nor n first.
+        "continue": ["maybe", "はい", "　" + to_fullwidth("y")], "claude-before": to_fullwidth("n"),
+        "use-*": to_fullwidth("Y") + "　", "trust": ["x", to_fullwidth("1")],
     }}, sc_noreturn),
     "nostart": ({"hosts": {
         "codex": [{"start": False}],
@@ -790,8 +853,8 @@ def check_no_tty(work, pybin):
     bad = []
     for args in (["stage1"], ["stage2"], ["stop"], ["cleanup"]):
         p = subprocess.run(["/bin/bash", RUN] + args, env=env, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True)
-        if p.returncode != 1 or "must be a terminal" not in p.stderr:
+                           capture_output=True, encoding="utf-8", errors="replace")
+        if p.returncode != 1 or "端末ではありません" not in p.stderr:
             bad.append("%s: rc %s %s" % (args, p.returncode, p.stderr.strip()))
     if os.path.exists(os.path.join(traps, "traps.log")) or os.listdir(env["HOME"]):
         bad.append("something ran or was written")

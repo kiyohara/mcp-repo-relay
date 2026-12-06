@@ -40,6 +40,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
@@ -100,7 +101,14 @@ def _read(prompt):
     try:
         return input(prompt)
     except EOFError:
-        raise Abort("no more input")
+        raise Abort("入力がもうありません")
+
+
+def normalize_answer(a):
+    """An answer that is judged (y/n, a number, DELETE, a pid): NFKC, so that full-width
+    input (an IME left on: "ｙ", "１", "ＤＥＬＥＴＥ") counts, then without the spaces around
+    it (full-width ones too). Free text is never passed here: it is kept as typed."""
+    return unicodedata.normalize("NFKC", a).strip()
 
 
 def ask_choice(qid, question, choices):
@@ -108,19 +116,20 @@ def ask_choice(qid, question, choices):
     for i, (_, text) in enumerate(choices, 1):
         print("      %d) %s" % (i, text), flush=True)
     while True:
-        a = _read("%s [q:%s] choose 1-%d: " % (TAG, qid, len(choices))).strip()
+        a = normalize_answer(_read("%s [q:%s] choose 1-%d: " % (TAG, qid, len(choices))))
         if a.isdigit() and 1 <= int(a) <= len(choices):
             return choices[int(a) - 1][0]
-        say("type a number from 1 to %d" % len(choices))
+        say("1 から %d の数字を入力してください" % len(choices))
 
 
 def ask_yes(qid, question):
     while True:
-        a = _read("%s ? %s [q:%s] y/n: " % (TAG, question, qid)).strip().lower()
+        a = normalize_answer(_read("%s ? %s [q:%s] y/n: " % (TAG, question, qid))).lower()
         if a in ("y", "yes"):
             return True
         if a in ("n", "no"):
             return False
+        say("y か n を入力してください")
 
 
 def ask_text(qid, question):
@@ -204,7 +213,7 @@ def check_sim_paths(paths, home):
     for p in paths:
         for q in real_outputs(home):
             if overlaps(p, q):
-                raise Abort("the simulation must keep clear of %s (got %s)" % (q, p))
+                raise Abort("模擬は、%s と重ならない場所で行います（指定: %s）" % (q, p))
 
 
 class Ctx:
@@ -218,9 +227,9 @@ class Ctx:
         if self.sim:
             # Only the mock of this folder: never a host binary given by path.
             if not (os.path.isfile(a.sim_host) and os.path.samefile(a.sim_host, SIM_HOST)):
-                raise Abort("--sim-host must be %s" % SIM_HOST)
+                raise Abort("--sim-host は %s にします" % SIM_HOST)
             if not a.base or not a.report_dir:
-                raise Abort("the simulation needs --base and --report-dir")
+                raise Abort("模擬には --base と --report-dir が要ります")
             self.sim_host = SIM_HOST
             self.base = os.path.abspath(a.base)
             self.report_dir = os.path.abspath(a.report_dir)
@@ -228,7 +237,7 @@ class Ctx:
             self.wait_s = a.sim_wait if a.sim_wait is not None else 1.0
         else:
             if a.report_dir or a.sim_wait is not None:
-                raise Abort("--report-dir and --sim-wait are for the simulation only")
+                raise Abort("--report-dir と --sim-wait は、模擬でだけ使えます")
             self.sim_host = None
             self.base = os.path.abspath(a.base) if a.base else self.default_base
             self.report_dir = self.real_report_dir
@@ -305,7 +314,7 @@ def host_command(ctx, store, key):
         return [ctx.sim_host, "--as", key]
     path = store.data["hosts"][key].get("path")
     if not path or not os.path.isabs(path):
-        raise Abort("no absolute path for %s" % HOSTS[key]["title"])
+        raise Abort("%s の絶対パスがありません" % HOSTS[key]["title"])
     return [path]
 
 
@@ -322,16 +331,16 @@ class Store:
             return None
         data = read_state(ctx.base, ctx.state_path)
         if bool(data.get("sim")) != ctx.sim:
-            raise Abort("this BASE belongs to the %s" % ("simulation" if data.get("sim") else "real run"))
+            raise Abort("この BASE は%sのものです" % ("模擬" if data.get("sim") else "本番"))
         return Store(ctx, data)
 
     def reload(self):
-        with open(self.ctx.state_path) as f:
+        with open(self.ctx.state_path, encoding="utf-8") as f:
             self.data = json.load(f)
 
     def save(self):
         tmp = "%s.tmp.%d" % (self.ctx.state_path, os.getpid())
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.data, f, indent=1, sort_keys=True)
         os.replace(tmp, self.ctx.state_path)
 
@@ -350,13 +359,13 @@ def read_state(base, state_path):
     script for this very folder."""
     st = os.lstat(state_path)
     if not stat.S_ISREG(st.st_mode):
-        raise Abort("%s is not a regular file (a link?); not used" % state_path)
-    with open(state_path) as f:
+        raise Abort("%s は通常のファイルではありません（リンク？）。使いません" % state_path)
+    with open(state_path, encoding="utf-8") as f:
         data = json.load(f)
     if data.get("marker") != MARKER:
-        raise Abort("%s was not written by this script" % state_path)
+        raise Abort("%s は、このスクリプトが書いたものではありません" % state_path)
     if not data.get("base") or os.path.realpath(data["base"]) != os.path.realpath(base):
-        raise Abort("%s belongs to another folder (%s); not used" % (state_path, data.get("base")))
+        raise Abort("%s は別のフォルダ（%s）のものです。使いません" % (state_path, data.get("base")))
     return data
 
 
@@ -364,9 +373,9 @@ def check_removable(base, home, state_path):
     """Section 7, before removing BASE: refuse /, HOME and what holds it, the repository
     and what holds or is inside it, a link, and a folder whose state is not its own."""
     if os.path.islink(base) or not os.path.isdir(base):
-        raise Abort("%s is a link or not a folder; it is not removed" % base)
+        raise Abort("%s はリンクか、フォルダではありません。消しません" % base)
     if not base_location_ok(base, home):
-        raise Abort("refusing to remove %s (the root, HOME, or the repository)" % base)
+        raise Abort("%s は消しません（ルート、HOME、またはリポジトリ）" % base)
     read_state(base, state_path)
     return os.path.realpath(base)
 
@@ -409,20 +418,20 @@ def lock_is_held(ctx, name):
 
 
 def lock_base(ctx):
-    take_lock(ctx, LOCK_NAME, "another terminal is running stage 1, stage 2 or cleanup for %s; "
-                              "nothing was started here" % ctx.base)
+    take_lock(ctx, LOCK_NAME, "別のターミナルで、%s の段 1、段 2、または片付けが実行中です。"
+                              "ここでは何も起動していません" % ctx.base)
 
 
 def read_session(ctx):
     if not os.path.exists(ctx.session_path):
         return None
-    with open(ctx.session_path) as f:
+    with open(ctx.session_path, encoding="utf-8") as f:
         return json.load(f)
 
 
 def write_session(ctx, s):
     tmp = "%s.tmp.%d" % (ctx.session_path, os.getpid())
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1, sort_keys=True)
     os.replace(tmp, ctx.session_path)
 
@@ -495,11 +504,11 @@ CONFIG_MAKERS = {"claude": claude_config, "codex": codex_config, "cursor": curso
 def write_config(ctx, store, which, variants):
     path = os.path.join(ctx.check, CONFIG_FILES[which])
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(CONFIG_MAKERS[which](ctx, variants))
     store.data["configs"][which] = "variants" if variants else "probe only"
     store.save()
-    say("wrote %s (%s)" % (path, store.data["configs"][which]))
+    say("%s を書きました（%s）" % (path, "変種入り" if variants else "probe だけ"))
 
 
 # ---------------------------------------------------------------------- records
@@ -512,7 +521,7 @@ def summary_blocks(ctx, log):
     if p.returncode != 0:
         if "has no records" in p.stderr:
             return []
-        raise Abort("mcp-host-probe summary failed: %s" % p.stderr.strip())
+        raise Abort("mcp-host-probe summary が失敗しました: %s" % p.stderr.strip())
     return parse_summary(p.stdout)
 
 
@@ -543,7 +552,7 @@ def record_env_values(log):
     out = {}
     if not os.path.exists(log):
         return out
-    with open(log, errors="replace") as f:
+    with open(log, encoding="utf-8", errors="replace") as f:
         for line in f:
             if '"event":"start"' not in line:
                 continue
@@ -609,10 +618,10 @@ def collect(ctx, store, rid, log_name):
     rec["runs"] = blocks
     rec["log"] = log_name
     store.save()
-    head("the record of this round (%s, %d run(s))" % (log_name, len(blocks)))
+    head("この回の記録（%s、run %d 件）" % (log_name, len(blocks)))
     if not blocks:
-        say("no run of the probe was recorded in this round: the host did not start the probe,")
-        say("or the probe failed to start (section 4, \"when the log does not grow\").")
+        say("この回では、probe の run が記録されませんでした。host が probe を起動しなかったか、")
+        say("probe の起動に失敗しています（§4 の「ログが増えないとき」）。")
     for b in blocks:
         say("run %s  label %r" % (b["run"], b["label"]))
         for name in ("first message", "server/discover", "initialize", "exit"):
@@ -627,17 +636,20 @@ def rename_no_clobber(ctx, store, rid, src, dst):
     note = None
     if not os.path.exists(s):
         note = "%s does not exist; nothing renamed" % src
+        shown = "%s がありません。名前は変えていません" % src
     elif os.path.exists(d):
         note = "%s already exists; %s was kept (the records are mixed)" % (dst, src)
+        shown = "%s がすでにあります。%s はそのままです（記録は混ざっています）" % (dst, src)
     else:
         os.rename(s, d)
         note = "renamed %s to %s" % (src, dst)
+        shown = "%s の名前を %s に変えました" % (src, dst)
     rec = store.round(rid)
     rec["notes"].append(note)
     if rec.get("log") == src and note.startswith("renamed"):
         rec["log"] = dst
     store.save()
-    say(note)
+    say(shown)
 
 
 # ----------------------------------------------------------------- the launches
@@ -676,7 +688,7 @@ def config_servers(ctx, key):
     """The server names in the host's config file in the check folder, as it is now."""
     which = {"claude": "claude", "codex": "codex"}.get(key, "cursor")
     try:
-        with open(os.path.join(ctx.check, CONFIG_FILES[which])) as f:
+        with open(os.path.join(ctx.check, CONFIG_FILES[which]), encoding="utf-8") as f:
             text = f.read()
     except OSError:
         return []
@@ -711,9 +723,9 @@ def launch_record(ctx, store, key, args, round_vars, command=None):
 def left_probes(ctx):
     procs = probe_processes(ctx)
     if procs:
-        say("%d probe(s) of this BASE already run before this launch (left from an earlier round): %s"
+        say("この起動の前から、この BASE の probe が %d 個動いています（前の回の残り）: %s"
             % (len(procs), ", ".join("pid %d (%s)" % (p["pid"], p["label"]) for p in procs)))
-        say("they are not stop targets of this round.")
+        say("これらは、この回で止める相手にしません。")
     return procs
 
 
@@ -727,7 +739,7 @@ def take_version(ctx, store, key):
 
 def host_version(ctx, store, key):
     if key == "cursor-ide":
-        v = ask_text("version", "The version of Cursor (menu Cursor > About Cursor; empty to skip)")
+        v = ask_text("version", "Cursor の版（メニューの Cursor > About Cursor。空なら飛ばします）")
         return v or "(not given)"
     cmd = host_command(ctx, store, key) + ["--version"]
     try:
@@ -747,8 +759,8 @@ def host_version(ctx, store, key):
 def check_round_vars_unset(ctx):
     found = [n for n in ROUND_VAR_NAMES if n in ctx.host_env]
     if found:
-        raise Abort("%s is set in this terminal. The rounds set these variables themselves "
-                    "(round A needs neither). Unset it in this terminal (unset %s) and run again."
+        raise Abort("このターミナルで %s が設定されています。これらの変数は、各回が自分で設定します"
+                    "（A の回は、どちらも要りません）。このターミナルで外して（unset %s）、もう一度実行してください。"
                     % (", ".join(found), " ".join(found)))
 
 
@@ -762,7 +774,7 @@ def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, prec
         head("%s: %s" % (rid, display_command(key, args, round_vars, store)))
         for line in lines:
             say(line)
-        wait_enter("start-%s" % rid, "Press Enter to start the host (in %s)" % ctx.check)
+        wait_enter("start-%s" % rid, "Enter を押すと、host を起動します（%s で）" % ctx.check)
         if i == 0:
             if precheck:
                 precheck()
@@ -778,7 +790,7 @@ def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, prec
         rec["steps"][-1]["exit_code"] = rc
         rec["steps"][-1]["ended"] = iso(now_utc())
         store.save()
-        say("the host exited with code %d" % rc)
+        say("host が終了しました（終了コード %d）" % rc)
     rec["ended_at"] = iso(now_utc())
     store.save()
     collect(ctx, store, rid, log_name)
@@ -791,10 +803,10 @@ def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, prec
 def gui_round(ctx, store, rid, stage, lines, inline=None):
     """Cursor (IDE): the user opens the folder; inline runs while it is open."""
     rec = store.round(rid) or store.new_round(rid, "cursor-ide", stage)
-    head("%s: open %s in Cursor (IDE)" % (rid, ctx.check))
+    head("%s: Cursor（IDE）で %s を開きます" % (rid, ctx.check))
     for line in lines:
         say(line)
-    wait_enter("gui-start-%s" % rid, "Press Enter, then open the folder in Cursor")
+    wait_enter("gui-start-%s" % rid, "Enter を押してから、Cursor でフォルダを開いてください")
     rec["status"] = "launched"
     rec["launched_at"] = iso(now_utc())
     rec["steps"].append(launch_record(ctx, store, "cursor-ide", [], {},
@@ -804,7 +816,7 @@ def gui_round(ctx, store, rid, stage, lines, inline=None):
         inline()
         store.reload()
         rec = store.round(rid)
-    wait_enter("gui-done-%s" % rid, "Quit Cursor (the whole app), then press Enter")
+    wait_enter("gui-done-%s" % rid, "Cursor を（アプリごと）終了してから、Enter を押してください")
     rec["ended_at"] = iso(now_utc())
     store.save()
     collect(ctx, store, rid, HOSTS["cursor-ide"]["log"])
@@ -815,71 +827,73 @@ def gui_round(ctx, store, rid, stage, lines, inline=None):
 
 def ask_observations(key):
     a = {}
-    a["trust"] = ask_choice("trust", "Did the host ask whether to trust the folder?", [
-        ("allowed", "yes, and I allowed it"), ("refused", "yes, and I did not allow it"),
-        ("no", "no"), ("unsure", "not sure")])
-    a["approval"] = ask_choice("approval", "Did it ask to approve (or enable) the probe servers?", [
-        ("approved", "yes, and I approved"), ("refused", "yes, and I did not approve"),
-        ("enabled-by-me", "no, but I enabled them in the settings"),
-        ("no", "no"), ("unsure", "not sure")])
+    a["trust"] = ask_choice("trust", "host は、フォルダを trust するかを聞きましたか？", [
+        ("allowed", "はい。許可しました"), ("refused", "はい。許可しませんでした"),
+        ("no", "いいえ"), ("unsure", "分かりません")])
+    a["approval"] = ask_choice("approval", "probe の server の承認（または有効にすること）を求められましたか？", [
+        ("approved", "はい。承認しました"), ("refused", "はい。承認しませんでした"),
+        ("enabled-by-me", "いいえ。ただし、設定で自分で有効にしました"),
+        ("no", "いいえ"), ("unsure", "分かりません")])
     if key in ("cursor-ide", "cursor-agent"):
-        a["mcp_status"] = ask_choice("mcp-status", "Did probe_ping show for probe and probe-notype?", [
-            ("both", "yes, for both"), ("probe", "only for probe"), ("notype", "only for probe-notype"),
-            ("error", "an error was shown"), ("not-listed", "the servers were not listed"),
-            ("not-looked", "I did not look / could not find it")])
+        a["mcp_status"] = ask_choice("mcp-status", "probe と probe-notype に probe_ping が出ましたか？", [
+            ("both", "はい。両方に出ました"), ("probe", "probe にだけ出ました"),
+            ("notype", "probe-notype にだけ出ました"),
+            ("error", "エラーが出ました"), ("not-listed", "server が一覧にありませんでした"),
+            ("not-looked", "見ていません / 見つけられませんでした")])
     else:
-        a["mcp_status"] = ask_choice("mcp-status", "What did the host's MCP status (/mcp) show for probe?", [
-            ("connected", "connected"), ("failed", "failed or an error"),
-            ("pending", "pending / waiting for approval"), ("not-listed", "probe was not listed"),
-            ("not-looked", "I did not look / could not find it")])
+        a["mcp_status"] = ask_choice("mcp-status", "host の MCP の状態（/mcp）で、probe はどう出ましたか？", [
+            ("connected", "接続済み"), ("failed", "失敗、またはエラー"),
+            ("pending", "保留 / 承認待ち"), ("not-listed", "probe が一覧にありませんでした"),
+            ("not-looked", "見ていません / 見つけられませんでした")])
     if key == "claude":
-        a["protocol"] = ask_text("protocol", "The Protocol line in the details of probe in /mcp (empty if none)")
-    a["notes"] = ask_text("notes", "Anything else you saw (messages, prompts); empty to skip")
+        a["protocol"] = ask_text("protocol", "/mcp の probe の詳細にある Protocol の行（なければ空）")
+    a["notes"] = ask_text("notes", "ほかに見たこと（メッセージ、確認の画面など）。なければ空")
     return a
 
 
 # ------------------------------------------------------------------ preparation
 
 NOTICE = [
-    "Before you start (section 1.1 of docs/host-protocol-probe.md):",
-    "- Run this from the main checkout, not from a worktree that may be removed: the config",
-    "  files hold this checkout's probe path, and stage 2 and cleanup use it.",
-    "- The hosts also load YOUR user-side MCP servers, hooks, plugins and connectors in the",
-    "  check folder. A server or hook that calls op can open a 1Password approval. Look at",
-    "  your user-side MCP servers and hooks first.",
-    "- The hosts write user-side state (trust, approvals, recent folders, history) with the",
-    "  check folder's path. Cleanup (run.sh cleanup) cannot undo all of it.",
-    "- Do not send prompts: open the host, look at the MCP status, close it. A prompt calls",
-    "  the model (usage or cost). Close each host soon; an idle host may still use tokens.",
-    "- Claude Code round A counts only the very first time Claude Code loads this probe.",
-    "  This script never repeats A.",
-    "- After round B, start Claude Code in the check folder only through this script.",
-    "  Stage 2 starts with round D, within 7 days of B (safest: the same day, right away).",
-    "- Each host starts with this terminal's environment, unchanged, plus only the",
-    "  variables the procedure sets for that round.",
+    "始める前に（docs/host-protocol-probe.md の §1.1）:",
+    "- main の checkout から実行してください。消すことのある worktree からは実行しません。",
+    "  設定ファイルがこの checkout の probe のパスを持ち、段 2 と片付けもそれを使います。",
+    "- host は、確認用のフォルダで、あなたの user 側の MCP server、hook、plugin、connector も",
+    "  読み込みます。op を呼ぶ server や hook があると、1Password の承認ダイアログが開きえます。",
+    "  先に、自分の user 側の MCP server と hook を見ておいてください。",
+    "- host は、確認用のフォルダのパスと一緒に、user 側の状態（trust、承認、最近開いたフォルダ、",
+    "  履歴）を書きます。片付け（run.sh cleanup）をしても、全部は元に戻せません。",
+    "- プロンプトを送らないでください。host を開き、MCP の状態を見て、閉じるだけです。",
+    "  プロンプトを送ると、モデルを呼びます（利用枠か課金）。host は早めに閉じてください。",
+    "  待機中の host も token を使うことがあります。",
+    "- Claude Code の A の回は、Claude Code がこの probe を初めて読み込む1回だけが意味を持ちます。",
+    "  このスクリプトは、A をやり直しません。",
+    "- B の回の後は、確認用のフォルダでの Claude Code の起動は、このスクリプトからだけにします。",
+    "  段 2 は D の回から始め、B から 7 日以内に行います（安全なのは、同じ日に、間を空けずに）。",
+    "- host は、このターミナルの環境をそのまま受け取ります。足すのは、手順がその回に設定する",
+    "  変数だけです。",
 ]
 
 
 def check_paths(ctx):
-    for name, path in (("the probe", ctx.probe), ("BASE", ctx.base)):
+    for name, path in (("probe", ctx.probe), ("BASE", ctx.base)):
         if not SAFE_PATH.match(path):
-            raise Abort("the path of %s may hold only letters, digits, '/', '-', '_' and '.' "
-                        "(section 3.1): %s" % (name, path))
+            raise Abort("%s のパスに使えるのは、英字、数字、'/'、'-'、'_'、'.' だけです"
+                        "（§3.1）: %s" % (name, path))
 
 
 def ensure_probe(ctx):
     if os.access(ctx.probe, os.X_OK):
         return
-    say("the probe is not built: %s" % ctx.probe)
+    say("probe が作られていません: %s" % ctx.probe)
     build = os.path.join(ROOT, "tools", "mcp-host-probe", "build-darwin.sh")
     if ctx.sim:
-        raise Abort("build it first: %s" % build)
-    say("it is built in the dev container (Docker) with: %s" % build)
-    if not ask_yes("build", "Build it now?"):
-        raise Abort("build it with %s, then run this again" % build)
+        raise Abort("先に作ってください: %s" % build)
+    say("probe は、dev コンテナ（Docker）の中で、次のコマンドで作ります: %s" % build)
+    if not ask_yes("build", "いま作りますか？"):
+        raise Abort("%s で作ってから、もう一度実行してください" % build)
     rc = subprocess.call([build], stdin=subprocess.DEVNULL, env=ctx.host_env, cwd=ROOT)
     if rc != 0 or not os.access(ctx.probe, os.X_OK):
-        raise Abort("the build failed (exit code %d)" % rc)
+        raise Abort("作るのに失敗しました（終了コード %d）" % rc)
 
 
 def prepare(ctx):
@@ -888,23 +902,23 @@ def prepare(ctx):
     ensure_probe(ctx)
     p = subprocess.run([ctx.probe, "help"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if "Usage:" not in (p.stdout + p.stderr):
-        raise Abort("%s help did not print its usage" % ctx.probe)
+        raise Abort("%s help が使い方を出しませんでした" % ctx.probe)
     if not base_location_ok(ctx.base, ctx.home):
         # cleanup could not remove it later
-        raise Abort("BASE must not be /, HOME or above it, or in the repository: %s" % ctx.base)
+        raise Abort("BASE には、/、HOME とその上、リポジトリの中は使えません: %s" % ctx.base)
     store = open_existing_base(ctx) if os.path.lexists(ctx.base) else None
     if store and store.data.get("prepared"):
-        say("resuming with BASE=%s" % ctx.base)
+        say("BASE=%s で続きから進めます" % ctx.base)
         return store
     if store:
-        say("the preparation of %s was not finished; finishing it now" % ctx.base)
+        say("%s の準備が終わっていませんでした。いま終わらせます" % ctx.base)
     else:
-        head("before you start")
+        head("始める前に")
         for line in NOTICE:
             say(line)
-        if not ask_yes("continue", "Go on?"):
-            raise Abort("nothing was done")
-        loaded = ask_yes("claude-before", "Has Claude Code ever loaded this probe before (an earlier check)?")
+        if not ask_yes("continue", "続けますか？"):
+            raise Abort("何もしていません")
+        loaded = ask_yes("claude-before", "Claude Code が、この probe を前に読み込んだことはありますか（前の確認で）？")
         if not ctx.locks:
             # A new BASE: made here (mkdir fails if another terminal made it meanwhile),
             # then locked before anything is written in it.
@@ -912,7 +926,7 @@ def prepare(ctx):
             try:
                 os.mkdir(ctx.base, 0o700)
             except FileExistsError:
-                raise Abort("%s was made meanwhile (another terminal?); run this again" % ctx.base)
+                raise Abort("%s が、その間に作られました（別のターミナル？）。もう一度実行してください" % ctx.base)
             lock_base(ctx)
         data = {"marker": MARKER, "sim": ctx.sim, "created": iso(now_utc()), "base": ctx.base,
                 "probe": ctx.probe, "hosts": {}, "rounds": {}, "configs": {}, "notes": [],
@@ -924,7 +938,7 @@ def prepare(ctx):
     os.makedirs(ctx.logdir, exist_ok=True)
     rc = subprocess.call(["git", "init", "-q", ctx.check], env=ctx.host_env, stdin=subprocess.DEVNULL)
     if rc != 0:
-        raise Abort("git init failed")
+        raise Abort("git init が失敗しました")
     for which in ("claude", "codex", "cursor"):
         write_config(ctx, store, which, False)
     choose_hosts(ctx, store)
@@ -937,10 +951,10 @@ def open_existing_base(ctx):
     """Lock an existing BASE of this script, then load its state (None when it holds only
     the lock file: a start that stopped before its state was written)."""
     if os.path.islink(ctx.base) or not os.path.isdir(ctx.base):
-        raise Abort("%s exists and is not a folder of this script; pick another --base" % ctx.base)
+        raise Abort("%s はすでにあり、このスクリプトのフォルダではありません。別の --base を選んでください" % ctx.base)
     entries = set(os.listdir(ctx.base))
     if STATE_NAME not in entries and entries != {LOCK_NAME}:
-        raise Abort("%s exists and was not made by this script; pick another --base" % ctx.base)
+        raise Abort("%s はすでにあり、このスクリプトが作ったものではありません。別の --base を選んでください" % ctx.base)
     lock_base(ctx)
     return Store.load(ctx)
 
@@ -954,19 +968,19 @@ def lock_and_load(ctx):
 
 
 def choose_hosts(ctx, store):
-    head("hosts on this Mac (looked up by name only; nothing is run)")
+    head("この Mac の host（名前で探すだけで、何も実行しません）")
     for key in HOST_ORDER:
         info = HOSTS[key]
         entry = {"use": False, "path": None}
         if ctx.sim:
             entry["path"] = ctx.sim_host if key != "cursor-ide" else None
-            say("%s: the mock host %s" % (info["title"], ctx.sim_host))
+            say("%s: 模擬の host %s" % (info["title"], ctx.sim_host))
             found = True
         elif key == "cursor-ide":
             cli = resolve_host_name(ctx, "cursor")
             app = os.path.isdir("/Applications/Cursor.app")
-            say("Cursor (IDE): cursor command %s; /Applications/Cursor.app %s"
-                % (cli or "not found", "found" if app else "not found"))
+            say("Cursor (IDE): cursor コマンド %s、/Applications/Cursor.app %s"
+                % (cli or "なし", "あり" if app else "なし"))
             found = True  # the user opens it; ask in any case
         else:
             hits = [(n, resolve_host_name(ctx, n)) for n in info["names"]]
@@ -975,16 +989,16 @@ def choose_hosts(ctx, store):
                 say("%s: %s -> %s" % (info["title"], n, p))
             found = bool(hits)
             if not hits:
-                say("%s: not found; skipped" % info["title"])
+                say("%s: 見つかりません。飛ばします" % info["title"])
             elif len(hits) == 1:
                 entry["path"] = hits[0][1]
             else:
-                pick = ask_choice("which-" + key, "Which one is %s?" % info["title"],
-                                  [(p, "%s (%s)" % (n, p)) for n, p in hits] + [("", "neither")])
+                pick = ask_choice("which-" + key, "%s はどちらですか？" % info["title"],
+                                  [(p, "%s (%s)" % (n, p)) for n, p in hits] + [("", "どちらでもない")])
                 entry["path"] = pick or None
                 found = bool(pick)
         if found:
-            entry["use"] = ask_yes("use-" + key, "Check %s?" % info["title"])
+            entry["use"] = ask_yes("use-" + key, "%s を確かめますか？" % info["title"])
         store.data["hosts"][key] = entry
     store.save()
 
@@ -992,16 +1006,16 @@ def choose_hosts(ctx, store):
 # ---------------------------------------------------------------------- stage 1
 
 A_LINES = [
-    "On the host's screen (section 4.1, steps 3-5):",
-    "1. If asked to trust the folder, allow it. If asked whether to use the servers of",
-    "   .mcp.json, approve probe.",
-    "2. Type /mcp and look at probe (connected or failed). Select probe; if the details have a",
-    "   Protocol line, note its value.",
-    "3. Type /exit. Do not send a prompt.",
+    "host の画面ですること（§4.1 の 3〜5）:",
+    "1. フォルダを trust するかを聞かれたら、許可します。.mcp.json の server を使うかを",
+    "   聞かれたら、probe を承認します。",
+    "2. /mcp と入力し、probe の状態を見ます（接続済みか、失敗か）。probe を選び、詳細に",
+    "   Protocol の行があれば、その値を控えます。",
+    "3. /exit と入力します。プロンプトは送りません。",
 ]
 B_LINES = [
-    "Same as round A (section 4.1): allow trust, approve probe, probe-32022 and probe-32603,",
-    "look at /mcp (and the Protocol line of each), then /exit. Do not send a prompt.",
+    "A の回と同じです（§4.1）。trust を許可し、probe、probe-32022、probe-32603 を承認し、",
+    "/mcp を見て（それぞれの Protocol の行も）、/exit で閉じます。プロンプトは送りません。",
 ]
 
 
@@ -1030,12 +1044,13 @@ def finish_interrupted(ctx, store, rid, log_name, why):
     store.save()
 
 
-def not_run(store, rid, key, stage, reason):
+def not_run(store, rid, key, stage, reason, shown):
+    """reason is kept for the report (English); shown is what the user reads."""
     rec = store.round(rid) or store.new_round(rid, key, stage)
     rec["status"] = "not-run"
     rec["notes"].append(reason)
     store.save()
-    say("%s: not run: %s" % (rid, reason))
+    say("%s: 実行しません: %s" % (rid, shown))
 
 
 def interrupted_cli(ctx, store, rid, key, retry_ok):
@@ -1046,8 +1061,8 @@ def interrupted_cli(ctx, store, rid, key, retry_ok):
         finish_interrupted(ctx, store, rid, log_name,
                            "interrupted after the launch; collected later, not repeated")
         return False
-    c = ask_choice("interrupted-" + rid, "%s was interrupted. What now?" % rid, [
-        ("collect", "keep what was recorded"), ("again", "run it again")])
+    c = ask_choice("interrupted-" + rid, "%s は途中で止まりました。どうしますか？" % rid, [
+        ("collect", "記録されたものを残す"), ("again", "もう一度実行する")])
     if c == "collect":
         finish_interrupted(ctx, store, rid, log_name, "interrupted after the launch; collected later")
         return False
@@ -1060,7 +1075,7 @@ def stage1(ctx):
     check_round_vars_unset(ctx)
     store = prepare(ctx)
     if store.data.get("stage1_done"):
-        say("stage 1 is complete (%s). Next: %s" % (store.data["stage1_done"], ctx.command_line("stage2")))
+        say("段 1 は済んでいます（%s）。次: %s" % (store.data["stage1_done"], ctx.command_line("stage2")))
         write_report(ctx, store, 1)
         return
     for rid in STAGE1_ROUNDS:
@@ -1069,10 +1084,10 @@ def stage1(ctx):
     store.data["stage1_done"] = iso(now_utc())
     store.save()
     write_report(ctx, store, 1)
-    head("stage 1 is complete")
-    say("report: %s" % report_path(ctx, 1))
+    head("段 1 が済みました")
+    say("報告: %s" % report_path(ctx, 1))
     print_d_deadline(store)
-    say("next: %s" % ctx.command_line("stage2"))
+    say("次: %s" % ctx.command_line("stage2"))
 
 
 def print_d_deadline(store):
@@ -1082,10 +1097,10 @@ def print_d_deadline(store):
     if not b:
         return
     t = parse_iso(b["launched_at"])
-    say("Claude Code round D (stage 2) must start before %s (%s UTC): 7 days after %s."
-        % (local(t + SEVEN_DAYS), iso(t + SEVEN_DAYS)[:16], b_name(bid)))
-    say("Safest: do D the same day as B, right away, without using Claude Code elsewhere in between.")
-    say("Until D, do not start Claude Code in the check folder (nor claude mcp list there).")
+    say("Claude Code の D の回（段 2）は、%s（%s UTC）より前に始めます。%sから 7 日です。"
+        % (local(t + SEVEN_DAYS), iso(t + SEVEN_DAYS)[:16], b_name_ja(bid)))
+    say("安全なのは、B と同じ日に、間を空けずに D を行うことです（その間、Claude Code をほかで使わない）。")
+    say("D までは、確認用のフォルダで Claude Code を起動しないでください（そこで claude mcp list も実行しない）。")
 
 
 def r_claude_a(ctx, store):
@@ -1094,16 +1109,18 @@ def r_claude_a(ctx, store):
         return
     rec = store.round(rid)
     if rec and rec["status"] == "launched":
-        say("round A was started before; it is never repeated. Collecting its record.")
+        say("A の回は前に始めています。やり直しません。その記録を集めます。")
         interrupted_cli(ctx, store, rid, "claude", retry_ok=False)
         return
     if resolved(rec):
         if rec["status"] == "done":
-            say("round A is done; it is never repeated.")
+            say("A の回は済んでいます。やり直しません。")
         return
     if store.data.get("claude_loaded_before"):
         not_run(store, rid, "claude", 1, "Claude Code had loaded this probe before; round A "
-                "counts only the first time (section 1.1)")
+                "counts only the first time (section 1.1)",
+                "Claude Code は、この probe を前に読み込んでいます。A の回は、初めての1回だけが"
+                "意味を持ちます（§1.1）")
         return
     take_version(ctx, store, "claude")
     store.save()
@@ -1134,11 +1151,11 @@ def r_claude_b(ctx, store):
 
 
 CODEX_LINES = [
-    "On the host's screen (section 4.2, steps 3-5):",
-    "1. If asked to trust this folder, allow it (without trust, .codex/config.toml is not read).",
-    "   If it starts without asking and probe does not start, stop and check Codex's docs.",
-    "2. Type /mcp and look whether probe is there. Do not stop it.",
-    "3. Exit Codex. Do not send a prompt.",
+    "host の画面ですること（§4.2 の 3〜5）:",
+    "1. このフォルダを trust するかを聞かれたら、許可します（trust しないと .codex/config.toml は読まれません）。",
+    "   聞かれずに始まり、probe も起動されない場合は、そこで止めて、Codex のドキュメントで確かめます。",
+    "2. /mcp と入力し、probe が出ているかを見ます。probe は止めません。",
+    "3. Codex を終了します。プロンプトは送りません。",
 ]
 
 
@@ -1160,12 +1177,12 @@ def r_codex(ctx, store):
     store.save()
     rec = cli_round(ctx, store, rid, "codex", 1, [([], {}, CODEX_LINES)], "codex.jsonl")
     if not rec["runs"]:
-        say("Codex did not start the probe. Section 4.2 step 6: Codex may start servers only when")
-        say("a thread starts, which needs a first message. That calls the model (usage or cost).")
-        if ask_yes("codex-prompt", "Start Codex again and send: call the tool named probe_ping?"):
+        say("Codex は probe を起動しませんでした。§4.2 の 6: Codex は、thread の開始時にだけ server を")
+        say("起動するのかもしれません。それには最初の発言が要り、モデルを呼びます（利用枠か課金）。")
+        if ask_yes("codex-prompt", "Codex をもう一度起動して「call the tool named probe_ping」と送りますか？"):
             rec2 = cli_round(ctx, store, "codex-prompt", "codex", 1, [([], {}, [
-                "Send this one prompt: call the tool named probe_ping",
-                "Then look at /mcp and exit Codex."])], "codex.jsonl")
+                "次のプロンプトを1つだけ送ります: call the tool named probe_ping",
+                "その後、/mcp を見て、Codex を終了します。"])], "codex.jsonl")
             rec2["status"] = "done"
         else:
             rec["notes"].append("no run; the optional prompt (section 4.2 step 6) was not sent")
@@ -1193,27 +1210,30 @@ def r_codex_variants(ctx, store):
     need, other = variants_needed(codex_runs(store), ["codex"])
     if not need:
         reason = "the first message of codex was not server/discover"
+        shown = "codex の first message は server/discover ではありませんでした"
         if other:
             reason = ("the first message was another method (%s): the variants do not apply "
                       "(section 6.3, last row)" % first_message(other[0]))
-        not_run(store, rid, "codex", 1, reason)
+            shown = ("first message は別のメソッド（%s）でした。変種は当てはまりません"
+                     "（§6.3 の最後の行）" % first_message(other[0]))
+        not_run(store, rid, "codex", 1, reason, shown)
         return
-    say("codex started with server/discover: the variant round follows (section 4.2).")
+    say("codex は server/discover から始まりました。続けて変種の回を行います（§4.2）。")
     write_config(ctx, store, "codex", True)
     cli_round(ctx, store, rid, "codex", 1, [([], {}, CODEX_LINES + [
-        "probe-32022 and probe-32603 are new: approve them if asked."])], "codex.jsonl")
+        "probe-32022 と probe-32603 は新しい server です。聞かれたら承認します。"])], "codex.jsonl")
     store.round(rid)["status"] = "done"
     store.save()
 
 
 CURSOR_LINES = [
-    "In Cursor (section 4.3, steps 2-5):",
-    "1. File > Open Folder, and open the folder above. If asked to trust it, allow it.",
-    "2. Open the list of MCP servers in the settings. probe and probe-notype should be there;",
-    "   if they are disabled, enable both (only these).",
-    "3. Look whether the tool list (probe_ping) shows, or an error. Logs: Output panel",
-    "   (Cmd+Shift+U), \"MCP Logs\". Do not stop the probe. Do not send a prompt.",
-    "4. Quit Cursor.",
+    "Cursor ですること（§4.3 の 2〜5）:",
+    "1. File > Open Folder で、上のフォルダを開きます。trust を聞かれたら、許可します。",
+    "2. 設定の MCP server の一覧を開きます。probe と probe-notype が並んでいるはずです。",
+    "   無効なら、2つとも有効にします（この2つだけ）。",
+    "3. tool の一覧（probe_ping）が出るか、エラーが出るかを見ます。ログは、Output パネル",
+    "   （Cmd+Shift+U）の「MCP Logs」です。probe は止めません。プロンプトは送りません。",
+    "4. Cursor を終了します。",
 ]
 
 
@@ -1248,28 +1268,31 @@ def r_cursor_ide_variants(ctx, store):
     need, other = variants_needed(base["runs"] if base else [], ["cursor", "cursor notype"])
     if not need:
         reason = "no first message of cursor or cursor notype was server/discover"
+        shown = "cursor と cursor notype の first message は、どれも server/discover ではありませんでした"
         if other:
             reason = ("the first message was another method (%s): the variants do not apply "
                       "(section 6.3, last row)" % first_message(other[0]))
-        not_run(store, rid, "cursor-ide", 1, reason)
+            shown = ("first message は別のメソッド（%s）でした。変種は当てはまりません"
+                     "（§6.3 の最後の行）" % first_message(other[0]))
+        not_run(store, rid, "cursor-ide", 1, reason, shown)
         return
-    say("Cursor started with server/discover: the variant round follows (section 4.3).")
+    say("Cursor は server/discover から始まりました。続けて変種の回を行います（§4.3）。")
     write_config(ctx, store, "cursor", True)
     gui_round(ctx, store, rid, 1, CURSOR_LINES + [
-        "probe-32022 and probe-32603 are new: enable them too."])
+        "probe-32022 と probe-32603 は新しい server です。これらも有効にします。"])
     rename_no_clobber(ctx, store, rid, "cursor.jsonl", "cursor-ide-variants.jsonl")
     store.round(rid)["status"] = "done"
     store.save()
 
 
 AGENT_LIST_LINES = [
-    "Section 4.4 step 2: an interactive menu opens. It can also enable servers.",
-    "Look only at probe and probe-notype (enable only these two if needed); do not touch",
-    "any other server; then close the menu.",
+    "§4.4 の 2: 対話メニューが開きます。server を有効にもできる画面です。",
+    "probe と probe-notype だけを見て（必要なら、この2つだけを有効にして）、ほかの server には",
+    "触らずに、メニューを閉じます。",
 ]
 AGENT_TOOLS_LINES = [
-    "Section 4.4 step 3: if asked to approve a new server, allow it. probe_ping in the",
-    "output means the server connected.",
+    "§4.4 の 3: 新しい server の確認が出たら、許可します。出力に probe_ping が出れば、",
+    "接続できています。",
 ]
 
 
@@ -1290,18 +1313,18 @@ def r_cursor_agent(ctx, store):
         (["mcp", "list-tools", "probe-notype"], {}, AGENT_TOOLS_LINES),
     ], "cursor.jsonl")
     if not rec["runs"]:
-        say("mcp list and mcp list-tools did not start the probe (section 4.4 step 5):")
-        say("the interactive agent follows, in the same folder, without a prompt.")
+        say("mcp list と mcp list-tools は probe を起動しませんでした（§4.4 の 5）。")
+        say("続けて、同じフォルダで対話の agent を起動します。プロンプトは送りません。")
         rec2 = cli_round(ctx, store, "cursor-agent-interactive", "cursor-agent", 1, [([], {}, [
-            "Look at the MCP status without sending a prompt, then exit."])], "cursor.jsonl")
+            "プロンプトを送らずに MCP の状態を見て、終了します。"])], "cursor.jsonl")
         rec2["status"] = "done"
     runs = store.round(rid)["runs"] + (store.round("cursor-agent-interactive") or {}).get("runs", [])
     if any(starts_discover(b) for b in runs):
         store.round(rid)["notes"].append(
             "a run started with server/discover; the procedure has no variant round for "
             "cursor-agent (section 4.4), so none was run (items 5-7 stay open)")
-        say("NOTE: cursor-agent started with server/discover. The procedure (section 4.4) has no")
-        say("variant round for cursor-agent; none is run. The report says so.")
+        say("注: cursor-agent は server/discover から始まりました。手順（§4.4）には、cursor-agent の")
+        say("変種の回がありません。変種の回は行いません。報告にそう書きます。")
     store.round(rid)["status"] = "done"
     store.save()
 
@@ -1317,16 +1340,16 @@ def stage2(ctx):
     check_paths(ctx)
     store = lock_and_load(ctx)
     if not store or not store.data.get("stage1_done"):
-        raise Abort("finish stage 1 first: %s" % ctx.command_line("stage1"))
+        raise Abort("先に段 1 を済ませてください: %s" % ctx.command_line("stage1"))
     check_round_vars_unset(ctx)
     if not os.access(ctx.probe, os.X_OK):
-        raise Abort("the probe is missing: %s" % ctx.probe)
+        raise Abort("probe がありません: %s" % ctx.probe)
     if store.data.get("stage2_done"):
-        say("stage 2 is complete (%s). Last: %s" % (store.data["stage2_done"], ctx.command_line("cleanup")))
+        say("段 2 は済んでいます（%s）。最後に: %s" % (store.data["stage2_done"], ctx.command_line("cleanup")))
         write_report(ctx, store, 2)
         return
     if read_session(ctx):
-        say("a stop session of an earlier run was left; it is closed now.")
+        say("前の実行の、止める手順のセッションが残っていました。いま閉じます。")
         close_session(ctx, store)
     s2_claude(ctx, store)
     write_report(ctx, store, 2)
@@ -1336,9 +1359,9 @@ def stage2(ctx):
     store.data["stage2_done"] = iso(now_utc())
     store.save()
     write_report(ctx, store, 2)
-    head("stage 2 is complete")
-    say("report: %s" % report_path(ctx, 2))
-    say("when you have copied what you need: %s" % ctx.command_line("cleanup"))
+    head("段 2 が済みました")
+    say("報告: %s" % report_path(ctx, 2))
+    say("必要なものを写し終えたら: %s" % ctx.command_line("cleanup"))
 
 
 def last_b(store):
@@ -1355,6 +1378,11 @@ def b_name(bid):
     return "round B (again)" if bid == "claude-B-redo" else "round B"
 
 
+def b_name_ja(bid):
+    """b_name for the user's terminal (the report keeps b_name)."""
+    return "B の回（もう一度）" if bid == "claude-B-redo" else "B の回"
+
+
 class DBlocked(Exception):
     """Right before D starts, the order of section 1.1 no longer holds."""
 
@@ -1363,20 +1391,31 @@ def d_blockers(ctx, bid, b):
     """Section 1.1: more than 7 days since B, or Claude Code runs of the probe after B
     that are not B's own (matched by run id), or a B whose end was not saved and whose
     runs the user did not confirm as all B's own. The deadline is looked at last."""
-    reasons = []
+    reasons = []  # (for the report, for the user)
     t_b = parse_iso(b["launched_at"])
     if b.get("end_unknown") and b.get("end_unknown_all_b") is not True:
-        reasons.append("the end of %s was not saved, and not all the runs until it was collected "
-                       "are known to be its own" % b_name(bid))
+        reasons.append(("the end of %s was not saved, and not all the runs until it was collected "
+                        "are known to be its own" % b_name(bid),
+                        "%sの終わりが保存されていません。集めるまでの run が、全部その回のものとは"
+                        "分かっていません" % b_name_ja(bid)))
     known = set(x["run"] for x in b.get("runs", []))
     extra = [x for x in summary_blocks(ctx, ctx.log("claude-code.jsonl"))
              if parse_iso(x["time"]) and parse_iso(x["time"]) >= t_b and x["run"] not in known]
     if extra:
-        reasons.append("the log has %d Claude Code run(s) of the probe after %s that are not its "
-                       "own (%s)" % (len(extra), b_name(bid), ", ".join(x["run"] for x in extra)))
+        runs = ", ".join(x["run"] for x in extra)
+        reasons.append(("the log has %d Claude Code run(s) of the probe after %s that are not its "
+                        "own (%s)" % (len(extra), b_name(bid), runs),
+                        "ログに、%sの後の、その回のものでない Claude Code の probe の run が %d 件あります"
+                        "（%s）" % (b_name_ja(bid), len(extra), runs)))
     if now_utc() > t_b + SEVEN_DAYS:
-        reasons.append("more than 7 days have passed since %s" % b_name(bid))
+        reasons.append(("more than 7 days have passed since %s" % b_name(bid),
+                        "%sから 7 日を過ぎています" % b_name_ja(bid)))
     return reasons
+
+
+def join_reasons(reasons):
+    """The (report, user) pairs of d_blockers, joined into one line each."""
+    return "; ".join(en for en, _ in reasons), "。".join(ja for _, ja in reasons)
 
 
 def s2_claude(ctx, store):
@@ -1384,20 +1423,20 @@ def s2_claude(ctx, store):
         return
     d = store.round("claude-D")
     if d and d["status"] == "launched":
-        say("round D was started before; it is not repeated. Collecting its record.")
+        say("D の回は前に始めています。やり直しません。その記録を集めます。")
         finish_interrupted(ctx, store, "claude-D", "claude-code.jsonl",
                            "interrupted after the launch; collected later, not repeated")
         close_session(ctx, store, "claude-D")
     redo = store.round("claude-B-redo")
     if redo and redo["status"] == "launched":
-        say("round B (again) was started before; it is not repeated. Collecting its record.")
+        say("B の回（もう一度）は前に始めています。やり直しません。その記録を集めます。")
         finish_interrupted(ctx, store, "claude-B-redo", "claude-code.jsonl",
                            "interrupted after the launch; collected later, not repeated")
     while not resolved(store.round("claude-D")):
         bid, b = last_b(store)
         if not b:
-            not_run(store, "claude-D", "claude", 2, "round B was not done")
-            not_run(store, "claude-D2", "claude", 2, "round B was not done")
+            not_run(store, "claude-D", "claude", 2, "round B was not done", "B の回を行っていません")
+            not_run(store, "claude-D2", "claude", 2, "round B was not done", "B の回を行っていません")
             return
         if not b_observed(ctx, store, bid, b):
             return
@@ -1413,12 +1452,13 @@ def s2_claude(ctx, store):
             round_d(ctx, store, bid, b)
         except DBlocked as e:
             # Nothing was started: drop the unlaunched D and look at the order again.
+            en, ja = e.args
             store.data["rounds"].pop("claude-D", None)
-            store.data["notes"].append("right before D: " + str(e))
+            store.data["notes"].append("right before D: " + en)
             store.save()
             if os.path.exists(ctx.session_path):
                 os.remove(ctx.session_path)
-            say("round D was not started: %s" % e)
+            say("D の回は起動していません: %s" % ja)
     d2 = store.round("claude-D2")
     if d2 and d2["status"] == "launched":
         finish_interrupted(ctx, store, "claude-D2", "claude-code.jsonl",
@@ -1435,16 +1475,17 @@ def b_observed(ctx, store, bid, b):
     answers = store.data.setdefault("d_without_b_runs", {})
     if bid in answers:
         return answers[bid]
-    head("Claude Code: before round D")
-    say("%s was started, but no run of the probe was recorded in it: round D will have no B" % b_name(bid))
-    say("to compare its first messages with.")
-    ok = ask_yes("d-without-b", "Go on with round D anyway?")
+    head("Claude Code: D の回の前に")
+    say("%sは起動しましたが、probe の run が記録されませんでした。D の回の first message を" % b_name_ja(bid))
+    say("比べる B がありません。")
+    ok = ask_yes("d-without-b", "それでも D の回に進みますか？")
     answers[bid] = ok
     store.data["notes"].append("%s recorded no run; going on with D: %s" % (b_name(bid), "yes" if ok else "no"))
     store.save()
     if not ok:
-        not_run(store, "claude-D", "claude", 2, "%s recorded no run, and D was declined" % b_name(bid))
-        not_run(store, "claude-D2", "claude", 2, "round D was not run")
+        not_run(store, "claude-D", "claude", 2, "%s recorded no run, and D was declined" % b_name(bid),
+                "%sに run の記録がなく、D に進まないことを選びました" % b_name_ja(bid))
+        not_run(store, "claude-D2", "claude", 2, "round D was not run", "D の回を行っていません")
     return ok
 
 
@@ -1452,42 +1493,44 @@ def b_still_valid(ctx, store, bid, b):
     """Section 1.1: D within 7 days of B, and no launch that loads the probe in between.
     Otherwise the way back: B again, then D right after (not verified)."""
     t_b = parse_iso(b["launched_at"])
-    head("Claude Code: before round D")
-    say("%s started at %s (%s UTC)." % (b_name(bid), local(t_b), iso(t_b)[:16]))
-    told = ask_yes("since-b", "Since %s, did you start Claude Code in the check folder, run "
-                   "claude mcp list there, or anything else in the list of section 1.1?" % b_name(bid))
+    head("Claude Code: D の回の前に")
+    say("%sは %s（%s UTC）に始めました。" % (b_name_ja(bid), local(t_b), iso(t_b)[:16]))
+    told = ask_yes("since-b", "%sの後に、確認用のフォルダで Claude Code を起動したり、そこで claude mcp list を"
+                   "実行したり、§1.1 の一覧にあるほかのことをしたりしましたか？" % b_name_ja(bid))
     if b.get("end_unknown") and "end_unknown_all_b" not in b:
-        say("%s was stopped while Claude Code ran, so its end is not known. These runs were" % b_name(bid))
-        say("recorded from its start until it was collected (%s UTC):" % b["ended_at"][:19])
+        say("%sは Claude Code の実行中に止まったので、終わりが分かりません。次の run は、" % b_name_ja(bid))
+        say("その回の始まりから、集めたとき（%s UTC）までに記録されたものです:" % b["ended_at"][:19])
         for x in b.get("runs", []):
             say("    %s  %s" % (x["run"], x["label"]))
         if not b.get("runs"):
-            say("    (none)")
-        b["end_unknown_all_b"] = ask_yes("b-end-unknown", "Were all of these from %s (no other launch of "
-                                         "Claude Code in the check folder in that time)?" % b_name(bid))
+            say("    （なし）")
+        b["end_unknown_all_b"] = ask_yes("b-end-unknown", "これらは全部、%sのものですか（その間に、確認用のフォルダで"
+                                         " Claude Code をほかに起動していない）？" % b_name_ja(bid))
         store.save()
     reasons = d_blockers(ctx, bid, b)
     if told:
-        reasons.append("you started Claude Code with the probe after %s" % b_name(bid))
+        reasons.append(("you started Claude Code with the probe after %s" % b_name(bid),
+                        "%sの後に、probe を読み込む形で Claude Code を起動しました" % b_name_ja(bid)))
     if not reasons:
         return True
-    store.data["notes"].append("before D: " + "; ".join(reasons))
+    en, ja = join_reasons(reasons)
+    store.data["notes"].append("before D: " + en)
     store.save()
-    for r in reasons:
+    for _, r in reasons:
         say("- " + r)
-    say("Section 1.1, the way back: with the variant config, do round B again and round D right")
-    say("after it (then D2). This relies on a reading of the docs that is NOT verified: if the")
-    say("first message of the new B differs from the earlier B, the way back did not work (the")
-    say("report shows both).")
+    say("§1.1 の戻り方: 変種入りの設定のまま、B の回をもう一度行い、その直後に D の回を行います")
+    say("（その後に D2）。この戻り方は、確かめていないドキュメントの読みに頼っています。新しい B の")
+    say("first message が前の B と違えば、この戻り方は効かなかったということです（報告に両方が出ます）。")
     if bid == "claude-B-redo":
-        say("round B was already done again once; the script does not do it a third time.")
-        not_run(store, "claude-D", "claude", 2, "order broken after the repeated B: " + "; ".join(reasons))
-        not_run(store, "claude-D2", "claude", 2, "round D was not run")
+        say("B の回は、すでに一度やり直しています。スクリプトは3回目を行いません。")
+        not_run(store, "claude-D", "claude", 2, "order broken after the repeated B: " + en,
+                "B のやり直しの後に、順番が崩れました: " + ja)
+        not_run(store, "claude-D2", "claude", 2, "round D was not run", "D の回を行っていません")
         return False
-    if not ask_yes("redo-b", "Do round B again now, then round D right after?"):
-        not_run(store, "claude-D", "claude", 2, "order broken and the way back was declined: "
-                + "; ".join(reasons))
-        not_run(store, "claude-D2", "claude", 2, "round D was not run")
+    if not ask_yes("redo-b", "いま B の回をもう一度行い、その直後に D の回を行いますか？"):
+        not_run(store, "claude-D", "claude", 2, "order broken and the way back was declined: " + en,
+                "順番が崩れ、戻り方を行わないことを選びました: " + ja)
+        not_run(store, "claude-D2", "claude", 2, "round D was not run", "D の回を行っていません")
         return False
     write_config(ctx, store, "claude", True)
     cli_round(ctx, store, "claude-B-redo", "claude", 2,
@@ -1495,20 +1538,20 @@ def b_still_valid(ctx, store, bid, b):
               "claude-code.jsonl")
     rec = store.round("claude-B-redo")
     rec["status"] = "done"
-    rec["notes"].append("the way back of section 1.1 (" + "; ".join(reasons) + ")")
+    rec["notes"].append("the way back of section 1.1 (" + en + ")")
     store.save()
-    compare_first_messages("round B (earlier)", store.round("claude-B")["runs"],
-                           "round B (again)", rec["runs"])
+    compare_first_messages("B の回（前）", store.round("claude-B")["runs"],
+                           "B の回（もう一度）", rec["runs"])
     return True
 
 
 def stop_lines(ctx, host_title, close):
     return [
-        "Then, with the host still open:",
-        "  open a second terminal (a new tab) and run there:",
+        "続けて、host を開いたまま:",
+        "  2つ目のターミナル（新しいタブ）を開き、そこで次を実行します:",
         "  " + ctx.command_line("stop") + "   [act:stop-helper]",
-        "  It walks you through section 4.7 (stop a probe, wait, look at the host).",
-        "When it says it is done, come back here and close %s (%s)." % (host_title, close),
+        "  §4.7 の手順（probe を止める、待つ、host を見る）を1歩ずつ案内します。",
+        "済んだと出たら、ここに戻って、%s を閉じます（%s）。" % (host_title, close),
     ]
 
 
@@ -1548,9 +1591,9 @@ def close_session(ctx, store, rid=None):
 
 def round_d(ctx, store, bid, b):
     rid = "claude-D"
-    lines = ["On the host's screen (section 4.1 D, section 4.7):",
-             "1. Allow trust and approve the servers if asked. Type /mcp and look at the servers.",
-             "   Do not send a prompt. Do NOT exit yet."] + stop_lines(ctx, "Claude Code", "/exit")
+    lines = ["host の画面ですること（§4.1 の D、§4.7）:",
+             "1. 聞かれたら、trust を許可し、server を承認します。/mcp と入力し、server を見ます。",
+             "   プロンプトは送りません。まだ終了しません。"] + stop_lines(ctx, "Claude Code", "/exit")
     rec = store.new_round(rid, "claude", 2)
     store.save()
 
@@ -1558,7 +1601,7 @@ def round_d(ctx, store, bid, b):
         # After the last Enter, right before D is recorded as launched (section 1.1).
         reasons = d_blockers(ctx, bid, b)
         if reasons:
-            raise DBlocked("; ".join(reasons))
+            raise DBlocked(*join_reasons(reasons))  # (for the report, for the user)
 
     cli_round(ctx, store, rid, "claude", 2, [([], {"MCP_SDK_GENERATION": "v2"}, lines)],
               "claude-code.jsonl", precheck=precheck,
@@ -1572,7 +1615,7 @@ def round_d(ctx, store, bid, b):
     store.save()
     rec["b_round"] = bid
     store.save()
-    compare_first_messages(b_name(bid), store.round(bid)["runs"], "round D", first_runs(rec["runs"]))
+    compare_first_messages(b_name_ja(bid), store.round(bid)["runs"], "D の回", first_runs(rec["runs"]))
 
 
 def round_d2(ctx, store):
@@ -1582,20 +1625,23 @@ def round_d2(ctx, store):
     s = sessions[-1] if sessions else None
     if not s or s.get("status") != "done":
         not_run(store, rid, "claude", 2, "the stop steps were not completed in round D; the "
-                "procedure does not define D2 for this case (section 4.7), so it is not run")
+                "procedure does not define D2 for this case (section 4.7), so it is not run",
+                "D の回で、止める手順が済みませんでした。手順は、この場合の D2 を決めていないので"
+                "（§4.7）、行いません")
         return
     plan = s.get("plan") or {}
     if not plan.get("d2_run"):
-        not_run(store, rid, "claude", 2, plan.get("d2_reason", "no plan for D2"))
+        not_run(store, rid, "claude", 2, plan.get("d2_reason", "no plan for D2"),
+                D2_REASONS_JA.get(plan.get("d2_reason"), "D2 の計画がありません"))
         return
-    lines = ["On the host's screen (section 4.7, D2): type /mcp and look at the servers, then /exit.",
-             "Do not send a prompt. Do not stop anything."]
+    lines = ["host の画面ですること（§4.7 の D2）: /mcp と入力して server を見てから、/exit で閉じます。",
+             "プロンプトは送りません。何も止めません。"]
     cli_round(ctx, store, rid, "claude", 2, [([], {"MCP_SDK_GENERATION": "v2"}, lines)],
               "claude-code.jsonl")
     rec = store.round(rid)
     rec["status"] = "done"
     store.save()
-    compare_first_messages("round D", first_runs(d["runs"]), "round D2", first_runs(rec["runs"]),
+    compare_first_messages("D の回", first_runs(d["runs"]), "D2 の回", first_runs(rec["runs"]),
                            stopped=plan.get("stopped_labels", []), controls=plan.get("controls", []))
 
 
@@ -1611,12 +1657,12 @@ def first_runs(runs):
 def compare_first_messages(name_a, runs_a, name_b, runs_b, stopped=(), controls=()):
     a = {b["label"]: first_message(b) for b in first_runs(runs_a)}
     b = {x["label"]: first_message(x) for x in first_runs(runs_b)}
-    head("first message per label: %s and %s (facts only)" % (name_a, name_b))
+    head("label ごとの first message: %s と %s（事実だけ）" % (name_a, name_b))
     for label in sorted(set(a) | set(b)):
-        role = " (stopped in D)" if label in stopped else (" (control)" if label in controls else "")
+        role = "（D で止めた）" if label in stopped else ("（対照）" if label in controls else "")
         say("%s%s" % (label, role))
-        say("    %-20s %s" % (name_a + ":", a.get(label, "(no run)")))
-        say("    %-20s %s" % (name_b + ":", b.get(label, "(no run)")))
+        say("    %-20s %s" % (name_a + ":", a.get(label, "（run なし）")))
+        say("    %-20s %s" % (name_b + ":", b.get(label, "（run なし）")))
 
 
 def stage1_had_runs(store, rids):
@@ -1634,9 +1680,10 @@ def s2_codex(ctx, store):
     if resolved(store.round(rid)):
         return
     if not stage1_had_runs(store, ["codex", "codex-prompt", "codex-variants"]):
-        not_run(store, rid, "codex", 2, "Codex never started the probe in stage 1")
+        not_run(store, rid, "codex", 2, "Codex never started the probe in stage 1",
+                "段 1 で、Codex は probe を一度も起動しませんでした")
         return
-    lines = CODEX_LINES[:3] + ["2. Type /mcp and look at probe. Do not send a prompt. Do NOT exit yet."] \
+    lines = CODEX_LINES[:3] + ["2. /mcp と入力し、probe を見ます。プロンプトは送りません。まだ終了しません。"] \
         + stop_lines(ctx, "Codex", "exit")
     store.new_round(rid, "codex", 2)
     store.save()
@@ -1644,12 +1691,12 @@ def s2_codex(ctx, store):
               on_launch=lambda step: new_session(ctx, store, rid, "codex", "normal", step))
     s = close_session(ctx, store, rid)
     if s and s.get("status") == "reopen":
-        say("section 4.7 step 7 (a): Codex is started again, and its probe is stopped with SIGKILL.")
+        say("§4.7 の 7 の (a): Codex をもう一度起動し、その probe を SIGKILL で止めます。")
         rec = store.round(rid)
-        head("codex-stop (again): %s" % display_command("codex", [], {}, store))
+        head("codex-stop（もう一度）: %s" % display_command("codex", [], {}, store))
         for line in lines:
             say(line)
-        wait_enter("start-codex-stop-reopen", "Press Enter to start the host again")
+        wait_enter("start-codex-stop-reopen", "Enter を押すと、host をもう一度起動します")
         rec["steps"].append(launch_record(ctx, store, "codex", [], {}))
         rec["steps"][-1]["note"] = "opened again for SIGKILL (section 4.7 step 7 (a))"
         store.save()
@@ -1660,7 +1707,7 @@ def s2_codex(ctx, store):
         rec["steps"][-1]["exit_code"] = rc
         rec["steps"][-1]["ended"] = iso(now_utc())
         store.save()
-        say("the host exited with code %d" % rc)
+        say("host が終了しました（終了コード %d）" % rc)
         close_session(ctx, store, rid)
         rec = store.round(rid)
         rec["ended_at"] = iso(now_utc())
@@ -1683,42 +1730,43 @@ def s2_cursor(ctx, store):
     if resolved(store.round(rid)):
         return
     if not stage1_had_runs(store, ["cursor-ide", "cursor-ide-variants"]):
-        not_run(store, rid, "cursor-ide", 2, "Cursor (IDE) never started the probe in stage 1")
+        not_run(store, rid, "cursor-ide", 2, "Cursor (IDE) never started the probe in stage 1",
+                "段 1 で、Cursor（IDE）は probe を一度も起動しませんでした")
         return
     store.new_round(rid, "cursor-ide", 2)
     store.save()
     if not store.data.get("cursor_agent_log_split"):
-        head("section 4.7: keep the cursor-agent records apart before Cursor opens again")
+        head("§4.7: Cursor を開き直す前に、cursor-agent の記録を分けます")
         owner = "cursor-agent" if store.round("cursor-agent") else rid
         rename_no_clobber(ctx, store, owner, "cursor.jsonl", "cursor-agent.jsonl")
         store.data["cursor_agent_log_split"] = True
         store.save()
 
     def inline():
-        wait_enter("gui-ready", "When probe and probe-notype show as connected in Cursor, press Enter")
+        wait_enter("gui-ready", "Cursor で probe と probe-notype が接続済みと出たら、Enter を押してください")
         new_session(ctx, store, rid, "cursor-ide", "normal", store.round(rid)["steps"][-1])
         stop_steps(ctx, inline=True)
         s = close_session(ctx, store, rid)
         if s and s.get("status") == "reopen":
-            say("section 4.7 step 7 (a): Cursor is opened again, and its probe is stopped with SIGKILL.")
-            wait_enter("gui-quit", "Quit Cursor (the whole app), then press Enter")
+            say("§4.7 の 7 の (a): Cursor を開き直し、その probe を SIGKILL で止めます。")
+            wait_enter("gui-quit", "Cursor を（アプリごと）終了してから、Enter を押してください")
             rec = store.round(rid)
             rec["steps"][-1]["ended"] = iso(now_utc())
             rec["steps"].append(launch_record(ctx, store, "cursor-ide", [], {},
                                               command="Cursor: File > Open Folder > %s (again)" % ctx.check))
             rec["steps"][-1]["note"] = "opened again for SIGKILL (section 4.7 step 7 (a))"
             store.save()
-            wait_enter("gui-reopen", "Open the folder again in Cursor; when probe and probe-notype "
-                       "show as connected, press Enter")
+            wait_enter("gui-reopen", "Cursor でフォルダをもう一度開き、probe と probe-notype が"
+                       "接続済みと出たら、Enter を押してください")
             new_session(ctx, store, rid, "cursor-ide", "sigkill-first", rec["steps"][-1])
             stop_steps(ctx, inline=True)
             close_session(ctx, store, rid)
 
     gui_round(ctx, store, rid, 2, [
-        "In Cursor (section 4.3 steps 2-4, then section 4.7):",
-        "1. File > Open Folder, the folder above. Allow trust if asked. In the MCP server list,",
-        "   make sure probe and probe-notype are enabled (only these). Do not send a prompt.",
-        "2. Come back to this terminal: the stop steps of section 4.7 run here.",
+        "Cursor ですること（§4.3 の 2〜4、その後に §4.7）:",
+        "1. File > Open Folder で、上のフォルダを開きます。聞かれたら trust を許可します。MCP server の",
+        "   一覧で、probe と probe-notype が有効なことを確かめます（この2つだけ）。プロンプトは送りません。",
+        "2. このターミナルに戻ります。§4.7 の止める手順は、ここで進めます。",
     ], inline=inline)
     store.round(rid)["status"] = "done"
     store.save()
@@ -1782,41 +1830,46 @@ def label_to_server(label):
     return "probe" if len(parts) == 1 else "probe-" + parts[1]
 
 
+D2_NO_DISCOVER = "no server started with server/discover in round D (section 4.7): D2 is not run"
+# The plan keeps the English reason (it goes to the report); the user reads this.
+D2_REASONS_JA = {D2_NO_DISCOVER: "D の回で、server/discover から始まった server はありません（§4.7）。"
+                                 "D2 は行いません"}
+
+
 def plan_claude_d(ctx, s):
     """Section 4.7, the preface of D2: decide from D's first messages, not from labels."""
     since = parse_iso(s["since"])
     runs = first_runs(blocks_between(ctx, ctx.log(s["log"]), since, None))
-    head("round D: the first message of each server (section 4.7, before D2)")
+    head("D の回: server ごとの first message（§4.7、D2 の前置き）")
     for b in runs:
         say("%-20s %s" % (b["label"], first_message(b)))
     disc = [b["label"] for b in runs if starts_discover(b)]
     plan = {"stopped_labels": [], "controls": []}
     if not disc:
         plan.update(first="claude-code", kill_candidates=None, sigkill_allowed=True, d2_run=False,
-                    d2_reason="no server started with server/discover in round D (section 4.7): "
-                              "D2 is not run")
-        say("no server started with server/discover: D2 will not be run (section 4.7).")
+                    d2_reason=D2_NO_DISCOVER)
+        say("server/discover から始まった server はありません。D2 は行いません（§4.7）。")
         return plan
     if "claude-code" in disc:
         first = "claude-code"
     else:
-        first = ask_choice("d-first", "Which server to stop first (SIGTERM)?", [(x, x) for x in disc])
+        first = ask_choice("d-first", "最初に止める server（SIGTERM）はどれですか？", [(x, x) for x in disc])
     rest = [x for x in disc if x != first]
     plan.update(first=first, d2_run=True)
     if not rest:
         plan.update(kill_candidates=[], sigkill_allowed=False,
                     d2_note="only one server started with server/discover: D2 cannot tell the cause")
-        say("only %s started with server/discover: it is stopped; D2 cannot tell the cause." % first)
+        say("server/discover から始まったのは %s だけです。これを止めます。D2 からは原因を言えません。" % first)
     elif len(rest) == 1:
         plan.update(kill_candidates=[], sigkill_allowed=False, controls=rest)
-        say("two servers started with server/discover: %s is stopped, %s stays as the control;"
+        say("server/discover から始まった server は2つです。%s を止め、%s は対照として残します。"
             % (first, rest[0]))
-        say("SIGKILL is not tried (section 4.7, step 7 (a) is left out).")
+        say("SIGKILL は試しません（§4.7 の 7 の (a) を省きます）。")
     else:
-        say("%s is stopped first. If it is not restarted, a second one is stopped with SIGKILL;" % first)
-        say("the other stays as the control. claude-code 32022 returns data saying only 2025-11-25")
-        say("is supported, so it may be the one most likely to be skipped already (section 4.7).")
-        kill = ask_choice("d-kill", "Which one may be stopped with SIGKILL (the other is the control)?",
+        say("最初に %s を止めます。起動し直さなければ、2つ目を SIGKILL で止めます。" % first)
+        say("残りの1つは対照として残します。claude-code 32022 は「2025-11-25 だけに対応」の data を")
+        say("返すので、すでに省かれている見込みがいちばん高い server かもしれません（§4.7）。")
+        kill = ask_choice("d-kill", "SIGKILL で止めてよいのはどれですか（もう一方は対照）？",
                           [(x, x) for x in rest])
         plan.update(kill_candidates=[kill], sigkill_allowed=True, controls=[x for x in rest if x != kill])
     return plan
@@ -1826,13 +1879,13 @@ def stop_steps(ctx, inline=False):
     """Section 4.7, the manual stop: steps 1-7, and (b). Records into the session file."""
     s = read_session(ctx)
     if not s or s.get("status") not in ("waiting", "running"):
-        say("there is no stop step to do now (no host round is waiting for it).")
+        say("いま行う止める手順はありません（それを待っている host の回がありません）。")
         return
     s["status"] = "running"
     write_session(ctx, s)
     host = s["host"]
-    head("section 4.7, the manual stop: %s (log %s)" % (HOSTS[host]["title"], s["log"]))
-    say("Do not close the host. Look at it only when asked.")
+    head("§4.7 の手で止める回: %s（ログ %s）" % (HOSTS[host]["title"], s["log"]))
+    say("host は閉じないでください。host は、案内があるときだけ見ます。")
     if "plan" not in s:
         if host == "claude":
             s["plan"] = plan_claude_d(ctx, s)
@@ -1857,8 +1910,8 @@ def stop_steps(ctx, inline=False):
                 write_session(ctx, s)
                 if inline:
                     return
-                act("No other probe of this host runs. Close the host now (in the first terminal);")
-                act("it is started again there, and this helper is run again for SIGKILL.")
+                act("この host の probe は、ほかに動いていません。いま host を閉じてください（1つ目のターミナルで）。")
+                act("host はそこでもう一度起動します。SIGKILL のために、この手順をもう一度実行します。")
                 return
             label, sig = step
             rec = stop_one(ctx, s, label, sig)
@@ -1877,9 +1930,9 @@ def stop_steps(ctx, inline=False):
     s["ended"] = iso(now_utc())
     write_session(ctx, s)
     if inline:
-        say("the stop steps are done.")
+        say("止める手順が済みました。")
     else:
-        act("Done. Go back to the first terminal and close the host (%s)."
+        act("済みました。1つ目のターミナルに戻って、host を閉じてください（%s）。"
             % ("/exit" if host == "claude" else "exit"))
 
 
@@ -1896,17 +1949,17 @@ def next_stop(ctx, s, plan):
     total = s.get("prior_stops", 0) + len(stops)  # the whole round, across reopened hosts
     if stops and stops[-1]["restarted"] and total >= MAX_STOPS:
         add_note(s, "restarted after each of %d stops of this round: 5 or more" % total)
-        say("stopped %d times in this round and it still restarts: 5 or more (section 4.7 step 7)." % total)
+        say("この回で %d 回止めても、まだ起動し直します。5 回以上です（§4.7 の 7）。" % total)
         return None
     if total >= MAX_STOPS:
         add_note(s, "the limit of %d stops for this round was reached" % MAX_STOPS)
-        say("%d stops were sent in this round: the limit; no more are sent." % total)
+        say("この回で %d 回止めました。上限なので、これ以上は送りません。" % total)
         return None
     if not stops:
         return plan["first"], first_sig
     last = stops[-1]
     if last["restarted"]:
-        say("the host started it again. Step 7: stop the new probe with SIGKILL.")
+        say("host が起動し直しました。7: 新しい probe を SIGKILL で止めます。")
         return last["label"], "KILL"
     if first_sig == "KILL" or any(r["signal"] == "KILL" for r in stops):
         return None
@@ -1916,12 +1969,12 @@ def next_stop(ctx, s, plan):
         return None
     other = pick_other(ctx, s, plan)
     if other:
-        say("step 7 (a): stop %s with SIGKILL." % other)
+        say("7 の (a): %s を SIGKILL で止めます。" % other)
         return other, "KILL"
     if s["host"] == "claude":
         add_note(s, "step 7 (a): no other probe to stop with SIGKILL; Claude Code is not opened "
                     "again (the order of section 1.1)")
-        say("no other probe to stop with SIGKILL; Claude Code is not opened again.")
+        say("SIGKILL で止める probe は、ほかにありません。Claude Code は開き直しません。")
         return None
     return "reopen"
 
@@ -1931,11 +1984,11 @@ def resume_stops(ctx, s):
     result was not saved (the probe still running means the signal was not sent)."""
     if not s["stops"]:
         return
-    head("resuming: the stops of this round so far (%d of at most %d)"
+    head("続きから: この回でこれまでに止めたもの（%d 回。上限 %d 回）"
          % (s.get("prior_stops", 0) + len(s["stops"]), MAX_STOPS))
     for r in s["stops"]:
-        say("  SIG%s to %d (%s) at %s%s" % (r["signal"], r["pid"], r["label"], r["at"],
-                                           "" if "restarted" in r else "  (not fully observed)"))
+        say("  %s、pid %d（%s）へ SIG%s%s" % (r["at"], r["pid"], r["label"], r["signal"],
+                                           "" if "restarted" in r else "  （見届けていません）"))
     last = s["stops"][-1]
     if last.get("state") != "sending":
         return
@@ -1946,7 +1999,7 @@ def resume_stops(ctx, s):
     add_note(s, "SIG%s to %d (%s): not known whether it was sent; not sent again, and the stop "
                 "steps ended there" % (last["signal"], last["pid"], last["label"]))
     s["stops_finished"] = True
-    say("whether SIG%s reached %d is not known: it is not sent again, and the stop steps end here."
+    say("SIG%s が %d に届いたかは分かりません。もう一度は送らず、止める手順はここで終わります。"
         % (last["signal"], last["pid"]))
     write_session(ctx, s)
 
@@ -1960,39 +2013,40 @@ def show_processes(ctx, s):
     allp = probe_processes(ctx)
     procs = [p for p in allp if not excluded(s, p)]
     if not procs:
-        say("no probe of this round is running (pgrep would print nothing).")
+        say("この回の probe は動いていません（pgrep なら何も出ません）。")
     for p in procs:
-        mine = " (this host)" if p["log"] == s["log"] else ""
+        mine = " （この host）" if p["log"] == s["log"] else ""
         say("  pid %-7d label %-22s log %s%s" % (p["pid"], p["label"], p["log"], mine))
     for p in allp:
         if excluded(s, p):
-            say("  left from before the launch, not a target: pid %d (%s)" % (p["pid"], p["label"]))
+            say("  起動の前からの残りで、止める相手にしません: pid %d (%s)" % (p["pid"], p["label"]))
     return procs
 
 
 def stop_one(ctx, s, label, sig):
     """Steps 1-3: list the probes, the user types the pid, send only to a probe."""
     while True:
-        head("stop %s with SIG%s (steps 1-3)" % (label, sig))
+        head("止める: %s を SIG%s で（1〜3）" % (label, sig))
         procs = show_processes(ctx, s)
         if not procs:
-            c = ask_choice("no-probe", "Nothing to stop. What now?", [
-                ("again", "list again"), ("skip", "skip this stop (record that none was running)")])
+            c = ask_choice("no-probe", "止めるものがありません。どうしますか？", [
+                ("again", "もう一度一覧にする"), ("skip", "この止める手順を飛ばす（何も動いていなかったと記録する）")])
             if c == "skip":
                 s["notes"].append("no probe was running when %s was to be stopped" % label)
                 return None
             continue
-        text = ask_text("pid", "Type the pid of the probe with label %r (empty: list again)" % label)
+        text = normalize_answer(ask_text(
+            "pid", "label %r の probe の pid を入力してください（空なら、もう一度一覧にします）" % label))
         if not text:
             continue
         if not text.isdigit() or int(text) not in [p["pid"] for p in procs]:
-            say("not sent: %s is not in the list" % text)
+            say("送っていません: %s は一覧にありません" % text)
             continue
         pid = int(text)
         p = [x for x in procs if x["pid"] == pid][0]
         if p["label"] != label or p["log"] != s["log"]:
-            say("not sent: pid %d has label %r and log %s; this step stops only label %r of %s"
-                % (pid, p["label"], p["log"], label, s["log"]))
+            say("送っていません: pid %d は label %r、ログ %s です。この手順で止めるのは、%s の label %r だけです"
+                % (pid, p["label"], p["log"], s["log"], label))
             continue
         # Saved before the signal, so that an interrupted helper does not send it twice.
         t = now_utc()
@@ -2002,11 +2056,11 @@ def stop_one(ctx, s, label, sig):
         if not send_signal(ctx, pid, sig, label=label, log=s["log"]):
             s["stops"].pop()
             write_session(ctx, s)
-            say("not sent: %d is no longer a running probe with label %r of this BASE" % (pid, label))
+            say("送っていません: %d は、もう、この BASE の label %r の動いている probe ではありません" % (pid, label))
             continue
         rec["state"] = "sent"
         write_session(ctx, s)
-        say("sent SIG%s to %d at %s" % (sig, pid, iso(t)))
+        say("%s に、%d へ SIG%s を送りました" % (iso(t), pid, sig))
         return rec
 
 
@@ -2023,14 +2077,14 @@ def check_now(ctx, s, rec):
             rec["exit_line"] = b["fields"].get("exit", "")
     new = [b for b in blocks if b["label"] == rec["label"] and parse_iso(b["time"])
            and parse_iso(b["time"]) > t]
-    say("the stopped run: exit: %s" % rec.get("exit_line", "(not found)"))
+    say("止めた run: exit: %s" % rec.get("exit_line", "（見つかりません）"))
     if new:
         b = new[0]
         gap = (parse_iso(b["time"]) - t).total_seconds()
         rec["restart"] = {"run": b["run"], "seconds_after_stop": round(gap, 3),
                           "previous run": b["fields"].get("previous run", ""),
                           "messages": b["fields"].get("messages", "")}
-        say("a new run with the same label: %s, %.1f s after the stop" % (b["run"], gap))
+        say("同じ label の新しい run: %s（止めてから %.1f 秒後）" % (b["run"], gap))
         say("    previous run: %s" % rec["restart"]["previous run"])
         say("    messages:     %s" % rec["restart"]["messages"])
     show_processes(ctx, s)
@@ -2038,7 +2092,7 @@ def check_now(ctx, s, rec):
 
 
 def pause(ctx):
-    say("waiting %d s. Do not touch the host." % ctx.wait_s)
+    say("%d 秒待ちます。host には触らないでください。" % ctx.wait_s)
     time.sleep(ctx.wait_s)
 
 
@@ -2051,7 +2105,7 @@ def watch(ctx, s, rec):
     """Steps 4-6. Each stage is saved when done (rec["watch"]), with the stage where a new
     run was first seen (rec["found_in"]); a resumed helper goes on with the stages left."""
     w = rec.setdefault("watch", {})
-    head("steps 4-6: did the host start it again?")
+    head("4〜6: host は起動し直したか")
 
     def observe(stage):
         new = check_now(ctx, s, rec)
@@ -2067,23 +2121,23 @@ def watch(ctx, s, rec):
             pause(ctx)
             observe(stage)
     if "screen" not in w:
-        rec["screen"] = ask_choice("screen", "Step 5: look at the host's screen, ONLY at the row of the "
-                                   "stopped server (do not operate; do not open other servers). It shows:", [
-                                       ("failed", "failed / error"), ("disconnected", "disconnected"),
-                                       ("reconnecting", "reconnecting / restarting"),
-                                       ("connected", "still connected"), ("gone", "the server is not shown"),
-                                       ("other", "something else")])
-        rec["screen_note"] = ask_text("screen-note", "Any message on the screen (empty if none)")
+        rec["screen"] = ask_choice("screen", "5: host の画面を見ます。止めた server の行だけを見ます"
+                                   "（操作しない。ほかの server は開かない）。どう出ていますか:", [
+                                       ("failed", "失敗 / エラー"), ("disconnected", "切断"),
+                                       ("reconnecting", "再接続中 / 起動し直し中"),
+                                       ("connected", "まだ接続済み"), ("gone", "server が出ていない"),
+                                       ("other", "そのほか")])
+        rec["screen_note"] = ask_text("screen-note", "画面に出たメッセージ（なければ空）")
         w["screen"] = "answered"
         write_session(ctx, s)
     if "found_in" not in rec and "after-screen" not in w:
         pause(ctx)
         observe("after-screen")
     if "found_in" not in rec and "model" not in w:
-        rec["model_call"] = ask_yes("model-call", "Step 6, optional, CALLS THE MODEL: send the host "
-                                    "'call the tool named probe_ping', then check again?")
+        rec["model_call"] = ask_yes("model-call", "6（任意。モデルを呼びます）: host に「call the tool named "
+                                    "probe_ping」と送ってから、もう一度確かめますか？")
         if rec["model_call"]:
-            wait_enter("model-call-sent", "Send it in the host, wait for the answer, then press Enter")
+            wait_enter("model-call-sent", "host で送り、答えを待ってから、Enter を押してください")
             pause(ctx)
             observe("model")
         else:
@@ -2092,7 +2146,7 @@ def watch(ctx, s, rec):
     rec["restarted"] = "found_in" in rec
     write_session(ctx, s)
     if not rec["restarted"]:
-        say("not started again (within the waits of section 4.7).")
+        say("起動し直しませんでした（§4.7 の待ちの範囲で）。")
     return rec["restarted"]
 
 
@@ -2108,7 +2162,7 @@ def pick_other(ctx, s, plan):
         return "cursor notype"
     if len(running) == 1:
         return running[0]
-    return ask_choice("kill-which", "Which running probe to stop with SIGKILL?", [(x, x) for x in running])
+    return ask_choice("kill-which", "動いている probe のうち、SIGKILL で止めるのはどれですか？", [(x, x) for x in running])
 
 
 def user_restore(ctx, s):
@@ -2118,16 +2172,16 @@ def user_restore(ctx, s):
         return
     labels = sorted(set(r["label"] for r in gone))
     servers = ", ".join(label_to_server(x) for x in labels)
-    head("step 7 (b): can you bring it back from the host?")
-    say("Only for %s: if the host offers an operation (reconnect, disable and enable), do only" % servers)
-    say("that. Do NOT select or toggle any other server (your own servers may call op or start")
-    say("containers).")
-    c = ask_choice("restore", "What happened?", [
-        ("done", "I found such an operation and did it"), ("none", "I found no such operation"),
-        ("skip", "I did not try")])
+    head("7 の (b): host から戻せるか")
+    say("%s についてだけ: host に起動し直す操作（再接続、無効と有効の切り替えなど）があれば、" % servers)
+    say("それだけを行います。ほかの server は、選ばない、切り替えないでください（自分の server が")
+    say("op を呼んだり、コンテナを起動したりしえます）。")
+    c = ask_choice("restore", "どうなりましたか？", [
+        ("done", "その操作を見つけて、行った"), ("none", "その操作は見つからなかった"),
+        ("skip", "試していない")])
     r = {"servers": servers, "result": c}
     if c == "done":
-        r["how"] = ask_text("restore-how", "The name and place of the operation")
+        r["how"] = ask_text("restore-how", "操作の名前と場所")
         pause(ctx)
         found = []
         for label in labels:
@@ -2136,7 +2190,7 @@ def user_restore(ctx, s):
             last = max(parse_iso(x["at"]) for x in gone if x["label"] == label)
             found += ["%s (%s)" % (b["run"], label) for b in new_runs(ctx, s, label, last)]
         r["new_runs"] = found
-        say("new runs after the last stop of %s: %s" % (", ".join(labels), ", ".join(found) or "none"))
+        say("%s を最後に止めた後の新しい run: %s" % (", ".join(labels), ", ".join(found) or "なし"))
     s["restore"] = r
 
 
@@ -2144,20 +2198,20 @@ def stop_command(ctx):
     check_paths(ctx)
     store = Store.load(ctx)
     if not store:
-        raise Abort("no walkthrough in %s" % ctx.base)
+        raise Abort("%s には、この手順の記録がありません" % ctx.base)
     # The helper joins a running round only: stage 2 holds the BASE lock meanwhile.
     if not lock_is_held(ctx, LOCK_NAME):
-        raise Abort("no stage is running for %s; start the helper only when stage 2 asks for it"
+        raise Abort("%s で実行中の段はありません。止める手順は、段 2 が案内したときだけ起動してください"
                     % ctx.base)
-    take_lock(ctx, STOP_LOCK_NAME, "the stop helper already runs in another terminal")
+    take_lock(ctx, STOP_LOCK_NAME, "止める手順は、別のターミナルですでに動いています")
     s = read_session(ctx)
     # The session is made when the host starts: before that (stage 2 waiting for Enter),
     # there is nothing to join.
     if not s or s.get("status") not in ("waiting", "running"):
-        raise Abort("no host of stage 2 is waiting for the stop steps now (start the helper "
-                    "after the host is open)")
+        raise Abort("いま止める手順を待っている段 2 の host はありません（host を開いてから"
+                    "起動してください）")
     if s.get("host") == "cursor-ide":
-        say("Cursor (IDE) runs the stop steps in the first terminal; nothing to do here.")
+        say("Cursor（IDE）の止める手順は、1つ目のターミナルで進めます。ここですることはありません。")
         return
     stop_steps(ctx, inline=False)
 
@@ -2328,7 +2382,8 @@ def stop_section(s):
                                                              r.get("screen_note", ""),
                                                              r.get("model_call", "(not asked)")))
     if s.get("restore"):
-        lines.append("     7 (b): %s" % json.dumps(s["restore"], sort_keys=True))
+        # ensure_ascii=False: a typed answer (maybe Japanese) stays readable in the report.
+        lines.append("     7 (b): %s" % json.dumps(s["restore"], sort_keys=True, ensure_ascii=False))
     for n in s.get("notes", []):
         lines.append("     note: %s" % n)
     return lines
@@ -2410,7 +2465,7 @@ def write_report(ctx, store, stage):
     text = make_redactor(ctx, store)("\n".join(out) + "\n")
     os.makedirs(ctx.report_dir, exist_ok=True)
     path = report_path(ctx, stage)
-    with open(path + ".tmp", "w") as f:
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
         f.write(text)
     os.replace(path + ".tmp", path)
 
@@ -2420,81 +2475,94 @@ def write_report(ctx, store, stage):
 def status(ctx):
     store = Store.load(ctx)
     if not store:
-        say("no walkthrough in %s. Start with: %s" % (ctx.base, ctx.command_line("stage1")))
+        say("%s には、この手順の記録がありません。始めるには: %s" % (ctx.base, ctx.command_line("stage1")))
         return
-    head("rounds in %s" % ctx.base)
+    head("%s の回" % ctx.base)
     for rid in STAGE1_ROUNDS + ["codex-prompt", "cursor-agent-interactive", "claude-B-redo"] + STAGE2_ROUNDS:
         rec = store.round(rid)
         if rec:
             say("%-26s %-9s %s" % (rid, rec["status"], rec.get("launched_at", "")))
-    say("stage 1: %s" % (store.data.get("stage1_done") or "not finished"))
-    say("stage 2: %s" % (store.data.get("stage2_done") or "not finished"))
+    say("段 1: %s" % (store.data.get("stage1_done") or "済んでいません"))
+    say("段 2: %s" % (store.data.get("stage2_done") or "済んでいません"))
     print_d_deadline(store)
 
 
 CLEANUP_LINES = {
-    "claude": ["Claude Code: in your terminal, run yourself:  cd \"%(check)s\" && claude mcp reset-project-choices",
-               "  (resets the approvals). The trust record in ~/.claude.json and the 7-day state stay;",
-               "  edit ~/.claude.json yourself if you want to remove the trust record."],
-    "codex": ["Codex: if ~/.codex/config.toml has a projects.\"%(check)s\" entry, remove it yourself."],
-    "cursor-ide": ["Cursor (IDE): before BASE goes, disable every server starting with probe in the MCP list,",
-                   "  and remove the check folder from the recent folders."],
-    "cursor-agent": ["cursor-agent: no documented way to remove approvals; agent mcp disable <name> (probe,",
-                     "  probe-notype, variants) only stops loading them. Not needed if BASE is removed."],
+    "claude": ["Claude Code: 自分のターミナルで、自分で実行します:  cd \"%(check)s\" && claude mcp reset-project-choices",
+               "  （承認の選択を戻します）。~/.claude.json の trust の記録と、「7 日間省く」状態は残ります。",
+               "  trust の記録を消すなら、~/.claude.json を自分で編集します。"],
+    "codex": ["Codex: ~/.codex/config.toml に projects.\"%(check)s\" の項目があれば、自分で消します。"],
+    "cursor-ide": ["Cursor (IDE): BASE を消す前に、MCP の一覧で、probe で始まる server をすべて無効にし、",
+                   "  最近開いたフォルダの一覧から、確認用のフォルダを外します。"],
+    "cursor-agent": ["cursor-agent: 承認を取り消す方法は、ドキュメントにありません。agent mcp disable <name>（probe、",
+                     "  probe-notype、変種）は、読み込まないようにするだけです。BASE を消すなら、要りません。"],
 }
 
 
 def cleanup(ctx):
     check_paths(ctx)
     if not os.path.lexists(ctx.base):
-        say("%s does not exist; nothing to remove." % ctx.base)
+        say("%s はありません。消すものはありません。" % ctx.base)
         return
     store = lock_and_load(ctx)
     if not store:
-        raise Abort("%s has no state of this script; it is not removed" % ctx.base)
-    take_lock(ctx, STOP_LOCK_NAME, "the stop helper runs in another terminal; close it first")
+        raise Abort("%s には、このスクリプトの状態がありません。消しません" % ctx.base)
+    take_lock(ctx, STOP_LOCK_NAME, "止める手順が、別のターミナルで動いています。先に閉じてください")
     check_removable(ctx.base, ctx.home, ctx.state_path)
-    head("section 7.1: what the hosts left (do it yourself; this script does not touch them)")
+    head("§7 の 1: host が残したもの（自分で行います。このスクリプトは触りません）")
     for key in HOST_ORDER:
         if used(store, key):
             for line in CLEANUP_LINES[key]:
                 say(line % {"check": ctx.check})
-    wait_enter("cleanup-hosts", "Do these first (or skip them), then press Enter")
-    head("section 7.2: close every host; no probe may be running")
+    wait_enter("cleanup-hosts", "先にこれらを行って（または飛ばして）、Enter を押してください")
+    head("§7 の 2: host をすべて閉じます。probe が1つも動いていないことを確かめます")
     while True:
         procs = probe_processes(ctx)
         if not procs:
-            say("no probe is running.")
+            say("probe は動いていません。")
             break
         for p in procs:
             say("  pid %-7d label %-22s log %s" % (p["pid"], p["label"], p["log"]))
-        c = ask_choice("leftover", "Probes are running. What now?", [
-            ("again", "I closed the hosts; list again"),
-            ("term", "send SIGTERM to these probes (only probe serve processes)"),
-            ("quit", "stop here")])
+        c = ask_choice("leftover", "probe が動いています。どうしますか？", [
+            ("again", "host を閉じた。もう一度一覧にする"),
+            ("term", "これらの probe に SIGTERM を送る（probe serve のプロセスだけ）"),
+            ("quit", "ここでやめる")])
         if c == "quit":
-            raise Abort("BASE was not removed")
+            raise Abort("BASE は消していません")
         if c == "term":
             for p in procs:
                 if re.search(r"linger(60|2)$", p["label"]):
-                    say("pid %d is a --linger probe: not sent (section 7)" % p["pid"])
+                    say("pid %d は --linger の probe です。送りません（§7）" % p["pid"])
                     continue
                 ok = send_signal(ctx, p["pid"], "TERM", label=p["label"], log=p["log"])
-                say("SIGTERM to %d: %s" % (p["pid"], "sent" if ok else "not sent"))
+                say("%d への SIGTERM: %s" % (p["pid"], "送りました" if ok else "送っていません"))
             time.sleep(1)
-    say("the reports stay in %s" % ctx.report_dir)
-    if ask_text("delete-base", "Type DELETE to remove %s and everything in it" % ctx.base) != "DELETE":
-        say("BASE was not removed.")
+    say("報告は %s に残ります" % ctx.report_dir)
+    if normalize_answer(ask_text("delete-base", "%s とその中身をすべて消すなら、DELETE と入力してください"
+                                 % ctx.base)) != "DELETE":
+        say("BASE は消していません。")
         return
     real = check_removable(ctx.base, ctx.home, ctx.state_path)
     os.chdir(ctx.home)
     shutil.rmtree(real)
-    say("removed %s" % ctx.base)
+    say("%s を消しました" % ctx.base)
 
 
 # -------------------------------------------------------------------------- main
 
+def utf8_streams():
+    """The guidance is Japanese: print and read UTF-8 whatever the locale (a typed answer
+    that is not UTF-8 is read with U+FFFD in place, and the state and the reports stay
+    valid UTF-8). Only this process's streams change; the hosts still get the
+    terminal's environment unchanged."""
+    for f, errors in ((sys.stdout, "backslashreplace"), (sys.stderr, "backslashreplace"),
+                      (sys.stdin, "replace")):
+        if hasattr(f, "reconfigure"):
+            f.reconfigure(encoding="utf-8", errors=errors)
+
+
 def main():
+    utf8_streams()
     ap = argparse.ArgumentParser(prog="run.sh", add_help=False)
     ap.add_argument("--base")
     ap.add_argument("--sim-host")
@@ -2505,31 +2573,31 @@ def main():
     try:
         pairs = read_env_pairs()
     except EnvUnread:
-        sys.stderr.write("%s could not read the environment of this terminal (no end mark from "
-                         "run.sh); nothing was started\n" % TAG)
+        sys.stderr.write("%s このターミナルの環境を読めませんでした（run.sh からの終わりの印がありません）。"
+                         "何も起動していません\n" % TAG)
         return 1
     if pairs is None:
-        sys.stderr.write("%s start this through run.sh\n" % TAG)
+        sys.stderr.write("%s run.sh から起動してください\n" % TAG)
         return 2
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        sys.stderr.write("%s stdin and stdout must be a terminal; nothing was started\n" % TAG)
+        sys.stderr.write("%s stdin と stdout が端末ではありません。何も起動していません\n" % TAG)
         return 1
     commands = {"stage1": stage1, "stage2": stage2, "stop": stop_command, "status": status,
                 "cleanup": cleanup}
     if a.command not in commands:
-        sys.stderr.write("%s unknown command %r (stage1, stage2, stop, status, cleanup)\n" % (TAG, a.command))
+        sys.stderr.write("%s 知らないコマンドです: %r（stage1、stage2、stop、status、cleanup）\n" % (TAG, a.command))
         return 64
     try:
         ctx = Ctx(a, pairs)
         if ctx.sim:
-            say("SIMULATION: mock host %s, BASE %s" % (ctx.sim_host, ctx.base))
+            say("模擬: 模擬の host %s、BASE %s" % (ctx.sim_host, ctx.base))
         commands[a.command](ctx)
     except Abort as e:
-        say("stopped: %s" % e)
+        say("止まりました: %s" % e)
         return 1
     except KeyboardInterrupt:
         print()
-        say("interrupted. Run the same command again to go on from here.")
+        say("中断しました。同じコマンドをもう一度実行すると、ここから続けられます。")
         return 130
     return 0
 
