@@ -37,7 +37,8 @@ import (
 //     §6.3).
 //   - cli-test-relay: the relay process (relay mode). It calls Run with the
 //     rest of its arguments and the process's stdin, stdout and stderr, as
-//     main does. Only relaySignalGraceEnv may change it before (see
+//     main does. Only relaySignalGraceEnv and the limit on respawns
+//     (relayRespawnWindowEnv, relayMaxRespawnsEnv) may change it before (see
 //     relayRole).
 //   - cli-test-upstream: an exec upstream for the hub, on a raw TCP listener
 //     (see upstreamMain).

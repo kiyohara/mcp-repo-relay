@@ -56,23 +56,6 @@ func (r *countingReader) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-// TestRefuseRespawn: until Q5b, the first start is allowed, and a start
-// after the hub was lost is refused with KindLost (§13.3, Q5a).
-func TestRefuseRespawn(t *testing.T) {
-	t.Parallel()
-	allow := refuseRespawn(testName)
-	if err := allow(false); err != nil {
-		t.Errorf("first start: %v, want nil", err)
-	}
-	err := allow(true)
-	if err == nil || err.Kind != KindLost {
-		t.Fatalf("start after a lost hub: %v, want KindLost", err)
-	}
-	if !strings.Contains(err.Error(), `"`+testName+`"`) {
-		t.Errorf("error %q does not name the server", err)
-	}
-}
-
 // TestRunDiscoverWhileWaiting: Run reads stdin while it waits for the hub
 // (here another session holds the lock) and answers server/discover at once
 // with the answer of §10.2; a cancel of ctx then ends it with nil, without a

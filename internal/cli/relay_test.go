@@ -53,9 +53,9 @@ import (
 const relaySignalGraceEnv = "CLI_TEST_RELAY_SIGNAL_GRACE"
 
 // relayRole is the cli-test-relay role: Run in relay mode, as main runs it.
-// The only change is signalGrace, from relaySignalGraceEnv, which no
-// production entry can change (docs/design/m2-relay.md §12.1 has the same
-// pattern for the limits of Q5b).
+// The only changes are signalGrace, from relaySignalGraceEnv, and the limit
+// on respawns, which no production entry can change (docs/design/m2-relay.md
+// §12.1).
 func relayRole(args []string) int {
 	if value := os.Getenv(relaySignalGraceEnv); value != "" {
 		d, err := time.ParseDuration(value)
@@ -64,6 +64,24 @@ func relayRole(args []string) int {
 			return 64
 		}
 		signalGrace = d
+	}
+	// The limit on respawns (§12.1): relayRespawnWindowEnv (a Go duration) and
+	// relayMaxRespawnsEnv (a number), in relay_respawn_test.go.
+	if value := os.Getenv(relayRespawnWindowEnv); value != "" {
+		d, err := time.ParseDuration(value)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: invalid %s\n", relayRoleArg, relayRespawnWindowEnv)
+			return 64
+		}
+		respawnWindow = d
+	}
+	if value := os.Getenv(relayMaxRespawnsEnv); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: invalid %s\n", relayRoleArg, relayMaxRespawnsEnv)
+			return 64
+		}
+		maxRespawns = n
 	}
 	return Run(context.Background(), args, os.Stdin, os.Stdout, os.Stderr)
 }
@@ -1647,31 +1665,37 @@ func TestRelayKilledHub(t *testing.T) {
 	}
 }
 
-// upstreamPID returns the process id of the first upstream that a hub of dir
-// started, from hub.log: the upstream process (exec) or the `docker run`
-// process (docker; with the fake docker, the container).
-func upstreamPID(t *testing.T, dir *state.Dir) int {
-	t.Helper()
+// upstreamStarted matches the line of hub.log for the start of an upstream:
+// the upstream process (exec) or `docker run` (docker).
+var upstreamStarted = regexp.MustCompile(`(?m)^time=\S+ level=INFO msg="(?:upstream process started|docker run started)" `)
+
+// requireUpstreamStarts checks that the hubs of dir started n upstreams and
+// became ready n times, as hub.log tells (and, for docker, `docker run` was
+// called n times).
+func (f *relayFixture) requireUpstreamStarts(dir *state.Dir, n int) {
+	f.t.Helper()
 	data, err := os.ReadFile(dir.LogPath())
 	if err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	started := regexp.MustCompile(`msg="(?:upstream process started|docker run started)".* pid=(\d+)`)
-	m := started.FindSubmatch(data)
-	if m == nil {
-		t.Fatalf("hub.log has no start of the upstream:\n%s", data)
+	if got := len(upstreamStarted.FindAll(data, -1)); got != n {
+		f.t.Errorf("hub.log has %d starts of an upstream, want %d", got, n)
 	}
-	pid, err := strconv.Atoi(string(m[1]))
-	if err != nil || pid <= 0 {
-		t.Fatalf("pid of the upstream in hub.log: %q", m[1])
+	if got := readyLines(dir); got != n {
+		f.t.Errorf("hub.log has %d ready lines, want %d", got, n)
 	}
-	return pid
+	if f.docker != nil {
+		if got := len(f.docker.RunCalls()); got != n {
+			f.t.Errorf("docker run was called %d times, want %d", got, n)
+		}
+	}
 }
 
-// TestRelayLostHub: when the hub ends while the relay runs (its upstream
-// ended), the next request gets the error of §7.4, and the relay ends with 3
-// without starting a hub again (Q5a; Q5b adds the respawn). The test ends
-// the upstream with SIGTERM once the relay has used the hub.
+// TestRelayLostHub: when the hub ends while the relay runs, the next request
+// makes the relay start the hub again, and gets its answer from the new hub
+// (§8, B2 = K1), with the limit of production (3 in 10 minutes): op read
+// twice, one line in the record of respawns, and the relay ends with 0 when
+// stdin ends. The test ends the hub once the relay has used it (endHub).
 func TestRelayLostHub(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
@@ -1683,24 +1707,22 @@ func TestRelayLostHub(t *testing.T) {
 			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
 			p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 			result(t, p.call(2, "tools/list", map[string]any{}))
+			first := healthPID(dir)
 
-			if err := syscall.Kill(upstreamPID(t, dir), syscall.SIGTERM); err != nil {
-				t.Fatal(err)
+			f.endHub(dir)
+			requireEcho(t, result(t, p.call(3, "tools/call", map[string]any{"name": fakeupstream.ToolName})))
+			if got := healthPID(dir); got <= 0 || got == first {
+				t.Errorf("pid of the new hub = %d (the first one was %d)", got, first)
 			}
-			waitFor(t, "the end of the hub", func() bool { return f.lockFree(dir) })
-			if code, reason := errorOf(t, p.call(3, "tools/list", map[string]any{})); code != -32603 || reason != "hub_unavailable" {
-				t.Errorf("tools/list after the end of the hub: code %d, reason %q; want -32603, hub_unavailable", code, reason)
+			p.closeStdin()
+			p.requireExit(ExitOK)
+			if n := len(f.op.ReadCalls()); n != 2 {
+				t.Errorf("op read was called %d times, want 2", n)
 			}
-			p.requireExit(ExitRelayLost)
-			if !strings.Contains(p.stderr.String(), "does not start it again") {
-				t.Errorf("stderr does not say that the hub was lost:\n%s", p.stderr.String())
+			if n := len(respawnLines(t, dir)); n != 1 {
+				t.Errorf("the record of respawns has %d lines, want 1", n)
 			}
-			if n := len(f.op.ReadCalls()); n != 1 {
-				t.Errorf("op read was called %d times, want 1 (no new hub)", n)
-			}
-			if n := readyLines(dir); kind == config.KindExec && n != 1 {
-				t.Errorf("hub.log has %d ready lines, want 1", n)
-			}
+			f.requireUpstreamStarts(dir, 2)
 		})
 	}
 }
