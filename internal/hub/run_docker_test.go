@@ -208,7 +208,7 @@ func TestDockerFlow(t *testing.T) {
 	}
 
 	var health Health
-	if status := getJSON(t, unixClient(t, d.opts.SocketPath, nil), healthPath, &health); status != http.StatusOK {
+	if status := getJSON(t, unixClient(t, d.opts.SocketPath, nil), HealthPath, &health); status != http.StatusOK {
 		t.Errorf("health: status %d", status)
 	}
 	want := Health{Status: "ok", Name: "srv", Version: version.String(), PID: os.Getpid(), Upstream: HealthUpstream{Kind: "docker"}}

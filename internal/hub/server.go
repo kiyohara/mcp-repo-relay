@@ -25,28 +25,43 @@ import (
 
 // The two paths the hub answers. Every other path is 404: the upstream may
 // select tools by URL path, so forwarding arbitrary paths would bypass the
-// injected tool allowlist (README §10 D21).
+// injected tool allowlist (README §10 D21). The relay uses them
+// (docs/design/m2-relay.md §3.4).
 const (
-	mcpPath    = "/mcp"
-	healthPath = "/_relay/health"
+	// MCPPath is forwarded to the upstream.
+	MCPPath = "/mcp"
+	// HealthPath answers GET with [Health].
+	HealthPath = "/_relay/health"
 )
 
-// relayErrorHeader marks a response that the hub produced itself, as opposed
-// to one it passed on from the upstream. Its value is one of the code*
+// RelayErrorHeader marks a response that the hub produced itself, as opposed
+// to one it passed on from the upstream. Its value is one of the Code*
 // constants. The name is outside the "Mcp-" prefix on purpose.
-const relayErrorHeader = "X-Relay-Error"
+const RelayErrorHeader = "X-Relay-Error"
 
-// Values of [relayErrorHeader] and of "code" in the error body.
+// Values of [RelayErrorHeader] and of "code" in the error body. The relay
+// reads them (docs/design/m2-relay.md §7.1).
 const (
-	codeNotFound            = "not_found"
-	codeMethodNotAllowed    = "method_not_allowed"
-	codeUnsupportedEncoding = "unsupported_content_encoding"
-	codeRequestTooLarge     = "request_too_large"
-	codeBadRequest          = "bad_request"
-	codeUpstreamUnreachable = "upstream_unreachable"
-	codeShuttingDown        = "shutting_down"
-	codeUpstreamExited      = "upstream_exited"
-	codeUpstreamNotVerified = "upstream_not_verified"
+	// CodeNotFound: 404, a path other than MCPPath and HealthPath.
+	CodeNotFound = "not_found"
+	// CodeMethodNotAllowed: 405, a method that the path does not take.
+	CodeMethodNotAllowed = "method_not_allowed"
+	// CodeUnsupportedEncoding: 415, a request with a Content-Encoding.
+	CodeUnsupportedEncoding = "unsupported_content_encoding"
+	// CodeRequestTooLarge: 413, a body larger than MaxRequestBody.
+	CodeRequestTooLarge = "request_too_large"
+	// CodeBadRequest: 400, the body could not be read.
+	CodeBadRequest = "bad_request"
+	// CodeUpstreamUnreachable: 502, the upstream did not take the request or
+	// broke the connection before its response.
+	CodeUpstreamUnreachable = "upstream_unreachable"
+	// CodeShuttingDown: 503, the hub is stopping.
+	CodeShuttingDown = "shutting_down"
+	// CodeUpstreamExited: 503, the upstream has exited.
+	CodeUpstreamExited = "upstream_exited"
+	// CodeUpstreamNotVerified: 502, the owner check of the upstream's port
+	// failed; nothing was sent to the upstream.
+	CodeUpstreamNotVerified = "upstream_not_verified"
 )
 
 // notVerifiedMessage is the message of the 502 upstream_not_verified.
@@ -54,9 +69,12 @@ const notVerifiedMessage = "the hub could not verify that the upstream's port is
 
 // Values of [Health.Status].
 const (
-	healthOK             = "ok"
-	healthStopping       = "stopping"
-	healthUpstreamExited = "upstream_exited"
+	// HealthOK: 200, the hub forwards.
+	HealthOK = "ok"
+	// HealthStopping: 503, the hub is stopping.
+	HealthStopping = "stopping"
+	// HealthUpstreamExited: 503, the upstream has exited.
+	HealthUpstreamExited = "upstream_exited"
 )
 
 const (
@@ -65,12 +83,12 @@ const (
 	// HTTP client sends no Accept header on its own.
 	defaultAccept = "application/json, text/event-stream"
 
-	// maxRequestBody is the largest request body that the hub accepts
+	// MaxRequestBody is the largest request body that the hub accepts
 	// (README §10 D51). The hub reads a body whole before it forwards it, so
 	// this bounds what one request can make it hold in memory. It is a guard
 	// against a broken client, not the upstream's limit: a body below it
 	// reaches the upstream, which may refuse it itself.
-	maxRequestBody = 64 << 20
+	MaxRequestBody = 64 << 20
 
 	readHeaderTimeout = 10 * time.Second
 	dialTimeout       = 10 * time.Second
@@ -170,6 +188,9 @@ type Health struct {
 	Version  string         `json:"version"`
 	PID      int            `json:"pid"`
 	Upstream HealthUpstream `json:"upstream"`
+	// Key is RunOptions.Key: the key that the relay computed for this hub.
+	// Empty (and left out) for a hub started without one.
+	Key string `json:"key,omitempty"`
 }
 
 // HealthUpstream describes the upstream in [Health].
@@ -211,7 +232,7 @@ type Server struct {
 	transport *http.Transport
 	proxy     *httputil.ReverseProxy
 	http      *http.Server
-	maxBody   int64 // maxRequestBody; a test may lower it before Serve
+	maxBody   int64 // MaxRequestBody; a test may lower it before Serve
 
 	mu       sync.Mutex
 	draining bool                 // set by Drain and Shutdown, never cleared
@@ -253,7 +274,7 @@ func NewServer(o ServerOptions) *Server {
 		opts:      o,
 		log:       logger,
 		userAgent: "mcp-repo-relay/" + version.String(),
-		maxBody:   maxRequestBody,
+		maxBody:   MaxRequestBody,
 		flights:   map[*flight]struct{}{},
 		failedCh:  make(chan struct{}),
 		stop:      make(chan struct{}),
@@ -510,25 +531,25 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	defer s.logRequest(r, rec, start)
 
 	switch {
-	case r.URL.Path == healthPath && r.Method == http.MethodGet:
+	case r.URL.Path == HealthPath && r.Method == http.MethodGet:
 		s.serveHealth(rec)
-	case r.URL.Path == healthPath:
+	case r.URL.Path == HealthPath:
 		rec.Header().Set("Allow", http.MethodGet)
-		refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the health endpoint accepts GET only")
-	case r.URL.Path != mcpPath:
-		refuse(rec, http.StatusNotFound, codeNotFound, "the hub serves "+mcpPath+" and "+healthPath+" only")
+		refuseUnread(rec, r, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "the health endpoint accepts GET only")
+	case r.URL.Path != MCPPath:
+		refuseUnread(rec, r, http.StatusNotFound, CodeNotFound, "the hub serves "+MCPPath+" and "+HealthPath+" only")
 	case r.Method == http.MethodPost || r.Method == http.MethodGet || r.Method == http.MethodDelete:
 		s.forward(rec, r)
 	default:
 		rec.Header().Set("Allow", "POST, GET, DELETE")
-		refuse(rec, http.StatusMethodNotAllowed, codeMethodNotAllowed, "the MCP endpoint accepts POST, GET and DELETE only")
+		refuseUnread(rec, r, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "the MCP endpoint accepts POST, GET and DELETE only")
 	}
 	rec.finished = true
 }
 
 func (s *Server) serveHealth(w http.ResponseWriter) {
 	health := s.opts.Health
-	health.Status = healthOK
+	health.Status = HealthOK
 	status := http.StatusOK
 
 	s.mu.Lock()
@@ -536,9 +557,9 @@ func (s *Server) serveHealth(w http.ResponseWriter) {
 	s.mu.Unlock()
 	switch {
 	case draining:
-		health.Status, status = healthStopping, http.StatusServiceUnavailable
+		health.Status, status = HealthStopping, http.StatusServiceUnavailable
 	case s.upstreamExited():
-		health.Status, status = healthUpstreamExited, http.StatusServiceUnavailable
+		health.Status, status = HealthUpstreamExited, http.StatusServiceUnavailable
 	}
 	writeJSON(w, status, health)
 }
@@ -564,31 +585,33 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	var code, message string
 	switch {
 	case s.draining:
-		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
+		status, code, message = http.StatusServiceUnavailable, CodeShuttingDown, "the hub is shutting down"
 	case s.upstreamExited():
 		// First look at UpstreamDone. The second one is in the dial.
-		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
+		status, code, message = http.StatusServiceUnavailable, CodeUpstreamExited, "the upstream has exited"
 	case s.failed:
 		// A dial failed the owner check: nothing more is forwarded, not
 		// even on a connection kept alive. The upstream is being stopped;
 		// once it has exited, the case above answers.
-		status, code, message = http.StatusBadGateway, codeUpstreamNotVerified, notVerifiedMessage
+		status, code, message = http.StatusBadGateway, CodeUpstreamNotVerified, notVerifiedMessage
 	case encoded:
-		status, code, message = http.StatusUnsupportedMediaType, codeUnsupportedEncoding, "requests with a Content-Encoding are not supported"
+		status, code, message = http.StatusUnsupportedMediaType, CodeUnsupportedEncoding, "requests with a Content-Encoding are not supported"
 	case r.ContentLength > s.maxBody:
 		// Refused before a byte of the body is read (-1, a chunked body,
 		// is checked while it is read).
-		status, code, message = http.StatusRequestEntityTooLarge, codeRequestTooLarge, s.tooLargeMessage()
+		status, code, message = http.StatusRequestEntityTooLarge, CodeRequestTooLarge, s.tooLargeMessage()
 	default:
 		s.last = time.Now()
 		s.flights[f] = struct{}{}
 	}
 	s.mu.Unlock()
 	if code != "" {
-		if code == codeRequestTooLarge {
+		if code == CodeRequestTooLarge {
 			refuseTooLarge(w, message)
 		} else {
-			refuse(w, status, code, message)
+			// Nothing of the body has been read (also for the 502 of a
+			// failed owner check on entry).
+			refuseUnread(w, r, status, code, message)
 		}
 		return
 	}
@@ -684,13 +707,13 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request
 func (s *Server) bodyError(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
 	level, reason := slog.LevelWarn, reasonBadRequest
-	status, code, message := http.StatusBadRequest, codeBadRequest, "the request body could not be read"
+	status, code, message := http.StatusBadRequest, CodeBadRequest, "the request body could not be read"
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.Is(context.Cause(ctx), errDraining):
 		// Drain's deadline ended the read.
 		level, reason = slog.LevelDebug, reasonShuttingDown
-		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
+		status, code, message = http.StatusServiceUnavailable, CodeShuttingDown, "the hub is shutting down"
 	case ctx.Err() != nil:
 		// The client closed its connection before the body was complete.
 		// Nobody reads this response.
@@ -718,7 +741,29 @@ func (s *Server) tooLargeMessage() string {
 // body whose announced length is larger than that.)
 func refuseTooLarge(w http.ResponseWriter, message string) {
 	w.Header().Set("Connection", "close")
-	refuse(w, http.StatusRequestEntityTooLarge, codeRequestTooLarge, message)
+	refuse(w, http.StatusRequestEntityTooLarge, CodeRequestTooLarge, message)
+}
+
+// refuseUnread answers a request that the hub refuses before it has read a
+// byte of its body (404, 405, 415, and on entry to /mcp 503 shutting_down,
+// 503 upstream_exited and 502 upstream_not_verified). When the request has a
+// body (a Content-Length that is not 0, or chunked), the answer gets
+// Connection: close, for the reason of refuseTooLarge: otherwise the HTTP
+// server would read the rest of the body before it writes the answer, and a
+// client that has stopped sending in the middle of its body would never get
+// it (docs/investigation/m1-hub-entry-refusals.md, case (b);
+// docs/design/m2-relay.md §13.3, B8). A refusal of a request without a body
+// keeps the connection.
+//
+// The cost: a client that ignores the close and writes its next request on
+// the same connection loses it without an answer (it never reaches the
+// upstream). The refusals after the body was read (bodyError, proxyError)
+// do not come here.
+func refuseUnread(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	if r.ContentLength != 0 {
+		w.Header().Set("Connection", "close")
+	}
+	refuse(w, status, code, message)
 }
 
 // rewrite builds the request to the upstream. The order matters (design
@@ -777,7 +822,7 @@ func checkResponse(res *http.Response) error {
 	if res.StatusCode == http.StatusSwitchingProtocols {
 		return errUnexpectedUpgrade
 	}
-	res.Header.Del(relayErrorHeader)
+	res.Header.Del(RelayErrorHeader)
 	return nil
 }
 
@@ -785,7 +830,7 @@ func checkResponse(res *http.Response) error {
 // not accept the connection or broke it before the response headers.
 func (s *Server) proxyError(w http.ResponseWriter, r *http.Request, err error) {
 	level := slog.LevelWarn
-	status, code, message := http.StatusBadGateway, codeUpstreamUnreachable, "the upstream could not be reached"
+	status, code, message := http.StatusBadGateway, CodeUpstreamUnreachable, "the upstream could not be reached"
 	reason := forwardFailure(r.Context(), err)
 	if reason == reasonNotVerified && gotConn(r.Context()) {
 		// The dial of a second attempt failed the check, but an earlier one
@@ -797,12 +842,12 @@ func (s *Server) proxyError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	switch reason {
 	case reasonNotVerified:
-		code, message = codeUpstreamNotVerified, notVerifiedMessage
+		code, message = CodeUpstreamNotVerified, notVerifiedMessage
 	case reasonUpstreamExited:
-		status, code, message = http.StatusServiceUnavailable, codeUpstreamExited, "the upstream has exited"
+		status, code, message = http.StatusServiceUnavailable, CodeUpstreamExited, "the upstream has exited"
 	case reasonShuttingDown:
 		level = slog.LevelDebug
-		status, code, message = http.StatusServiceUnavailable, codeShuttingDown, "the hub is shutting down"
+		status, code, message = http.StatusServiceUnavailable, CodeShuttingDown, "the hub is shutting down"
 	case reasonClientGone:
 		// Nobody reads this response.
 		level = slog.LevelDebug
@@ -889,7 +934,7 @@ func (w *statusRecorder) WriteHeader(code int) {
 	if code < 200 {
 		// An informational response of the upstream is passed on with its
 		// headers, without going through ModifyResponse.
-		w.Header().Del(relayErrorHeader)
+		w.Header().Del(RelayErrorHeader)
 	} else if w.status == 0 {
 		w.status = code
 	}
@@ -922,7 +967,7 @@ func refuse(w http.ResponseWriter, status int, code, message string) {
 	if rec, ok := w.(*statusRecorder); ok {
 		rec.relayError = code
 	}
-	w.Header().Set(relayErrorHeader, code)
+	w.Header().Set(RelayErrorHeader, code)
 	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: message}})
 }
 

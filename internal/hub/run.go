@@ -39,8 +39,8 @@ const (
 	// Stopping the hub (drain, stop, shutdown, the return of Serve) takes at
 	// most about 6s + 15s + 2s + 5s = 28s with exec and 6s + 35s + 2s + 5s =
 	// 48s with docker.
-	stopTimeoutExec   = 5*time.Second + 10*time.Second
-	stopTimeoutDocker = 5*time.Second + 30*time.Second
+	stopTimeoutExec   = upstream.DefaultStopGrace + upstream.CleanupMargin
+	stopTimeoutDocker = upstream.DefaultStopGrace + upstream.DockerCleanupMargin
 	// shutdownTimeout is how long the connections of clients may take to
 	// finish after the listener is closed.
 	shutdownTimeout = 2 * time.Second
@@ -81,8 +81,21 @@ var errStoppedNotVerified = fmt.Errorf("the owner check of the upstream's port f
 
 // RunOptions configures [Run].
 type RunOptions struct {
-	// ConfigPath is the server definition (TOML). Required.
+	// ConfigPath is the server definition (TOML). Required. With ConfigData
+	// it is not read, and only names the definition in errors and gives the
+	// default of Name.
 	ConfigPath string
+	// ConfigData, when not nil, is the content of the server definition: Run
+	// parses it (config.Parse(ConfigData, ConfigPath)) instead of reading
+	// ConfigPath. An empty, non-nil slice is an empty definition. The CLI
+	// passes what the relay wrote on the hub's stdin, after checking its
+	// digest (docs/design/m2-relay.md §5.2).
+	ConfigData []byte
+	// Key is the key that the relay computed for this hub. When not empty it
+	// goes into the label mcp-repo-relay.key of a docker upstream's
+	// container, into Health.Key and into the log record "hub is ready".
+	// Run does not check its form.
+	Key string
 	// SocketPath is the unix socket to listen on. Required. Its directory has
 	// to exist and be private (see [CheckSocketPath]).
 	SocketPath string
@@ -271,6 +284,7 @@ func (e *Error) Unwrap() error { return e.Err }
 type plan struct {
 	cfg        *config.Config
 	name       string
+	key        string // RunOptions.Key; may be empty
 	opPath     string // empty when no secret uses op
 	cmdPath    string // the exec upstream
 	dockerPath string // the docker command, for a docker upstream
@@ -420,6 +434,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 			Version:  version.String(),
 			PID:      os.Getpid(),
 			Upstream: HealthUpstream{Kind: string(p.cfg.Upstream.Kind)},
+			Key:      p.key,
 		},
 		Logger: log,
 		Dial:   upstreamDial(up),
@@ -433,7 +448,11 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	// 9. Serve until ctx is done, the upstream exits, or serving fails.
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
-	log.Info(msgReady, "name", p.name, "socket", o.SocketPath)
+	readyAttrs := []any{"name", p.name, "socket", o.SocketPath}
+	if p.key != "" {
+		readyAttrs = append(readyAttrs, "key", p.key)
+	}
+	log.Info(msgReady, readyAttrs...)
 	if o.OnReady != nil {
 		o.OnReady()
 	}
@@ -605,7 +624,12 @@ func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
 		configProblems = append(configProblems, errors.New("no server definition was given"))
 	} else {
 		var err error
-		if cfg, err = config.Load(o.ConfigPath); err != nil {
+		if o.ConfigData != nil {
+			cfg, err = config.Parse(o.ConfigData, o.ConfigPath)
+		} else {
+			cfg, err = config.Load(o.ConfigPath)
+		}
+		if err != nil {
 			configProblems = append(configProblems, err)
 		}
 	}
@@ -619,7 +643,7 @@ func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
 		configProblems = append(configProblems, errors.New("the server name must match [A-Za-z0-9][A-Za-z0-9_.-]{0,62}"))
 	}
 
-	p := &plan{cfg: cfg, name: name}
+	p := &plan{cfg: cfg, name: name, key: o.Key}
 	if cfg != nil {
 		// Secret references: the form, and whether env: variables are set.
 		// The op provider can check without a path.

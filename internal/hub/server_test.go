@@ -410,7 +410,7 @@ type reply struct {
 // relayError returns the X-Relay-Error code and checks that the body agrees.
 func (r reply) relayError(t testing.TB) string {
 	t.Helper()
-	code := r.Header.Get(relayErrorHeader)
+	code := r.Header.Get(RelayErrorHeader)
 	if code == "" {
 		return ""
 	}
@@ -472,12 +472,12 @@ func (h *testHub) post(t testing.TB, body string, headers ...string) reply {
 // health returns the status and the decoded body of GET /_relay/health.
 func (h *testHub) health(t testing.TB) (int, Health) {
 	t.Helper()
-	r := h.raw(t, rawRequest("GET", healthPath, ""))
+	r := h.raw(t, rawRequest("GET", HealthPath, ""))
 	var health Health
 	if err := json.Unmarshal([]byte(r.Body), &health); err != nil {
 		t.Fatalf("health body: %v", err)
 	}
-	if code := r.Header.Get(relayErrorHeader); code != "" {
+	if code := r.Header.Get(RelayErrorHeader); code != "" {
 		t.Errorf("health response has X-Relay-Error %q", code)
 	}
 	return r.Status, health
@@ -553,7 +553,7 @@ func echo(t testing.TB, r reply) fakeupstream.EchoResult {
 	t.Helper()
 	if r.Status != http.StatusOK {
 		// The body is safe to print: requireNoSecret has seen it.
-		t.Fatalf("status %d (X-Relay-Error %q), want 200; body: %.200q", r.Status, r.Header.Get(relayErrorHeader), r.Body)
+		t.Fatalf("status %d (X-Relay-Error %q), want 200; body: %.200q", r.Status, r.Header.Get(RelayErrorHeader), r.Body)
 	}
 	results := sseResults(t, r.Body)
 	if len(results) != 1 {
@@ -581,7 +581,7 @@ func TestHealth(t *testing.T) {
 	up := startUpstream(t, nil)
 	h := startHub(t, up.URL, nil)
 
-	for _, target := range []string{healthPath, healthPath + "?x=1"} {
+	for _, target := range []string{HealthPath, HealthPath + "?x=1"} {
 		r := h.raw(t, rawRequest("GET", target, ""))
 		if r.Status != http.StatusOK {
 			t.Errorf("GET %s: status %d, want 200", target, r.Status)
@@ -589,7 +589,7 @@ func TestHealth(t *testing.T) {
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Errorf("GET %s: Content-Type %q", target, got)
 		}
-		if code := r.Header.Get(relayErrorHeader); code != "" {
+		if code := r.Header.Get(RelayErrorHeader); code != "" {
 			t.Errorf("GET %s: X-Relay-Error %q on a healthy answer", target, code)
 		}
 		var got Health
@@ -617,15 +617,15 @@ func TestHealth(t *testing.T) {
 	}
 
 	for _, method := range []string{"POST", "HEAD", "PUT", "DELETE"} {
-		r := h.raw(t, rawRequest(method, healthPath, ""))
+		r := h.raw(t, rawRequest(method, HealthPath, ""))
 		if r.Status != http.StatusMethodNotAllowed {
-			t.Errorf("%s %s: status %d, want 405", method, healthPath, r.Status)
+			t.Errorf("%s %s: status %d, want 405", method, HealthPath, r.Status)
 		}
-		if got := r.Header.Get(relayErrorHeader); got != codeMethodNotAllowed {
-			t.Errorf("%s %s: X-Relay-Error %q, want %q", method, healthPath, got, codeMethodNotAllowed)
+		if got := r.Header.Get(RelayErrorHeader); got != CodeMethodNotAllowed {
+			t.Errorf("%s %s: X-Relay-Error %q, want %q", method, HealthPath, got, CodeMethodNotAllowed)
 		}
 		if got := r.Header.Get("Allow"); got != "GET" {
-			t.Errorf("%s %s: Allow %q, want GET", method, healthPath, got)
+			t.Errorf("%s %s: Allow %q, want GET", method, HealthPath, got)
 		}
 		if method != "HEAD" {
 			r.relayError(t)
@@ -658,9 +658,9 @@ func TestRouting(t *testing.T) {
 		} {
 			for _, method := range []string{"POST", "GET"} {
 				r := h.raw(t, rawRequest(method, target, callEchoBody, jsonType))
-				if r.Status != http.StatusNotFound || r.relayError(t) != codeNotFound {
+				if r.Status != http.StatusNotFound || r.relayError(t) != CodeNotFound {
 					t.Errorf("%s %s: status %d, X-Relay-Error %q, want 404 and %q",
-						method, target, r.Status, r.Header.Get(relayErrorHeader), codeNotFound)
+						method, target, r.Status, r.Header.Get(RelayErrorHeader), CodeNotFound)
 				}
 			}
 		}
@@ -672,9 +672,9 @@ func TestRouting(t *testing.T) {
 	t.Run("method_not_allowed", func(t *testing.T) {
 		for _, method := range []string{"PUT", "PATCH", "HEAD", "OPTIONS", "TRACE", "PROPFIND"} {
 			r := h.raw(t, rawRequest(method, "/mcp", ""))
-			if r.Status != http.StatusMethodNotAllowed || r.Header.Get(relayErrorHeader) != codeMethodNotAllowed {
+			if r.Status != http.StatusMethodNotAllowed || r.Header.Get(RelayErrorHeader) != CodeMethodNotAllowed {
 				t.Errorf("%s /mcp: status %d, X-Relay-Error %q, want 405 and %q",
-					method, r.Status, r.Header.Get(relayErrorHeader), codeMethodNotAllowed)
+					method, r.Status, r.Header.Get(RelayErrorHeader), CodeMethodNotAllowed)
 			}
 			if got := r.Header.Get("Allow"); got != "POST, GET, DELETE" {
 				t.Errorf("%s /mcp: Allow %q", method, got)
@@ -722,7 +722,7 @@ func TestRouting(t *testing.T) {
 			if r.Status != http.StatusMethodNotAllowed || r.Header.Get("Allow") != "POST" {
 				t.Errorf("%s /mcp: status %d, Allow %q; want the upstream's 405 with Allow: POST", method, r.Status, r.Header.Get("Allow"))
 			}
-			if code := r.Header.Get(relayErrorHeader); code != "" {
+			if code := r.Header.Get(RelayErrorHeader); code != "" {
 				t.Errorf("%s /mcp: X-Relay-Error %q on an answer of the upstream", method, code)
 			}
 			if n := len(up.requests()); n != before+1 {
@@ -752,7 +752,7 @@ func TestRouting(t *testing.T) {
 				}
 				switch {
 				case record["path"] == "/x/all" && record["method"] == "POST":
-					notFound = record["status"] == float64(404) && record["relay_error"] == codeNotFound
+					notFound = record["status"] == float64(404) && record["relay_error"] == CodeNotFound
 				case record["path"] == "/mcp" && record["method"] == "POST" && record["status"] == float64(200):
 					_, marked := record["relay_error"]
 					forwarded = !marked
@@ -878,8 +878,8 @@ func TestForwardHeaders(t *testing.T) {
 		// upstream (like the real one) answers 405 to GET; what counts here
 		// is what arrived. No body, so no Content-Type and Content-Length.
 		r := h.raw(t, rawRequest("GET", "/mcp", "", "Last-Event-ID: 42", "Authorization: Bearer "+clientToken))
-		if r.Status != http.StatusMethodNotAllowed || r.Header.Get(relayErrorHeader) != "" {
-			t.Fatalf("status %d, X-Relay-Error %q; want the upstream's 405", r.Status, r.Header.Get(relayErrorHeader))
+		if r.Status != http.StatusMethodNotAllowed || r.Header.Get(RelayErrorHeader) != "" {
+			t.Fatalf("status %d, X-Relay-Error %q; want the upstream's 405", r.Status, r.Header.Get(RelayErrorHeader))
 		}
 		got := checkSeen(t, []string{"Accept", "Authorization", "Last-Event-Id", "User-Agent", "X-Mcp-Readonly", "X-Mcp-Tools"})
 		if values := got.Header.Values("Last-Event-Id"); !slices.Equal(values, []string{"42"}) {
@@ -931,9 +931,9 @@ func TestContentEncoding(t *testing.T) {
 
 	for _, encoding := range []string{"gzip", "identity", "br, gzip"} {
 		r := h.post(t, callEchoBody, "Content-Encoding: "+encoding)
-		if r.Status != http.StatusUnsupportedMediaType || r.relayError(t) != codeUnsupportedEncoding {
+		if r.Status != http.StatusUnsupportedMediaType || r.relayError(t) != CodeUnsupportedEncoding {
 			t.Errorf("Content-Encoding %q: status %d, X-Relay-Error %q; want 415 and %q",
-				encoding, r.Status, r.Header.Get(relayErrorHeader), codeUnsupportedEncoding)
+				encoding, r.Status, r.Header.Get(RelayErrorHeader), CodeUnsupportedEncoding)
 		}
 	}
 	if n := len(up.requests()); n != 0 {
@@ -947,7 +947,7 @@ func TestContentEncoding(t *testing.T) {
 func TestResponsePassthrough(t *testing.T) {
 	up := startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The upstream claims to be the hub.
-		w.Header().Set(relayErrorHeader, codeNotFound)
+		w.Header().Set(RelayErrorHeader, CodeNotFound)
 		switch r.Header.Get("Mcp-Case") {
 		case "teapot":
 			w.Header().Set("X-Custom", "from-upstream")
@@ -966,7 +966,7 @@ func TestResponsePassthrough(t *testing.T) {
 			w.Header().Set("Link", "</style.css>; rel=preload")
 			w.WriteHeader(http.StatusEarlyHints)
 			w.Header().Del("Link")
-			w.Header().Set(relayErrorHeader, codeNotFound)
+			w.Header().Set(RelayErrorHeader, CodeNotFound)
 			_, _ = io.WriteString(w, "after the hints")
 		}
 	}))
@@ -974,7 +974,7 @@ func TestResponsePassthrough(t *testing.T) {
 
 	get := func(name string) reply {
 		r := h.post(t, "{}", "Mcp-Case: "+name)
-		if code := r.Header.Get(relayErrorHeader); code != "" {
+		if code := r.Header.Get(RelayErrorHeader); code != "" {
 			t.Errorf("%s: X-Relay-Error %q got through from the upstream", name, code)
 		}
 		return r
@@ -1017,7 +1017,7 @@ func TestResponsePassthrough(t *testing.T) {
 	if got := r.Informational[0].Get("Link"); got != "</style.css>; rel=preload" {
 		t.Errorf("early_hints: Link %q in the 103 response", got)
 	}
-	if code := r.Informational[0].Get(relayErrorHeader); code != "" {
+	if code := r.Informational[0].Get(RelayErrorHeader); code != "" {
 		t.Errorf("early_hints: X-Relay-Error %q got through in the 103 response", code)
 	}
 }
@@ -1040,12 +1040,12 @@ func TestUpstreamRefused(t *testing.T) {
 	h := startHub(t, target, nil)
 
 	r := h.post(t, callEchoBody)
-	if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
-		t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
+	if r.Status != http.StatusBadGateway || r.relayError(t) != CodeUpstreamUnreachable {
+		t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamUnreachable)
 	}
 	// The failure is in the log (and, by startHub's cleanup, the token
 	// that was about to be sent is not).
-	requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonConnectionRefused)
+	requireFailureLogged(t, h, "WARN", CodeUpstreamUnreachable, reasonConnectionRefused)
 	// Health does not look at the upstream: only UpstreamDone says it
 	// is gone.
 	if status, health := h.health(t); status != http.StatusOK || health.Status != "ok" {
@@ -1149,13 +1149,13 @@ func receiveError(t testing.TB, errs <-chan error) error {
 func requireClosedBeforeResponse(t testing.TB, h *testHub, up *testUpstream) {
 	t.Helper()
 	r := h.post(t, callEchoBody)
-	if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
-		t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
+	if r.Status != http.StatusBadGateway || r.relayError(t) != CodeUpstreamUnreachable {
+		t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamUnreachable)
 	}
 	if n := len(up.requests()); n != 1 {
 		t.Errorf("%d requests reached the upstream, want 1 (a POST is not retried)", n)
 	}
-	requireFailureLogged(t, h, "WARN", codeUpstreamUnreachable, reasonClosedBeforeAnswer)
+	requireFailureLogged(t, h, "WARN", CodeUpstreamUnreachable, reasonClosedBeforeAnswer)
 }
 
 // TestForwardFailure sorts errors in the shapes that net/http returns them.
@@ -1228,7 +1228,7 @@ func TestUpstreamCutMidStream(t *testing.T) {
 	if r.BodyErr == nil {
 		t.Error("the body ended cleanly, want an error: the upstream cut the stream")
 	}
-	if code := r.Header.Get(relayErrorHeader); code != "" {
+	if code := r.Header.Get(RelayErrorHeader); code != "" {
 		t.Errorf("X-Relay-Error %q", code)
 	}
 	eventually(t, "the handler to return", func() bool {
@@ -1411,8 +1411,8 @@ func TestBrokenResponses(t *testing.T) {
 				if r.Status != http.StatusOK || r.BodyErr == nil {
 					t.Errorf("status %d, body error %v; want the upstream's 200 and a body that is cut off", r.Status, r.BodyErr)
 				}
-			} else if r.Status != http.StatusBadGateway || r.relayError(t) != codeUpstreamUnreachable {
-				t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamUnreachable)
+			} else if r.Status != http.StatusBadGateway || r.relayError(t) != CodeUpstreamUnreachable {
+				t.Errorf("status %d, X-Relay-Error %q; want 502 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamUnreachable)
 			}
 
 			// The hub reports the failure, and only with words of its own.
@@ -1439,8 +1439,8 @@ func TestBrokenResponses(t *testing.T) {
 				if size, ok := warning["bytes"].(float64); !ok || size <= 0 {
 					t.Errorf("the warning says %v bytes were withheld, want a positive number", warning["bytes"])
 				}
-			} else if warning["reason"] != reasonBadResponse || warning["code"] != codeUpstreamUnreachable {
-				t.Errorf("warning with reason %v and code %v, want %q and %q", warning["reason"], warning["code"], reasonBadResponse, codeUpstreamUnreachable)
+			} else if warning["reason"] != reasonBadResponse || warning["code"] != CodeUpstreamUnreachable {
+				t.Errorf("warning with reason %v and code %v, want %q and %q", warning["reason"], warning["code"], reasonBadResponse, CodeUpstreamUnreachable)
 			}
 		})
 	}
@@ -1497,8 +1497,8 @@ func TestUpstreamDoneEntry(t *testing.T) {
 
 	for _, method := range []string{"POST", "GET", "DELETE"} {
 		r := h.raw(t, rawRequest(method, "/mcp", callEchoBody, "Content-Type: application/json"))
-		if r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeUpstreamExited {
-			t.Errorf("%s: status %d, X-Relay-Error %q; want 503 and %q", method, r.Status, r.Header.Get(relayErrorHeader), codeUpstreamExited)
+		if r.Status != http.StatusServiceUnavailable || r.relayError(t) != CodeUpstreamExited {
+			t.Errorf("%s: status %d, X-Relay-Error %q; want 503 and %q", method, r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamExited)
 		}
 	}
 	// Inject runs after the look on entry and before the dial. It was not
@@ -1534,8 +1534,8 @@ func TestUpstreamDoneDial(t *testing.T) {
 	})
 
 	r := h.post(t, callEchoBody)
-	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeUpstreamExited {
-		t.Errorf("status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamExited)
+	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != CodeUpstreamExited {
+		t.Errorf("status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamExited)
 	}
 	if n := injected.Load(); n != 1 {
 		t.Fatalf("Inject was called %d times, want 1: the request did not get past the look on entry", n)
@@ -1547,7 +1547,7 @@ func TestUpstreamDoneDial(t *testing.T) {
 	if n := len(up.requests()); n != 0 {
 		t.Errorf("%d requests reached the upstream, want 0", n)
 	}
-	requireFailureLogged(t, h, "WARN", codeUpstreamExited, reasonUpstreamExited)
+	requireFailureLogged(t, h, "WARN", CodeUpstreamExited, reasonUpstreamExited)
 }
 
 // idleTrace records what net/http's Transport reports through
@@ -1660,8 +1660,8 @@ func TestUpstreamDoneIdle(t *testing.T) {
 
 	// And the look on entry refuses the next request.
 	r := h.post(t, callEchoBody)
-	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeUpstreamExited {
-		t.Errorf("status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(relayErrorHeader), codeUpstreamExited)
+	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != CodeUpstreamExited {
+		t.Errorf("status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeUpstreamExited)
 	}
 	if n := injected.Load(); n != int64(posts) {
 		t.Errorf("Inject was called %d times, want %d (only the requests before the exit)", n, posts)
@@ -1711,8 +1711,8 @@ func TestDrainWaits(t *testing.T) {
 		return status == http.StatusServiceUnavailable && health.Status == "stopping"
 	})
 	r := h.post(t, callEchoBody)
-	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeShuttingDown {
-		t.Errorf("new request while draining: status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(relayErrorHeader), codeShuttingDown)
+	if r.Status != http.StatusServiceUnavailable || r.relayError(t) != CodeShuttingDown {
+		t.Errorf("new request while draining: status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeShuttingDown)
 	}
 	// Drain cannot have returned: the request is still held by the upstream.
 	select {
@@ -1801,13 +1801,13 @@ func TestDrainCancels(t *testing.T) {
 	// The request without headers yet gets the hub's 503.
 	select {
 	case r := <-answer:
-		if r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeShuttingDown {
-			t.Errorf("the waiting request: status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(relayErrorHeader), codeShuttingDown)
+		if r.Status != http.StatusServiceUnavailable || r.relayError(t) != CodeShuttingDown {
+			t.Errorf("the waiting request: status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeShuttingDown)
 		}
 	case <-time.After(testTimeout):
 		t.Fatal("no answer to the waiting request")
 	}
-	requireFailureLogged(t, h, "DEBUG", codeShuttingDown, reasonShuttingDown)
+	requireFailureLogged(t, h, "DEBUG", CodeShuttingDown, reasonShuttingDown)
 }
 
 func TestDrainStalledClient(t *testing.T) {
@@ -1867,7 +1867,7 @@ func TestDrainStalledClient(t *testing.T) {
 		t.Errorf("%d requests reached the upstream, want only the download: the upload's body never completed", len(got))
 	}
 	// The upload ended while its body was read, without an upstream.
-	requireFailureLogged(t, h, "DEBUG", codeShuttingDown, reasonShuttingDown)
+	requireFailureLogged(t, h, "DEBUG", CodeShuttingDown, reasonShuttingDown)
 }
 
 func TestSSENotBuffered(t *testing.T) {
@@ -1987,8 +1987,8 @@ func TestStoppingWins(t *testing.T) {
 	h.Server.Drain(context.Background())
 	h.Server.Drain(context.Background()) // a second call is harmless
 
-	if r := h.post(t, callEchoBody); r.Status != http.StatusServiceUnavailable || r.relayError(t) != codeShuttingDown {
-		t.Errorf("status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(relayErrorHeader), codeShuttingDown)
+	if r := h.post(t, callEchoBody); r.Status != http.StatusServiceUnavailable || r.relayError(t) != CodeShuttingDown {
+		t.Errorf("status %d, X-Relay-Error %q; want 503 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeShuttingDown)
 	}
 	if status, health := h.health(t); status != http.StatusServiceUnavailable || health.Status != "stopping" {
 		t.Errorf("health: %d %q, want 503 stopping", status, health.Status)
@@ -2135,8 +2135,8 @@ func TestBodySize(t *testing.T) {
 	}
 
 	r = h.post(t, ping(limit+1))
-	if r.Status != http.StatusRequestEntityTooLarge || r.Header.Get(relayErrorHeader) != "" {
-		t.Errorf("a body of 5 MiB and one byte: status %d, X-Relay-Error %q; want the upstream's 413 as it is", r.Status, r.Header.Get(relayErrorHeader))
+	if r.Status != http.StatusRequestEntityTooLarge || r.Header.Get(RelayErrorHeader) != "" {
+		t.Errorf("a body of 5 MiB and one byte: status %d, X-Relay-Error %q; want the upstream's 413 as it is", r.Status, r.Header.Get(RelayErrorHeader))
 	}
 }
 
@@ -2239,7 +2239,7 @@ func TestBodyKeepAlive(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r := readReply(t, br, "POST"); r.Status != http.StatusOK || r.Body != `{"ok":true}` {
-		t.Errorf("second request on the same connection: status %d (X-Relay-Error %q), body %q", r.Status, r.Header.Get(relayErrorHeader), r.Body)
+		t.Errorf("second request on the same connection: status %d (X-Relay-Error %q), body %q", r.Status, r.Header.Get(RelayErrorHeader), r.Body)
 	}
 	got := up.requests()
 	if len(got) != 2 || got[0].Header.Get("Content-Length") != fmt.Sprint(size) {
@@ -2302,7 +2302,7 @@ func TestBodyClientGone(t *testing.T) {
 		last, inFlight := h.Server.Activity()
 		return !last.IsZero() && inFlight == 0
 	})
-	requireFailureLogged(t, h, "DEBUG", codeBadRequest, reasonClientGone)
+	requireFailureLogged(t, h, "DEBUG", CodeBadRequest, reasonClientGone)
 	if n := len(up.requests()); n != 0 {
 		t.Errorf("%d requests reached the upstream, want 0", n)
 	}
@@ -2315,10 +2315,10 @@ func TestBodyMalformed(t *testing.T) {
 	up := startUpstream(t, nil)
 	h := startHub(t, up.URL, nil)
 	r := h.raw(t, rawRequest("POST", "/mcp", "", "Content-Type: application/json", "Transfer-Encoding: chunked")+"5\r\nhello\r\nzz\r\n")
-	if r.Status != http.StatusBadRequest || r.relayError(t) != codeBadRequest {
-		t.Errorf("status %d, X-Relay-Error %q; want 400 and %q", r.Status, r.Header.Get(relayErrorHeader), codeBadRequest)
+	if r.Status != http.StatusBadRequest || r.relayError(t) != CodeBadRequest {
+		t.Errorf("status %d, X-Relay-Error %q; want 400 and %q", r.Status, r.Header.Get(RelayErrorHeader), CodeBadRequest)
 	}
-	requireFailureLogged(t, h, "WARN", codeBadRequest, reasonBadRequest)
+	requireFailureLogged(t, h, "WARN", CodeBadRequest, reasonBadRequest)
 	if n := len(up.requests()); n != 0 {
 		t.Errorf("%d requests reached the upstream, want 0", n)
 	}
@@ -2363,8 +2363,8 @@ func TestBodyLimit(t *testing.T) {
 	}
 	tooLarge := func(t *testing.T, what string, r reply) {
 		t.Helper()
-		if r.Status != http.StatusRequestEntityTooLarge || r.relayError(t) != codeRequestTooLarge {
-			t.Errorf("%s: status %d, X-Relay-Error %q; want 413 and %q", what, r.Status, r.Header.Get(relayErrorHeader), codeRequestTooLarge)
+		if r.Status != http.StatusRequestEntityTooLarge || r.relayError(t) != CodeRequestTooLarge {
+			t.Errorf("%s: status %d, X-Relay-Error %q; want 413 and %q", what, r.Status, r.Header.Get(RelayErrorHeader), CodeRequestTooLarge)
 		}
 		if !r.Close {
 			t.Errorf("%s: no Connection: close, want the connection closed after the answer", what)
@@ -2408,8 +2408,8 @@ func TestBodyLimit(t *testing.T) {
 		"Content-Length": rawRequest("POST", "/mcp", exact, jsonType),
 		"chunked":        chunked(exact, true),
 	} {
-		if r := h.raw(t, request); r.Status != http.StatusOK || r.Header.Get(relayErrorHeader) != "" {
-			t.Errorf("%s at the limit: status %d, X-Relay-Error %q; want the upstream's 200", what, r.Status, r.Header.Get(relayErrorHeader))
+		if r := h.raw(t, request); r.Status != http.StatusOK || r.Header.Get(RelayErrorHeader) != "" {
+			t.Errorf("%s at the limit: status %d, X-Relay-Error %q; want the upstream's 200", what, r.Status, r.Header.Get(RelayErrorHeader))
 		}
 		if got := up.last(t).Header.Get("Content-Length"); got != fmt.Sprint(testLimit) {
 			t.Errorf("%s at the limit: upstream got Content-Length %q, want %d", what, got, testLimit)

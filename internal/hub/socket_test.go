@@ -26,7 +26,7 @@ func testSocketPath(t testing.TB) string {
 	dir := filepath.Join(t.TempDir(), "s")
 	mkdirMode(t, dir, 0o700)
 	path := filepath.Join(dir, "h.sock")
-	if n, limit := len(path), socketPathLimit(); n > limit {
+	if n, limit := len(path), SocketPathLimit(); n > limit {
 		t.Fatalf("socket path %q is %d bytes, and the limit on %s is %d: give the test a shorter name (t.TempDir() contains it)",
 			path, n, runtime.GOOS, limit)
 	}
@@ -195,9 +195,9 @@ func TestSocketExists(t *testing.T) {
 }
 
 func TestSocketPathLimit(t *testing.T) {
-	limit := socketPathLimit()
+	limit := SocketPathLimit()
 	if want := len(syscall.RawSockaddrUnix{}.Path) - 1; limit != want {
-		t.Errorf("socketPathLimit() = %d, and sockaddr_un on %s has room for %d", limit, runtime.GOOS, want)
+		t.Errorf("SocketPathLimit() = %d, and sockaddr_un on %s has room for %d", limit, runtime.GOOS, want)
 	}
 
 	dir := filepath.Dir(testSocketPath(t))
@@ -243,7 +243,7 @@ func TestSocketPathLimit(t *testing.T) {
 	raw, err := net.Listen("unix", over)
 	if err == nil {
 		_ = raw.Close()
-		t.Errorf("net.Listen accepted a path of %d bytes on %s: socketPathLimit() is too low", limit+1, runtime.GOOS)
+		t.Errorf("net.Listen accepted a path of %d bytes on %s: SocketPathLimit() is too low", limit+1, runtime.GOOS)
 	}
 }
 
