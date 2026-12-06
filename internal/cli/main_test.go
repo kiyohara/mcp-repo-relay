@@ -19,19 +19,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
 )
 
 // The test binary runs itself again in other roles, because tests must not
 // call `go` at run time (README §14.1):
 //
-//   - cli-test-hub: the hub process. It calls Run with the rest of its
-//     arguments, exactly as main does, and exits with its result. Nothing of
-//     the hub subcommand is repeated here (docs/design/m1-hub.md §6.3).
+//   - hub: the hub that a relay starts. The relay runs [os.Executable(),
+//     "hub", ...] as in production, which is this test binary here, so the
+//     first argument "hub" goes to Run with all the arguments, as main does
+//     (docs/design/m2-relay.md §12.2). It comes first: without it, the hub
+//     would run the tests again, and start relays of its own.
+//   - cli-test-hub: the hub process of the hub tests. It calls Run with the
+//     rest of its arguments, exactly as main does, and exits with its result.
+//     Nothing of the hub subcommand is repeated here (docs/design/m1-hub.md
+//     §6.3).
+//   - cli-test-relay: the relay process (relay mode). It calls Run with the
+//     rest of its arguments and the process's stdin, stdout and stderr, as
+//     main does. Only relaySignalGraceEnv may change it before (see
+//     relayRole).
 //   - cli-test-upstream: an exec upstream for the hub, on a raw TCP listener
 //     (see upstreamMain).
 const (
 	hubRoleArg      = "cli-test-hub"
+	relayRoleArg    = "cli-test-relay"
 	upstreamRoleArg = "cli-test-upstream"
 )
 
@@ -39,13 +51,20 @@ const (
 const upstreamReadyPath = "/ready"
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "hub" {
+		os.Exit(Run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	// fake-upstream: the fake upstream of internal/testutil, an MCP server
-	// for the flow of the completion criterion (TestHubFlow).
+	// for the flow of the completion criterion (TestHubFlow, and the relay
+	// tests). fake-docker: the fake docker command (docs/test-doubles.md §6).
 	fakeupstream.RunIfChild()
+	fakedocker.RunIfChild()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case hubRoleArg:
-			os.Exit(Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+			os.Exit(Run(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case relayRoleArg:
+			os.Exit(relayRole(os.Args[2:]))
 		case upstreamRoleArg:
 			os.Exit(upstreamMain(os.Args[2:]))
 		}

@@ -1,0 +1,314 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/config"
+	"github.com/kiyohara/mcp-repo-relay/internal/hub"
+	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
+	"github.com/kiyohara/mcp-repo-relay/internal/relay"
+	"github.com/kiyohara/mcp-repo-relay/internal/state"
+)
+
+// Exit codes of relay mode (docs/design/m2-relay.md §9.2), besides ExitOK
+// (stdin ended, the host closed stdout, or a signal stopped the relay) and
+// ExitError (a wrong command line or name, a precondition, or a hub that
+// ended with exit status 1 before it was ready: relay.KindPrecondition).
+const (
+	// ExitRelayStartFailed: the hub could not be made ready
+	// (relay.KindStart).
+	ExitRelayStartFailed = 2
+	// ExitRelayLost: the hub or the session was lost while running, and the
+	// relay cannot go on (relay.KindLost).
+	ExitRelayLost = 3
+)
+
+const relayUsage = `Usage:
+  mcp-repo-relay <name> [--root <dir>] [--config <file>]
+
+Relays the MCP messages of the host (stdin and stdout) to the hub of the
+server <name> of the repository, and starts the hub when none runs.
+
+  --root <dir>     the repository root (default: the output of
+                   git rev-parse --show-toplevel in the working directory)
+  --config <file>  the server definition (default:
+                   <root>/.config/mcp-repo-relay/<name>.toml)
+`
+
+const (
+	// gitTimeout bounds `git rev-parse --show-toplevel` (§4.1).
+	gitTimeout = 10 * time.Second
+	// startBudgetMargin is added to hub.StartBudget for the start of the hub
+	// process, the read of its definition and its listen (§5.5).
+	startBudgetMargin = 5 * time.Second
+	// stopBudgetMargin is added to hub.StopBudget for the wait for the end of
+	// a hub that timed out (§5.5).
+	stopBudgetMargin = 2 * time.Second
+	// defaultSignalGrace bounds the wait for relay.Run after the first signal
+	// (§9.1: about one second in all): the DELETE of the session (one second)
+	// and a little more.
+	defaultSignalGrace = 1500 * time.Millisecond
+)
+
+// signalGrace is how long relay mode waits for relay.Run after the first
+// signal before it returns ExitOK anyway: a host that does not read stdout
+// can hold a write of the relay. Only the relay role of the tests changes
+// it, before Run; production has no way to change it.
+var signalGrace = defaultSignalGrace
+
+// msgRelayStandardLogWithheld is the line that replaces whatever a library
+// writes to the standard logger in relay mode (§9.3, D34): the relay's
+// http.Transport quotes there bytes that came from the hub, and through the
+// hub from the upstream.
+const msgRelayStandardLogWithheld = errorPrefix + "a library wrote to the standard logger; its text is withheld because it may quote bytes sent by the hub or the upstream\n"
+
+// runRelay is relay mode: mcp-repo-relay <name> [--root <dir>] [--config
+// <file>] (docs/design/m2-relay.md §3.3, §3.5, §4, §9). In this order, it
+// catches SIGPIPE, points the standard logger at a writer that writes one
+// fixed line, catches SIGINT, SIGTERM and SIGHUP, and then, in a goroutine
+// of its own, reads the command line, finds the repo root, reads and checks
+// the server definition, opens the state directory and runs [relay.Run].
+//
+// The first signal cancels that work, and runRelay waits for it at most
+// signalGrace, then returns ExitOK whatever it does: a host that keeps stdout
+// open without reading can hold a write of the relay forever. A second
+// signal returns ExitOK at once (§9.1). stdin and stdout are never closed
+// here; what still reads or writes them ends with the process.
+//
+// Nothing that runRelay writes holds a value of the server definition, a
+// message, or bytes that the hub or the upstream chose (§3.2, §9.3).
+func runRelay(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// As in the hub subcommand (D46): a write to stdout or stderr whose
+	// reader went away returns EPIPE instead of killing the process. The
+	// channel is never read; signal.Ignore would be inherited by the hub.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+
+	// D34 for the relay: nothing reaches stderr through the standard logger
+	// but one fixed line. It is set before anything can write there, and
+	// never restored. slog.SetDefault is not used.
+	log.SetOutput(relayLogWriter{w: stderr})
+
+	// The signals are never released (no signal.Stop), as in the hub
+	// subcommand: one that comes after runRelay has returned must not turn
+	// the exit code into a death by signal. Two fit in the channel, so that
+	// the second is not lost while the first is handled.
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- relayMain(ctx, args, stdin, stdout, stderr) }()
+
+	// This goroutine writes nothing: a write to stderr could block, and the
+	// bound after the first signal must hold.
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	var grace <-chan time.Time
+	for {
+		select {
+		case code := <-done:
+			return code
+		case <-signals:
+			if timer != nil {
+				return ExitOK
+			}
+			cancel()
+			timer = time.NewTimer(signalGrace)
+			grace = timer.C
+		case <-grace:
+			return ExitOK
+		}
+	}
+}
+
+// relayMain does the work of relay mode after the signals are caught, and
+// returns the exit code. When ctx is done (a signal) a failure of the steps
+// before relay.Run is not reported: the relay was stopped (§9.2).
+func relayMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fail := func(lines string) int {
+		if ctx.Err() != nil {
+			return ExitOK
+		}
+		printLines(stderr, lines)
+		return ExitError
+	}
+
+	name := args[0]
+	switch {
+	case strings.HasPrefix(name, "-"):
+		// Not repeated: it is not known what it is.
+		return relayUsageError(stderr, "the first argument must be a server name or a subcommand")
+	case slices.Contains(state.Reserved, name):
+		return fail(fmt.Sprintf("%q is a reserved name and cannot be a server name", name))
+	}
+
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	rootFlag := flags.String("root", "", "repository root")
+	configFlag := flags.String("config", "", "server definition (TOML)")
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, relayUsage)
+			return ExitOK
+		}
+		return relayUsageError(stderr, err.Error())
+	}
+	var rootSet, configSet bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "root":
+			rootSet = true
+		case "config":
+			configSet = true
+		}
+	})
+	switch {
+	case flags.NArg() > 0:
+		// The arguments are not repeated: nothing is known about them.
+		return relayUsageError(stderr, "unexpected arguments after the flags")
+	case configSet && *configFlag == "":
+		return relayUsageError(stderr, "--config must not be empty")
+	case !state.ValidName(name):
+		return fail(fmt.Sprintf("%q is not a valid server name: letters, digits, \"_\", \".\" and \"-\", starting with a letter or a digit, at most 63 bytes", name))
+	}
+
+	env := os.Environ()
+
+	// The repo root (§4.1).
+	var root string
+	if rootSet {
+		r, err := state.ResolveRoot(*rootFlag)
+		if err != nil {
+			return fail(err.Error())
+		}
+		root = r
+	} else {
+		wd, err := os.Getwd()
+		if err != nil {
+			return fail("cannot find the working directory to look for the repository root; use --root")
+		}
+		// git is looked up in the cleaned PATH only (D29); nothing is added.
+		clean, _ := procenv.CleanPath(env)
+		gitCtx, cancel := context.WithTimeout(ctx, gitTimeout)
+		r, err := state.RepoRoot(gitCtx, wd, clean)
+		cancel()
+		if err != nil {
+			return fail(err.Error())
+		}
+		root = r
+	}
+
+	// The server definition (§4.2). Its problems are reported here, before
+	// a hub (and an approval of 1Password) could be asked for.
+	configPath := state.ConfigPath(root, name)
+	if configSet {
+		abs, err := filepath.Abs(*configFlag)
+		if err != nil {
+			return fail("cannot make the path of --config absolute")
+		}
+		configPath = abs
+	}
+	data, err := state.ReadConfig(configPath)
+	if err != nil {
+		return fail(err.Error())
+	}
+	cfg, err := config.Parse(data, configPath)
+	if err != nil {
+		// A *config.Error: one line per problem, without a value of the
+		// definition.
+		return fail(err.Error())
+	}
+
+	// The key and the state directory (§4.2, §4.3).
+	key := state.Key(root, name, data)
+	home, err := state.Home(env)
+	if err != nil {
+		return fail(err.Error())
+	}
+	dir, err := state.Open(home, key)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if ctx.Err() != nil {
+		return ExitOK
+	}
+
+	err = relay.Run(ctx, relay.Options{
+		Name:        name,
+		Root:        root,
+		ConfigPath:  configPath,
+		Config:      data,
+		Kind:        cfg.Upstream.Kind,
+		Dir:         dir,
+		Env:         env,
+		StartBudget: hub.StartBudget(cfg) + startBudgetMargin,
+		StopBudget:  hub.StopBudget(cfg.Upstream.Kind) + stopBudgetMargin,
+		Stdin:       stdin,
+		Stdout:      stdout,
+		Stderr:      stderr,
+	})
+	return relayExitCode(stderr, err)
+}
+
+// relayExitCode reports the result of relay.Run on stderr and maps it to the
+// exit code of relay mode (§9.2). The text of a *relay.Error comes from this
+// repository's packages only (§3.2). Any other error is outside the contract
+// of relay.Run, and only its type is printed.
+func relayExitCode(stderr io.Writer, err error) int {
+	if err == nil {
+		return ExitOK
+	}
+	re, ok := err.(*relay.Error) //nolint:errorlint // only the error that Run returns itself
+	if !ok {
+		fmt.Fprintf(stderr, errorPrefix+"internal error: the relay ended with an error of type %T\n", err)
+		return ExitError
+	}
+	printLines(stderr, re.Error())
+	switch re.Kind {
+	case relay.KindStart:
+		return ExitRelayStartFailed
+	case relay.KindLost:
+		return ExitRelayLost
+	}
+	return ExitError
+}
+
+// printLines writes text to stderr, every line with the prefix of the CLI.
+func printLines(stderr io.Writer, text string) {
+	for line := range strings.SplitSeq(text, "\n") {
+		fmt.Fprintln(stderr, errorPrefix+line)
+	}
+}
+
+// relayUsageError reports a wrong command line of relay mode.
+func relayUsageError(stderr io.Writer, problem string) int {
+	fmt.Fprintln(stderr, errorPrefix+problem)
+	fmt.Fprint(stderr, relayUsage)
+	return ExitError
+}
+
+// relayLogWriter is the output of the standard logger in relay mode: every
+// write becomes the same fixed line, and the text is dropped.
+type relayLogWriter struct{ w io.Writer }
+
+func (w relayLogWriter) Write(p []byte) (int, error) {
+	_, _ = io.WriteString(w.w, msgRelayStandardLogWithheld)
+	return len(p), nil
+}
