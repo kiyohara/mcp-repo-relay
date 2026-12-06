@@ -36,7 +36,21 @@ of run.sh is Japanese: typed answers in Japanese, with no LANG (initialize)
 and with LANG=C (discover), must reach the state and the reports intact;
 full-width answers (an IME left on: y/n, numbers, the pid, DELETE) must
 count, and a wrong y/n or number answer is asked again with a line saying
-what to type (noreturn, initialize).
+what to type (noreturn, initialize). A Cursor (IDE) that starts no probe:
+done again right away (cursornow); not then, and stage1 again after stage 1,
+with cursor-agent's records split off cursor.jsonl first, plus the reason
+of the variants round (cursorlater); after stage 2, then the Cursor (IDE)
+stop round alone (cursorafter2); from a state shaped like the one the
+script wrote before it could do a round again (cursorcopy); the variants
+round and the stage 2 stop round that start no probe, the stop round done
+again by stage2 after stage 2 (cursorgui); a cursor-agent.jsonl already
+there stops the redo before anything changes (cursorlater). Codex closed
+before the stop helper ran (no stop sent): done again right away
+(codexnow); not then, and stage2 again after stage 2 (codexlater); the
+terminal closed with the round launched, then stage2 again (codexcut); the
+stop helper left running at its question, and the redo waits until it
+has ended (codexleft). The report keeps the summary blocks of an earlier
+attempt (the codex ones).
 
 This checks the scripts, not the hosts: what a real host shows, asks and
 sends is only known from the real run.
@@ -221,7 +235,7 @@ class Sim:
     def pick_pid(self, recent):
         i = recent.rfind("== 止める: ")
         part = recent[i:] if i >= 0 else recent
-        m = re.findall(r"label '([^']*)' の probe の pid", part)
+        m = re.findall(r"label が '([^']*)' の行", part)
         want = m[-1] if m else ""
         rows = re.findall(r"pid (\d+)\s+label (.*?)\s+log (\S+)", part)
         for pid, label, _ in reversed(rows):
@@ -247,7 +261,8 @@ class Sim:
             self.gui.wait(30)
             self.gui = None
 
-    def drive(self, term, interrupt=None, timeout=600):
+    def drive(self, term, interrupt=None, timeout=600, pause=False):
+        """pause: return "paused" at the first question, unanswered (the terminal stays open)."""
         stop_cmd = None
         end = time.time() + timeout
         while time.time() < end:
@@ -271,6 +286,16 @@ class Sim:
                     print("\n[sim] closing the terminal while %s is open" % key, flush=True)
                     term.hangup()
                     return "interrupted"
+                if stop_cmd and (key, self.host_opens[key]) in self.cfg.get("linger_helper", []):
+                    # The user starts the stop helper, leaves it at its first question and
+                    # closes the host (the helper keeps running in the second terminal).
+                    print("\n[sim] leaving the stop helper at its first question; closing %s" % key, flush=True)
+                    self.leave_helper(stop_cmd)
+                    stop_cmd = None
+                if stop_cmd and (key, self.host_opens[key]) in self.cfg.get("skip_helper", []):
+                    # The user closes the host before running the stop helper.
+                    print("\n[sim] closing %s before the stop helper" % key, flush=True)
+                    stop_cmd = None
                 if stop_cmd:
                     self.helper(stop_cmd)
                     stop_cmd = None
@@ -284,6 +309,8 @@ class Sim:
                     print("\n[sim] closing the terminal at the prompt %s" % qid, flush=True)
                     term.hangup()
                     return "interrupted"
+                if pause:
+                    return "paused"
                 hook = self.on_prompt.pop(qid, None)
                 if hook:
                     hook()
@@ -321,6 +348,22 @@ class Sim:
         t = Term(argv, self.env, self.dir, self.transcript)
         self.drive(t)
         t.wait()
+
+    def leave_helper(self, cmd):
+        """The stop helper started and left at its first question (it keeps the stop lock);
+        closed (the second terminal hung up) when the walk asks for that."""
+        t = Term(["/bin/bash"] + shlex.split(cmd), self.env, self.dir, self.transcript)
+        if self.drive(t, timeout=60, pause=True) != "paused":
+            self.fail("the stop helper left running did not reach a question")
+        self.left_helper = t
+
+        def close():
+            print("\n[sim] closing the second terminal (the stop helper left running)", flush=True)
+            self.left_helper = None
+            t.hangup()
+            t.wait()
+            time.sleep(1)
+        self.on_prompt["stop-helper-left"] = close
 
     def side(self, command, opts=None):
         """Another terminal, while the main one waits: run it to its end; (rc, output)."""
@@ -370,6 +413,10 @@ class Sim:
             return f.read()
 
     def checks(self):
+        if getattr(self, "left_helper", None):
+            self.fail("the walk never asked to end the stop helper left running")
+            self.left_helper.hangup()
+            self.left_helper.wait()
         tl = os.path.join(self.traps, "traps.log")
         if os.path.exists(tl):
             self.fail("a stub ran: %s" % open(tl).read().strip())
@@ -802,6 +849,330 @@ def sc_bnorun(s):
         s.fail("the answer about B without runs was not kept: %s" % st["notes"])
 
 
+def log_size(s, name):
+    p = os.path.join(s.base, "log", name)
+    return os.path.getsize(p) if os.path.exists(p) else None
+
+
+def runs_after_launch(s, rec):
+    """Every run of the round started at or after its launch (none of an earlier round's)."""
+    walk = import_walk()
+    t0 = walk.parse_iso(rec.get("launched_at"))
+    return bool(rec["runs"]) and all(walk.parse_iso(b["time"]) >= t0 for b in rec["runs"])
+
+
+def agent_runs(st):
+    return [b["run"] for r in ("cursor-agent", "cursor-agent-interactive")
+            for b in (st["rounds"].get(r) or {}).get("runs", [])]
+
+
+def check_ide_redone(s, before, why):
+    """After a stage 1 redo of Cursor (IDE) that started the probe: the first attempt kept,
+    the other rounds untouched, the cursor-agent records split off unchanged."""
+    st = s.state()
+    rec = s.expect_round(st, "cursor-ide", "done")
+    if not rec:
+        return st
+    att = rec.get("attempts", [])
+    if len(att) != 1 or att[0]["runs"] or att[0].get("launched_at") != before["rounds"]["cursor-ide"]["launched_at"] \
+            or att[0].get("answers") != before["rounds"]["cursor-ide"]["answers"] or why not in att[0].get("redone_why", ""):
+        s.fail("cursor-ide: the first attempt was not kept as it was: %s" % att)
+    if not runs_after_launch(s, rec):
+        s.fail("cursor-ide: the redo has no run, or a run from before its launch")
+    if rec.get("log") != "cursor-ide.jsonl" or not log_size(s, "cursor-ide.jsonl"):
+        s.fail("cursor-ide: the redo's log is %s" % rec.get("log"))
+    if st.get("stage1_done") != before.get("stage1_done") or st.get("stage2_done") != before.get("stage2_done"):
+        s.fail("the time stage 1 or stage 2 was done changed")
+    for rid in ("claude-A", "claude-B", "codex", "codex-variants", "cursor-agent", "cursor-agent-interactive",
+                "claude-D", "claude-D2", "codex-stop"):
+        a, b = before["rounds"].get(rid), st["rounds"].get(rid)
+        if a and b and (len(a.get("steps", [])) != len(b.get("steps", []))
+                        or [x["run"] for x in a["runs"]] != [x["run"] for x in b["runs"]]):
+            s.fail("%s changed in the redo" % rid)
+    if agent_runs(before):
+        if log_size(s, "cursor.jsonl") is not None or log_size(s, "cursor-agent.jsonl") != before["_sizes"]["cursor.jsonl"]:
+            s.fail("cursor.jsonl (cursor-agent's records) was not split off whole: cursor.jsonl %s, "
+                   "cursor-agent.jsonl %s, before %s" % (log_size(s, "cursor.jsonl"), log_size(s, "cursor-agent.jsonl"),
+                                                       before["_sizes"]["cursor.jsonl"]))
+        if agent_runs(st) != agent_runs(before):
+            s.fail("the cursor-agent runs changed")
+        if (st["rounds"].get("cursor-agent-interactive") or {}).get("log") not in (None, "cursor-agent.jsonl"):
+            s.fail("cursor-agent-interactive still names %s" % st["rounds"]["cursor-agent-interactive"]["log"])
+    s.expect_transcript("Cursor（IDE）の回をやり直しますか？", "the redo was not asked")
+    s.expect_report(1, "cursor-ide #1 ")
+    s.expect_report(1, "-- round cursor-ide, attempt 1 of 2: done")
+    return st
+
+
+def snapshot(s):
+    st = s.state()
+    st["_sizes"] = {n: log_size(s, n) for n in ("cursor.jsonl", "cursor-agent.jsonl")}
+    return st
+
+
+def sc_cursornow(s):
+    """(i) Cursor (IDE) starts no probe; the round is done again right away."""
+    s.run("stage1")
+    st = s.state()
+    rec = s.expect_round(st, "cursor-ide", "done")
+    if rec:
+        att = rec.get("attempts", [])
+        if len(att) != 1 or att[0]["runs"] or att[0]["status"] != "done" or "right away" not in att[0].get("redone_why", ""):
+            s.fail("cursor-ide: the first attempt: %s" % att)
+        if not runs_after_launch(s, rec):
+            s.fail("cursor-ide: the attempt done again has no run")
+    s.expect_round(st, "cursor-ide-variants", "not-run", "no first message of cursor or cursor notype")
+    s.expect_transcript("Cursor（IDE）は、この回で probe を一度も起動しませんでした（起動 0 回）",
+                        "the round with no launch was not told")
+    s.expect_transcript("前の答え（0.0.0-sim）のままにします", "the version was not asked again")
+    s.expect_report(1, "-- round cursor-ide, attempt 1 of 2: done; done again at ")
+    s.expect_report(1, "version: client simhost-cursor-ide")
+
+
+def sc_cursorlater(s):
+    """(ii) and (iv): no redo then; stage 1 ends (cursor-agent writes cursor.jsonl after it);
+    stage1 again does it again, with cursor-agent's records split off first."""
+    s.run("stage1")
+    st = s.state()
+    s.expect_round(st, "cursor-ide", "done", "0 runs")
+    s.expect_round(st, "cursor-ide-variants", "not-run", "never started in the base round")
+    s.expect_report(1, "note: the probe never started in the base round (cursor-ide): not measured")
+    s.expect_transcript("もとの回（cursor-ide）で、probe が起動しませんでした（測っていません）",
+                        "the variants reason was not shown in Japanese")
+    if not agent_runs(st) or not log_size(s, "cursor.jsonl"):
+        s.fail("the scenario needs cursor-agent runs in cursor.jsonl")
+    s.run("status")
+    s.expect_transcript("Cursor（IDE）の回（cursor-ide）は、やり直せます", "status did not say it can be done again")
+    # A cursor-agent.jsonl already there: the redo stops before anything changes.
+    blocker = os.path.join(s.base, "log", "cursor-agent.jsonl")
+    with open(blocker, "w") as f:
+        f.write("")
+    st0 = s.state()
+    s.run("stage1")
+    if s.state() != st0 or log_size(s, "cursor.jsonl") is None:
+        s.fail("the redo changed something although cursor-agent.jsonl was there")
+    s.expect_transcript("cursor-agent.jsonl の中身を確かめて、別の名前に変えてから", "the stop did not say what to do")
+    os.remove(blocker)
+    before = snapshot(s)
+    s.run("stage1")
+    st = check_ide_redone(s, before, "after stage 1")
+    var = s.expect_round(st, "cursor-ide-variants", "not-run", "no first message of cursor or cursor notype")
+    if var and [a["status"] for a in var.get("attempts", [])] != ["not-run"]:
+        s.fail("cursor-ide-variants: the earlier record was not kept: %s" % var.get("attempts"))
+    s.run("stage1")
+    s.expect_transcript("）。次: ", "the last stage1 did not say it was complete")
+
+
+def sc_cursorafter2(s):
+    """(iii) Stage 2 ran first (the Cursor (IDE) stop round not run); stage 1 is done again;
+    then stage2 does the Cursor (IDE) stop round only."""
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    s.expect_round(st, "cursor-ide-stop", "not-run", "never started the probe in stage 1")
+    before = snapshot(s)
+    s.run("stage1")
+    st2 = check_ide_redone(s, before, "after stage 1")
+    s.expect_transcript("Cursor（IDE）の止める回は、次で行えます", "the next step was not the stop round")
+    before = snapshot(s)
+    s.run("stage2")
+    st = s.state()
+    rec = s.expect_round(st, "cursor-ide-stop", "done")
+    if rec:
+        if [a["status"] for a in rec.get("attempts", [])] != ["not-run"]:
+            s.fail("cursor-ide-stop: the not-run record was not kept: %s" % rec.get("attempts"))
+        if not runs_after_launch(s, rec) or not rec.get("stop_sessions"):
+            s.fail("cursor-ide-stop: no run or no stop session")
+    for rid in ("claude-D", "claude-D2", "codex-stop"):
+        a, b = before["rounds"].get(rid), st["rounds"].get(rid)
+        if a != b:
+            s.fail("%s changed in the stop round of Cursor (IDE)" % rid)
+    if st.get("stage1_done") != st2.get("stage1_done") or st.get("stage2_done") != before.get("stage2_done"):
+        s.fail("the time stage 1 or stage 2 was done changed")
+    s.expect_transcript("Cursor（IDE）の止める回を行いますか？", "the stop round was not asked")
+    s.expect_report(2, "cursor-ide-stop #1 ")
+    s.expect_report(2, "cursor-ide-stop #2 ")
+
+
+def sc_cursorgui(s):
+    """The other Cursor (IDE) rounds that start no probe: the variants round (done again right
+    away), the stage 2 stop round (done again right away, again no probe, not then), then the
+    stop round done again by stage2 after stage 2."""
+    s.run("stage1")
+    st = s.state()
+    var = s.expect_round(st, "cursor-ide-variants", "done")
+    if var and (len(var.get("attempts", [])) != 1 or not runs_after_launch(s, var)):
+        s.fail("cursor-ide-variants: attempts %s, runs %d" % (var.get("attempts"), len(var["runs"])))
+    if not log_size(s, "cursor-ide-variants.jsonl"):
+        s.fail("cursor-ide-variants.jsonl missing")
+    s.run("stage2")
+    st1 = s.state()
+    rec = s.expect_round(st1, "cursor-ide-stop", "done", "0 runs")
+    if rec and (rec["runs"] or len(rec.get("attempts", [])) != 1):
+        s.fail("cursor-ide-stop after stage 2: runs %d, attempts %d" % (len(rec["runs"]), len(rec.get("attempts", []))))
+    s.run("status")
+    s.expect_transcript("Cursor（IDE）の止める回は、やり直せます", "status did not say the stop round can be done again")
+    s.run("stage2")
+    st = s.state()
+    rec = s.expect_round(st, "cursor-ide-stop", "done")
+    if rec:
+        att = rec.get("attempts", [])
+        if len(att) != 2 or any(a["runs"] for a in att) or "in a later stage2" not in att[1].get("redone_why", ""):
+            s.fail("cursor-ide-stop: attempts %s" % [(len(a["runs"]), a.get("redone_why")) for a in att])
+        if not runs_after_launch(s, rec) or not rec.get("stop_sessions"):
+            s.fail("cursor-ide-stop: no run or no stop session after the redo")
+    for rid in ("claude-D", "claude-D2", "codex-stop"):
+        if st1["rounds"].get(rid) != st["rounds"].get(rid):
+            s.fail("%s changed in the stop round of Cursor (IDE)" % rid)
+    if st.get("stage2_done") != st1.get("stage2_done"):
+        s.fail("the time stage 2 was done changed")
+    if os.path.exists(os.path.join(s.base, "walkthrough-stop-session.json")):
+        s.fail("a stop session was left")
+    s.expect_transcript("Cursor（IDE）の止める回をやり直しますか？", "the stop round was not offered again")
+    s.expect_report(2, "-- round cursor-ide-stop, attempt 2 of 3: done")
+
+
+def check_codex_redone(s, st, before, first_note):
+    """codex-stop done again after a first attempt with no stop: the attempt kept, the new
+    attempt with its own runs and stops, the Claude Code rounds untouched."""
+    rec = s.expect_round(st, "codex-stop", "done")
+    if not rec:
+        return
+    att = rec.get("attempts", [])
+    if len(att) != 1 or any(x.get("stops") for x in att[0].get("stop_sessions", [])) \
+            or not any(first_note in n for n in att[0]["notes"] + [att[0].get("redone_why", "")]):
+        s.fail("codex-stop: the first attempt: %s" % [(a["status"], a["notes"], a.get("redone_why")) for a in att])
+    sess = rec.get("stop_sessions", [])
+    if not sess or not sess[0].get("stops") or sess[0].get("prior_stops") != 0:
+        s.fail("codex-stop: the attempt done again sent no stop: %s" % [(x.get("mode"), x.get("prior_stops")) for x in sess])
+    if not runs_after_launch(s, rec) or (att and (not att[0]["runs"] or set(b["run"] for b in att[0]["runs"])
+                                                  & set(b["run"] for b in rec["runs"]))):
+        s.fail("codex-stop: the runs of the two attempts are mixed")
+    for rid in ("claude-D", "claude-D2", "claude-B-redo"):
+        a, b = before["rounds"].get(rid), st["rounds"].get(rid)
+        if a != b:
+            s.fail("%s changed when codex-stop was done again" % rid)
+    s.expect_report(2, "codex-stop #1 ")
+    s.expect_report(2, "-- round codex-stop, attempt 1 of 2: done")
+    # The summary blocks of the earlier attempt too, under its own name.
+    s.expect_report(2, "--- codex-stop #1 (codex.jsonl) ---")
+    s.expect_report(2, "--- codex-stop #2 (codex.jsonl) ---")
+    s.expect_transcript("2つ目のターミナルに「済みました」と出るまで、Codex を閉じないでください",
+                        "the stop round did not say to keep the host open first")
+    s.expect_transcript("<- いま止めるのは、この行", "the row of the pid to type was not marked")
+
+
+def claude_rounds(s):
+    st = s.state()
+    return {"rounds": {r: st["rounds"].get(r) for r in ("claude-D", "claude-D2", "claude-B-redo")}}
+
+
+def sc_codexnow(s):
+    """(v) Codex closed before the stop helper ran: done again right away."""
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    before = {"rounds": {r: st["rounds"].get(r) for r in ("claude-D", "claude-D2", "claude-B-redo")}}
+    check_codex_redone(s, st, before, "right away")
+    s.expect_transcript("codex-stop: この回では、probe を一度も止めていません（止めた回数 0）",
+                        "the round with no stop was not told")
+
+
+def sc_codexleft(s):
+    """The stop helper started and left at its question, Codex closed (no stop), done again
+    right away: the redo waits until that helper has ended, before Codex starts again."""
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    before = {"rounds": {r: st["rounds"].get(r) for r in ("claude-D", "claude-D2", "claude-B-redo")}}
+    check_codex_redone(s, st, before, "right away")
+    # (Not asked to end it, the helper is still open at the end: checks() fails then.)
+    s.expect_transcript("前の止める手順（run.sh stop）が、まだ動いています",
+                        "the redo did not wait for the stop helper left running")
+
+
+def sc_codexlater(s):
+    """(vi) Not done again then; stage 2 ends; stage2 again does codex-stop again (alone)."""
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    s.expect_round(st, "codex-stop", "done", "no stop was sent")
+    if not st.get("stage2_done"):
+        s.fail("stage 2 did not end")
+    s.run("status")
+    s.expect_transcript("Codex の止める回（止めた回数 0、または途中で止まった回）は、やり直せます",
+                        "status did not say codex-stop can be done again")
+    before = claude_rounds(s)
+    cur = st["rounds"].get("cursor-ide-stop")
+    s.run("stage2")
+    st2 = s.state()
+    check_codex_redone(s, st2, before, "no stop was sent")
+    if st2["rounds"].get("cursor-ide-stop") != cur or st2.get("stage2_done") != st.get("stage2_done"):
+        s.fail("the Cursor (IDE) stop round or the time stage 2 was done changed")
+
+
+def sc_codexcut(s):
+    """(vii) The terminal closed with codex-stop launched (no stop sent; the shape of the real
+    run); stage2 again asks, then does it again."""
+    s.run("stage1")
+    s.run("stage2", interrupt=("prompt", "stop-redo-codex-stop"))
+    st = s.state()
+    rec = s.expect_round(st, "codex-stop", "launched")
+    if rec and ([x.get("status") for x in rec.get("stop_sessions", [])] != ["waiting"]
+                or rec["stop_sessions"][0].get("stops")):
+        s.fail("codex-stop is not shaped like the real run: %s" % rec.get("stop_sessions"))
+    before = claude_rounds(s)
+    s.run("stage2")
+    st = s.state()
+    check_codex_redone(s, st, before, "interrupted after the launch")
+    s.expect_round(st, "cursor-ide-stop", "done")
+    if not st.get("stage2_done"):
+        s.fail("stage 2 did not end")
+
+
+# The keys of the state after stage 1 of the real run (2026-12-06), names only: the redo
+# must work from a state written by the script before it could do one.
+COPY_TOP = {"base", "claude_loaded_before", "configs", "created", "hosts", "marker", "notes", "prepared",
+            "probe", "rounds", "sim", "stage1_done"}
+COPY_ROUND = {"answers", "ended_at", "host", "id", "launched_at", "log", "notes", "runs", "stage", "status", "steps"}
+COPY_NOT_RUN = {"answers", "host", "id", "notes", "runs", "stage", "status", "steps"}
+
+
+def sc_cursorcopy(s):
+    """From a state shaped like the one after stage 1 of the real run (written before the
+    redo existed: no attempts, the old variants reason, no split of cursor.jsonl)."""
+    s.run("stage1")
+    path = os.path.join(s.base, "walkthrough-state.json")
+    st = s.state()
+    ide, var = st["rounds"]["cursor-ide"], st["rounds"]["cursor-ide-variants"]
+    ide["notes"] = [n for n in ide["notes"] if not n.startswith("no launch of the probe")]
+    var["notes"] = ["no first message of cursor or cursor notype was server/discover"]
+    for k in [k for k in st if k not in COPY_TOP]:
+        del st[k]
+    for rid, rec in st["rounds"].items():
+        rec.pop("attempts", None)
+        want = COPY_NOT_RUN if rec["status"] == "not-run" else COPY_ROUND
+        if set(rec) != want:
+            s.fail("%s does not have the keys of the copy: %s" % (rid, sorted(set(rec) ^ want)))
+    if set(st) != COPY_TOP or ide["notes"] != ["cursor.jsonl does not exist; nothing renamed"] \
+            or "ended" in ide["steps"][0] or set(st["hosts"]) != {"claude", "codex", "cursor-ide", "cursor-agent"}:
+        s.fail("the state is not shaped like the copy: %s, %s" % (sorted(st), ide["notes"]))
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=1, sort_keys=True)
+    before = snapshot(s)
+    s.run("stage1")
+    st = check_ide_redone(s, before, "after stage 1")
+    var = st["rounds"]["cursor-ide-variants"]
+    if [a["notes"] for a in var.get("attempts", [])] != [["no first message of cursor or cursor notype was server/discover"]]:
+        s.fail("cursor-ide-variants: the old record was not kept: %s" % var.get("attempts"))
+    if st["hosts"]["cursor-ide"].get("version") != "0.0.1-sim":
+        s.fail("the version asked again was not kept: %s" % st["hosts"]["cursor-ide"])
+
+
+# A Cursor (IDE) that starts no probe (simhost "start": false), then one that does.
+NO_START_THEN_START = [{"start": False}, {}]
+AGENT_LATE = [{"start": False}, {"start": False}, {}]  # only the interactive cursor-agent starts it
+
 SCENARIOS = {
     "initialize": ({"no_lang": True, "helper_interrupt": ("prompt", "screen"), "fullwidth_pid": True,
                     "answers": {"notes": JA_NOTES, "screen-note": JA_SCREEN,
@@ -835,6 +1206,29 @@ SCENARIOS = {
     "leftover": ({}, sc_leftover),
     "bend": ({"answers": {"b-end-unknown": "n"}}, sc_bend),
     "bnorun": ({"hosts": {"claude": [{}, {"start": False}]}, "answers": {"d-without-b": "n"}}, sc_bnorun),
+    # Every redo question has its answer here (an unknown y/n is answered "y"), and each
+    # Cursor (IDE) list ends with one that starts the probe.
+    "cursornow": ({"hosts": {"cursor-ide": NO_START_THEN_START},
+                   "answers": {"gui-redo-cursor-ide": "y"}}, sc_cursornow),
+    "cursorlater": ({"hosts": {"cursor-ide": NO_START_THEN_START, "cursor-agent": AGENT_LATE},
+                     "answers": {"gui-redo-cursor-ide": "n", "redo-cursor-ide": "y"}}, sc_cursorlater),
+    "cursorafter2": ({"hosts": {"cursor-ide": NO_START_THEN_START},
+                      "answers": {"gui-redo-cursor-ide": "n", "redo-cursor-ide": "y",
+                                  "redo-cursor-ide-stop": "y"}}, sc_cursorafter2),
+    "cursorcopy": ({"hosts": {"cursor-ide": NO_START_THEN_START, "cursor-agent": AGENT_LATE,
+                              "codex": [{"first": "discover"}]},
+                    "answers": {"gui-redo-cursor-ide": "n", "redo-cursor-ide": "y",
+                                "version": ["", "0.0.1-sim"]}}, sc_cursorcopy),
+    "cursorgui": ({"hosts": {"cursor-ide": [{"first": "discover"}, {"start": False}, {"first": "discover"},
+                                            {"start": False}, {"start": False}, {}]},
+                   "answers": {"gui-redo-cursor-ide-variants": "y", "gui-redo-cursor-ide-stop": ["y", "n"],
+                               "redo-cursor-ide-stop": "y"}}, sc_cursorgui),
+    # Codex closed before the stop helper (the 2nd Codex launch is codex-stop).
+    "codexnow": ({"skip_helper": [("codex", 2)], "answers": {"stop-redo-codex-stop": "y"}}, sc_codexnow),
+    "codexlater": ({"skip_helper": [("codex", 2)],
+                    "answers": {"stop-redo-codex-stop": "n", "redo-codex-stop": "y"}}, sc_codexlater),
+    "codexcut": ({"skip_helper": [("codex", 2)], "answers": {"redo-codex-stop": "y"}}, sc_codexcut),
+    "codexleft": ({"linger_helper": [("codex", 2)], "answers": {"stop-redo-codex-stop": "y"}}, sc_codexleft),
 }
 
 

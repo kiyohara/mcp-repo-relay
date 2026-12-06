@@ -51,6 +51,9 @@ docs/host-protocol-probe.md の MCP host の確認を、自分のターミナル
          scripts/manual/host-probe/run.sh cleanup   §7: 残った probe を確かめてから、BASE を消す
          scripts/manual/host-probe/run.sh help
 
+Cursor（IDE）の回で probe が一度も起動しなかったときは、段 1 の後に stage1 をもう一度
+実行すると、その回だけをやり直せます（段 2 の後なら、続けて stage2 で止める回だけを行います）。
+
 オプション（コマンドの前に書く）: --base DIR（既定は ~/mcp-host-probe-check）。
 報告は、リポジトリの bin/manual/host-probe/report-1.txt と report-2.txt に書きます
 （bin/ は git の対象外）。報告の中のユーザー名は伏せます。
