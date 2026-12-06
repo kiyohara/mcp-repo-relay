@@ -673,7 +673,7 @@ stdout への書き込み:
 - host の行は、読んだ順に送る。**次の行に進むのは:** 要求（`id` と `method` がある。batch で要求を含むものも）は、hub に本文を書き切った時点（`httptrace` の `WroteRequest` で `Err` がないもの。§7.5 の判定）か、送れなかった時点（`Do` がエラーで戻った時点）。通知と host からの応答（応答の本文がないもの）は、hub の HTTP の status が返った時点（ふつうは 202）か、送れなかった時点か、応答ヘッダの期限（30 秒。§6.3）が切れた時点。
 - 応答の本文（SSE）は、要求ごとの goroutine が読む。長い `tools/call` の間も、次の行（別の要求、`notifications/cancelled`）を送れる。
 - 理由: (1) 通知の 202 を待つので、`notifications/initialized` の後の `tools/list` が、upstream で `initialized` より先に処理されることはない（session を持つ upstream は、初期化の前の要求を断りうる）。(2) 要求の応答（の status）までは待たない。go-sdk（v1.8.0）の server は、POST の SSE の応答で、ヘッダを書き出す処理（`WriteHeader`、`Flush`）を自分では呼ばず、ヘッダは最初の本文の書き込み（最初の event）とともに出る【読んだ（要約ごし、未再確認）: 公開のソース（go-sdk v1.8.0 の `mcp/streamable.go` の `servePOST`）を、Web の取得の道具の要約で読んだ。`writeEvent` の中（flush するか）は見ていない。例外: event store があり、版が 2025-11-25 以上 2026-07-28 未満なら、最初に「prime」の event を書くので、ヘッダはすぐ出る】ので、status を待つと、通知を出さない長い tool の呼び出しの間、次の行が送れない（取り消しも届かない）。**この前提が崩れても（ヘッダがすぐ出る server でも）、設計は変わらない**: relay は `WroteRequest` で次に進むので、status がいつ来るかに依らない。崩れて変わるのは、この理由の文だけ（status を待つ作りでも困らない server がある、というだけ）。go-sdk と TypeScript の SDK の client は、status を待ってから次に進む【推測。go-sdk の client の `Write` は `Do` の戻りを待つ、と読んだ記憶だけで、このメモの作業では確かめていない】。relay はそれより先に進む。
-- **待つ間の読み（Q3 の実装で分かった（2026-12-07）。PR #60）:** 要求が次の行に進ませるのは、`Err` のない `WroteRequest` の時点。応答のほうが先に来たら、本文を書く試みが終わった時点（書き終わりは `GotConn` から `WroteRequest` まで追う。試みの終わりで、送信の成功ではない）。通知の status を待つ間（応答ヘッダの期限は §6.3 の 30 秒）は、stdin の次の行を扱わない（後ろの `server/discover` も待つ）。ただし、stdin の終わり（§6.7 の 1 秒の待ちに入る）、signal（`ctx`）、stdout の失敗（§6.5）、ほかの exchange の致命的な出来事（session の 404 は中継を終える。§6.4）、`connect` の結果（§7.5）は、待つ間もすぐ受ける。本文の書き込みが終わらない間も同じだが、そのうえ2行が待っているときは、stdin の終わりに気づかない（PR #60 の本文の「Known limits」）。
+- **待つ間の読み（Q3 の実装で分かった（2026-12-07）。PR #60）:** 要求が次の行に進ませるのは、`Err` のない `WroteRequest` の時点。応答のほうが先に来て、`Err` のない `WroteRequest` がまだなければ、応答の処理と、本文を書く試みの両方が終わった時点（書く試みは `GotConn` から `WroteRequest` まで追う。試みの終わりで、送信の成功ではない。その後に `Err` のない `WroteRequest` が来れば、その時点）。通知の status を待つ間（応答ヘッダの期限は §6.3 の 30 秒）は、stdin の次の行を扱わない（後ろの `server/discover` も待つ）。ただし、stdin の終わり（§6.7 の 1 秒の待ちに入る）、signal（`ctx`）、stdout の失敗（§6.5）、ほかの exchange の致命的な出来事（session の 404 は中継を終える。§6.4）、`connect` の結果（§7.5）は、待つ間もすぐ受ける。本文の書き込みが終わらない間も同じだが、そのうえ2行が待っているときは、stdin の終わりに気づかない（PR #60 の本文の「Known limits」）。
 - 引き換え: 要求どうしの、upstream での処理の順番は保たない（別々の HTTP の要求で、hub がそれぞれ本文を読み終えてから転送する）。MCP の Streamable HTTP では、要求ごとに別の POST が前提（「Every JSON-RPC message sent from the client MUST be a new HTTP POST request」【読んだ: 同】）。
 
 ### 6.7 GET、DELETE、stdin の終わり
@@ -711,7 +711,7 @@ stdout への書き込み:
 - 本文が `application/json` で、64 KiB 以内で、待っている要求と同じ `id` の JSON-RPC の応答（`error` を持つ）なら、それを素通しで書く（upstream が JSON-RPC の error を 4xx で返した場合。2xx の本文を素通しするのと同じ扱い）。
 - それ以外は、本文を捨て、HTTP の status だけを入れた error を作る（§7.4）。upstream の本文（401 の `Unauthorized` など）は写さない。relay が作るものに upstream のバイト列を入れない（§3.2）。
 - 通知の POST が 2xx 以外なら、返す相手（`id`）がないので、stderr に1行（method の名前と status）だけを出す。
-- **本文を渡す条件と、batch の読み（Q3 の実装で分かった（2026-12-07）。PR #60）:** 印のない 2xx でない応答（4xx も 5xx も）の本文を渡すのは、次の全部を満たすときだけ。`Content-Type` が `application/json` で 64 KiB 以内。本文が error の応答だけでできている（1つのオブジェクトか batch で、どの要素も `id` と `error` を持ち、`result` も `method` も持たない。`result` の要素が混ざる batch は丸ごと渡さない）。待っている `id` に1つ以上答える。この POST の `id` への2つ目の error（もう待っていない `id` への error）を含まない。本文の中で、待っている `id` に合う error は hub（upstream）の答えとして扱い、error 1つが待っている `id` を1つ使う。渡すときは書き換えない（§6.1）。この POST のものでない `id` があっても渡す（2xx と同じ）。答えの来なかった `id` は `http_error` を受ける（§7.3 の「`id` ごと」）。別の POST の `id` が混ざったときの扱いは §16 の「M3 への申し送り」の「4xx の batch に、別の POST の `id` が混ざると、その `id` に答えが2回返りうる」。
+- **本文を渡す条件と、batch の読み（Q3 の実装で分かった（2026-12-07）。PR #60）:** 印のない 2xx でない応答（4xx も 5xx も。ただし §6.4 の session の 404 を除く。それは本文を読む前に KindLost で終わる）の本文を渡すのは、次の全部を満たすときだけ。`Content-Type` が `application/json` で 64 KiB 以内。本文が error の応答だけでできている（1つのオブジェクトか batch で、どの要素も `id` と `error` を持ち、`result` も `method` も持たない。`result` の要素が混ざる batch は丸ごと渡さない）。待っている `id` に1つ以上答える。この POST の `id` への2つ目の error（もう待っていない `id` への error）を含まない。本文の中で、待っている `id` に合う error は hub（upstream）の答えとして扱い、error 1つが待っている `id` を1つ使う。渡すときは書き換えない（§6.1）。この POST のものでない `id` があっても渡す（2xx と同じ）。答えの来なかった `id` は `http_error` を受ける（§7.3 の「`id` ごと」）。別の POST の `id` が混ざったときの扱いは §16 の「M3 への申し送り」の「4xx の batch に、別の POST の `id` が混ざると、その `id` に答えが2回返りうる」。
 
 ### 7.3 途中で終わった応答（R6）
 
@@ -739,7 +739,7 @@ stdout への書き込み:
 
 - code: relay が作る失敗の既定は `-32603`（Internal error）。MCP が意味を決めた code（`-32002` など）と取り違えないため。例外は、host の行そのものが正しくない場合で、`parse_error` は `-32700`、`invalid_request` と `message_too_large` は `-32600`（上の表）。`server/discover` への答え（`-32601`、`data` なし）は、この形の error ではない（§10.2）。host にとって大事なのは、要求が失敗したことと、`message` の文。
 - `message` と `data` に、hub か upstream のバイト列、本文、ヘッダの値、Go の外の package のエラーの文言を入れない（§3.2）。
-- 要求ごとに1回だけ作る（その POST が待つそれぞれの要求について、同じ `id` に2つの応答を返さない。POST をまたいで同じ `id` が混ざった場合は保証しない。§16 の「M3 への申し送り」の「4xx の batch に、別の POST の `id` が混ざると、その `id` に答えが2回返りうる」）。
+- 要求ごとに1回だけ作る（その POST で答えの済んだ要求に、relay が追加の error を作らない。hub が同じ `id` の応答を2回送ったとき（同じ POST の SSE を含む）は、どちらも素通しで書くので、host が同じ `id` の応答を2回受けることはありうる。POST をまたいで同じ `id` が混ざった場合も保証しない。§16 の「M3 への申し送り」の「4xx の batch に、別の POST の `id` が混ざると、その `id` に答えが2回返りうる」）。
 - **`data.relay_error` の読み（Q3 の実装で分かった（2026-12-07）。PR #60）:** relay が知っている code だけを入れる。知らない code はヘッダの値で、§3.2 が写すなと言うものなので入れない（`reason` は `hub_error` のまま）。`message` は `reason` ごとの固定の文で、どれも `mcp-repo-relay: ` で始まる。
 
 ### 7.5 再試行（R4、R7、B4）
@@ -1436,9 +1436,9 @@ README は、この PR では変えない。入れる PR は、時期で3つに�
 - **`stop`、掃除、`doctor` は `hub.lock` を消さない**（§5.1 の決まり）。state dir ごと消すのは、lock が `LOCK_NB` で取れたとき（hub がいないとき）だけ。`start-failed` と起動し直しの記録（`respawns`。B2 の K1b）も state dir にあり、state dir ごと消すときは同じ条件で消える。ただし `respawns` だけは、利用者が数え直すために、hub が動いていても消してよい（§8 の直し方の案内）。M3 の掃除と `doctor` も、`respawns` だけを消すなら lock を見なくてよい。
 - 切り離した hub が SIGHUP を受けたらどうするか（D43。端末からは来ない。M1 のメモ §10.1 の U8）。
 - watchdog（M1 のメモ §11.2）。`hub.log` の大きさ。PATH の補完（relay の `git` の解決にも効く）。
-- **Q3（PR #60）の分かっている限りのうち、M3 のレビューで見直す2件**（この2件を M3 に割り当てたのは、オーケストレーターが 2026-12-07 に決めた。PR #60 の本文にはない（PR #60 のコメントの、オーケストレーターの扱いにある）。9件の全部は PR #60 の本文の「Known limits」。§14.2）:
+- **Q3（PR #60）の分かっている限りのうち、M3 のレビューで見直す2件**（PR #60 のコメントでは M3 の候補。割り当ては §14.2 の「PR #60 の本文の外で決めたこと」。9件の全部は PR #60 の本文の「Known limits」。§14.2）:
   - **起動の失敗のとき、先に読んだ1行に error が返らない**（Codex の3回目のレビューの 2）: hub を起動している間に待ち行列がいっぱい（1024 行か 64 MiB）になると、中継が1行、読みの goroutine がもう1行を持つ（§6.2）。そこで起動が失敗すると、読みの goroutine が持っている行は error を受けない。本物の host は、`initialize` の答えの前に、それほど多くの要求を送らない。
-  - **4xx の batch に、別の POST の `id` が混ざると、その `id` に答えが2回返りうる**（同じく 5）: upstream が、まだ待っている別の POST の `id` への error を、ある POST の 4xx の答えに入れ、§7.2 の渡す条件も満たすと、batch はそのまま渡され、その `id` は、自分の POST が早く終わったときに2つ目の答え（`response_incomplete`）を受けうる。relay は、hub のメッセージが答える `id` を POST をまたいで確かめない（2xx でも同じ。本文を書き換えないため。§6.1）。
+  - **4xx の batch に、別の POST の `id` が混ざると、その `id` に答えが2回返りうる**（同じく 5）: upstream が、まだ待っている別の POST の `id` への error を、ある POST の 4xx の答えに入れ、§7.2 の渡す条件（§6.4 の session の 404 でないことを含む）も満たすと、batch はそのまま渡され、その `id` は、自分の POST が早く終わったときに2つ目の答え（`response_incomplete`）を受けうる。relay は、hub のメッセージが答える `id` を POST をまたいで確かめない（2xx でも同じ。本文を書き換えないため。§6.1）。
 
 **M4 への申し送り**（`docs/manual-test.md` に足す案。Q6 か、M4 の前の PR で）
 - 本物の MCP host から relay を起動して使う（手順書の host ごとに）。host が起動の途中で relay を打ち切ったとき、hub が起動を続け、次の起動でそれが使われる（承認が1回）こと（C3、B1 = L1）。
