@@ -353,9 +353,9 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
                   - Codex の3回の出力と扱い、オーケストレーターの確かめは、PR のコメントに残した（issuecomment-7463109166。もとは `.git/orch-notes/Q3-pr-comment.md`）。
                   - **CI は、push の直後で、まだ結果が出ていない（run 47689613884）。merge の前に、必ず読む。** 落ちていたら、merge せずに、作者 `a26107bc494eb7d5c` を再開する。
                   - **次:** ユーザーに merge を聞いた。merge の後は、main の CI を読む、remote のブランチを消す（worktree `.claude/worktrees/q3-relay-proxy` は、続きが済むまで残す）、メモと README §10 への反映の PR（作者 `ab474796948388890`）、Q5a の依頼文。
-                - **ここが最新（2026-12-07 の 4 時半ごろ。JST）: ユーザーの確認を得て、PR #60（Q3）を merge した。merge commit は `b8fc943`。続きの2つの作業を、ワーカーに頼んだ。**
+                - **ここが最新（2026-12-07 の 4 時 15 分ごろ。JST）: ユーザーの確認を得て、PR #60（Q3）を merge した。merge commit は `b8fc943`。続きの2つの作業を、ワーカーに頼んだ。**
                   - merge の前に確かめた: head `f804ca3`、CI は `test` と `lint` が成功、署名あり、変更は `internal/relay/` の 6 ファイルだけ。merge の後の main のコードは、PR の head と同じ（`internal`、`cmd`、`scripts`、`tools`、`go.mod`、`.github` に差分なし）。remote のブランチ `m2-relay-proxy` は消した。worktree `.claude/worktrees/q3-relay-proxy` は残してある（作者 `a26107bc494eb7d5c` を再開できるように）。
-                  - **main の CI（run 47690062116。`b8fc943`）は、この行を書いた時点で、まだ結果が出ていない。結果を読んだら、この下に書く。**
+                  - **main の CI（run 47690062116。`b8fc943`）は成功した**（`test` と `lint`。4 時 20 分ごろに読んだ）。1つ前の `170c508` の run が cancelled なのは、merge の push で置き換わったため（`progress.md` だけのコミット）。
                   - **頼んだ作業（並行。ファイルは重ならない）:**
                     - **Q5a（`m2-relay-cli`）:** 新しいワーカー `aea455a3f0a17ff61`（Opus／高。worktree）。依頼文は `.git/orch-notes/briefs/Q5a.md`。中継の口は PR #60 の本文が正（メモには、まだ入っていない）。
                     - **メモへの反映（`m2-relay-memo-q3`）:** PR #59 の作者 `ab474796948388890` を再開した。依頼文は `.git/orch-notes/briefs/Q3-memo-sync.md`。README は、コードと食い違う文があるときだけ直す。
