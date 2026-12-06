@@ -531,6 +531,7 @@ mcp-repo-relay version
 | D72 | socket が state dir に収まらなければ `TMPDIR` の下の 0700 のフォルダに置き、選んだパスを state dir に記録する（2026-12-05。設計メモ `docs/design/m2-relay.md` §4.4 が決めた） | host ごとに `TMPDIR` が違っても、同じ state dir の relay が同じ socket を使う |
 | D73 | relay の signal は入口で捕まえ、1回目で穏やかに、2回目ですぐ止まる。hub は止めない（2026-12-05。設計メモ `docs/design/m2-relay.md` §9.1 が決めた） | relay には最後まで済ませる後始末がない |
 | D74 | §7 の「docker 方式の port」の行の、docker 方式を勧める文を、中立の文に置き換える。token を注入する upstream に、exec 方式と docker 方式のどちらを勧めるかは、M4 で本物の Docker を確かめるまで決めない（2026-12-06。ユーザーの決定） | 勧めの根拠（docker 方式には起動のときの窓がない）は、本物の Docker で確かめていない前提に立っている。exec 方式には listener の持ち主の確認（D53）が入り、テストで確かめた。採らなかった案: 勧めたままにして、見直しの条件から「exec に確認が入ったとき」だけを外す |
+| D75 | D72 の代わりの socket の名前は、state dir のパスの hash の先頭 16 桁の16進（`sha256("fallback-socket" + "\0" + state dir のパス)`）+ `.sock` にする（2026-12-06。オーケストレーターの判断で、D72 の細部。設計メモ `docs/design/m2-relay.md` §4.4） | key だけで決めると、同じ key を別の state dir で使う2つの環境（`XDG_STATE_HOME` が違う、など）で、lock と記録は別なのに socket のパスが重なり、片方の relay がもう片方の hub の socket を消したり、その hub につながったりしうる。長さは `<key>.sock` と同じで、上限の計算は変わらない。名前が state dir ごとなので、選んだばかりの代わりの socket に答える同じ key の hub は、既知のパスと同じに使う |
 
 D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2 の PR で入れる。
 

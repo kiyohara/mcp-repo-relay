@@ -305,21 +305,9 @@ func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0, deadline 
 	if ok {
 		// The known path: a usable hub there is used (§5.5). Anything else
 		// that may be there is not stale (§5.6).
-		h, present := s.look(ctx, old, healthTimeout)
-		if err := ctx.Err(); err != nil {
+		if use, end, err := s.lookUnderLock(ctx, old); end {
 			release()
-			return "", nil, err
-		}
-		switch {
-		case h == healthUsable:
-			release()
-			return old, nil, nil
-		case h == healthOtherKey:
-			release()
-			return "", nil, otherKeyError(old)
-		case present:
-			release()
-			return "", nil, foreignError(old)
+			return use, nil, err
 		}
 	}
 
@@ -351,19 +339,15 @@ func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0, deadline 
 			return "", nil, &Error{Kind: KindPrecondition, Err: err}
 		}
 		// The fallback just chosen, even when it is the path of the old
-		// record, is looked at again: it is shared by the state directories
-		// of the key under one TMPDIR, so whatever may be there is not
-		// stale, as this state directory's lock says nothing about it. A
-		// usable answer is refused too: it is not a hub of this state
-		// directory (§5.6).
-		_, present := s.look(ctx, socket, healthTimeout)
-		if err := ctx.Err(); err != nil {
+		// record, is looked at again, and read as the known path is: it
+		// lies outside the state directory, so this state directory's lock
+		// says nothing about what may be there (a hub started by hand on
+		// that path, say), and that is not stale. Its name depends on the
+		// state directory, so a usable hub of the key there is used, as on
+		// the known path (§5.5, §5.6).
+		if use, end, err := s.lookUnderLock(ctx, socket); end {
 			release()
-			return "", nil, err
-		}
-		if present {
-			release()
-			return "", nil, foreignError(socket)
+			return use, nil, err
 		}
 	}
 
@@ -679,12 +663,35 @@ func otherKeyError(path string) error {
 	return &Error{Kind: KindPrecondition, Err: fmt.Errorf("another hub (of another server definition, or one started by hand) listens on %q; stop it", path)}
 }
 
-// foreignError is the end when something answers on the socket while this
-// state directory's lock is free: not a hub of this state directory (one of
-// another state directory, as the fallback socket is shared under one
-// TMPDIR, or one started by hand). Nothing is removed or started (§5.6).
+// foreignError is the end when something that is neither a usable hub nor
+// a hub of another key may be on the socket while this state directory's
+// lock is free (a hub started by hand, say; the fallback socket's name
+// depends on the state directory, so another state directory of the key
+// does not choose it). Nothing is removed or started (§5.6).
 func foreignError(path string) error {
-	return &Error{Kind: KindPrecondition, Err: fmt.Errorf("something answers on the socket %q, but no hub of this state directory runs (a hub of another state directory, or one started by hand); use another XDG_STATE_HOME or TMPDIR, or stop it", path)}
+	return &Error{Kind: KindPrecondition, Err: fmt.Errorf("something answers on the socket %q, but no hub of this state directory runs (a hub started by hand, say); use another XDG_STATE_HOME or TMPDIR, or stop it", path)}
+}
+
+// lookUnderLock looks at path while the lock is held, and reads what is
+// there as on the known path (§5.5, §5.6): a usable hub is used (use is
+// path), a hub of another key is otherKeyError, and anything else that may
+// be there is foreignError. end is false when nobody is there (no socket,
+// or a refused connection); with ctx done, end is true and err is
+// ctx.Err().
+func (s *starter) lookUnderLock(ctx context.Context, path string) (use string, end bool, err error) {
+	h, present := s.look(ctx, path, healthTimeout)
+	if err := ctx.Err(); err != nil {
+		return "", true, err
+	}
+	switch {
+	case h == healthUsable:
+		return path, true, nil
+	case h == healthOtherKey:
+		return "", true, otherKeyError(path)
+	case present:
+		return "", true, foreignError(path)
+	}
+	return "", false, nil
 }
 
 // leftBehind is the hint after a hub that may have started something.

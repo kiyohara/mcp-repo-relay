@@ -235,9 +235,10 @@ func (d *Dir) LogPath() string  // <Path>/hub.log
 // 違えばエラー。呼ぶ側は、hub を待つループの各回で呼び直す（記録は待っている間に書かれうる。§5.5）。
 func (d *Dir) SocketPath(limit int) (path string, ok bool, err error)
 
-// ChooseFallbackSocket は、<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<key>.sock を選び、そのフォルダを 0700 で作って
+// ChooseFallbackSocket は、<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<hash>.sock を選び、そのフォルダを 0700 で作って
 // Lstat で確かめ（symlink でないフォルダ、自分の所有、group と other が 0。あれば作らずに同じ検査）、
 // <Path>/socket-path に書く（0600、書き換えは rename で）。lock を持っている間だけ呼ぶ。limit に収まらなければエラー。
+// <hash> は state dir のパス（Path）の hash の先頭 16 桁（§4.4。(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 func (d *Dir) ChooseFallbackSocket(env []string, limit int) (string, error)
 
 // RemoveStaleSocket は path が socket なら消す（Lstat。symlink や普通のファイルは消さずにエラー）。なければ何もしない。
@@ -445,7 +446,7 @@ func SocketPathLimit() int
 ### 4.4 socket のパス
 
 - まず `<state dir>/hub.sock`。この長さは `HOME` の長さに依る（`/Users/<user>/.local/state/mcp-repo-relay/<16 桁>/hub.sock` は、ユーザー名が 8 文字で 69 バイト）。macOS の上限 103 バイト、Linux の 107 バイト（M1 の §6.4 の実測）に収まれば、これを使う。
-- 収まらないとき（`HOME` か `XDG_STATE_HOME` が深い）は、`<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<key>.sock`（README §6.1 の「`$TMPDIR` の下に作った 0700 のフォルダ」）。フォルダは relay が 0700 で作り、**`Lstat` で**、symlink でないフォルダで、自分の所有で、group と other が 0 であることを確かめる（ほかのユーザーが先に作っていれば、エラーで止まる。漏れではなく DoS。§16）。`Stat`（symlink をたどる）にしない理由: Linux の `/tmp` で、ほかのユーザーが `mcp-repo-relay-<uid>` を、被害者自身の 0700 のフォルダへの symlink として先に作ると、`Stat` の検査は通り、後で symlink を差し替えて、`socket-path` の記録を読んだ relay を偽の hub につながせうる（token は relay にないが、要求を読まれ、応答を偽られる）【推測。PR #37 のレビューの指摘。試していない】。記録を読むたびにも同じ検査をする（§3.1 の `SocketPath`）。macOS の `TMPDIR` は利用者ごとの 0700 のフォルダなので、当たらない。Linux で `TMPDIR` がないときの `/tmp` の直下には置かない（D33 の注意）。採らない案: Linux で `XDG_RUNTIME_DIR`（`/run/user/<uid>`。0700 で短い）を `TMPDIR` より先に使う（README §6.1 の「`$TMPDIR` の下」の変更になる。`Lstat` の検査で足りる）。
+- 収まらないとき（`HOME` か `XDG_STATE_HOME` が深い）は、`<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<hash>.sock`（README §6.1 の「`$TMPDIR` の下に作った 0700 のフォルダ」）。`<hash>` は、`sha256("fallback-socket" + "\0" + state dir のパス)`（`Dir.Path`。key を含む絶対パス）の先頭 16 桁の16進。key だけで決めると、同じ key を別の state dir で使う2つの環境（`XDG_STATE_HOME` が違う、など）で、lock と記録は別なのに socket のパスだけが重なる。長さは `<key>.sock` と同じなので、上限の計算は変わらない（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可。README §10 の D75）。フォルダは relay が 0700 で作り、**`Lstat` で**、symlink でないフォルダで、自分の所有で、group と other が 0 であることを確かめる（ほかのユーザーが先に作っていれば、エラーで止まる。漏れではなく DoS。§16）。`Stat`（symlink をたどる）にしない理由: Linux の `/tmp` で、ほかのユーザーが `mcp-repo-relay-<uid>` を、被害者自身の 0700 のフォルダへの symlink として先に作ると、`Stat` の検査は通り、後で symlink を差し替えて、`socket-path` の記録を読んだ relay を偽の hub につながせうる（token は relay にないが、要求を読まれ、応答を偽られる）【推測。PR #37 のレビューの指摘。試していない】。記録を読むたびにも同じ検査をする（§3.1 の `SocketPath`）。macOS の `TMPDIR` は利用者ごとの 0700 のフォルダなので、当たらない。Linux で `TMPDIR` がないときの `/tmp` の直下には置かない（D33 の注意）。採らない案: Linux で `XDG_RUNTIME_DIR`（`/run/user/<uid>`。0700 で短い）を `TMPDIR` より先に使う（README §6.1 の「`$TMPDIR` の下」の変更になる。`Lstat` の検査で足りる）。
 - **選んだパスは `<state dir>/socket-path` に記録する**（hub を起動する relay が、lock を持っている間に書く）。ほかの relay は、`hub.sock` が収まらないときは、自分で `TMPDIR` から計算せず、この記録を読む。理由: host ごとに渡す環境が違いうる（GUI の host と端末で `TMPDIR` が違う、など）ので、各 relay が自分の環境から計算すると、lock は同じ（state dir は同じ）なのに socket のパスが違い、hub が生きているのに health が答えない状態になる。`hub.sock` が収まるかどうかは state dir のパスだけで決まるので、同じ state dir を使う relay の間で食い違わない。
 - 記録のパスが上限に収まらない、または `/` で始まらないときはエラー（終了コード 1）。記録が古い（hub がいない）ときは、lock を取った relay が選び直して書き直す。
 - `TMPDIR` の下でも収まらなければ、終了コード 1 と「`XDG_STATE_HOME` か `TMPDIR` を短くする」の案内。
@@ -528,7 +529,7 @@ loop:
 ```
 
 - **期限の決まり（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）:** 期限は待つのをやめる時点で、期限の前に始めた health の問い合わせが期限をまたいで「使える」と答えたら、それを使う（lock の前でも、lock の中でも同じ。lock の中の問い合わせは、期限の前に lock を取ったときだけ始まる）。lock の中の問い合わせは、残りの時間で短くせず 1 秒のまま（短く切ると、答えの遅い socket を stale と取り違えうる）、期限は差し込み口の前と、hub を起動する直前に見る。
-- **既知のパスと、選んだ代わりの socket（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）:** lock の中で、記録や `hub.sock` の既知のパスに「使える」hub がいれば、それを使う（擬似コードの「health をもう一度見る」）。代わりの socket を選び直したときは、古い記録と同じパスでも、選んだ後にもう一度見て、何かがいれば（「使える」でも）使わずに止まる（§5.6）。
+- **既知のパスと、選んだ代わりの socket（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）:** lock の中で、記録や `hub.sock` の既知のパスに「使える」hub がいれば、それを使う（擬似コードの「health をもう一度見る」）。代わりの socket を選び直したときは、古い記録と同じパスでも、選んだ後にもう一度見て、既知のパスと同じに読む（「使える」なら使い、それ以外で何かがいれば止まる。(A)。fallback の名前の PR で決めた（2026-12-06）。オーケストレーターの許可。§5.6）。
 - 擬似コードの「差し込み口に聞く」の2行は (A。レビューの後)。口の位置、だめなときの終わり方、既定（nil なら起動してよい）は §13.3 の Q4。
 - **期限の起点（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** 自分の hub がない間の期限は t0 + StartBudget で、自分で起動したら「起動の時刻 + StartBudget」に置き直す（止まる途中の古い hub を待った後でも、自分の hub に StartBudget の全部を与えるため。§8 の待ちの見積もりと合う）。`start-failed` と比べる t0 は変えない。
 - **config の書き込み（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** config は、hub を起動した直後に `ctx` を見ずに書き切ってから待つ（取り消しの直後に relay が終わると、途中で切れた config で hub が 1 で終わり、記録する者がいなくなるため）。上限（5 秒）を超えたか書き込みが失敗したら時間切れと同じ扱いにし、hub が先に終わって `EPIPE` になったら、hub の終了コードで §5.7 の扱いにする。
@@ -539,7 +540,7 @@ loop:
 ### 5.6 stale な socket と、kill -9 の後
 
 - lock が取れたときに socket（または `socket-path` の記録の先）が残っていれば、それは stale。`state.RemoveStaleSocket`（socket の種類のときだけ消す。普通のファイルや symlink ならエラーで止まる）。消す前に health をもう一度見るのは、lock を持たない hub（前景の hub を誤って同じパスに向けた場合）を消さないため（§5.4 の「止まる」になる）。
-- lock の中で見た socket に何かがいれば、stale ではないとして、何も消さず、起動せず、lock を放して KindPrecondition で終わる（`XDG_STATE_HOME` か `TMPDIR` を変える案内。本文は出さない）。「何もいない」と読むのは、接続できなかった（`ENOENT`、`ECONNREFUSED`）ときだけ。接続はできたが答えが読めなかった（時間切れ、途中で切れた）ときと、ほかの失敗は、「何かがいる」と読む。既知のパスでは「使える」hub は使い（§5.5）、選び直した代わりの socket では、古い記録と同じパスでも選んだ後に見て、「使える」でも使わずに止まる（同じ key の state dir どうしが、1つの TMPDIR の下で同じパスを使うため）。起動の失敗の後に socket を消すときも、同じ読み方で、何かがいれば残す（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
+- lock の中で見た socket に何かがいれば、stale ではないとして、何も消さず、起動せず、lock を放して KindPrecondition で終わる（`XDG_STATE_HOME` か `TMPDIR` を変える案内。本文は出さない）。「何もいない」と読むのは、接続できなかった（`ENOENT`、`ECONNREFUSED`）ときだけ。接続はできたが答えが読めなかった（時間切れ、途中で切れた）ときと、ほかの失敗は、「何かがいる」と読む。既知のパスでは「使える」hub は使い（§5.5）、選び直した代わりの socket では、古い記録と同じパスでも選んだ後にもう一度見る（state dir の外のパスなので、手で起動した hub などがいても、この state dir の lock では分からないため）。選んだ後に見た結果は、既知のパスと同じに読む: 「使える」なら lock を放してそのパスを使い（起動しない）、別の key の hub なら止まり、それ以外で何かがいれば止まる。名前は state dir ごとに違うので（§4.4）、そこに答える同じ key の hub は、同じ key の別の state dir の hub ではなく、既知のパスと同じに使ってよい。前は「使える」でも使わずに止まっていたが、その記録が残り、次の relay はそれを使う、という食い違いがあった（(A)。fallback の名前の PR で決めた（2026-12-06）。オーケストレーターの許可）。起動の失敗の後に socket を消すときも、同じ読み方で、何かがいれば残す（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - hub が kill -9 されたとき: lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。次の relay は lock を取り、stale な socket を消して、新しい hub を起動する。残った upstream（exec の子と、コンテナ）は残る（M3 の掃除。コンテナには `mcp-repo-relay.key=<key>` の label がある）。新しい hub は新しい port（exec）と新しいコンテナ名（D50）を使うので、ぶつからない。
 - この規則（取れたら stale）は、B1 = L1 だから成り立つ（採らなかった L2 では、lock が取れても hub が起動中でありうる）。
 
@@ -1245,7 +1246,7 @@ README は、この PR では変えない。入れる PR は、時期で3つに�
 |---|---|---|
 | §4.3 の図 | relay が flock → hub が ready → unlock | 「relay が `hub.lock` を取り、hub に引き渡す（hub が終わるまで持つ）」。図の `unlock` を「relay は自分の fd を閉じる（lock は hub が持ち続ける）」に（B1 = L1）。`server/discover` に relay が答える矢印を足す。R が図の直後に添えた「M2 で変わる」の1行は外す（(A。レビューの後)。§15.1） |
 | §4.2 の relay | lock を取り、生きている hub があれば再利用、なければ detach して起動 | 「lock が取れなければ hub が生きている（起動中を含む）」を足す（B1 = L1）。config の内容を hub に渡すこと |
-| §6.1 | key は先頭16文字程度。`hub.pid`、`meta.json` | 「先頭 16 桁の16進」。M2 で作るのは `hub.lock`、`hub.log`、`hub.sock`（または `socket-path` の記録）、`start-failed`、`respawns`。`hub.pid` と `meta.json` は M3。socket の代わりの置き場所は `<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<key>.sock` で、選んだパスを state dir に記録する |
+| §6.1 | key は先頭16文字程度。`hub.pid`、`meta.json` | 「先頭 16 桁の16進」。M2 で作るのは `hub.lock`、`hub.log`、`hub.sock`（または `socket-path` の記録）、`start-failed`、`respawns`。`hub.pid` と `meta.json` は M3。socket の代わりの置き場所は `<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<hash>.sock`（`<hash>` は state dir のパスの hash の先頭 16 桁。§4.4、README §10 の D75。(A)。fallback の名前の PR で決めた（2026-12-06）。オーケストレーターの許可）で、選んだパスを state dir に記録する |
 | §6.2 | 1〜4 の手順。stdio は `/dev/null` と log。待つ時間の式。「1Password の承認待ち」 | 手順を §5.5 の形に（lock の引き渡し。B1 = L1）。hub の stdin は config の pipe、stdout と stderr は `hub.log`。待つ時間は既定で docker 140 秒、exec 131 秒（式は `hub.StartBudget`）。起動に失敗したときは、待っていたほかの relay も失敗で終わる（承認は最大 1 回。hub を起動した relay が先に死んだ場合は 2 回。B7 = F1）。R が手順の 4 の直後に添えた「M2 で変わる」の1行は外す（(A。レビューの後)。§15.1） |
 | §6.3 の「運転中に upstream が終わったら」 | M2 で relay の動きを見直す | 「relay は、次の要求で hub を起動し直す（承認がもう一度出る）。運転中の起動し直しは key ごとに 10 分に 3 回まで。前の hub が持ち主の確認の失敗で止まったときは起動し直さない。session を持つ upstream では、relay は終わる。上限は、数分より長い間隔で落ち続ける upstream と、host の自動の起動し直しには効かない」（B2 = K1、上限は K1b、口 (iii)） |
 | §5.1 | host の設定例 | Codex の `startup_timeout_sec` を 150 以上にする案内（既定 10 秒はドキュメントで分かっている。C3 の (A)。host の確認を待たない） |
