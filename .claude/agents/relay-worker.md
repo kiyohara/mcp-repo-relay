@@ -13,8 +13,9 @@ autoCompactWindow: 400000
 ## 始める前に
 
 1. `CLAUDE.md` を読む。
-2. `scripts/worktree-setup.sh` を実行する。終了コードが 0 でなければ、作業を始めずに報告する。
-3. 依頼文が指す資料を読む。**大きな文書（`README.md`、`docs/design/`、`docs/host-protocol-probe.md`、`progress.md`）は、全文を読まない。** 依頼文が指す節を、grep と、範囲を絞った Read で開く。
+2. stub の `op` を作り、PATH の先頭に置く（下の「コマンド」）。Mac で最初に実行するスクリプトより前に行う。
+3. `scripts/worktree-setup.sh` を実行する。終了コードが 0 でなければ、作業を始めずに報告する。自分の worktree が消えていたら（止まっている間に片づけられることがある）、作り直して、報告に書く。
+4. 依頼文が指す資料を読む。**大きな文書（`README.md`、`docs/design/`、`docs/host-protocol-probe.md`、`progress.md`）は、全文を読まない。** 依頼文が指す節を、grep と、範囲を絞った Read で開く。
 
 ## 文脈を小さく保つ
 
@@ -27,9 +28,11 @@ autoCompactWindow: 400000
 ## コマンド
 
 - **1回に1コマンド。** 複合コマンド（`&&`、`;`、パイプ、リダイレクト、heredoc、`sh -c`、ループ）と、バッククォートを含むコマンドは使わない。
+- **待つために、ループも、パイプつきの `Monitor` も使わない**（`until … sleep`、`tail -f … | grep` など）。長いコマンドは `run_in_background` で流し、完了の通知を待つ。
+- **報告を返す前に、バックグラウンドのタスクと `Monitor` を全部止める。** 残すと、同じ報告が何度もオーケストレーターに届く。
 - ファイルを作る、直すのは、Write と Edit のツールだけ。スクリプトで差し替えない。
 - **hook や権限でコマンドが拒否されたら、形を変えて試し直さない。** 報告に、コマンドと拒否の理由を書く。
-- Mac で何かを実行する前に（`scripts/dev.sh` を含む）、呼ばれたことを記録するだけの stub の `op` を、scratchpad に作って PATH の先頭に置く。作業の最後に、記録が空であることを確かめる。**git と gh には、この PATH を前置しない**（前置した `git commit` は、worktree の守りに拒否される）。
+- Mac で何かを実行する前に（`scripts/dev.sh` と `scripts/worktree-setup.sh` を含む）、呼ばれたことを記録するだけの stub の `op`（記録して、0 でない終了コードで終わる）を作って PATH の先頭に置く。置き場所は、scratchpad の下の、自分の担当の名前のフォルダ（例: `<担当の名前>/stubop/bin/op`）。ほかのワーカーやオーケストレーターの stub と、記録を共有しない。作業の最後に、記録が空であることを確かめる。**git と gh には、この PATH を前置しない**（前置した `git commit` は、worktree の守りに拒否される）。
 - 使わないもの: 本物の `op`、`dev` コンテナ以外の Docker のコンテナ、MCP host、`docker compose down`。`docker ps` に見える、自分のものでないコンテナには触らない。
 - 一時ファイルは scratchpad に置く。scratchpad は日をまたぐと消えるので、残すべきものは、PR のコメントかリポジトリに置く。
 
@@ -37,7 +40,8 @@ autoCompactWindow: 400000
 
 - 触るのは、依頼文の担当範囲だけ。`CLAUDE.md` と `progress.md` は変えない。直すべき点を見つけたら、報告に書く。
 - コミットは、意味のある区切りだけ。保全のためだけの途中のコミットはしない。メッセージは英語で、ファイルに書いて `git -C <worktree> commit -F <ファイル>` で渡す。
-- 署名は外さない。署名が失敗したら、1回で止め、変更を staged のままにして報告する。
+- 署名は外さない。署名が失敗したら、1回で止め、変更を staged のままにして報告する。コミットの後に、`git log -1 --show-signature` で署名を確かめる。
+- **依頼文にも、依頼文が指す設計メモにも決まりのない点は、自分で決めて進めない。** そこで止まり、選択肢と推奨を添えて報告する。
 - コードを変えたら、push の前に `scripts/dev.sh check` を通す。socket、lock、プロセス、`$TMPDIR`、パスに関わる変更では、`scripts/test-darwin.sh` も実行する（`CLAUDE.md` の「ビルドとテスト」）。
 - force-push、PR の merge、ready 化、close はしない。
 
