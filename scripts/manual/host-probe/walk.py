@@ -810,6 +810,10 @@ def cli_round(ctx, store, rid, key, stage, steps, log_name, questions=True, prec
         for line in lines:
             say(line)
         wait_enter("start-%s" % rid, "Enter を押すと、host を起動します（%s で）" % ctx.check)
+        if on_launch:
+            # A stop round: an earlier stop helper ends first, before the last check (D's
+            # deadline), the launched record and the list of probes already running.
+            wait_no_stop_helper(ctx)
         if i == 0:
             if precheck:
                 precheck()
@@ -842,6 +846,8 @@ def gui_round(ctx, store, rid, stage, lines, inline=None, observe=True):
     for line in lines:
         say(line)
     wait_enter("gui-start-%s" % rid, "Enter を押してから、Cursor でフォルダを開いてください")
+    if inline:
+        wait_no_stop_helper(ctx)  # the stop round: before the launched record and its list of probes
     rec["status"] = "launched"
     rec["launched_at"] = iso(now_utc())
     rec["steps"].append(launch_record(ctx, store, "cursor-ide", [], {},
@@ -1471,15 +1477,18 @@ def move_stop_log(ctx, store):
     rec = store.round("cursor-ide-stop")
     if not rec or not os.path.lexists(ctx.log("cursor.jsonl")):
         return
-    holders = [rec] + rec.get("attempts", [])
-    if rec["status"] != "launched" and not any(h.get("log") == "cursor.jsonl" for h in holders):
+    def in_cursor_log(h):
+        # A launched one (interrupted) has no log name yet; one moved before names its own
+        # file, and cursor.jsonl is then a stage 1 round's (not moved as the stop round's).
+        return h.get("log") == "cursor.jsonl" or (h is rec and rec["status"] == "launched" and not h.get("log"))
+    holders = [h for h in [rec] + rec.get("attempts", []) if in_cursor_log(h)]
+    if not holders:
         return
     dst = free_log_name(ctx, "cursor-ide-stop")
     rename_no_clobber(ctx, store, "cursor-ide-stop", "cursor.jsonl", dst)
     if not os.path.lexists(ctx.log("cursor.jsonl")):
         for h in holders:
-            if h.get("log") == "cursor.jsonl" or (h is rec and rec["status"] == "launched"):
-                h["log"] = dst  # a launched one (interrupted) is collected from there later
+            h["log"] = dst  # a launched one is collected from there later
         store.save()
 
 
@@ -1855,7 +1864,7 @@ def new_session(ctx, store, rid, key, mode, step):
     """Made when the host starts (not before: `stop` is refused until then). The probes
     running before that launch are left out of the stop steps; the stops sent in
     earlier sessions of the round count towards the limit of 5."""
-    wait_no_stop_helper(ctx)
+    wait_no_stop_helper(ctx)  # again (the stop rounds wait before their launch too)
     rec = store.round(rid) or {}
     # The earlier attempts of a round done again count too (the limit is for the whole round).
     prior = stops_sent(rec) + sum(stops_sent(a) for a in rec.get("attempts", []))
@@ -2047,6 +2056,7 @@ def s2_codex_once(ctx, store, rid, lines):
         for line in lines:
             say(line)
         wait_enter("start-codex-stop-reopen", "Enter を押すと、host をもう一度起動します")
+        wait_no_stop_helper(ctx)  # before the list of probes already running
         rec["steps"].append(launch_record(ctx, store, "codex", [], {}))
         rec["steps"][-1]["note"] = "opened again for SIGKILL (section 4.7 step 7 (a))"
         store.save()
@@ -2090,6 +2100,7 @@ def s2_cursor(ctx, store):
             tell_unstopped(rid, "Cursor", True)
             q, note = "Cursor（IDE）の止める回をやり直しますか？", "no stop was sent; done again in a later stage2"
         if ask_yes("redo-" + rid, q):
+            check_split_possible(ctx, store)  # before the record changes
             store.archive_attempt(rid, note)
         elif why == "no-stop" and NO_STOP_NOTE not in store.round(rid)["notes"]:
             store.round(rid)["notes"].append(NO_STOP_NOTE)
@@ -2100,9 +2111,13 @@ def s2_cursor(ctx, store):
         not_run(store, rid, "cursor-ide", 2, "Cursor (IDE) never started the probe in stage 1",
                 "段 1 で、Cursor（IDE）は probe を一度も起動しませんでした")
         return
+    # Both cursor.jsonl and cursor-agent.jsonl there (not split): stop before Cursor opens,
+    # as a stage 1 redo does, rather than add the stop round's records to the mixed file.
+    check_split_possible(ctx, store)
     store.new_round(rid, "cursor-ide", 2)
     store.save()
-    split_cursor_agent_log(ctx, store, rid, "§4.7: Cursor を開き直す前に、cursor-agent の記録を分けます")
+    split_cursor_agent_log(ctx, store, rid, "§4.7: Cursor を開き直す前に、cursor-agent の記録を分けます",
+                           strict=True)
 
     def inline():
         wait_enter("gui-ready", "Cursor で probe と probe-notype が接続済みと出たら、Enter を押してください")
@@ -2112,6 +2127,7 @@ def s2_cursor(ctx, store):
         if s and s.get("status") == "reopen":
             say("§4.7 の 7 の (a): Cursor を開き直し、その probe を SIGKILL で止めます。")
             wait_enter("gui-quit", "Cursor を（アプリごと）終了してから、Enter を押してください")
+            wait_no_stop_helper(ctx)  # before the list of probes already running
             rec = store.round(rid)
             rec["steps"][-1]["ended"] = iso(now_utc())
             rec["steps"].append(launch_record(ctx, store, "cursor-ide", [], {},
