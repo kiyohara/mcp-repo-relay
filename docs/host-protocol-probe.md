@@ -140,6 +140,21 @@ M2 の relay の設計メモ `docs/design/m2-relay.md`（PR #37。この節を�
 
 コマンド名は、ドキュメントでは `agent`。README と `progress.md` は `cursor-agent` と書いている。この Mac でどちらの名前で入っているかは、実行するときに確かめる。
 
+### 1.3 最小限の回と続きの回を、スクリプトで進める
+
+`scripts/manual/host-probe/run.sh` が、最小限の回（段 1）と続きの回（段 2）を、この文書の手順のとおりに1歩ずつ進める。手順と理由は、この文書が正。フラグの回と全部の回は、スクリプトにない（この文書のとおり、手で行う）。
+
+スクリプトは、main の checkout から実行する。消すことのある worktree からは実行しない（設定ファイルが、その checkout の `bin/mcp-host-probe` の絶対パスを持ち、段 2 と片付けもそれを使うため）。
+
+- **段 1:** 自分のターミナルで `scripts/manual/host-probe/run.sh stage1`。§1.1 の注意を出して続けるかを聞き、準備（§3）をして、§4.1 の A と B、§4.2、§4.3、§4.4 を、この順に行う。変種の回（§4.2、§4.3）は、記録の `first message` が `server/discover` のときだけ、スクリプトが案内する。host を起動する前に、画面ですることを出す。Cursor（IDE）は、開くフォルダとすることを出して、Enter を待つ。B の後に、D の期限（B から 7 日）を出す。
+- **段 2:** `run.sh stage2`。Claude Code の D（その中で §4.7 の手で止める回）、D2、Codex と Cursor（IDE）の手で止める回。止める操作は、host を開いたまま、2つ目のターミナルで `run.sh stop` を実行して行う（Cursor（IDE）は、同じターミナルで続く）。B から 7 日を過ぎた、または B の後に probe を読み込む Claude Code の起動が記録にあるときは、§1.1 の戻り方（B をもう一度、その直後に D）を案内する。
+- 済んだ回は `BASE` の下に記録し、途中で止めても、同じコマンドで続きから進める。A は、起動した時点で済んだものとし、やり直さない。同じ `BASE` の段 1、段 2、片付けは、同時に1つだけ動く（2つ目のターミナルでは、何も起動せずに止まる）。`run.sh stop` は、段 2 が動いている間だけ使える。
+- signal を送るのは、この `BASE` の probe（probe の絶対パスと、`--log` がこの `BASE` のログのフォルダにあるもの）で、止める対象の label のものだけ。
+- host は、ターミナルの環境をそのまま受け取る（足すのは、その回の変数だけ）。host の起動の形は §4 と同じ `cd "${CHECK:?}" && [変数] host`。stdin と stdout が端末でなければ、何も起動しない。
+- 報告は `bin/manual/host-probe/report-1.txt` と `report-2.txt`（gitignore 済み）。`summary` の行と、画面で見たこと（選んで答える）を、§6.2 の項目ごとに並べる。ユーザー名、`HOME`、`TMPDIR` のランダムな部分は伏せる。結論（設計メモ §10.3 のどの場合か）は書かない。
+- 片付けは `run.sh cleanup`（§7）。残った probe の確認と、`BASE` を消す前の確認。host の user 側の状態は、§7 の案内を出すだけで、スクリプトは触らない。
+- `sim.py` は、模擬の host（`simhost.sh`）で、スクリプトそのものを確かめる（本物の host は起動しない）。host が何を見せ、何を送るかは、本物で行うまで分からない。
+
 ## 2. 道具
 
 `mcp-host-probe` は、記録用の stdio MCP server。host から普通の MCP server として起動され、受け取ったメッセージと、起動されたときの状況を、指定したファイル（JSON Lines）に追記する。

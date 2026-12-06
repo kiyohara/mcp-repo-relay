@@ -1,0 +1,817 @@
+#!/usr/bin/env python3
+"""Run run.sh (in this folder) on pseudo terminals against the mock host, and answer for the user.
+
+usage: scripts/manual/host-probe/sim.py --work DIR [SCENARIO ...]   (default: all)
+
+Each scenario gets its own folder under DIR (BASE, reports, the mock host's
+counters). DIR must keep clear of ~/mcp-host-probe-check and
+bin/manual/host-probe (not them, not inside, not above them). A folder of an
+earlier run is removed only if it holds the mark this driver leaves
+(.host-probe-sim); any other existing folder is refused, not removed.
+The hosts are simhost.sh (it writes the environment it got, then runs
+simhost.py), given to run.sh by absolute path (--sim-host).
+Recording stubs named claude, codex, cursor, agent, cursor-agent and op are
+first in PATH: they must never run. Cursor (IDE) is "opened" by this driver
+itself, as the user would. The stop helper of stage 2 runs on a second pseudo
+terminal, as the user's second terminal.
+
+Checks per scenario: the stubs never ran, the rounds ended as expected, no
+probe process is left, the reports hold no user name, HOME or the random part
+of TMPDIR, and the environment the mock host got equals the one given to
+run.sh, except PWD, OLDPWD, SHLVL, _ and the round's variables (the terminal
+exports HERE and PY, which a launcher might use for itself). Plus: run.sh
+refuses without a terminal, walk.resolve_host_name refuses in the
+simulation, and unit checks of the removal guard, the --work check and the
+version filter. Scenarios beyond the normal runs: a second terminal on the
+same BASE (lock), the refused mock host and folders (paths), a probe of
+another BASE that must not be listed or signalled (initialize), the stop
+helper closed and run again (initialize), the repeated B closed before its
+questions (resume), B without a run (bnorun), another account's HOME passed
+by a host (discover).
+
+This checks the scripts, not the hosts: what a real host shows, asks and
+sends is only known from the real run.
+"""
+import argparse
+import json
+import os
+import pty
+import re
+import select
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+RUN = os.path.join(HERE, "run.sh")
+SIMHOST = os.path.join(HERE, "simhost.sh")
+PROBE = os.path.join(ROOT, "bin", "mcp-host-probe")
+TRAPS = ("claude", "codex", "cursor", "agent", "cursor-agent", "op")
+PROMPT = re.compile(r"\[q:([^\]]+)\] (choose 1-\d+|y/n|text|enter): ")
+STOP_MARK = re.compile(r"\[host-probe\]\s+(\S*run\.sh .*?)\s+\[act:stop-helper\]")
+HOST_OPEN = re.compile(r"simhost\(([a-z-]+)\): \d+ server\(s\) started; type /exit to quit")
+
+SIM_MARK = ".host-probe-sim"  # only a folder holding this is ever removed by this driver
+
+DEFAULT_ANSWERS = {
+    "continue": "y", "claude-before": "n", "build": "n", "codex-prompt": "n", "since-b": "n",
+    "redo-b": "y", "model-call": "n", "version": "0.0.0-sim", "d-without-b": "y",
+    "protocol": "", "notes": "", "screen-note": "", "delete-base": "DELETE",
+    "restore": "2", "restore-how": "reconnect in /mcp", "no-probe": "2",
+    "interrupted-*": "1", "leftover": "1", "kill-which": "1", "d-kill": "1", "d-first": "1",
+    "use-*": "y", "which-*": "1",
+}
+
+
+class Term:
+    def __init__(self, argv, env, cwd, transcript):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(cwd)
+            os.execve(argv[0], argv, env)
+        self.buf = ""
+        self.recent = ""
+        self.out = open(transcript, "a")
+        self.closed = False
+
+    def pump(self, timeout=0.2):
+        if self.closed:
+            time.sleep(timeout)
+            return False
+        r, _, _ = select.select([self.fd], [], [], timeout)
+        if not r:
+            return True
+        try:
+            data = os.read(self.fd, 65536)
+        except OSError:
+            data = b""
+        if not data:
+            self.closed = True
+            return False
+        text = data.decode(errors="replace")
+        self.buf += text
+        self.recent = (self.recent + text)[-20000:]
+        self.out.write(text)
+        self.out.flush()
+        return True
+
+    def send(self, text):
+        os.write(self.fd, text.encode())
+
+    def hangup(self):
+        os.close(self.fd)
+        self.closed = True
+
+    def wait(self):
+        try:
+            _, st = os.waitpid(self.pid, 0)
+            return os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else st
+        except ChildProcessError:
+            return None
+
+
+def fresh_dir(path):
+    """A new, empty folder of this driver. An existing one is removed only when it holds
+    SIM_MARK (made by this driver); anything else is refused, not removed."""
+    if os.path.lexists(path):
+        if os.path.islink(path) or not os.path.isfile(os.path.join(path, SIM_MARK)):
+            raise SystemExit("[sim] %s exists and was not made by sim.py; not removed. "
+                             "Pick another --work." % path)
+        shutil.rmtree(path)
+    os.makedirs(path)
+    open(os.path.join(path, SIM_MARK), "w").close()
+
+
+class Sim:
+    def __init__(self, name, work, cfg):
+        self.name, self.cfg = name, cfg
+        self.dir = os.path.join(work, name)
+        fresh_dir(self.dir)
+        self.base = os.path.join(self.dir, "base")
+        self.check = os.path.join(self.base, "check")
+        self.reports = os.path.join(self.dir, "reports")
+        self.traps = os.path.join(self.dir, "traps")
+        self.counters = os.path.join(self.dir, "simhost")
+        self.envdir = os.path.join(self.dir, "env")
+        for d in (self.traps, self.counters, self.envdir):
+            os.makedirs(d)
+        for t in TRAPS:
+            p = os.path.join(self.traps, t)
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\necho \"%s $*\" >> \"%s/traps.log\"\nexit 97\n" % (t, self.traps))
+            os.chmod(p, 0o755)
+        self.scenario = os.path.join(self.dir, "scenario.json")
+        with open(self.scenario, "w") as f:
+            json.dump({"dir": self.counters, "hosts": cfg.get("hosts", {})}, f)
+        tmp = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip()
+        self.env = {"HOME": os.environ["HOME"], "USER": os.environ.get("USER", ""),
+                    "LOGNAME": os.environ.get("LOGNAME", os.environ.get("USER", "")),
+                    "PATH": self.traps + ":/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh",
+                    "TERM": "xterm-256color", "TMPDIR": tmp or "/tmp/",
+                    "MCP_HOST_PROBE_SIM_SCENARIO": self.scenario,
+                    # Names a launcher might use for itself: the hosts must get these values.
+                    "HERE": "/terminal/value/of/HERE", "PY": "/terminal/value/of/PY"}
+        if not cfg.get("no_lang"):
+            self.env["LANG"] = "en_US.UTF-8"
+        self.opts = ["--base", self.base, "--sim-host", SIMHOST, "--report-dir", self.reports,
+                     "--sim-wait", str(cfg.get("wait", 1))]
+        self.transcript = os.path.join(self.dir, "transcript.txt")
+        self.gui = None
+        self.failures = []
+        self.answers = dict(DEFAULT_ANSWERS)
+        self.answers.update(cfg.get("answers", {}))
+        self.host_opens = {}
+        self.on_prompt = {}  # qid -> callable, run once before that prompt is answered
+        self.helper_interrupt = cfg.get("helper_interrupt")
+
+    def fail(self, text):
+        self.failures.append(text)
+        print("[sim] FAIL %s: %s" % (self.name, text), flush=True)
+
+    def answer(self, qid, kind, term):
+        if qid == "pid":
+            return self.pick_pid(term.recent)
+        if qid.startswith("gui-start-"):
+            return ("", "gui-open")
+        if qid == "gui-reopen":
+            return ("", "gui-reopen")
+        if qid.startswith("gui-done-"):
+            return ("", "gui-close")
+        for k in (qid, qid.split("-")[0] + "-*"):
+            if k in self.answers:
+                return self.answers[k]
+        if kind.startswith("choose"):
+            return "1"
+        if kind == "y/n":
+            return "y"
+        return ""
+
+    def pick_pid(self, recent):
+        i = recent.rfind("== stop ")
+        part = recent[i:] if i >= 0 else recent
+        m = re.findall(r"with label '([^']*)'", part)
+        want = m[-1] if m else ""
+        rows = re.findall(r"pid (\d+)\s+label (.*?)\s+log (\S+)", part)
+        for pid, label, _ in reversed(rows):
+            if label.strip() == want:
+                return pid
+        return rows[-1][0] if rows else ""
+
+    def gui_open(self):
+        hold = os.path.join(self.dir, "gui.quit")
+        ready = os.path.join(self.dir, "gui.ready")
+        for p in (hold, ready):
+            if os.path.exists(p):
+                os.remove(p)
+        self.gui = subprocess.Popen([SIMHOST, "--as", "cursor-ide", hold, ready], cwd=self.check,
+                                    env=self.env_in_check(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        end = time.time() + 30
+        while not os.path.exists(ready) and time.time() < end:
+            time.sleep(0.1)
+
+    def gui_close(self):
+        if self.gui:
+            open(os.path.join(self.dir, "gui.quit"), "w").close()
+            self.gui.wait(30)
+            self.gui = None
+
+    def drive(self, term, interrupt=None, timeout=600):
+        stop_cmd = None
+        end = time.time() + timeout
+        while time.time() < end:
+            alive = term.pump()
+            found = [(m.start(), kind, m) for kind, m in (
+                ("stop", STOP_MARK.search(term.buf)), ("open", HOST_OPEN.search(term.buf)),
+                ("prompt", PROMPT.search(term.buf))) if m]
+            found.sort(key=lambda x: x[0])
+            kind_m = found[0][1] if found else None
+            m = found[0][2] if found else None
+            if kind_m == "stop":
+                stop_cmd = m.group(1)
+                term.buf = term.buf[m.end():]
+                continue
+            if kind_m == "open":
+                key = m.group(1)
+                term.buf = term.buf[m.end():]
+                self.host_opens[key] = self.host_opens.get(key, 0) + 1
+                if interrupt and interrupt == (key, self.host_opens[key]):
+                    time.sleep(1)
+                    print("\n[sim] closing the terminal while %s is open" % key, flush=True)
+                    term.hangup()
+                    return "interrupted"
+                if stop_cmd:
+                    self.helper(stop_cmd)
+                    stop_cmd = None
+                time.sleep(0.3)
+                term.send("/exit\n")
+                continue
+            if kind_m == "prompt":
+                qid, kind = m.group(1), m.group(2)
+                term.buf = term.buf[m.end():]
+                if interrupt == ("prompt", qid):
+                    print("\n[sim] closing the terminal at the prompt %s" % qid, flush=True)
+                    term.hangup()
+                    return "interrupted"
+                hook = self.on_prompt.pop(qid, None)
+                if hook:
+                    hook()
+                a = self.answer(qid, kind, term)
+                if isinstance(a, tuple):
+                    if a[1] == "gui-close":
+                        self.gui_close()
+                    if a[1] == "gui-reopen":
+                        self.gui_close()
+                        self.gui_open()
+                    term.send("\n")
+                    if a[1] == "gui-open":
+                        time.sleep(0.3)
+                        self.gui_open()
+                else:
+                    term.send(a + "\n")
+                continue
+            if not alive:
+                return "exited"
+        self.fail("timeout in %s" % term.out.name)
+        term.hangup()
+        return "timeout"
+
+    def helper(self, cmd):
+        argv = ["/bin/bash"] + shlex.split(cmd)
+        if self.helper_interrupt:
+            # The user closes the second terminal at this prompt, then runs the helper again.
+            want, self.helper_interrupt = self.helper_interrupt, None
+            t = Term(argv, self.env, self.dir, self.transcript)
+            r = self.drive(t, interrupt=want)
+            t.wait()
+            if r != "interrupted":
+                self.fail("the stop helper was not interrupted at %s" % (want,))
+            print("\n[sim] ===== %s: the stop helper again =====" % self.name, flush=True)
+        t = Term(argv, self.env, self.dir, self.transcript)
+        self.drive(t)
+        t.wait()
+
+    def side(self, command, opts=None):
+        """Another terminal, while the main one waits: run it to its end; (rc, output)."""
+        print("\n[sim] ===== %s: run.sh %s (another terminal) =====" % (self.name, command), flush=True)
+        t = Term(["/bin/bash", RUN] + (self.opts if opts is None else opts) + [command],
+                 self.env, self.dir, self.transcript)
+        r = self.drive(t, timeout=120)
+        out = t.recent
+        rc = t.wait()
+        return rc, out, r
+
+    def run(self, command, interrupt=None):
+        print("\n[sim] ===== %s: run.sh %s =====" % (self.name, command), flush=True)
+        t = Term(["/bin/bash", RUN] + self.opts + [command], self.env, self.dir, self.transcript)
+        r = self.drive(t, interrupt=interrupt)
+        rc = t.wait()
+        if r == "interrupted":
+            time.sleep(2)
+        if self.gui:
+            self.gui_close()
+        return rc
+
+    def extra_claude(self):
+        print("\n[sim] ===== %s: a Claude Code launch outside the script =====" % self.name, flush=True)
+        subprocess.run([SIMHOST, "--as", "claude"], cwd=self.check, env=self.env_in_check(),
+                       input="/exit\n", text=True, stdout=subprocess.DEVNULL)
+
+    def env_in_check(self):
+        """The driver's own launches (Cursor (IDE), the extra launch): as from a shell in CHECK."""
+        env = dict(self.env)
+        env["PWD"] = self.check
+        return env
+
+    def state(self):
+        with open(os.path.join(self.base, "walkthrough-state.json")) as f:
+            return json.load(f)
+
+    def checks(self):
+        tl = os.path.join(self.traps, "traps.log")
+        if os.path.exists(tl):
+            self.fail("a stub ran: %s" % open(tl).read().strip())
+        left = [l for l in subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True,
+                                          text=True).stdout.splitlines()
+                if (PROBE + " serve ") in l and self.base in l]
+        if left:
+            self.fail("probe processes left: %s" % left)
+        user = os.environ.get("USER", "")
+        tmp = self.env["TMPDIR"]
+        secret_bits = [os.environ["HOME"]]
+        if user:
+            secret_bits.append(user)
+        m = re.match(r"^/var/folders/([^/]+)/([^/]+)/", tmp)
+        if m:
+            secret_bits += [m.group(1) + "/" + m.group(2)]
+        secret_bits += self.cfg.get("extra_secrets", [])
+        for name in ("report-1.txt", "report-2.txt"):
+            p = os.path.join(self.reports, name)
+            if not os.path.exists(p):
+                continue
+            text = open(p).read()
+            for bit in secret_bits:
+                if bit and bit in text:
+                    self.fail("%s holds %r" % (name, bit[:4] + "..."))
+        self.check_env()
+
+    def check_env(self):
+        allowed = {"PWD", "OLDPWD", "SHLVL", "_", "MCP_SDK_GENERATION", "MCP_PROTOCOL_NEGOTIATION"}
+        n = 0
+        for f in sorted(os.listdir(self.envdir)):
+            got = {}
+            with open(os.path.join(self.envdir, f)) as fh:
+                for line in fh.read().splitlines():
+                    k, sep, v = line.partition("=")
+                    if sep:
+                        got[k] = v
+            n += 1
+            diff = sorted(k for k in set(got) | set(self.env)
+                          if k not in allowed and got.get(k) != self.env.get(k))
+            if diff:
+                self.fail("%s: the environment differs from the terminal's in %s" % (f, diff))
+            if got.get("PWD") != self.check:
+                self.fail("%s: PWD is not the check folder" % f)
+        print("[sim] %s: checked %d environment dump(s) of the mock host" % (self.name, n), flush=True)
+
+    def expect_round(self, st, rid, status, note=None):
+        rec = st["rounds"].get(rid)
+        if not rec:
+            self.fail("round %s missing" % rid)
+            return None
+        if rec["status"] != status:
+            self.fail("round %s is %s, not %s" % (rid, rec["status"], status))
+        if note and not any(note in n for n in rec["notes"]):
+            self.fail("round %s has no note with %r (%s)" % (rid, note, rec["notes"]))
+        return rec
+
+    def expect_report(self, stage, text):
+        p = os.path.join(self.reports, "report-%d.txt" % stage)
+        if not os.path.exists(p) or text not in open(p).read():
+            self.fail("report-%d.txt has no %r" % (stage, text))
+
+
+def first(rec, label):
+    for b in rec["runs"]:
+        if b["label"] == label:
+            return b["fields"].get("first message", "")
+    return "(none)"
+
+
+def import_walk():
+    sys.path.insert(0, HERE)
+    sys.dont_write_bytecode = True  # no __pycache__ in the repository
+    import walk  # noqa: E402
+    return walk
+
+
+def start_foreign(s):
+    """A probe of another BASE (same probe binary and label, another log folder)."""
+    d = os.path.join(s.dir, "foreign", "log")
+    os.makedirs(d)
+    return subprocess.Popen([PROBE, "serve", "--log", os.path.join(d, "claude-code.jsonl"),
+                             "--label", "claude-code"], stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def check_foreign(s, p):
+    walk = import_walk()
+
+    class C:
+        probe = PROBE
+        logdir = os.path.join(s.base, "log")
+    if any(x["pid"] == p.pid for x in walk.probe_processes(C())):
+        s.fail("a probe of another BASE was listed")
+    if walk.send_signal(C(), p.pid, "TERM"):
+        s.fail("send_signal sent to a probe of another BASE")
+    if p.poll() is not None:
+        s.fail("the probe of another BASE was stopped")
+    if re.search(r"pid %d\s" % p.pid, open(s.transcript).read()):
+        s.fail("the probe of another BASE was shown to the user")
+
+
+def sc_initialize(s):
+    s.run("stage1")
+    foreign = start_foreign(s)
+    try:
+        s.run("stage2")
+        check_foreign(s, foreign)
+        initialize_checks(s)
+        s.run("cleanup")
+        check_foreign(s, foreign)
+    finally:
+        foreign.kill()
+        foreign.wait()
+    if os.path.exists(s.base):
+        s.fail("cleanup did not remove BASE")
+
+
+def initialize_checks(s):
+    st = s.state()
+    for rid in ("claude-A", "claude-B", "codex", "cursor-ide", "cursor-agent", "claude-D",
+                "codex-stop", "cursor-ide-stop"):
+        s.expect_round(st, rid, "done")
+    s.expect_round(st, "codex-variants", "not-run")
+    s.expect_round(st, "cursor-ide-variants", "not-run")
+    s.expect_round(st, "claude-D2", "not-run", "no server started with server/discover")
+    sess = st["rounds"]["codex-stop"].get("stop_sessions", [])
+    if [x.get("mode") for x in sess] != ["normal", "sigkill-first"]:
+        s.fail("codex-stop sessions: %s" % [x.get("mode") for x in sess])
+    if len(st["rounds"]["codex-stop"]["runs"]) != 2:
+        s.fail("codex-stop: %d runs, not 2" % len(st["rounds"]["codex-stop"]["runs"]))
+    per_step = [len(x.get("runs", [])) for x in st["rounds"]["codex-stop"]["steps"]]
+    if per_step != [1, 1]:
+        s.fail("codex-stop: runs per launch %s, not [1, 1]" % per_step)
+    cur = st["rounds"]["cursor-ide-stop"]["stop_sessions"][0]["stops"]
+    if [(x["label"], x["signal"]) for x in cur] != [("cursor", "TERM"), ("cursor notype", "KILL")]:
+        s.fail("cursor-ide-stop stops: %s" % [(x["label"], x["signal"]) for x in cur])
+    cl = st["rounds"]["claude-D"]["stop_sessions"][0]["stops"]
+    # The helper was closed at "screen" of the first stop and run again: it must go on
+    # observing that SIGTERM, not send another one.
+    if [x["signal"] for x in cl] != ["TERM", "KILL"] or cl[0]["label"] != "claude-code":
+        s.fail("claude-D stops: %s" % [(x["label"], x["signal"]) for x in cl])
+    if cl and sorted(cl[0].get("watch", {})) != ["after-screen", "model", "screen", "wait-1", "wait-2"]:
+        s.fail("claude-D first stop, stages: %s" % cl[0].get("watch"))
+    if "resuming: the stops of this session so far (1 of at most 5)" not in open(s.transcript).read():
+        s.fail("the resumed helper did not show the stop sent before")
+    if not os.path.exists(os.path.join(s.base, "log", "cursor-agent.jsonl")):
+        s.fail("cursor-agent.jsonl was not split off")
+    a = st["rounds"]["claude-A"]["steps"][0]
+    if a.get("servers") != ["probe"] or a.get("runs") != [st["rounds"]["claude-A"]["runs"][0]["run"]] \
+            or not a.get("host_version", "").startswith("simhost-claude"):
+        s.fail("the section 6.1 record of A: %s" % {k: a.get(k) for k in ("servers", "runs", "host_version")})
+    s.expect_report(1, "round D counts from round B: due before")
+    s.expect_report(1, "== section 6.1: the launches")
+    s.expect_report(1, "21 env TMPDIR:")
+    s.expect_report(2, "SIGKILL")
+
+
+def sc_discover(s):
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    s.expect_round(st, "codex-variants", "done")
+    s.expect_round(st, "cursor-ide-variants", "done")
+    s.expect_round(st, "cursor-agent", "done", "no variant round for cursor-agent")
+    b = st["rounds"]["claude-B"]
+    for label in ("claude-code", "claude-code 32022", "claude-code 32603"):
+        if not first(b, label).startswith("server/discover"):
+            s.fail("B %s: %s" % (label, first(b, label)))
+    d2 = s.expect_round(st, "claude-D2", "done")
+    if d2 and not first(d2, "claude-code").startswith("initialize"):
+        s.fail("D2 claude-code: %s" % first(d2, "claude-code"))
+    plan = st["rounds"]["claude-D"]["stop_sessions"][0]["plan"]
+    if plan["first"] != "claude-code" or len(plan["controls"]) != 1:
+        s.fail("D plan: %s" % plan)
+    stops = st["rounds"]["codex-stop"]["stop_sessions"][0]["stops"]
+    if [x["signal"] for x in stops] != ["TERM", "KILL"] or not stops[0].get("restarted"):
+        s.fail("codex-stop stops: %s" % [(x["label"], x["signal"], x.get("restarted")) for x in stops])
+    if not os.path.exists(os.path.join(s.base, "log", "cursor-ide-variants.jsonl")):
+        s.fail("cursor-ide-variants.jsonl missing")
+    restore = st["rounds"]["cursor-ide-stop"]["stop_sessions"][0].get("restore") or {}
+    if restore.get("result") != "done" or "new_runs" not in restore:
+        s.fail("step 7 (b) was not recorded: %s" % restore)
+    s.expect_report(2, "== round D and round D2")
+    s.expect_report(1, "5  -32022: codex 32022: answered with error -32022; next: initialize")
+
+
+def sc_noreturn(s):
+    s.run("stage1")
+    st = s.state()
+    s.expect_round(st, "codex-variants", "done")
+    s.expect_report(1, "codex 32603: answered with error -32603; next: nothing")
+    s.expect_report(1, "claude-code 32022: answered with error -32022; next: nothing")
+
+
+def sc_nostart(s):
+    s.run("stage1")
+    st = s.state()
+    s.expect_round(st, "claude-A", "not-run", "had loaded this probe before")
+    s.expect_round(st, "codex", "done", "the optional prompt")
+    s.expect_round(st, "codex-variants", "not-run")
+    r = s.expect_round(st, "cursor-agent-interactive", "done")
+    if r and not r["runs"]:
+        s.fail("the interactive cursor-agent recorded no run")
+    s.expect_report(1, "(no run of the probe was recorded)")
+    s.run("status")
+    if "stage 1: 20" not in open(s.transcript).read():
+        s.fail("status did not show stage 1 as finished")
+
+
+def sc_prepare(s):
+    s.run("stage1", interrupt=("prompt", "use-codex"))
+    st = s.state()
+    if st.get("prepared"):
+        s.fail("the state says prepared after an interrupted preparation")
+    s.run("stage1")
+    st = s.state()
+    s.expect_round(st, "claude-A", "done")
+    s.expect_round(st, "cursor-agent", "done")
+    if not all(h.get("use") for h in st["hosts"].values()):
+        s.fail("hosts after the resumed preparation: %s" % st["hosts"])
+
+
+def sc_resume(s):
+    s.run("stage1", interrupt=("claude", 1))
+    s.run("stage1", interrupt=("codex", 1))
+    s.run("stage1")
+    s.run("stage1")
+    st = s.state()
+    a = s.expect_round(st, "claude-A", "done", "not repeated")
+    if a and len(a["steps"]) != 1:
+        s.fail("claude-A was launched %d times" % len(a["steps"]))
+    s.expect_round(st, "codex", "done")
+    if "stage 1 is complete" not in open(s.transcript).read():
+        s.fail("the last stage1 did not say it was complete")
+    s.extra_claude()
+    # The repeated B is closed, then the terminal is closed at its first question.
+    s.run("stage2", interrupt=("prompt", "trust"))
+    st = s.state()
+    s.expect_round(st, "claude-B-redo", "launched")
+    s.run("status")
+    s.run("stage2")
+    st = s.state()
+    r = s.expect_round(st, "claude-B-redo", "done", "collected later, not repeated")
+    if r and len(r["steps"]) != 1:
+        s.fail("claude-B-redo was launched %d times" % len(r["steps"]))
+    d = s.expect_round(st, "claude-D", "done")
+    if d and d.get("b_round") != "claude-B-redo":
+        s.fail("D counted from %s, not the repeated B" % d.get("b_round"))
+    if not any("Claude Code run(s) of the probe after round B" in n for n in st["notes"]):
+        s.fail("the extra launch was not noticed: %s" % st["notes"])
+    if "7 days after round B (again)" not in open(s.transcript).read():
+        s.fail("status did not count the deadline from the repeated B")
+    s.expect_report(2, "round D counts from round B (again)")
+
+
+def sc_lock(s):
+    """A second terminal on the same BASE while stage 1 waits to start A."""
+    res = {}
+
+    def others():
+        for c in ("stage1", "stage2", "cleanup"):
+            res[c] = s.side(c)
+    s.on_prompt["start-claude-A"] = others
+    s.run("stage1")
+    for c, (rc, out, r) in sorted(res.items()):
+        if rc != 1 or "another terminal is running" not in out:
+            s.fail("%s in a second terminal: rc %s, %r" % (c, rc, out[-200:]))
+    st = s.state()
+    a = s.expect_round(st, "claude-A", "done")
+    if a and len(a["steps"]) != 1:
+        s.fail("claude-A was launched %d times" % len(a["steps"]))
+    rc, out, _ = s.side("stop")
+    if rc != 1 or "no stage is running" not in out:
+        s.fail("stop with no stage running: rc %s, %r" % (rc, out[-200:]))
+
+
+def sc_paths(s):
+    """The simulation refuses a host other than simhost.sh, and folders of the real run,
+    before it writes anything."""
+    home = os.environ["HOME"]
+    real_base = os.path.join(home, "mcp-host-probe-check")
+    real_rep = os.path.join(ROOT, "bin", "manual", "host-probe")
+    ok = ["--sim-host", SIMHOST]
+    cases = [
+        ("another host", ["--base", s.base, "--sim-host", "/bin/echo", "--report-dir", s.reports],
+         "--sim-host must be"),
+        ("BASE = the real BASE", ["--base", real_base] + ok + ["--report-dir", s.reports], "keep clear"),
+        ("BASE inside the real BASE", ["--base", os.path.join(real_base, "sim")] + ok
+         + ["--report-dir", s.reports], "keep clear"),
+        ("BASE above the real BASE", ["--base", home] + ok + ["--report-dir", s.reports], "keep clear"),
+        ("reports = the real ones", ["--base", s.base] + ok + ["--report-dir", real_rep], "keep clear"),
+        ("reports inside the real ones", ["--base", s.base] + ok
+         + ["--report-dir", os.path.join(real_rep, "x")], "keep clear"),
+        ("reports above the real ones", ["--base", s.base] + ok
+         + ["--report-dir", os.path.join(ROOT, "bin")], "keep clear"),
+    ]
+    watched = [real_base, os.path.join(real_base, "sim"), real_rep, os.path.join(real_rep, "x"),
+               s.base, s.reports]
+    before = [(p, os.path.lexists(p), os.listdir(p) if os.path.isdir(p) else None) for p in watched]
+    for name, opts, want in cases:
+        rc, out, r = s.side("stage1", opts=opts)
+        if rc != 1 or want not in out:
+            s.fail("%s: rc %s, %r" % (name, rc, out[-200:]))
+    after = [(p, os.path.lexists(p), os.listdir(p) if os.path.isdir(p) else None) for p in watched]
+    if before != after:
+        s.fail("something was written: %s" % [a for a, b in zip(after, before) if a != b])
+
+
+def sc_bnorun(s):
+    s.run("stage1")
+    s.run("stage2")
+    st = s.state()
+    s.expect_round(st, "claude-D", "not-run", "recorded no run, and D was declined")
+    s.expect_round(st, "claude-D2", "not-run")
+    if not any("recorded no run; going on with D: no" in n for n in st["notes"]):
+        s.fail("the answer about B without runs was not kept: %s" % st["notes"])
+
+
+SCENARIOS = {
+    "initialize": ({"no_lang": True, "helper_interrupt": ("prompt", "screen")}, sc_initialize),
+    "discover": ({"hosts": {
+        "claude": [{}, {"first": "discover"}, {"first": "discover"},
+                   {"first": "discover", "first_by": {"probe": "initialize"}}],
+        "codex": [{"first": "discover", "server_env": {"HOME": "/opt/accounts/simotheruser"}},
+                  {"first": "discover"}, {"first": "discover", "restart": 1}],
+        "cursor-ide": [{"first": "discover"}],
+        "cursor-agent": [{"first": "discover"}],
+    }, "answers": {"d-kill": "1", "restore": "1"}, "extra_secrets": ["simotheruser"]}, sc_discover),
+    "noreturn": ({"hosts": {
+        "claude": [{}, {"first": "discover", "noreturn": [-32022, -32603]}],
+        "codex": [{"first": "discover"}, {"first": "discover", "noreturn": [-32603]}],
+    }}, sc_noreturn),
+    "nostart": ({"hosts": {
+        "codex": [{"start": False}],
+        "cursor-agent": [{"start": False}, {"start": False}, {}],
+    }, "answers": {"claude-before": "y"}}, sc_nostart),
+    "resume": ({"answers": {"interrupted-codex": "2"}}, sc_resume),
+    "prepare": ({}, sc_prepare),
+    "lock": ({}, sc_lock),
+    "paths": ({}, sc_paths),
+    "bnorun": ({"hosts": {"claude": [{}, {"start": False}]}, "answers": {"d-without-b": "n"}}, sc_bnorun),
+}
+
+
+def check_no_tty(work):
+    """run.sh must start nothing without a terminal (the real mode's guard)."""
+    d = os.path.join(work, "notty")
+    fresh_dir(d)
+    traps = os.path.join(d, "traps")
+    os.makedirs(traps)
+    for t in TRAPS:
+        p = os.path.join(traps, t)
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\necho \"%s $*\" >> \"%s/traps.log\"\nexit 97\n" % (t, traps))
+        os.chmod(p, 0o755)
+    env = {"HOME": os.path.join(d, "home"), "PATH": traps + ":/usr/bin:/bin"}
+    os.makedirs(env["HOME"])
+    bad = []
+    for args in (["stage1"], ["stage2"], ["stop"], ["cleanup"]):
+        p = subprocess.run(["/bin/bash", RUN] + args, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True)
+        if p.returncode != 1 or "must be a terminal" not in p.stderr:
+            bad.append("%s: rc %s %s" % (args, p.returncode, p.stderr.strip()))
+    if os.path.exists(os.path.join(traps, "traps.log")) or os.listdir(env["HOME"]):
+        bad.append("something ran or was written")
+    return bad
+
+
+def check_guard():
+    walk = import_walk()
+
+    class C:
+        sim = True
+        host_env = {"PATH": "/usr/bin"}
+    try:
+        walk.resolve_host_name(C(), "claude")
+    except walk.SimGuard:
+        return []
+    return ["resolve_host_name did not refuse in the simulation"]
+
+
+def refused(walk, fn, *args):
+    try:
+        fn(*args)
+    except walk.Abort:
+        return True
+    return False
+
+
+def check_units(work):
+    """check_removable, the --work check and the version filter, without a terminal."""
+    walk = import_walk()
+    bad = []
+    home = os.environ["HOME"]
+    real_base = os.path.join(home, "mcp-host-probe-check")
+    real_rep = os.path.join(ROOT, "bin", "manual", "host-probe")
+    for p in (real_base, os.path.join(real_base, "x"), real_rep, os.path.join(real_rep, "x"),
+              home, os.path.join(ROOT, "bin")):
+        if not refused(walk, walk.check_sim_paths, [p], home):
+            bad.append("--work %s was not refused" % p)
+    if refused(walk, walk.check_sim_paths, [work], home):
+        bad.append("--work %s was refused" % work)
+
+    d = os.path.join(work, "units")
+    fresh_dir(d)
+
+    def base_with_state(name, state_base):
+        b = os.path.join(d, name)
+        os.makedirs(b)
+        with open(os.path.join(b, walk.STATE_NAME), "w") as f:
+            json.dump({"marker": walk.MARKER, "base": state_base or b}, f)
+        return b
+    good = base_with_state("good", None)
+    if refused(walk, walk.check_removable, good, home, os.path.join(good, walk.STATE_NAME)):
+        bad.append("check_removable refused a BASE of its own")
+    other = base_with_state("other", good)
+    if not refused(walk, walk.check_removable, other, home, os.path.join(other, walk.STATE_NAME)):
+        bad.append("check_removable took the state of another folder")
+    linked = os.path.join(d, "linked")
+    os.makedirs(linked)
+    os.symlink(os.path.join(good, walk.STATE_NAME), os.path.join(linked, walk.STATE_NAME))
+    if not refused(walk, walk.check_removable, linked, home, os.path.join(linked, walk.STATE_NAME)):
+        bad.append("check_removable took a linked state")
+    os.symlink(good, os.path.join(d, "base-link"))
+    link = os.path.join(d, "base-link")
+    if not refused(walk, walk.check_removable, link, home, os.path.join(link, walk.STATE_NAME)):
+        bad.append("check_removable took a linked BASE")
+    for p in ("/", home, ROOT, os.path.dirname(ROOT)):
+        if not refused(walk, walk.check_removable, p, home, os.path.join(p, walk.STATE_NAME)):
+            bad.append("check_removable did not refuse %s" % p)
+
+    for line in ("2.1.3 (Claude Code)", "codex-cli 0.46.0", "simhost-claude 0.0.0 (mock host)",
+                 "2025.09.18-7ae6800"):
+        if not walk.VERSION_LINE.match(line):
+            bad.append("the version line %r was not kept" % line)
+    for line in ("fetch https://user:token@example.com/v1.2 failed", "error in /opt/x/1.2",
+                 "user@host 1.2", ""):
+        if walk.VERSION_LINE.match(line):
+            bad.append("the line %r was taken as a version" % line)
+    return bad
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--work", required=True)
+    ap.add_argument("names", nargs="*")
+    a = ap.parse_args()
+    if not os.access(PROBE, os.X_OK):
+        print("[sim] build the probe first: tools/mcp-host-probe/build-darwin.sh")
+        return 1
+    work = os.path.abspath(a.work)
+    walk = import_walk()
+    try:
+        # Before anything is written: not the real BASE or reports, nor in or above them.
+        walk.check_sim_paths([work], os.environ["HOME"])
+    except walk.Abort as e:
+        print("[sim] %s" % e)
+        return 2
+    os.makedirs(work, exist_ok=True)
+    results = []
+    bad = check_no_tty(work) + check_guard()
+    results.append(("no-tty and name-lookup guards", bad))
+    results.append(("unit checks (removal, --work, version)", check_units(work)))
+    for name in a.names or list(SCENARIOS):
+        cfg, fn = SCENARIOS[name]
+        s = Sim(name, work, cfg)
+        try:
+            fn(s)
+        except Exception as e:  # report and go on with the next scenario
+            s.fail("%s: %s" % (type(e).__name__, e))
+        s.checks()
+        results.append((name, s.failures))
+    print("\n[sim] ===== results =====")
+    for name, fails in results:
+        print("[sim] %-32s %s" % (name, "PASS" if not fails else "FAIL (%d)" % len(fails)))
+        for f in fails:
+            print("[sim]     %s" % f)
+    return 0 if all(not f for _, f in results) else 1
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    sys.exit(main())
