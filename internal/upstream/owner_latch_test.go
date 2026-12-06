@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -92,6 +94,174 @@ func TestOwnerLatchDuringDial(t *testing.T) {
 	if !errors.Is(err, ErrNotVerified) {
 		t.Fatalf("Dial = %v, want an error that wraps ErrNotVerified", err)
 	}
+}
+
+// TestOwnerStopDuringDial: Stop is called while a Dial is between the dial
+// and the check after it, and the child closes its listener as it stops (or
+// exits). The hub does that when it stops while http.Transport is still
+// finishing a dial that it started for a request that then took a kept-alive
+// connection (seen once in the CI of main, 2026-12-06: TestHubFlow of
+// internal/cli). The listener is gone because the hub asked for it: Dial
+// returns no connection and an error that does not wrap ErrNotVerified, logs
+// no failed check, and does not latch. Without Stop, the same gap stays a
+// failed check: the child closing its listener and staying alive (R3), or
+// exiting on its own.
+func TestOwnerStopDuringDial(t *testing.T) {
+	t.Parallel()
+	const failedCheck = "could not be verified"
+	for _, tc := range []struct {
+		name string
+		stop bool // the hook calls Stop before the child closes its listener
+		exit bool // the child also exits, and the hook waits for Done
+	}{
+		{"Stop, the child closes its listener", true, false},
+		{"Stop, the child exits", true, true},
+		{"no Stop, the child closes its listener", false, false},
+		{"no Stop, the child exits on its own", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			var flags []string
+			if tc.exit {
+				flags = append(flags, "-exit-after-close")
+			}
+			spec := h.ownerSpec(flags...)
+			var u *execUpstream
+			stopped := make(chan error, 1)
+			var once sync.Once
+			var hookErr error
+			// With Stop, the stop is held at its SIGTERM until release is
+			// closed: after the Dials, or when the test ends early. Nothing
+			// kills the child while the hook has it close its listener and
+			// while the Dials check. The SIGTERM itself never reaches the
+			// child (the hook decides when the listener goes away); after
+			// release, StopGrace has passed and the stop goes on to SIGKILL,
+			// or ends because the child has exited.
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			releaseStop := func() { releaseOnce.Do(func() { close(release) }) }
+			defer releaseStop()
+			hooks := defaultExecHooks
+			hooks.kill = func(pid int, sig syscall.Signal) error {
+				if sig == syscall.SIGTERM {
+					if tc.stop {
+						<-release
+					}
+					return nil
+				}
+				return syscall.Kill(pid, sig)
+			}
+			hooks.afterDial = func() {
+				once.Do(func() { hookErr = stopDuringDial(u, tc.stop, tc.exit, stopped) })
+			}
+			opts := h.opts()
+			opts.StopGrace = 100 * time.Millisecond
+			up, err := h.run(context.Background(), &spec, opts, hooks)
+			if err != nil {
+				t.Fatalf("startExec: %v", err)
+			}
+			h.stopAtCleanup(up)
+			u = up.(*execUpstream)
+			child := h.proc("child")
+
+			conn, err := u.Dial(context.Background())
+			if hookErr != nil {
+				t.Fatalf("the hook could not set the scene: %v", hookErr)
+			}
+			if err == nil {
+				_ = conn.Close()
+				t.Fatal("Dial returned a connection although the listener was gone after the dial")
+			}
+
+			if !tc.stop {
+				if !errors.Is(err, ErrNotVerified) {
+					t.Fatalf("Dial = %v, want an error that wraps ErrNotVerified", err)
+				}
+				h.requireOwnerLog("after_dial")
+				waitDone(t, u)
+				if tc.exit {
+					requireExitError(t, u.Err(), 0, "")
+				} else if !errors.Is(u.Err(), ErrNotVerified) {
+					t.Fatalf("Err() = %v, want one that wraps ErrNotVerified", u.Err())
+				}
+				if _, err := stopNow(t, u); err != nil {
+					t.Fatalf("Stop: %v", err)
+				}
+				requireGone(t, "the child", child.witness)
+				return
+			}
+
+			if errors.Is(err, ErrNotVerified) {
+				t.Fatalf("Dial = %v, want an error that does not wrap ErrNotVerified (the hub stopped the upstream)", err)
+			}
+			// A second Dial meets no listener either, and is refused the
+			// same way: nothing latched.
+			if conn, err := u.Dial(context.Background()); err == nil {
+				_ = conn.Close()
+				t.Fatal("a second Dial returned a connection")
+			} else if errors.Is(err, ErrNotVerified) {
+				t.Fatalf("second Dial = %v, want an error that does not wrap ErrNotVerified", err)
+			}
+			u.mu.Lock()
+			latched := u.latched
+			u.mu.Unlock()
+			if latched != nil {
+				t.Fatalf("the failed check latched (%v) while the upstream was being stopped", latched)
+			}
+			if !tc.exit {
+				// The scene was the one of the CI run: the listener closed,
+				// the child still alive.
+				requireAlive(t, "the child", child.witness)
+			}
+			releaseStop()
+			if err := <-stopped; err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+			requireGone(t, "the child", child.witness)
+			if err := u.Err(); err != nil {
+				t.Fatalf("Err() = %v, want nil (Stop was called)", err)
+			}
+			if logs := h.logs.String(); strings.Contains(logs, failedCheck) {
+				t.Fatalf("a failed owner check was logged while the upstream was being stopped:\n%s", logs)
+			}
+		})
+	}
+}
+
+// stopDuringDial sets the scene of TestOwnerStopDuringDial from the hook
+// between the dial and the check after it: with stop, it starts Stop in the
+// background and waits until Stop has marked itself (stopFirst); then it has
+// the child close its listener and, with exit, waits until the child has
+// exited (the child exits by itself after /close).
+func stopDuringDial(u *execUpstream, stop, exit bool, stopped chan<- error) error {
+	if stop {
+		go func() { stopped <- u.Stop(context.Background()) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			u.mu.Lock()
+			marked := u.stopFirst
+			u.mu.Unlock()
+			if marked {
+				break
+			}
+			if time.Now().After(deadline) {
+				return errors.New("Stop did not mark itself")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if err := postTo(u.URL().String() + "/close"); err != nil {
+		return err
+	}
+	if exit {
+		select {
+		case <-u.Done():
+		case <-time.After(10 * time.Second):
+			return errors.New("the child did not exit after /close")
+		}
+	}
+	return nil
 }
 
 // TestOwnerLatchErr checks the contract of Err with the latch of a failed
