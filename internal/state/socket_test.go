@@ -1,6 +1,8 @@
 package state
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,15 +27,70 @@ func openDeepDir(t *testing.T) (d *Dir, tmp string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if own, fallback := len(filepath.Join(d.Path, "hub.sock")), len(fallbackPath(tmp, d.Key)); own <= fallback {
+	if own, fallback := len(filepath.Join(d.Path, "hub.sock")), len(fallbackPath(tmp, d)); own <= fallback {
 		t.Fatalf("hub.sock (%d bytes) is not longer than the fallback (%d bytes)", own, fallback)
 	}
 	return d, tmp
 }
 
-// fallbackPath is the path ChooseFallbackSocket should choose below tmp.
-func fallbackPath(tmp, key string) string {
-	return filepath.Join(tmp, fmt.Sprintf("mcp-repo-relay-%d", os.Geteuid()), key+".sock")
+// fallbackPath is the path ChooseFallbackSocket should choose for d below
+// tmp: the name is the first 16 hexadecimal digits of
+// sha256("fallback-socket\x00" + d.Path), written out here again.
+func fallbackPath(tmp string, d *Dir) string {
+	sum := sha256.Sum256([]byte("fallback-socket\x00" + d.Path))
+	return filepath.Join(tmp, fmt.Sprintf("mcp-repo-relay-%d", os.Geteuid()), hex.EncodeToString(sum[:8])+".sock")
+}
+
+func TestFallbackSocketName(t *testing.T) {
+	// Fixed examples, computed outside Go:
+	// perl -MDigest::SHA=sha256_hex -e 'print substr(sha256_hex("fallback-socket\0<path>"),0,16)'
+	for path, want := range map[string]string{
+		"/state/mcp-repo-relay/0123456789abcdef":  "1ad75035f687e6a8.sock",
+		"/state2/mcp-repo-relay/0123456789abcdef": "5a5dd181fb5a0467.sock",
+	} {
+		if got := fallbackSocketName(path); got != want {
+			t.Errorf("fallbackSocketName(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestChooseFallbackSocketPerStateDir(t *testing.T) {
+	// Two state directories of one key (two state homes) under one TMPDIR
+	// choose different paths in the same directory, as long as the key's
+	// <key>.sock. One state directory chooses the same path every time.
+	base := realTempDir(t)
+	tmp := filepath.Join(base, "tmp")
+	mkdirMode(t, tmp, 0o755)
+	key := Key("/repo", "github", []byte(t.Name()))
+	env := []string{"TMPDIR=" + tmp}
+	var paths []string
+	for _, home := range []string{"state-a", "state-b"} {
+		d, err := Open(filepath.Join(base, home), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := d.ChooseFallbackSocket(env, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := d.ChooseFallbackSocket(env, 1000)
+		if err != nil || again != first {
+			t.Errorf("%s: ChooseFallbackSocket again = %q, %v; want %q", home, again, err, first)
+		}
+		if want := fallbackPath(tmp, d); first != want {
+			t.Errorf("%s: ChooseFallbackSocket = %q, want %q", home, first, want)
+		}
+		if len(filepath.Base(first)) != len(key+".sock") {
+			t.Errorf("%s: name %q is not as long as %q", home, filepath.Base(first), key+".sock")
+		}
+		paths = append(paths, first)
+	}
+	if paths[0] == paths[1] {
+		t.Errorf("two state directories of one key chose the same path %q", paths[0])
+	}
+	if filepath.Dir(paths[0]) != filepath.Dir(paths[1]) {
+		t.Errorf("the paths %q and %q are in different directories", paths[0], paths[1])
+	}
 }
 
 // writeRecord writes the socket-path record of d by hand.
@@ -60,7 +117,7 @@ func TestSocketPathOwn(t *testing.T) {
 func TestChooseFallbackSocket(t *testing.T) {
 	d, tmp := openDeepDir(t)
 	env := []string{"TMPDIR=" + tmp, "HOME=/nonexistent"}
-	want := fallbackPath(tmp, d.Key)
+	want := fallbackPath(tmp, d)
 	limit := len(want)
 
 	// Before a relay has chosen: no path, no error.
@@ -104,7 +161,7 @@ func TestChooseFallbackSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := other.ChooseFallbackSocket(env, limit); err != nil || got != fallbackPath(tmp, other.Key) {
+	if got, err := other.ChooseFallbackSocket(env, limit); err != nil || got != fallbackPath(tmp, other) {
 		t.Errorf("ChooseFallbackSocket for another key = %q, %v", got, err)
 	}
 	writeRecord(t, d, "/stale/x.sock\n")
@@ -118,7 +175,7 @@ func TestChooseFallbackSocket(t *testing.T) {
 
 func TestChooseFallbackSocketTooLong(t *testing.T) {
 	d, tmp := openDeepDir(t)
-	want := fallbackPath(tmp, d.Key)
+	want := fallbackPath(tmp, d)
 	_, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + tmp}, len(want)-1)
 	if err == nil {
 		t.Fatal("ChooseFallbackSocket accepted a path over the limit")
@@ -138,7 +195,7 @@ func TestChooseFallbackSocketTooLong(t *testing.T) {
 func TestChooseFallbackSocketNotPrivate(t *testing.T) {
 	check := func(t *testing.T, d *Dir, tmp string) {
 		t.Helper()
-		want := fallbackPath(tmp, d.Key)
+		want := fallbackPath(tmp, d)
 		if _, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + tmp}, len(want)); !errors.Is(err, ErrNotPrivate) {
 			t.Errorf("ChooseFallbackSocket: error %v, want ErrNotPrivate", err)
 		}
@@ -150,7 +207,7 @@ func TestChooseFallbackSocketNotPrivate(t *testing.T) {
 	t.Run("modes", func(t *testing.T) {
 		for _, mode := range []fs.FileMode{0o755, 0o750, 0o710, 0o701, 0o770, 0o777} {
 			d, tmp := openDeepDir(t)
-			dir := filepath.Dir(fallbackPath(tmp, d.Key))
+			dir := filepath.Dir(fallbackPath(tmp, d))
 			mkdirMode(t, dir, mode)
 			check(t, d, tmp)
 			requireMode(t, dir, mode) // no chmod
@@ -163,7 +220,7 @@ func TestChooseFallbackSocketNotPrivate(t *testing.T) {
 		d, tmp := openDeepDir(t)
 		target := filepath.Join(tmp, "target")
 		mkdirMode(t, target, 0o700)
-		if err := os.Symlink(target, filepath.Dir(fallbackPath(tmp, d.Key))); err != nil {
+		if err := os.Symlink(target, filepath.Dir(fallbackPath(tmp, d))); err != nil {
 			t.Fatal(err)
 		}
 		check(t, d, tmp)
@@ -174,7 +231,7 @@ func TestChooseFallbackSocketNotPrivate(t *testing.T) {
 			t.Skip("needs root to give a directory to another user (the dev container runs the tests as root; the Mac and CI do not)")
 		}
 		d, tmp := openDeepDir(t)
-		dir := filepath.Dir(fallbackPath(tmp, d.Key))
+		dir := filepath.Dir(fallbackPath(tmp, d))
 		mkdirMode(t, dir, 0o700)
 		if err := os.Chown(dir, 12345, -1); err != nil {
 			t.Fatal(err)
@@ -184,7 +241,7 @@ func TestChooseFallbackSocketNotPrivate(t *testing.T) {
 
 	t.Run("file_in_place", func(t *testing.T) {
 		d, tmp := openDeepDir(t)
-		if err := os.WriteFile(filepath.Dir(fallbackPath(tmp, d.Key)), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Dir(fallbackPath(tmp, d)), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + tmp}, 1000); err == nil {
@@ -448,7 +505,7 @@ func TestFallbackSocketInAReplaceablePlace(t *testing.T) {
 		d, tmp := openDeepDir(t)
 		shared := filepath.Join(tmp, "shared")
 		mkdirMode(t, shared, 0o775)
-		want := fallbackPath(shared, d.Key)
+		want := fallbackPath(shared, d)
 		_, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + shared}, len(want))
 		if !errors.Is(err, ErrNotPrivate) || !strings.Contains(err.Error(), hint) {
 			t.Errorf("error %v, want ErrNotPrivate with %q", err, hint)
@@ -466,7 +523,7 @@ func TestFallbackSocketInAReplaceablePlace(t *testing.T) {
 		limit := len(filepath.Join(d.Path, "hub.sock")) - 1
 		shared := filepath.Join(tmp, "MARKER_SHARED")
 		mkdirMode(t, shared, 0o775)
-		recorded := fallbackPath(shared, d.Key)
+		recorded := fallbackPath(shared, d)
 		mkdirMode(t, filepath.Dir(recorded), 0o700)
 		writeRecord(t, d, recorded+"\n")
 		path, ok, err := d.SocketPath(limit)
@@ -542,7 +599,7 @@ func TestChooseFallbackSocketUnusableTMPDIR(t *testing.T) {
 		if got, err := d.ChooseFallbackSocket([]string{"TMPDIR=" + odd}, 1000); err == nil {
 			t.Errorf("TMPDIR %q: ChooseFallbackSocket = %q, want an error", odd, got)
 		}
-		if _, err := os.Lstat(filepath.Dir(fallbackPath(odd, d.Key))); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Dir(fallbackPath(odd, d))); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("TMPDIR %q: the socket directory was created: %v", odd, err)
 		}
 		if _, err := os.Lstat(filepath.Join(d.Path, "socket-path")); !errors.Is(err, fs.ErrNotExist) {

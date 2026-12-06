@@ -2,6 +2,8 @@ package state
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -105,8 +107,13 @@ func checkRecordedSocket(p string, limit int) error {
 }
 
 // ChooseFallbackSocket chooses the socket path for when <Path>/hub.sock is
-// too long: <TMPDIR or /tmp>/mcp-repo-relay-<uid>/<key>.sock. TMPDIR is
-// read from env, and only an absolute value counts. The path must pass the
+// too long: <TMPDIR or /tmp>/mcp-repo-relay-<uid>/<hash>.sock, where <hash>
+// is the first 16 hexadecimal digits of sha256("fallback-socket" + "\x00" +
+// Path) (docs/design/m2-relay.md §4.4). The name depends on the state
+// directory, not only on the key: two state directories of one key (two
+// XDG_STATE_HOME values, say) under one TMPDIR choose different paths, as
+// their locks and records are different too. TMPDIR is read from env, and
+// only an absolute value counts. The path must pass the
 // checks that [Dir.SocketPath] makes on a record (one clean line that fits
 // into limit); otherwise it is an error and nothing is created. It then
 // creates the directory with mode 0700 when it is missing, checks it with
@@ -123,7 +130,7 @@ func checkRecordedSocket(p string, limit int) error {
 // record with [Dir.SocketPath] first.
 func (d *Dir) ChooseFallbackSocket(env []string, limit int) (string, error) {
 	dir := filepath.Join(fallbackSocketBase(env), fmt.Sprintf("%s-%d", appName, os.Geteuid()))
-	path := filepath.Join(dir, d.Key+".sock")
+	path := filepath.Join(dir, fallbackSocketName(d.Path))
 	if len(path) > limit {
 		return "", fmt.Errorf("the socket path %q is %d bytes, over the limit of %d; use a shorter XDG_STATE_HOME or TMPDIR", path, len(path), limit)
 	}
@@ -152,6 +159,23 @@ func (d *Dir) ChooseFallbackSocket(env []string, limit int) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// fallbackSocketPrefix keeps the hash of the fallback socket name apart
+// from other hashes of a path.
+const fallbackSocketPrefix = "fallback-socket"
+
+// fallbackSocketName returns the name of the fallback socket of the state
+// directory at path (an absolute path that holds the key): the first 16
+// hexadecimal digits of sha256(fallbackSocketPrefix + "\x00" + path), and
+// ".sock". It is as long as <key>.sock.
+func fallbackSocketName(path string) string {
+	data := make([]byte, 0, len(fallbackSocketPrefix)+1+len(path))
+	data = append(data, fallbackSocketPrefix...)
+	data = append(data, 0)
+	data = append(data, path...)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:16] + ".sock"
 }
 
 // fallbackSocketBase returns the directory below which the fallback socket

@@ -123,11 +123,7 @@ const stateHomeExtra = len("/mcp-repo-relay/") + 16 + len("/hub.sock")
 
 // newFixture makes a state directory whose hub.sock fits into the socket
 // path limit (fits) or not (the fallback below TMPDIR is used then).
-func newFixture(t *testing.T, fits bool) *fixture { return makeFixture(t, fits, nil) }
-
-// makeFixture is newFixture; with share, the new state directory has
-// share's root, definition (so the same key) and TMPDIR.
-func makeFixture(t *testing.T, fits bool, share *fixture) *fixture {
+func newFixture(t *testing.T, fits bool) *fixture {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -136,15 +132,11 @@ func makeFixture(t *testing.T, fits bool, share *fixture) *fixture {
 	f := &fixture{t: t, exe: exe, roleDir: t.TempDir()}
 	f.ctx, f.cancel = context.WithCancel(context.Background())
 	limit := hub.SocketPathLimit()
-	if share != nil {
-		f.root, f.tmp, f.config = share.root, share.tmp, share.config
-	} else {
-		f.root = t.TempDir()
-		f.config = []byte("[upstream]\nkind = \"exec\"\ncommand = [\"true\"]\n")
-		// The fallback socket <TMPDIR>/mcp-repo-relay-<uid>/<key>.sock.
-		fallback := len(fmt.Sprintf("/mcp-repo-relay-%d/", os.Geteuid())) + 16 + len(".sock")
-		f.tmp = socketDir(t, "t", fallback)
-	}
+	f.root = t.TempDir()
+	f.config = []byte("[upstream]\nkind = \"exec\"\ncommand = [\"true\"]\n")
+	// The fallback socket <TMPDIR>/mcp-repo-relay-<uid>/<16 digits>.sock.
+	fallback := len(fmt.Sprintf("/mcp-repo-relay-%d/", os.Geteuid())) + 16 + len(".sock")
+	f.tmp = socketDir(t, "t", fallback)
 	var home string
 	if fits {
 		home = socketDir(t, "h", stateHomeExtra)
@@ -657,9 +649,14 @@ func TestStartFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v\n%s", err, stderr)
 	}
+	// The name is 16 hexadecimal digits of a hash of the state directory
+	// (internal/state tests the exact name): not the key.
 	wantDir := filepath.Join(f.tmp, fmt.Sprintf("mcp-repo-relay-%d", os.Geteuid()))
-	if path != filepath.Join(wantDir, f.dir.Key+".sock") {
-		t.Fatalf("path = %q, want %q", path, filepath.Join(wantDir, f.dir.Key+".sock"))
+	name := filepath.Base(path)
+	digits, isSock := strings.CutSuffix(name, ".sock")
+	_, hexErr := hex.DecodeString(digits)
+	if filepath.Dir(path) != wantDir || !isSock || len(digits) != 16 || hexErr != nil || digits != strings.ToLower(digits) || digits == f.dir.Key {
+		t.Fatalf("path = %q, want <16 hexadecimal digits>.sock (not the key's) in %q", path, wantDir)
 	}
 	if recorded, ok, err := f.dir.SocketPath(hub.SocketPathLimit()); err != nil || !ok || recorded != path {
 		t.Fatalf("SocketPath = %q, %v, %v; want the recorded %q", recorded, ok, err, path)
@@ -1294,12 +1291,31 @@ func TestStartOptions(t *testing.T) {
 	}
 }
 
-// TestStartSharedFallback: two state directories of one key under one
-// TMPDIR have the same fallback socket. Whatever answers there for the other
-// state directory is not stale, even with this state directory's lock free:
-// the relay removes nothing, starts nothing, releases the lock, and stops
-// with KindPrecondition, without the body of the answer (§5.6).
-func TestStartSharedFallback(t *testing.T) {
+// unrecordedFallback returns the fallback socket path that the state
+// directory of f chooses, with no socket-path record left behind: a relay
+// of f then chooses this path again, and looks at it after the choice.
+func unrecordedFallback(t *testing.T, f *fixture) string {
+	t.Helper()
+	path, err := f.dir.ChooseFallbackSocket(f.env, hub.SocketPathLimit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.dir.Path, "socket-path")); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := f.dir.SocketPath(hub.SocketPathLimit()); got != "" || ok || err != nil {
+		t.Fatalf("SocketPath = %q, %v, %v; want no record", got, ok, err)
+	}
+	return path
+}
+
+// TestStartFallbackTaken: something already answers on the fallback socket
+// that the state directory chooses, with no record of it (a hub started by
+// hand on that path, say). It is not stale, even with this state
+// directory's lock free: the relay removes nothing, starts nothing,
+// releases the lock, and stops with KindPrecondition, without the body of
+// the answer (§5.6).
+func TestStartFallbackTaken(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -1310,24 +1326,17 @@ func TestStartSharedFallback(t *testing.T) {
 		{"503other", http.StatusServiceUnavailable, hub.Health{Status: hub.HealthStopping, Key: "0123456789abcdef"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := newFixture(t, false)
-			b := makeFixture(t, false, a)
-			if a.dir.Key != b.dir.Key || a.dir.Path == b.dir.Path {
-				t.Fatal("the fixtures are not two state directories of one key")
-			}
-			path, err := a.dir.ChooseFallbackSocket(a.env, hub.SocketPathLimit())
-			if err != nil {
-				t.Fatal(err)
-			}
+			b := newFixture(t, false)
+			path := unrecordedFallback(t, b)
 			h := tc.h
 			h.Name = "body-marker"
 			if tc.same {
-				h.Key = a.dir.Key
+				h.Key = b.dir.Key
 			}
 			serveHealth(t, path, tc.status, h)
 
 			s, stderr := b.starter()
-			_, err = s.start(b.ctx, false)
+			_, err := s.start(b.ctx, false)
 			requireKind(t, err, KindPrecondition)
 			for _, want := range []string{path, "XDG_STATE_HOME", "TMPDIR"} {
 				if !strings.Contains(err.Error(), want) {
@@ -1338,7 +1347,7 @@ func TestStartSharedFallback(t *testing.T) {
 				t.Error("the body of the answer reached the relay's output")
 			}
 			if !isSocket(path) {
-				t.Error("the socket of the other state directory was removed")
+				t.Error("the socket that answers was removed")
 			}
 			if n := len(b.starts()); n != 0 || !b.lockFree() {
 				t.Errorf("starts = %d, lock free %v; want 0 and free", n, b.lockFree())
@@ -1347,11 +1356,11 @@ func TestStartSharedFallback(t *testing.T) {
 				// The current behaviour, pinned for a decision (PR #52): the
 				// failed start recorded the fallback in socket-path, and
 				// the next relay of b reads that record and takes the
-				// usable answer of a's hub (the health does not tell the
-				// state directory of a hub of the same key).
+				// usable answer there (the health does not tell whether a
+				// hub of the same key belongs to this state directory).
 				s2, _ := b.starter()
 				if p2, err := s2.start(b.ctx, false); err != nil || p2 != path {
-					t.Errorf("second start = %q, %v; want %q (a's hub)", p2, err, path)
+					t.Errorf("second start = %q, %v; want %q (the hub that answers)", p2, err, path)
 				}
 			}
 		})
@@ -1396,8 +1405,8 @@ func TestStartEndedSocketAnswers(t *testing.T) {
 }
 
 // TestStartSilentSocket: with the lock free, a socket that takes the
-// connection but gives no answer (a hub of another state directory that is
-// slow to answer) is not stale: the relay removes nothing, starts nothing,
+// connection but gives no answer (a hub started by hand that is slow to
+// answer) is not stale: the relay removes nothing, starts nothing,
 // releases the lock and stops with KindPrecondition (§5.6). Only a refused
 // connection, or no socket, counts as nobody there.
 func TestStartSilentSocket(t *testing.T) {
@@ -1424,16 +1433,12 @@ func TestStartSilentSocket(t *testing.T) {
 	})
 
 	t.Run("fallback", func(t *testing.T) {
-		a := newFixture(t, false)
-		b := makeFixture(t, false, a)
-		path, err := a.dir.ChooseFallbackSocket(a.env, hub.SocketPathLimit())
-		if err != nil {
-			t.Fatal(err)
-		}
+		f := newFixture(t, false)
+		path := unrecordedFallback(t, f)
 		silentSocket(t, path)
-		s, _ := b.starter()
-		_, err = s.start(b.ctx, false)
-		check(t, b, path, err)
+		s, _ := f.starter()
+		_, err := s.start(f.ctx, false)
+		check(t, f, path, err)
 	})
 }
 

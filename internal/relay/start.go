@@ -351,11 +351,11 @@ func (s *starter) underLock(ctx context.Context, lock *state.Lock, t0, deadline 
 			return "", nil, &Error{Kind: KindPrecondition, Err: err}
 		}
 		// The fallback just chosen, even when it is the path of the old
-		// record, is looked at again: it is shared by the state directories
-		// of the key under one TMPDIR, so whatever may be there is not
-		// stale, as this state directory's lock says nothing about it. A
-		// usable answer is refused too: it is not a hub of this state
-		// directory (§5.6).
+		// record, is looked at again: it lies outside the state directory,
+		// so this state directory's lock says nothing about what may be
+		// there (a hub started by hand on that path, say), and that is not
+		// stale. A usable answer is refused too: it is not a hub of this
+		// state directory (§5.6).
 		_, present := s.look(ctx, socket, healthTimeout)
 		if err := ctx.Err(); err != nil {
 			release()
@@ -680,9 +680,10 @@ func otherKeyError(path string) error {
 }
 
 // foreignError is the end when something answers on the socket while this
-// state directory's lock is free: not a hub of this state directory (one of
-// another state directory, as the fallback socket is shared under one
-// TMPDIR, or one started by hand). Nothing is removed or started (§5.6).
+// state directory's lock is free: not a hub of this state directory (one
+// started by hand, say; the fallback socket's name depends on the state
+// directory, so another state directory of the key does not choose it).
+// Nothing is removed or started (§5.6).
 func foreignError(path string) error {
 	return &Error{Kind: KindPrecondition, Err: fmt.Errorf("something answers on the socket %q, but no hub of this state directory runs (a hub of another state directory, or one started by hand); use another XDG_STATE_HOME or TMPDIR, or stop it", path)}
 }

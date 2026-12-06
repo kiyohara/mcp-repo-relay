@@ -235,9 +235,10 @@ func (d *Dir) LogPath() string  // <Path>/hub.log
 // 違えばエラー。呼ぶ側は、hub を待つループの各回で呼び直す（記録は待っている間に書かれうる。§5.5）。
 func (d *Dir) SocketPath(limit int) (path string, ok bool, err error)
 
-// ChooseFallbackSocket は、<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<key>.sock を選び、そのフォルダを 0700 で作って
+// ChooseFallbackSocket は、<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<hash>.sock を選び、そのフォルダを 0700 で作って
 // Lstat で確かめ（symlink でないフォルダ、自分の所有、group と other が 0。あれば作らずに同じ検査）、
 // <Path>/socket-path に書く（0600、書き換えは rename で）。lock を持っている間だけ呼ぶ。limit に収まらなければエラー。
+// <hash> は state dir のパス（Path）の hash の先頭 16 桁（§4.4。(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 func (d *Dir) ChooseFallbackSocket(env []string, limit int) (string, error)
 
 // RemoveStaleSocket は path が socket なら消す（Lstat。symlink や普通のファイルは消さずにエラー）。なければ何もしない。
@@ -445,7 +446,7 @@ func SocketPathLimit() int
 ### 4.4 socket のパス
 
 - まず `<state dir>/hub.sock`。この長さは `HOME` の長さに依る（`/Users/<user>/.local/state/mcp-repo-relay/<16 桁>/hub.sock` は、ユーザー名が 8 文字で 69 バイト）。macOS の上限 103 バイト、Linux の 107 バイト（M1 の §6.4 の実測）に収まれば、これを使う。
-- 収まらないとき（`HOME` か `XDG_STATE_HOME` が深い）は、`<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<key>.sock`（README §6.1 の「`$TMPDIR` の下に作った 0700 のフォルダ」）。フォルダは relay が 0700 で作り、**`Lstat` で**、symlink でないフォルダで、自分の所有で、group と other が 0 であることを確かめる（ほかのユーザーが先に作っていれば、エラーで止まる。漏れではなく DoS。§16）。`Stat`（symlink をたどる）にしない理由: Linux の `/tmp` で、ほかのユーザーが `mcp-repo-relay-<uid>` を、被害者自身の 0700 のフォルダへの symlink として先に作ると、`Stat` の検査は通り、後で symlink を差し替えて、`socket-path` の記録を読んだ relay を偽の hub につながせうる（token は relay にないが、要求を読まれ、応答を偽られる）【推測。PR #37 のレビューの指摘。試していない】。記録を読むたびにも同じ検査をする（§3.1 の `SocketPath`）。macOS の `TMPDIR` は利用者ごとの 0700 のフォルダなので、当たらない。Linux で `TMPDIR` がないときの `/tmp` の直下には置かない（D33 の注意）。採らない案: Linux で `XDG_RUNTIME_DIR`（`/run/user/<uid>`。0700 で短い）を `TMPDIR` より先に使う（README §6.1 の「`$TMPDIR` の下」の変更になる。`Lstat` の検査で足りる）。
+- 収まらないとき（`HOME` か `XDG_STATE_HOME` が深い）は、`<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<hash>.sock`（README §6.1 の「`$TMPDIR` の下に作った 0700 のフォルダ」）。`<hash>` は、`sha256("fallback-socket" + "\0" + state dir のパス)`（`Dir.Path`。key を含む絶対パス）の先頭 16 桁の16進。key だけで決めると、同じ key を別の state dir で使う2つの環境（`XDG_STATE_HOME` が違う、など）で、lock と記録は別なのに socket のパスだけが重なる。長さは `<key>.sock` と同じなので、上限の計算は変わらない（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可。README §10 の D75）。フォルダは relay が 0700 で作り、**`Lstat` で**、symlink でないフォルダで、自分の所有で、group と other が 0 であることを確かめる（ほかのユーザーが先に作っていれば、エラーで止まる。漏れではなく DoS。§16）。`Stat`（symlink をたどる）にしない理由: Linux の `/tmp` で、ほかのユーザーが `mcp-repo-relay-<uid>` を、被害者自身の 0700 のフォルダへの symlink として先に作ると、`Stat` の検査は通り、後で symlink を差し替えて、`socket-path` の記録を読んだ relay を偽の hub につながせうる（token は relay にないが、要求を読まれ、応答を偽られる）【推測。PR #37 のレビューの指摘。試していない】。記録を読むたびにも同じ検査をする（§3.1 の `SocketPath`）。macOS の `TMPDIR` は利用者ごとの 0700 のフォルダなので、当たらない。Linux で `TMPDIR` がないときの `/tmp` の直下には置かない（D33 の注意）。採らない案: Linux で `XDG_RUNTIME_DIR`（`/run/user/<uid>`。0700 で短い）を `TMPDIR` より先に使う（README §6.1 の「`$TMPDIR` の下」の変更になる。`Lstat` の検査で足りる）。
 - **選んだパスは `<state dir>/socket-path` に記録する**（hub を起動する relay が、lock を持っている間に書く）。ほかの relay は、`hub.sock` が収まらないときは、自分で `TMPDIR` から計算せず、この記録を読む。理由: host ごとに渡す環境が違いうる（GUI の host と端末で `TMPDIR` が違う、など）ので、各 relay が自分の環境から計算すると、lock は同じ（state dir は同じ）なのに socket のパスが違い、hub が生きているのに health が答えない状態になる。`hub.sock` が収まるかどうかは state dir のパスだけで決まるので、同じ state dir を使う relay の間で食い違わない。
 - 記録のパスが上限に収まらない、または `/` で始まらないときはエラー（終了コード 1）。記録が古い（hub がいない）ときは、lock を取った relay が選び直して書き直す。
 - `TMPDIR` の下でも収まらなければ、終了コード 1 と「`XDG_STATE_HOME` か `TMPDIR` を短くする」の案内。
@@ -539,7 +540,7 @@ loop:
 ### 5.6 stale な socket と、kill -9 の後
 
 - lock が取れたときに socket（または `socket-path` の記録の先）が残っていれば、それは stale。`state.RemoveStaleSocket`（socket の種類のときだけ消す。普通のファイルや symlink ならエラーで止まる）。消す前に health をもう一度見るのは、lock を持たない hub（前景の hub を誤って同じパスに向けた場合）を消さないため（§5.4 の「止まる」になる）。
-- lock の中で見た socket に何かがいれば、stale ではないとして、何も消さず、起動せず、lock を放して KindPrecondition で終わる（`XDG_STATE_HOME` か `TMPDIR` を変える案内。本文は出さない）。「何もいない」と読むのは、接続できなかった（`ENOENT`、`ECONNREFUSED`）ときだけ。接続はできたが答えが読めなかった（時間切れ、途中で切れた）ときと、ほかの失敗は、「何かがいる」と読む。既知のパスでは「使える」hub は使い（§5.5）、選び直した代わりの socket では、古い記録と同じパスでも選んだ後に見て、「使える」でも使わずに止まる（同じ key の state dir どうしが、1つの TMPDIR の下で同じパスを使うため）。起動の失敗の後に socket を消すときも、同じ読み方で、何かがいれば残す（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
+- lock の中で見た socket に何かがいれば、stale ではないとして、何も消さず、起動せず、lock を放して KindPrecondition で終わる（`XDG_STATE_HOME` か `TMPDIR` を変える案内。本文は出さない）。「何もいない」と読むのは、接続できなかった（`ENOENT`、`ECONNREFUSED`）ときだけ。接続はできたが答えが読めなかった（時間切れ、途中で切れた）ときと、ほかの失敗は、「何かがいる」と読む。既知のパスでは「使える」hub は使い（§5.5）、選び直した代わりの socket では、古い記録と同じパスでも選んだ後に見て、「使える」でも使わずに止まる（state dir の外のパスなので、手で起動した hub などがいても、この state dir の lock では分からないため。名前は state dir ごとに違うので、同じ key の別の state dir の hub とは重ならない（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可。§4.4））。起動の失敗の後に socket を消すときも、同じ読み方で、何かがいれば残す（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - hub が kill -9 されたとき: lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。次の relay は lock を取り、stale な socket を消して、新しい hub を起動する。残った upstream（exec の子と、コンテナ）は残る（M3 の掃除。コンテナには `mcp-repo-relay.key=<key>` の label がある）。新しい hub は新しい port（exec）と新しいコンテナ名（D50）を使うので、ぶつからない。
 - この規則（取れたら stale）は、B1 = L1 だから成り立つ（採らなかった L2 では、lock が取れても hub が起動中でありうる）。
 
