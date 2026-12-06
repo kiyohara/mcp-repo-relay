@@ -1397,6 +1397,12 @@ func TestRelayConfigChange(t *testing.T) {
 	}
 }
 
+// gatedTokenRef is the reference of the token in the tests that hold `op
+// read` at the gate of the op mock. It has no value until the test sets one
+// right before it opens the gate: a mock that read it earlier, without
+// waiting, cannot succeed.
+const gatedTokenRef = "op://Vault/Gated/token"
+
 // TestRelayApprovalWait: while the hub waits for the approval (the op mock
 // holds `op read` at its gate), a second relay does not start a hub; it
 // waits, and both succeed. The test opens the gate only after it saw the
@@ -1406,14 +1412,11 @@ func TestRelayApprovalWait(t *testing.T) {
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
-			f := newRelayFixture(t, kind, fixtureOptions{})
+			f := newRelayFixture(t, kind, fixtureOptions{ref: gatedTokenRef})
 			f.op.SetGate()
 			env := f.env()
-			first := make(chan error, 1)
-			go func() {
-				_, err := f.sdkSession(env)
-				first <- err
-			}()
+			first := f.start(relayStart{env: env})
+			first.request(1, "initialize", initializeParams("2025-11-25"))
 			waitFor(t, "op read held at the gate", func() bool { return f.op.GateWaits() == 1 })
 			second := f.start(relayStart{env: env})
 			second.request(1, "initialize", initializeParams("2025-11-25"))
@@ -1422,19 +1425,19 @@ func TestRelayApprovalWait(t *testing.T) {
 				t.Fatalf("the hub was ready before the gate was opened (%d ready lines); the case is not shown", n)
 			}
 			select {
-			case err := <-first:
-				t.Fatalf("the first relay ended before the gate was opened: %v", err)
+			case <-first.done:
+				t.Fatal("the first relay ended before the gate was opened")
 			default:
 			}
+			f.op.SetSecret(gatedTokenRef, testToken)
 			f.op.OpenGate()
 
-			result(t, second.answer(1))
-			second.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-			result(t, second.call(2, "tools/list", map[string]any{}))
-			second.closeStdin()
-			second.requireExit(ExitOK)
-			if err := <-first; err != nil {
-				t.Errorf("the first relay: %v", err)
+			for _, p := range []*relayProc{first, second} {
+				result(t, p.answer(1))
+				p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+				requireEcho(t, result(t, p.call(2, "tools/call", map[string]any{"name": fakeupstream.ToolName, "arguments": map[string]any{}})))
+				p.closeStdin()
+				p.requireExit(ExitOK)
 			}
 
 			if n := len(f.op.ReadCalls()); n != 1 {
@@ -1456,7 +1459,7 @@ func TestRelayEndWhileWaiting(t *testing.T) {
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
-			f := newRelayFixture(t, kind, fixtureOptions{})
+			f := newRelayFixture(t, kind, fixtureOptions{ref: gatedTokenRef})
 			f.op.SetGate()
 			dir := f.dir(f.root)
 			p := f.start(relayStart{})
@@ -1470,6 +1473,7 @@ func TestRelayEndWhileWaiting(t *testing.T) {
 			if f.lockFree(dir) {
 				t.Fatal("the hub that the relay started did not outlive it")
 			}
+			f.op.SetSecret(gatedTokenRef, testToken)
 			f.op.OpenGate()
 
 			f.requireSDKSession()

@@ -40,11 +40,11 @@
 #                             call), so that a test knows that the call is
 #                             held, not only that it was made.
 #   OP_MOCK_GATE_LIMIT=<seconds>
-#                             Whole seconds to wait at the gate (default 120,
-#                             no leading zero). A gate that does not open in
-#                             time ends `op read` as a misuse of the mock (exit
-#                             status 64), so that a test that failed leaves no
-#                             waiting mock behind.
+#                             Whole seconds to wait at the gate (default 120;
+#                             1 to 999999, no leading zero). A gate that does
+#                             not open in time ends `op read` as a misuse of
+#                             the mock (exit status 64), so that a test that
+#                             failed leaves no waiting mock behind.
 #   OP_MOCK_FAIL=denied|timeout|not_found|locked
 #                             Make `op read` fail like the real CLI (after the
 #                             delay and the gate, if any).
@@ -113,7 +113,7 @@ if [ -n "${OP_MOCK_CALL_LOG:-}" ]; then
     arg="${arg//${cr}/%0D}"
     log_line="${log_line}${tab}${arg}"
   done
-  printf '%s\n' "${log_line}" >>"${OP_MOCK_CALL_LOG}" ||
+  { printf '%s\n' "${log_line}" >>"${OP_MOCK_CALL_LOG}"; } 2>/dev/null ||
     mock_die "cannot append to OP_MOCK_CALL_LOG: ${OP_MOCK_CALL_LOG}"
 fi
 
@@ -147,9 +147,17 @@ lookup() {
 # runs in the background with its standard streams detached: when the caller
 # kills this script (SIGKILL included), no leftover process keeps the caller's
 # stdout/stderr pipes open. SIGTERM and SIGINT stop the sleep and then end this
-# script with the same signal, as an unmocked process would.
+# script with the same signal, as an unmocked process would. A signal that
+# comes after `sleep` was started but before its pid is known is held back
+# until the pid is known, so that the sleep is stopped too.
 sleep_pid=""
+starting=0
+pending=""
 on_signal() {
+  if [ "${starting}" -eq 1 ] && [ -z "${sleep_pid}" ]; then
+    pending="$1"
+    return
+  fi
   if [ -n "${sleep_pid}" ]; then
     kill "${sleep_pid}" 2>/dev/null
   fi
@@ -158,10 +166,20 @@ on_signal() {
 }
 
 pause() {
+  local status
+  starting=1
   sleep "$1" </dev/null >/dev/null 2>&1 &
   sleep_pid=$!
+  starting=0
+  if [ -n "${pending}" ]; then
+    on_signal "${pending}"
+  fi
   wait "${sleep_pid}"
+  status=$?
   sleep_pid=""
+  if [ "${status}" -ne 0 ]; then
+    mock_die "sleep $1 failed with exit status ${status}"
+  fi
 }
 
 # The delay, then the gate: the gate is looked at every 0.05 seconds, each
@@ -192,7 +210,7 @@ wait_for_approval() {
       if [ "${held}" -eq 0 ]; then
         held=1
         if [ -n "${OP_MOCK_GATE_LOG:-}" ]; then
-          printf 'held\n' >>"${OP_MOCK_GATE_LOG}" ||
+          { printf 'held\n' >>"${OP_MOCK_GATE_LOG}"; } 2>/dev/null ||
             mock_die "cannot append to OP_MOCK_GATE_LOG: ${OP_MOCK_GATE_LOG}"
         fi
       fi
@@ -227,9 +245,10 @@ cmd_read() {
   case "${OP_MOCK_DELAY:-}" in
     *[!0-9.]* | *.*.* | .) mock_die "invalid OP_MOCK_DELAY: ${OP_MOCK_DELAY}" ;;
   esac
-  # No leading zero: $(( )) would read 010 as octal.
+  # No leading zero: $(( )) would read 010 as octal. At most six digits, so
+  # that the deadline cannot overflow.
   case "${OP_MOCK_GATE_LIMIT:-120}" in
-    *[!0-9]* | 0*) mock_die "invalid OP_MOCK_GATE_LIMIT: ${OP_MOCK_GATE_LIMIT} (want whole seconds, at least 1, no leading zero)" ;;
+    *[!0-9]* | 0* | ???????*) mock_die "invalid OP_MOCK_GATE_LIMIT: ${OP_MOCK_GATE_LIMIT} (want whole seconds from 1 to 999999, no leading zero)" ;;
   esac
   case "${OP_MOCK_FAIL:-}" in
     '' | denied | timeout | not_found | locked) ;;

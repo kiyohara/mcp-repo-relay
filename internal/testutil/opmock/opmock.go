@@ -257,7 +257,14 @@ func (m *Mock) GateWaits() int {
 	if err != nil {
 		m.t.Fatalf("opmock: %v", err)
 	}
-	return strings.Count(string(data), "\n")
+	n := 0
+	for line := range strings.Lines(string(data)) {
+		if line != "held\n" {
+			m.t.Fatalf("opmock: malformed gate log line %q", line)
+		}
+		n++
+	}
+	return n
 }
 
 // OpenGate opens the gate of [Mock.SetGate]: every `op read` that waits
