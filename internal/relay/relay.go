@@ -29,11 +29,15 @@ import (
 // share.
 //
 // Wrong Options (no Dir or Config, a StartBudget or StopBudget that is not
-// positive) give a KindPrecondition *Error at once, before anything is read
-// or started (§3.2). o.Stderr is written through one locked writer, shared by
-// the start and the bridge; nil discards the diagnostics.
+// positive, a negative RespawnWindow or MaxRespawns) give a KindPrecondition
+// *Error at once, before anything is read or started (§3.2). o.Stderr is
+// written through one locked writer, shared by the start and the bridge; nil
+// discards the diagnostics.
 func Run(ctx context.Context, o Options) error {
 	if err := checkOptions(o); err != nil {
+		return err
+	}
+	if err := checkRespawnOptions(o); err != nil {
 		return err
 	}
 	stderr := o.Stderr
@@ -43,6 +47,22 @@ func Run(ctx context.Context, o Options) error {
 	o.Stderr = &lockedWriter{w: stderr}
 	p := newProxy(o, newConnect(&starter{o: o}))
 	return p.run(ctx)
+}
+
+// checkRespawnOptions is the part of the check of Options for the limit on
+// respawns (§3.2, §8): 0 is the default, a negative value is wrong, with the
+// fixed text of checkOptions.
+func checkRespawnOptions(o Options) error {
+	var problem string
+	switch {
+	case o.RespawnWindow < 0:
+		problem = "a negative window for the limit on respawns"
+	case o.MaxRespawns < 0:
+		problem = "a negative limit on respawns"
+	default:
+		return nil
+	}
+	return &Error{Kind: KindPrecondition, Err: fmt.Errorf("the relay was called wrongly: %s", problem)}
 }
 
 // newConnect returns the connect of the bridge for the starter s: the start

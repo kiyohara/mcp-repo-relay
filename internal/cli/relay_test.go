@@ -1691,17 +1691,24 @@ func (f *relayFixture) requireUpstreamStarts(dir *state.Dir, n int) {
 	}
 }
 
-// TestRelayLostHub: when the hub ends while the relay runs, the next request
-// makes the relay start the hub again, and gets its answer from the new hub
-// (§8, B2 = K1), with the limit of production (3 in 10 minutes): op read
-// twice, one line in the record of respawns, and the relay ends with 0 when
-// stdin ends. The test ends the hub once the relay has used it (endHub).
+// TestRelayLostHub: when the upstream ends while the relay runs, the hub ends
+// with exit code 3 (§12.1), and the next request makes the relay start the
+// hub again, and gets its answer from the new hub (§8, B2 = K1), with the
+// limit of production (3 in 10 minutes): op read twice, one line in the
+// record of respawns, and the relay ends with 0 when stdin ends. The test
+// ends the upstream once the relay has used it (endUpstream: the stop file
+// for exec, `docker stop` of the fake docker); the upstream of the new hub
+// lives on.
 func TestRelayLostHub(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
-			f := newRelayFixture(t, kind, fixtureOptions{})
+			var o fixtureOptions
+			if kind == config.KindExec {
+				o.stopFile = filepath.Join(t.TempDir(), "stop")
+			}
+			f := newRelayFixture(t, kind, o)
 			dir := f.dir(f.root)
 			p := f.start(relayStart{})
 			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
@@ -1709,7 +1716,7 @@ func TestRelayLostHub(t *testing.T) {
 			result(t, p.call(2, "tools/list", map[string]any{}))
 			first := healthPID(dir)
 
-			f.endHub(dir)
+			f.endUpstream(dir, o.stopFile)
 			requireEcho(t, result(t, p.call(3, "tools/call", map[string]any{"name": fakeupstream.ToolName})))
 			if got := healthPID(dir); got <= 0 || got == first {
 				t.Errorf("pid of the new hub = %d (the first one was %d)", got, first)

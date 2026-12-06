@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/config"
 )
 
 // Tests of the respawn while running (docs/design/m2-relay.md §8, §13.3
@@ -66,7 +69,7 @@ func TestStoppedNotVerified(t *testing.T) {
 		{"empty", nil, false},
 		{"fixed only", []string{testFixed}, true},
 		{"after ready", []string{testReady, testFixed}, true},
-		{"ready without attributes", []string{testTime + ` level=INFO msg="hub is ready"`, testFixed}, true},
+		{"ready without attributes", []string{testFixed, testTime + ` level=INFO msg="hub is ready"`}, false},
 		{"before ready", []string{testFixed, testReady}, false},
 		{"between readies", []string{testReady, testFixed, testReady}, false},
 		{"cleanup error after", []string{testReady, testFixed, testTime + ` level=ERROR msg="stopping the upstream failed" phase=cleanup`}, true},
@@ -116,6 +119,20 @@ func TestStoppedNotVerified(t *testing.T) {
 		}
 		if _, err := stoppedNotVerified(path); err == nil {
 			t.Error("stoppedNotVerified of a directory: nil error")
+		}
+	})
+
+	// The range is at least 64 KiB (§8), whatever markReadLimit says: a mark
+	// 32 KiB before the end is read.
+	if markReadLimit < 64<<10 {
+		t.Errorf("markReadLimit = %d, want at least %d", markReadLimit, 64<<10)
+	}
+	t.Run("mark 32 KiB before the end", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "hub.log")
+		writeLog(t, path, testReady, testFixed, filler(t, 32<<10))
+		if got, err := stoppedNotVerified(path); err != nil || !got {
+			t.Errorf("stoppedNotVerified = %v, %v; want true", got, err)
 		}
 	})
 
@@ -396,4 +413,39 @@ func TestConnectRespawn(t *testing.T) {
 			t.Errorf("lock free %v, record of a failed start %q, record of respawns %q (before %q)", f.lockFree(), f.record(), f.respawnRecord(), record)
 		}
 	})
+}
+
+// TestRunRespawnOptions: a negative RespawnWindow or MaxRespawns ends Run
+// with KindPrecondition and a fixed text at once, before stdin is read
+// (§3.2), as the other wrong Options do (TestRunOptions). 0 is the default
+// (TestRespawnGate, "defaults").
+func TestRunRespawnOptions(t *testing.T) {
+	f := newFixture(t, true)
+	for name, change := range map[string]func(*Options){
+		"negative window": func(o *Options) { o.RespawnWindow = -time.Minute },
+		"negative limit":  func(o *Options) { o.MaxRespawns = -1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := Options{
+				Name: testName, Root: f.root, Config: f.config, Kind: config.KindExec, Dir: f.dir, Env: f.env,
+				StartBudget: time.Minute, StopBudget: time.Second,
+			}
+			change(&o)
+			stdin := &countingReader{}
+			stderr := newStderrBuffer()
+			var stdout strings.Builder
+			o.Stdin, o.Stdout, o.Stderr = stdin, &stdout, stderr
+			err := Run(context.Background(), o)
+			requireKind(t, err, KindPrecondition)
+			if err != nil && !strings.HasPrefix(err.Error(), "the relay was called wrongly: a negative ") {
+				t.Errorf("error %q, want the fixed text of wrong Options", err)
+			}
+			if stdin.reads != 0 || stdout.Len() != 0 || stderr.String() != "" {
+				t.Errorf("Run read stdin %d times, wrote %q to stdout and %q to stderr; want nothing", stdin.reads, stdout.String(), stderr.String())
+			}
+			if n := len(f.starts()); n != 0 || f.respawnRecord() != nil {
+				t.Errorf("%d starts, record of respawns %q; want none", n, f.respawnRecord())
+			}
+		})
+	}
 }

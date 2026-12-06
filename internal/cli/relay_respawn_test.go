@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/kiyohara/mcp-repo-relay/internal/config"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // Tests of the respawn of the hub while relays run (docs/design/m2-relay.md
@@ -91,17 +94,90 @@ func appendHubLog(t *testing.T, dir *state.Dir, lines ...string) {
 
 // requireLost checks that the request with id gets the error of §7.4 that a
 // relay without a session writes when it cannot reach a hub, and that the
-// relay then ends with 3, with want on stderr.
+// relay then ends with 3, with one line on stderr that starts with the
+// prefix of the cli and has the parts of want in this order.
 func requireLost(t *testing.T, p *relayProc, id int, want ...string) {
 	t.Helper()
 	if code, reason := errorOf(t, p.call(id, "tools/list", map[string]any{})); code != -32603 || reason != "hub_unavailable" {
 		t.Errorf("tools/list after the end of the hub: code %d, reason %q; want -32603, hub_unavailable", code, reason)
 	}
 	p.requireExit(ExitRelayLost)
-	for _, text := range want {
-		if !strings.Contains(p.stderr.String(), text) {
-			t.Errorf("stderr of the relay does not have %q:\n%s", text, p.stderr.String())
+	if !hasLine(p.stderr.String(), errorPrefix, want...) {
+		t.Errorf("stderr of the relay has no line that starts with %q and has %q in this order:\n%s", errorPrefix, want, p.stderr.String())
+	}
+}
+
+// hasLine reports whether a line of text starts with prefix and has parts
+// after it, in this order.
+func hasLine(text, prefix string, parts ...string) bool {
+	for line := range strings.Lines(text) {
+		rest, ok := strings.CutPrefix(line, prefix)
+		for _, part := range parts {
+			if !ok {
+				break
+			}
+			_, rest, ok = strings.Cut(rest, part)
 		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// lineUpstreamExited is the line of hub.log of a hub whose upstream exited
+// while it ran: the path of exit code 3 (internal/hub, Run).
+const lineUpstreamExited = `level=ERROR msg="the upstream exited while the hub was running"` + "\n"
+
+// endUpstream ends the upstream of the hub of dir while relays use it, so
+// that the hub ends with exit code 3 (§12.1 "運転中に hub が終わる"): exec
+// through stopFile (fixtureOptions.stopFile), docker through `docker stop`
+// of the fake docker. It waits until the lock is free, that is, until the
+// hub has ended, and checks in hub.log that it ended because its upstream
+// exited, with nothing left behind: what makes the hub subcommand exit with
+// 3 (ExitUpstreamExited). Then it removes stopFile, so that the upstream of
+// the next hub lives on. A relay does not watch its hub (§8): it finds out
+// with its next request.
+func (f *relayFixture) endUpstream(dir *state.Dir, stopFile string) {
+	f.t.Helper()
+	if healthPID(dir) <= 0 {
+		f.t.Fatal("no usable hub whose upstream to end")
+	}
+	before := countIn(dir.LogPath(), lineUpstreamExited)
+	switch f.kind {
+	case config.KindExec:
+		if stopFile == "" {
+			f.t.Fatal("an exec upstream is ended through the stop file")
+		}
+		if err := os.WriteFile(stopFile, nil, 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	case config.KindDocker:
+		containers := f.docker.Containers()
+		if len(containers) != 1 {
+			f.t.Fatalf("%d containers are running, want 1", len(containers))
+		}
+		// The fake's own `docker stop`, by its path: it ends the container
+		// (and with it `docker run`) once it has checked its lock.
+		cmd := exec.Command(f.docker.Path(), "stop", containers[0].Name)
+		cmd.Env = f.docker.Env([]string{"PATH=/usr/bin:/bin"})
+		if out, err := cmd.CombinedOutput(); err != nil {
+			f.t.Fatalf("docker stop of the fake: %v\n%s", err, out)
+		}
+	default:
+		f.t.Fatalf("unknown kind %q", f.kind)
+	}
+	waitFor(f.t, "the end of the hub", func() bool { return f.lockFree(dir) })
+	if stopFile != "" {
+		if err := os.Remove(stopFile); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if got := countIn(dir.LogPath(), lineUpstreamExited); got != before+1 {
+		f.t.Errorf("hub.log has %d lines %q, want %d", got, lineUpstreamExited, before+1)
+	}
+	if countIn(dir.LogPath(), "upstream cleanup failed") > 0 {
+		f.t.Error("hub.log says that the upstream may be left running")
 	}
 }
 
@@ -141,9 +217,14 @@ func TestRelayRespawnLimit(t *testing.T) {
 				t.Fatalf("the record of respawns has %d lines, want 1", n)
 			}
 
-			// The limit: both relays stop.
+			// The limit: both relays stop, with the hint of §8 in one line:
+			// hub.log, and how to count again.
 			f.endHub(dir)
-			hint := []string{"reached the limit of 1 starts", dir.LogPath(), filepath.Join(dir.Path, respawnsName)}
+			hint := []string{
+				"reached the limit of 1 starts",
+				"see " + strconv.Quote(dir.LogPath()),
+				"to count again, remove " + strconv.Quote(filepath.Join(dir.Path, respawnsName)),
+			}
 			requireLost(t, a, 3, hint...)
 			requireLost(t, b, 2, hint...)
 			f.requireOpReads(2)
@@ -168,13 +249,16 @@ func TestRelayRespawnLimit(t *testing.T) {
 }
 
 // TestRelayRespawnWindow: the window of the limit comes from the relay role
-// (respawnWindow): with a window of one hour and a limit of 1, a respawn 20
-// minutes ago (outside the default window of 10 minutes) stops the next one.
+// (respawnWindow): with a window of one hour and a limit of 1, a line of the
+// record that is no time (counted in any window, whatever the clock says)
+// stops the next respawn, and the hint names the window of one hour. That a
+// time 20 minutes ago is in a window of one hour, and not in the default one,
+// internal/relay tests with a clock of its own (TestRespawnGate).
 func TestRelayRespawnWindow(t *testing.T) {
 	t.Parallel()
 	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
 	dir := f.dir(f.root)
-	record := []byte(time.Now().Add(-20*time.Minute).UTC().Format(time.RFC3339Nano) + "\n")
+	record := []byte("not a time\n")
 	if err := os.WriteFile(filepath.Join(dir.Path, respawnsName), record, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -188,14 +272,14 @@ func TestRelayRespawnWindow(t *testing.T) {
 	}
 }
 
-// TestRelayStoppedNotVerified: the mark (iii) of §8. When the hub wrote the
-// fixed ERROR line of a hub that stopped its upstream because its port could
-// not be verified (msgStoppedNotVerified, the line that TestHubNotVerified
-// sees the real hub write) and ended, the relay does not start it again: the
-// request gets the error of §7.4, the relay ends with 3, nothing is recorded,
-// and op is not asked again. The limit is not reached. The test writes the
-// line to hub.log after the hub has ended (a hub of the tests cannot be made
-// to write it in the cli).
+// TestRelayStoppedNotVerified: the mark (iii) of §8, with lines that the test
+// writes to hub.log after the hub has ended. When the last line is the fixed
+// ERROR line of a hub that stopped its upstream because its port could not be
+// verified (msgStoppedNotVerified), the relay does not start the hub again:
+// the request gets the error of §7.4, the relay ends with 3, nothing is
+// recorded, and op is not asked again. The limit is not reached. That the
+// real hub writes the line so that the relay finds it is
+// TestRelayNotVerifiedHub (exec: the owner check is only for exec, D55).
 //
 // A new relay then starts a hub (a first start does not look at the mark),
 // which ends too: the mark is before the ready line of that hub now, and the
@@ -274,4 +358,81 @@ func TestRelayRespawnShared(t *testing.T) {
 		}
 	}
 	f.requireUpstreamStarts(dir, 2)
+}
+
+// relayNotVerifiedConfig is an exec upstream that closes its listener once
+// the file @GATE@ exists, and lives on (cli-test-upstream -close-after; R3 of
+// docs/design/m2-owner-check.md §8.3): the owner check of the next dial of
+// its hub fails. The token comes from the op mock.
+const relayNotVerifiedConfig = `
+[upstream]
+kind = "exec"
+command = @EXE@
+args = ["` + upstreamRoleArg + `", "-port", "${port}", "-lifetime", "10m", "-close-after", @GATE@]
+ready_path = "` + upstreamReadyPath + `"
+ready_timeout = "20s"
+
+[secrets]
+TOKEN = "` + relayTokenRef + `"
+
+[inject.headers]
+"Authorization" = "Bearer ${secrets.TOKEN}"
+
+[inject.env]
+` + raceexit.Name + ` = "` + raceexit.Value + `"
+`
+
+// TestRelayNotVerifiedHub: the mark (iii) of §8 as the real hub writes it. A
+// relay starts the hub, and the upstream closes its listener. The first
+// request of the relay makes the hub dial the upstream, which fails the owner
+// check: the hub answers 502 upstream_not_verified (the request gets the
+// error hub_error, §7.4), stops its upstream, writes its fixed ERROR line and
+// ends. Once the hub has ended, the next request of the relay finds no hub,
+// and the relay does not start it again: the request gets the error of §7.4,
+// and the relay ends with 3, with the hint on stderr; op is not asked again,
+// and nothing is recorded. The relay has no session (the upstream is no MCP
+// server), so the mark, not the session, refuses.
+func TestRelayNotVerifiedHub(t *testing.T) {
+	t.Parallel()
+	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
+	gate := filepath.Join(t.TempDir(), "close")
+	f.writeConfig(f.root, strings.NewReplacer("@EXE@", strconv.Quote(f.exe), "@GATE@", strconv.Quote(gate)).Replace(relayNotVerifiedConfig))
+	dir := f.dir(f.root)
+	p := f.start(relayStart{})
+	// The relay starts the hub when it starts (§5.5), before any request.
+	// The listener closes only after the hub found its upstream ready.
+	waitFor(t, "a usable hub", func() bool { return healthPID(dir) > 0 })
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the upstream to close its listener", func() bool {
+		return countIn(dir.LogPath(), upstreamRoleArg+": closed") > 0
+	})
+
+	if code, reason := errorOf(t, p.call(1, "tools/list", map[string]any{})); code != -32603 || reason != "hub_error" {
+		t.Errorf("tools/list when the check fails: code %d, reason %q; want -32603, hub_error", code, reason)
+	}
+	waitFor(t, "the end of the hub", func() bool { return f.lockFree(dir) })
+	if countIn(dir.LogPath(), "code=upstream_not_verified") != 1 || countIn(dir.LogPath(), msgStoppedNotVerified) != 1 {
+		t.Errorf("hub.log has not one failed check and one line ending in %q", msgStoppedNotVerified)
+	}
+
+	requireLost(t, p, 2, "could not be verified", "see "+strconv.Quote(dir.LogPath()))
+	f.requireOpReads(1)
+	if record := respawnRecord(t, dir); record != nil {
+		t.Errorf("a record of respawns was written: %q", record)
+	}
+	if got := len(upstreamStarted.FindAll([]byte(readFile(t, dir.LogPath())), -1)); got != 1 {
+		t.Errorf("hub.log has %d starts of an upstream, want 1", got)
+	}
+}
+
+// readFile returns the content of the file at path.
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
