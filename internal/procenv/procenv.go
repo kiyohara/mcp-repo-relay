@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -126,6 +127,65 @@ func CleanPath(env []string) (clean, removed []string) {
 		clean = append(clean, pathVar+"="+strings.Join(kept, listSeparator))
 	}
 	return clean, removed
+}
+
+// CompletePath returns a copy of env in which PATH has each of dirs that is
+// not already one of its entries appended at its end, in order (D20). It
+// never removes or moves an entry. PATH is the last "PATH=" entry of env, as
+// in Get; earlier ones are dropped, as CleanPath does. A missing PATH and an
+// empty PATH become the dirs. env is not changed. With no dirs to add, a
+// missing PATH stays missing.
+//
+// Each of dirs is one entry: it must not contain ":" (the directories are a
+// fixed list of absolute paths); one that did would be split into several
+// entries, and a second call would add it again. An entry is compared by its
+// exact spelling ("/usr/local/bin/" is not "/usr/local/bin"), and a directory
+// that appears twice in dirs is added once.
+// An empty PATH has no entry, so it becomes the dirs without a leading ":".
+// The "PATH=" entry stays at the position of the last one in env; a missing
+// PATH is added at the end of the copy. When nothing is added, a missing PATH
+// stays missing, as in CleanPath: an empty PATH that nobody asked for would
+// change how a child searches. All other variables are copied as they
+// are, in the same order. The result is never nil and shares no memory with
+// env.
+func CompletePath(env []string, dirs []string) []string {
+	out := make([]string, 0, len(env)+1)
+
+	last := -1
+	for i, kv := range env {
+		if isPathEntry(kv) {
+			last = i
+		}
+	}
+
+	var entries []string
+	if last >= 0 {
+		_, value, _ := strings.Cut(env[last], "=")
+		if value != "" {
+			entries = strings.Split(value, listSeparator)
+		}
+	}
+	added := false
+	for _, dir := range dirs {
+		if !slices.Contains(entries, dir) {
+			entries = append(entries, dir)
+			added = true
+		}
+	}
+	completed := pathVar + "=" + strings.Join(entries, listSeparator)
+
+	for i, kv := range env {
+		switch {
+		case !isPathEntry(kv):
+			out = append(out, kv)
+		case i == last:
+			out = append(out, completed)
+		}
+	}
+	if last < 0 && added {
+		out = append(out, completed)
+	}
+	return out
 }
 
 // isPathEntry reports whether kv is a "PATH=value" entry.

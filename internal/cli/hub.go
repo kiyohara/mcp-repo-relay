@@ -14,10 +14,12 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
+	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
@@ -65,6 +67,7 @@ const (
 	msgStandardLogWithheld = "a library wrote to the standard logger; its text is withheld because it may quote bytes sent by the upstream"
 	msgStopping            = "stopping on a signal"
 	msgAlreadyStopping     = "already stopping; waiting for the cleanup of the upstream (SIGKILL would leave the upstream running)"
+	msgPathCompleted       = "added directories at the end of PATH"
 )
 
 // runHub is the hub subcommand: it parses args, then runs [hub.Run] in the
@@ -179,19 +182,49 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 	ctx, stop := stopOnSignals(ctx, logger)
 	defer stop()
 
+	// The environment that the hub uses and passes to its children, built
+	// once: PATH completed with completeDirs at its end (D20). The process's
+	// own environment is not changed. A hub that a relay started got the
+	// relay's completed environment, and adds nothing here.
+	processEnv := os.Environ()
+	env := procenv.CompletePath(processEnv, completeDirs)
+	if added := addedPathDirs(processEnv, completeDirs); len(added) > 0 {
+		// The dirs are the fixed list of this program: no value of the
+		// server definition, nothing of the upstream. The rest of PATH is
+		// not shown.
+		logger.Info(msgPathCompleted, "added", added)
+	}
+
 	err := hub.Run(ctx, hub.RunOptions{
 		ConfigPath: *configPath,
 		ConfigData: configData,
 		Key:        *key,
 		SocketPath: *socketPath,
 		Name:       *name,
-		Env:        os.Environ(),
+		Env:        env,
 		Logger:     logger,
 	})
 	if err != nil {
 		printError(stderr, err)
 	}
 	return exitCode(err)
+}
+
+// addedPathDirs returns the dirs that procenv.CompletePath(env, dirs) adds to
+// PATH: those that are not an entry of the PATH of env (the last "PATH="),
+// each once, in order. It is nil when nothing is added.
+func addedPathDirs(env, dirs []string) []string {
+	var entries []string
+	if value, _ := procenv.Get(env, "PATH"); value != "" {
+		entries = strings.Split(value, ":")
+	}
+	var added []string
+	for _, dir := range dirs {
+		if !slices.Contains(entries, dir) && !slices.Contains(added, dir) {
+			added = append(added, dir)
+		}
+	}
+	return added
 }
 
 // hubUsageError reports a wrong command line of the hub subcommand.

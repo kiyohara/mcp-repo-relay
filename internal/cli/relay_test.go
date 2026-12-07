@@ -295,12 +295,13 @@ func (f *relayFixture) env(extra ...string) []string {
 	return env
 }
 
-// requireDoubles checks the PATH of env, as the relay and the hub clean it:
-// `op` and `git` resolve to the test doubles, and so does `docker` for a
-// docker fixture. env has no GORACE.
+// requireDoubles checks the PATH of env, as the relay and the hub complete
+// and clean it (completeDirs is nil in the test process and in the relay
+// role; D20, D29): `op` and `git` resolve to the test doubles, and so does
+// `docker` for a docker fixture. env has no GORACE.
 func (f *relayFixture) requireDoubles(env []string) {
 	f.t.Helper()
-	clean, _ := procenv.CleanPath(env)
+	clean, _ := procenv.CleanPath(procenv.CompletePath(env, completeDirs))
 	path := pathOf(clean)
 	f.op.RequireFirstInPath(f.t, path)
 	f.git.RequireFirstInPath(f.t, path)

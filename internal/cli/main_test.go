@@ -48,13 +48,44 @@ import (
 //   - cli-test-stoppable-upstream: the fake upstream of internal/testutil,
 //     which also stops once the file of its first argument exists (see
 //     stoppableUpstreamRole).
+//   - cli-test-completing: completeDirs set to the directories of its first
+//     argument, then the cli-test-hub or cli-test-relay role of its second,
+//     with the rest (see completingRole). The tests of the completion of PATH
+//     use it; every other role runs with no completeDirs.
 const (
 	hubRoleArg               = "cli-test-hub"
 	relayRoleArg             = "cli-test-relay"
 	upstreamRoleArg          = "cli-test-upstream"
 	hubReaderRoleArg         = "cli-test-hub-reader"
 	stoppableUpstreamRoleArg = "cli-test-stoppable-upstream"
+	completingRoleArg        = "cli-test-completing"
 )
+
+// completingRole is the cli-test-completing role: args[0] is the list of the
+// directories for completeDirs, separated by ":" (empty: none), args[1] is
+// hubRoleArg or relayRoleArg, and the rest are the arguments of that role.
+// The directories are those of the test (below its t.TempDir()), never the
+// ones of production (docs/design/m3-lifecycle.md §8.3, §11.5).
+func completingRole(args []string) int {
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, completingRoleArg+": need the directories and a role")
+		return 64
+	}
+	var dirs []string
+	if args[0] != "" {
+		dirs = strings.Split(args[0], ":")
+	}
+	switch args[1] {
+	case hubRoleArg:
+		completeDirs = dirs
+		return Run(context.Background(), args[2:], os.Stdin, os.Stdout, os.Stderr)
+	case relayRoleArg:
+		completeDirs = dirs
+		return relayRole(args[2:])
+	}
+	fmt.Fprintln(os.Stderr, completingRoleArg+": the role must be "+hubRoleArg+" or "+relayRoleArg)
+	return 64
+}
 
 // stoppableUpstreamRole is the cli-test-stoppable-upstream role: the fake
 // upstream (fakeupstream.Main with args[1:]), which sends SIGTERM to itself
@@ -95,7 +126,16 @@ func hubReaderRole(args []string) int {
 // upstreamReadyPath is the ready_path that the upstream role answers.
 const upstreamReadyPath = "/ready"
 
+// upstreamNoPath is what the upstream role writes to its -pathfile when its
+// environment has no PATH.
+const upstreamNoPath = "no PATH"
+
 func TestMain(m *testing.M) {
+	// First, in every role: no PATH that a test builds may be completed with
+	// the directories of production, which on a developer's Mac hold the real
+	// op, docker and git (D20; docs/design/m3-lifecycle.md §8.3). Only the
+	// completing role sets them again, to directories of its test.
+	completeDirs = nil
 	if len(os.Args) > 1 && os.Args[1] == "hub" {
 		os.Exit(Run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -116,6 +156,8 @@ func TestMain(m *testing.M) {
 			os.Exit(hubReaderRole(os.Args[2:]))
 		case stoppableUpstreamRoleArg:
 			os.Exit(stoppableUpstreamRole(os.Args[2:]))
+		case completingRoleArg:
+			os.Exit(completingRole(os.Args[2:]))
 		}
 		// The test binary is run with flags only (-test.*). Anything else is
 		// a role that nothing above took: running the tests in that child
@@ -164,7 +206,10 @@ func TestMain(m *testing.M) {
 // With -stop-file FILE it sends SIGTERM to itself once FILE exists, and so
 // stops as on a SIGTERM of the hub: a test ends an upstream that its hub may
 // have left behind this way, without a signal to a process id
-// (TestRelayNotVerifiedHub). With -stopped-file FILE it writes FILE as the
+// (TestRelayNotVerifiedHub). With -pathfile FILE it writes there, once it
+// listens and before -addrfile, "PATH=" and the value of PATH that it got, or
+// upstreamNoPath when it got none (the tests of the completion compare it, and
+// show only whether it matches). With -stopped-file FILE it writes FILE as the
 // last thing before it exits on SIGTERM or SIGINT: a test sees that end even
 // when nobody reaps the process (signal 0 still finds a zombie; the dev
 // container has no init). It exits 1 at once with -exit, 1 when it
@@ -183,6 +228,7 @@ func upstreamMain(args []string) int {
 	closeAfter := flags.String("close-after", "", "close the listener once this file exists, and live on")
 	stopFile := flags.String("stop-file", "", "stop as on SIGTERM once this file exists")
 	stoppedFile := flags.String("stopped-file", "", "write this file last before exiting on SIGTERM or SIGINT")
+	pathFile := flags.String("pathfile", "", "write the PATH that it got to this file once listening, before -addrfile")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, upstreamRoleArg+": invalid flags")
 		return 2
@@ -210,6 +256,16 @@ func upstreamMain(args []string) int {
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "%s: listening on %s\n", upstreamRoleArg, listener.Addr())
+	if *pathFile != "" {
+		got := upstreamNoPath
+		if value, ok := os.LookupEnv("PATH"); ok {
+			got = "PATH=" + value
+		}
+		if err := os.WriteFile(*pathFile, []byte(got), 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: writing the path file failed: %v\n", upstreamRoleArg, err)
+			return 1
+		}
+	}
 	if *addrFile != "" {
 		if err := os.WriteFile(*addrFile, []byte(listener.Addr().String()), 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: writing the address file failed: %v\n", upstreamRoleArg, err)
