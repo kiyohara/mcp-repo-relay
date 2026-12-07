@@ -43,7 +43,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
-**いまここ（2026-12-08 の 07:21。JST。`date` で確かめた）: M3 の最初の波の4本（P1〜P4）は、ユーザーの確認（「4本とも merge する」）を得て、main に入った（#73 `e0c0fac`、#76 `cc45b69`、#75 `f24224b`、#74 `444e8b2`。main の先頭は `444e8b2`）。main の中身は、4本を合わせて確かめた tree（`94093db`。`check` と macOS の `--race` が通ったもの）と、`progress.md` と `CLAUDE.md` を除いて同じ（`git diff` が空）。リモートのブランチ4本と、合わせ用の worktree は消した。作者4人の worktree は、続きの直しに備えて残す。次の波の P5a（`m3-hub-records`）のワーカーを起動した（`a08b97540150d6624`。依頼文は `.git/orch-notes/briefs/M3-P5a.md`）。P10 は、P5a の tree が固まってから（Codex の1回目の後）依頼文を書いて出す。merge の後の main の CI（run 47933047965）は、結果を読んでから書く。**
+**いまここ（2026-12-08 の 07:21。JST。`date` で確かめた）: M3 の最初の波の4本（P1〜P4）は、ユーザーの確認（「4本とも merge する」）を得て、main に入った（#73 `e0c0fac`、#76 `cc45b69`、#75 `f24224b`、#74 `444e8b2`。main の先頭は `444e8b2`）。main の中身は、4本を合わせて確かめた tree（`94093db`。`check` と macOS の `--race` が通ったもの）と、`progress.md` と `CLAUDE.md` を除いて同じ（`git diff` が空）。リモートのブランチ4本と、合わせ用の worktree は消した。作者4人の worktree は、続きの直しに備えて残す。次の波の P5a（`m3-hub-records`）のワーカーを起動した（`a08b97540150d6624`。依頼文は `.git/orch-notes/briefs/M3-P5a.md`）。P10 は、P5a の tree が固まってから（Codex の1回目の後）依頼文を書いて出す。merge の後の main の CI: `444e8b2` の run 47933047965 は、直後の `progress.md` の push で取り消された（新しい push が前の実行を取り消す）。同じコードを含む `e1c6745` の run 47933194087 は成功（07:30 に読んだ）。**
 
 （07:11 から 07:19 の記録。上が新しい）
 
