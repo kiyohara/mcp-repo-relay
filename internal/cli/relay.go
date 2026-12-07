@@ -69,6 +69,16 @@ const (
 // it, before Run; production has no way to change it.
 var signalGrace = defaultSignalGrace
 
+// respawnWindow and maxRespawns are relay.Options.RespawnWindow and
+// MaxRespawns, the limit on the starts of the hub after it ended while
+// running (docs/design/m2-relay.md §8, K1b). 0 is the default of the relay
+// (3 in 10 minutes). Only the relay role of the tests changes them, before
+// Run; production has no way to change them (§12.1).
+var (
+	respawnWindow time.Duration
+	maxRespawns   int
+)
+
 // msgRelayStandardLogWithheld is the line that replaces whatever a library
 // writes to the standard logger in relay mode (§9.3, D34): the relay's
 // http.Transport quotes there bytes that came from the hub, and through the
@@ -306,9 +316,12 @@ func relayMain(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		Env:         env,
 		StartBudget: hub.StartBudget(cfg) + startBudgetMargin,
 		StopBudget:  hub.StopBudget(cfg.Upstream.Kind) + stopBudgetMargin,
-		Stdin:       stdin,
-		Stdout:      stdout,
-		Stderr:      stderr,
+		// 0 unless a test changed them: the defaults of the relay.
+		RespawnWindow: respawnWindow,
+		MaxRespawns:   maxRespawns,
+		Stdin:         stdin,
+		Stdout:        stdout,
+		Stderr:        stderr,
 	})
 	return relayExitCode(stderr, err)
 }

@@ -14,7 +14,11 @@
 // when nothing of it reached the upstream (§7.5).
 //
 // [Run] joins the two: the bridge asks the start for the hub when it begins,
-// and again before it sends a message a second time. Until the respawn of
-// M2 is added (docs/design/m2-relay.md §8, Q5b), a hub that was lost while
-// the relay used it is not started again: Run ends with KindLost.
+// and again before it sends a message a second time. A hub that was lost
+// while the relay used it is started again within the limits of §8: not by
+// a relay that holds a session, not after the hub stopped because the port
+// of its upstream could not be verified, and not more often than the limit
+// per key. When it is not started again, Run ends with KindLost
+// (KindPrecondition when the state that decides it cannot be read or
+// written).
 package relay

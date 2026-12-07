@@ -66,8 +66,10 @@ type starter struct {
 	// connected to any hub yet) and true for a start after it lost a hub
 	// it was connected to. A nil result allows the start. Otherwise the
 	// relay releases the lock, writes no record, leaves the socket alone,
-	// and returns that error (KindLost) (docs/design/m2-relay.md §13.3, Q4).
-	// nil allows every start.
+	// and returns that error (docs/design/m2-relay.md §13.3, Q4): KindLost
+	// when the hook decided to refuse, KindPrecondition when it could not
+	// read or write the state that it needs to decide. nil allows every
+	// start.
 	allowStart func(respawn bool) *Error
 
 	// configWriteLimit bounds the write of the definition to the hub's
