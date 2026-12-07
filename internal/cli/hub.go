@@ -301,6 +301,7 @@ var (
 	errStateDirMissing  = errors.New("--state-dir: the state directory does not exist")
 	errLockUnchecked    = errors.New("--state-dir: the lock of the state directory cannot be checked")
 	errLockMismatch     = errors.New("--state-dir: --lock-fd is not the hub.lock of the state directory")
+	errLockInvalid      = errors.New("--state-dir: the hub.lock of the state directory is not a regular file of this user")
 	errRootUnresolved   = errors.New("--state-dir: the working directory cannot be resolved as the root of the repository")
 	errKeyMismatch      = errors.New("--state-dir: the key of the working directory, --name and the definition is not --key")
 	errSetAside         = errors.New("a record of the earlier hub could not be used, and setting it aside failed")
@@ -313,7 +314,8 @@ var (
 // directory stateDir (docs/design/m3-lifecycle.md §5.2): stateDir is the
 // directory of key below its state home (state.Lookup, which creates
 // nothing), the descriptor lockFD is its hub.lock (the same device and
-// inode), and the key of the working directory's root
+// inode), that file is a regular file of this user (what ProbeLock accepts),
+// and the key of the working directory's root
 // (state.ResolveRoot(".")), name and config is key. It returns the directory
 // and the root. The state home comes from stateDir itself, never from the
 // environment.
@@ -345,6 +347,11 @@ func bindStateDir(stateDir, key string, lockFD int, name string, config []byte) 
 	}
 	if held.Dev != named.Dev || held.Ino != named.Ino {
 		return nil, "", errLockMismatch
+	}
+	// The same file may still be one that ProbeLock calls invalid (a FIFO
+	// can be flocked too): the hub binds only to the lock it would accept.
+	if !info.Mode().IsRegular() || int(named.Uid) != os.Geteuid() {
+		return nil, "", errLockInvalid
 	}
 	root, err := state.ResolveRoot(".")
 	if err != nil {

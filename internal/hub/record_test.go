@@ -40,14 +40,22 @@ func (r *upstreamRecorder) onUpstream(u UpstreamRecord) error {
 
 // lastStart returns the records from the latest pending on: those of the
 // latest attempt (startReady and runOnce start Run again after a taken port).
-func (r *upstreamRecorder) lastStart() []UpstreamRecord {
+// An earlier attempt must have ended with none before the next pending: a
+// pending that follows anything else would be a second start within one
+// attempt, which the cut at the latest pending would hide.
+func (r *upstreamRecorder) lastStart(t testing.TB) []UpstreamRecord {
+	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	start := 0
 	for i, u := range r.records {
-		if u.State == upstreamPending {
-			start = i
+		if u.State != upstreamPending {
+			continue
 		}
+		if i > 0 && r.records[i-1].State != upstreamNone {
+			t.Errorf("OnUpstream got %+v: a pending follows %+v, not none", r.records, r.records[i-1])
+		}
+		start = i
 	}
 	return slices.Clone(r.records[start:])
 }
@@ -98,12 +106,12 @@ func TestRecExec(t *testing.T) {
 	h.opts.OnUpstream = rec.onUpstream
 	r := h.startReady()
 	pid := h.upstreamPID()
-	requireRecords(t, rec.lastStart(), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: pid})
+	requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: pid})
 	r.cancel()
 	if err := r.wait(t); err != nil {
 		t.Fatalf("Run returned %v, want nil", err)
 	}
-	requireRecords(t, rec.lastStart(),
+	requireRecords(t, rec.lastStart(t),
 		UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: pid}, UpstreamRecord{State: upstreamNone})
 	requireGone(t, "the upstream", pid)
 }
@@ -120,17 +128,19 @@ func TestRecDocker(t *testing.T) {
 	if !containerNamePattern.MatchString(name) {
 		t.Fatalf("the container is named %q", name)
 	}
-	got := rec.lastStart()
-	if len(got) != 2 || got[1].PID <= 1 {
-		t.Fatalf("OnUpstream got %+v, want pending and running with a pid", got)
+	// The pid comes from the fake Docker, not from the record: the CLI that
+	// started the one container.
+	containers := d.docker.Containers()
+	if len(containers) != 1 || containers[0].Name != name || containers[0].CLIPID <= 1 {
+		t.Fatalf("the fake Docker runs %+v, want the one container %s with the pid of its CLI", containers, name)
 	}
-	pid := got[1].PID
-	requireRecords(t, got, UpstreamRecord{State: upstreamPending, Container: name}, UpstreamRecord{State: upstreamRunning, PID: pid, Container: name})
+	pid := containers[0].CLIPID
+	requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending, Container: name}, UpstreamRecord{State: upstreamRunning, PID: pid, Container: name})
 	r.cancel()
 	if err := r.wait(t); err != nil {
 		t.Fatalf("Run returned %v, want nil", err)
 	}
-	requireRecords(t, rec.lastStart(),
+	requireRecords(t, rec.lastStart(t),
 		UpstreamRecord{State: upstreamPending, Container: name},
 		UpstreamRecord{State: upstreamRunning, PID: pid, Container: name},
 		UpstreamRecord{State: upstreamNone})
@@ -151,7 +161,31 @@ func TestRecStartFail(t *testing.T) {
 			return nil, &upstream.StartError{Stage: upstream.StageSpawn, Err: errors.New("test")}
 		}
 		requirePhase(t, h.runOnce(context.Background()), PhaseUpstream)
-		requireRecords(t, rec.lastStart(), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamNone})
+		requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamNone})
+	})
+	t.Run("cancel", func(t *testing.T) {
+		// A cancellation that arrives while none is written does not turn
+		// the failed start into a stop by the caller: still PhaseUpstream
+		// (2), not nil (0).
+		t.Parallel()
+		h := newRunEnv(t, envConfig)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rec := &upstreamRecorder{fail: func(u UpstreamRecord) error {
+			if u.State == upstreamNone {
+				cancel()
+			}
+			return nil
+		}}
+		h.opts.OnUpstream = rec.onUpstream
+		h.hooks.startExec = func(context.Context, upstream.ExecSpec, upstream.Options) (upstream.Upstream, error) {
+			return nil, &upstream.StartError{Stage: upstream.StageSpawn, Err: errors.New("test")}
+		}
+		requirePhase(t, h.runOnce(ctx), PhaseUpstream)
+		if ctx.Err() == nil {
+			t.Fatal("ctx was not canceled: the record of none did not run")
+		}
+		requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamNone})
 	})
 	t.Run("stopped", func(t *testing.T) {
 		// The fake upstream refuses to start without --listen-host: it exits
@@ -171,7 +205,7 @@ PORT = "${port}"
 		h.opts.OnUpstream = rec.onUpstream
 		requirePhase(t, h.runOnce(context.Background()), PhaseUpstream)
 		pid := h.upstreamPID()
-		requireRecords(t, rec.lastStart(),
+		requireRecords(t, rec.lastStart(t),
 			UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: pid}, UpstreamRecord{State: upstreamNone})
 	})
 	t.Run("left", func(t *testing.T) {
@@ -188,7 +222,7 @@ PORT = "${port}"
 			return nil, errors.Join(&upstream.StartError{Stage: upstream.StageReady, Err: errors.New("test")}, errTestLeft)
 		}
 		h.requireLeft(h.runOnce(context.Background()))
-		requireRecords(t, rec.lastStart(), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: 4242})
+		requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: 4242})
 	})
 }
 
@@ -203,7 +237,7 @@ func TestRecLeftAfterStop(t *testing.T) {
 	pid := h.upstreamPID()
 	r.cancel()
 	h.requireLeft(r.wait(t))
-	requireRecords(t, rec.lastStart(), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: pid})
+	requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: pid})
 }
 
 // A failed record of pending: nothing is started, and the result is
@@ -233,7 +267,7 @@ func TestRecPending(t *testing.T) {
 			if started {
 				t.Error("the upstream was started after the record of pending failed")
 			}
-			requireRecords(t, rec.lastStart(), UpstreamRecord{State: upstreamPending})
+			requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending})
 			h.requireNoMarker(err, true)
 			requireNoSocket(t, h.opts.SocketPath)
 		})
@@ -271,7 +305,7 @@ func TestRecRunningCancel(t *testing.T) {
 		pid := h.upstreamPID()
 		requireGone(t, "the upstream", pid)
 		// The start stopped the child and confirmed it: none.
-		requireRecords(t, rec.lastStart(),
+		requireRecords(t, rec.lastStart(t),
 			UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: pid}, UpstreamRecord{State: upstreamNone})
 	})
 	t.Run("left", func(t *testing.T) {
@@ -299,7 +333,7 @@ func TestRecRunningCancel(t *testing.T) {
 		err := h.runOnce(ctx)
 		h.requireLeft(err)
 		h.requireNoMarker(err, true)
-		requireRecords(t, rec.lastStart(), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: 4242})
+		requireRecords(t, rec.lastStart(t), UpstreamRecord{State: upstreamPending}, UpstreamRecord{State: upstreamRunning, PID: 4242})
 	})
 }
 
@@ -321,7 +355,7 @@ func TestRecNoneFails(t *testing.T) {
 		t.Errorf("the log has no warning %q: %v", msgUpstreamNotRecorded, record)
 	}
 	h.requireNoMarker(err, false)
-	got := rec.lastStart()
+	got := rec.lastStart(t)
 	if len(got) != 3 || got[2].State != upstreamNone {
 		t.Errorf("OnUpstream got %+v, want pending, running and none", got)
 	}

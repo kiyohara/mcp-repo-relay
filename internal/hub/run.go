@@ -546,16 +546,20 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		// A failed start has stopped what it started; nothing writes to
 		// output any more.
 		_ = output.Close()
-		if !errors.Is(err, upstream.ErrLeftBehind) {
-			// Nothing was started, or what was started has been stopped and
-			// its end confirmed.
-			recordNone()
-		}
+		// Whether the start ended by a cancellation is decided here, before
+		// the record below: a cancellation that arrives while none is
+		// written does not turn a failed start into a stop by the caller.
+		//
 		// A failure to record the started upstream is one of the hub, also
 		// when ctx ended at the same time: a 0 would hide a state directory
 		// that cannot be written (§5.6). Only a cleanup that cannot confirm
 		// the end (finish) comes before it.
 		canceled := ctx.Err() != nil && !isRecordStage(err)
+		if !errors.Is(err, upstream.ErrLeftBehind) {
+			// Nothing was started, or what was started has been stopped and
+			// its end confirmed.
+			recordNone()
+		}
 		return finish(log, canceled, PhaseUpstream, err, nil)
 	}
 

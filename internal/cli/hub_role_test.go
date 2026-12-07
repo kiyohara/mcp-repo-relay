@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 )
 
 // Tests of the points of observation of the hub role
@@ -64,16 +66,35 @@ func TestHubRoleExitFile(t *testing.T) {
 	})
 }
 
-// sendTick writes the tick file n of the clock gate of a hub, with the move
-// d (a Go duration), and waits until the idle watch has taken it.
-func sendTick(t *testing.T, gate string, n int, d string) {
+// writeTick writes the tick file n of the clock gate of a hub, with the move
+// d (a Go duration). It does not wait: the tick that ends the hub is seen by
+// the exit file.
+func writeTick(t *testing.T, gate string, n int, d string) {
 	t.Helper()
-	name := filepath.Join(gate, "tick-"+strconv.Itoa(n))
-	if err := writeRenamed(name, []byte(d)); err != nil {
+	if err := writeRenamed(filepath.Join(gate, "tick-"+strconv.Itoa(n)), []byte(d)); err != nil {
 		t.Fatal(err)
 	}
-	if !waitForFile(name+".taken", hubWait) {
-		t.Fatalf("tick %d was not taken", n)
+}
+
+// sendTick writes the tick file n with the move d, for a tick that must not
+// end the hub, and waits until the idle watch has read the clock for it
+// (tick-<n>.taken, see gateClock). The caller must have checked that nothing
+// is in flight, and sends no request until it returns.
+func sendTick(t *testing.T, gate string, n int, d string) {
+	t.Helper()
+	writeTick(t, gate, n, d)
+	if !waitForFile(filepath.Join(gate, "tick-"+strconv.Itoa(n)+".taken"), hubWait) {
+		t.Fatalf("tick %d was not taken, or the clock was not read for it", n)
+	}
+}
+
+// requireNotStopping checks that the hub answers health with ok: a claim of
+// the idle watch would have set it to stopping, under the lock that health
+// takes too (docs/design/m3-lifecycle.md §4.4).
+func requireNotStopping(t *testing.T, sock, when string) {
+	t.Helper()
+	if h := hubHealth(t, sock); h.Status != hub.HealthOK || h.Activity == nil || h.Activity.InFlight != 0 {
+		t.Fatalf("%s: health %+v, want ok with nothing in flight", when, h)
 	}
 }
 
@@ -94,19 +115,24 @@ func TestHubRoleClockGate(t *testing.T) {
 	p := s.startReady()
 	gate := filepath.Join(clockDir, strconv.Itoa(p.cmd.Process.Pid))
 
+	requireNotStopping(t, s.sock, "before the ticks")
 	sendTick(t, gate, 1, "0s")
+	requireNotStopping(t, s.sock, "at 0s")
+	// The watch decided on tick 2 at 59 minutes: the move of tick 3 cannot
+	// reach that decision.
 	sendTick(t, gate, 2, "59m")
-	// Taken only once the watch has handled tick 2, without stopping.
-	sendTick(t, gate, 3, "2m")
+	requireNotStopping(t, s.sock, "at 59m")
+	writeTick(t, gate, 3, "2m")
 
+	// The end: the exit file, then the process.
+	if code := readExitFile(t, exitDir, p.cmd.Process.Pid); code != ExitOK {
+		t.Errorf("the exit file has %d, want %d", code, ExitOK)
+	}
 	if code := p.wait(); code != ExitOK {
 		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
 	}
 	if !strings.Contains(p.stderr.String(), `msg="stopping the hub because it was idle" idle_timeout=1h0m0s`) {
 		t.Errorf("stderr has no line of the idle end:\n%s", p.stderr.String())
-	}
-	if code := readExitFile(t, exitDir, p.cmd.Process.Pid); code != ExitOK {
-		t.Errorf("the exit file has %d, want %d", code, ExitOK)
 	}
 	p.requireClean()
 	requireNoSocket(t, s.sock)

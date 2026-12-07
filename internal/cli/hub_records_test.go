@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +20,8 @@ import (
 
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakeupstream"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
 // Tests of the records of a hub that a relay bound to its state directory
@@ -45,6 +50,7 @@ type recordCalls struct {
 	metaErr   error
 	leftovers []*state.Leftovers // ReadLeftovers, one per call (the last one again)
 	leftErr   error              // the first ReadLeftovers
+	leftErr2  error              // the second ReadLeftovers (after WriteMeta)
 	setAside  error
 	carryOver error
 	writeMeta error
@@ -60,6 +66,9 @@ func (r *recordCalls) ReadLeftovers() (*state.Leftovers, error) {
 	r.calls = append(r.calls, "ReadLeftovers")
 	if n < 0 && r.leftErr != nil {
 		return nil, r.leftErr
+	}
+	if n >= 0 && r.leftErr2 != nil {
+		return nil, r.leftErr2
 	}
 	if len(r.leftovers) == 0 {
 		return nil, nil
@@ -108,13 +117,13 @@ func TestHubRecordsStart(t *testing.T) {
 			name:  "carried over",
 			dir:   recordCalls{meta: prev, leftovers: []*state.Leftovers{nil, {Entries: make([]state.Leftover, 1)}}},
 			calls: []string{"ReadMeta", "ReadLeftovers", "CarryOver 77", "WriteMeta none", "ReadLeftovers"},
-			warn:  msgEarlierUpstream + "|entries=1 dropped=0",
+			warn:  earlierUpstreamWarning + "|entries=1 dropped=0",
 		},
 		{
 			name:  "dropped only",
 			dir:   recordCalls{leftovers: []*state.Leftovers{{Dropped: 3}}},
 			calls: []string{"ReadMeta", "ReadLeftovers", "CarryOver nil", "WriteMeta none", "ReadLeftovers"},
-			warn:  msgEarlierUpstream + "|entries=0 dropped=3",
+			warn:  earlierUpstreamWarning + "|entries=0 dropped=3",
 		},
 		{
 			// The earlier meta.json stays as it was: the next hub carries it
@@ -147,6 +156,14 @@ func TestHubRecordsStart(t *testing.T) {
 			dir:   recordCalls{writeMeta: errTest},
 			calls: []string{"ReadMeta", "ReadLeftovers", "CarryOver nil", "WriteMeta none"},
 			err:   errWriteMeta,
+		},
+		{
+			// Only the read after WriteMeta fails: 1, and nothing is set
+			// aside then (the record was just written).
+			name:  "reread fails",
+			dir:   recordCalls{meta: prev, leftErr2: errTest},
+			calls: []string{"ReadMeta", "ReadLeftovers", "CarryOver 77", "WriteMeta none", "ReadLeftovers"},
+			err:   errReadLeftovers,
 		},
 	}
 	for _, tt := range tests {
@@ -256,11 +273,26 @@ func lockOf(t *testing.T, dir *state.Dir) *state.Lock {
 	return lock
 }
 
-// flags gives the hub the flags of the relay, with the lock as descriptor 3,
+// setConfig replaces the definition with text, as newBoundHub would have
+// written it: the key, and the state directory of that key, follow it.
+func (b *boundHub) setConfig(text string) {
+	b.t.Helper()
+	b.writeConfig(strings.ReplaceAll(text, "@EXE@", strconv.Quote(b.exe)))
+	content, err := os.ReadFile(b.config)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.content, b.key = content, state.Key(b.root, "srv", content)
+	if b.dir, err = state.Open(b.home, b.key); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// flags gives the hub the flags of the relay, with lock as descriptor 3,
 // stateDir as --state-dir and key as --key.
-func (b *boundHub) flags(lock *state.Lock, stateDir, key string) {
+func (b *boundHub) flags(lock *os.File, stateDir, key string) {
 	b.stdin = b.content
-	b.extraFiles = []*os.File{lock.File()}
+	b.extraFiles = []*os.File{lock}
 	b.hubArgs = []string{"--config-stdin", "--config-sha256", sha256Hex(b.content), "--key", key, "--lock-fd", "3", "--state-dir", stateDir}
 }
 
@@ -269,7 +301,7 @@ func (b *boundHub) flags(lock *state.Lock, stateDir, key string) {
 func (b *boundHub) startBound() *hubProcess {
 	b.t.Helper()
 	lock := lockOf(b.t, b.dir)
-	b.flags(lock, b.dir.Path, b.key)
+	b.flags(lock.File(), b.dir.Path, b.key)
 	p := b.startReady()
 	if err := lock.Close(); err != nil {
 		b.t.Fatal(err)
@@ -282,11 +314,116 @@ func (b *boundHub) startBound() *hubProcess {
 func (b *boundHub) endBound() (*hubProcess, int) {
 	b.t.Helper()
 	lock := lockOf(b.t, b.dir)
-	b.flags(lock, b.dir.Path, b.key)
+	b.flags(lock.File(), b.dir.Path, b.key)
 	p := b.start()
 	code := p.wait()
 	_ = lock.Close()
 	return p, code
+}
+
+// unreapedHub is a hub process that nobody waits for until the test kills it
+// (reapKilled). Its done is closed once it has been reaped.
+type unreapedHub struct {
+	*hubProcess
+	reaping chan struct{} // closed when the reaper has started
+}
+
+// startUnreaped starts a hub process as hubSetup.start does, but nobody
+// waits for it: the test that kills it reaps it (reapKilled) after the
+// signal, so that the signal reaches this process and its end says why it
+// ended. A process that is still there when the test ends is killed and
+// reaped.
+func (b *boundHub) startUnreaped() *unreapedHub {
+	b.t.Helper()
+	args := append([]string{hubRoleArg, "hub", "--config", b.config, "--socket", b.sock}, b.hubArgs...)
+	cmd := exec.Command(b.exe, args...)
+	cmd.Env = b.environ
+	if cmd.Env == nil {
+		cmd.Env = b.env()
+	}
+	cmd.Dir = b.hubSetup.dir
+	if b.stdin != nil {
+		cmd.Stdin = bytes.NewReader(b.stdin)
+	}
+	cmd.ExtraFiles = b.extraFiles
+	p := &unreapedHub{
+		hubProcess: &hubProcess{t: b.t, cmd: cmd, sock: b.sock, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})},
+		reaping:    make(chan struct{}),
+	}
+	cmd.Stdout, cmd.Stderr = p.stdout, p.stderr
+	if err := cmd.Start(); err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		select {
+		case <-p.reaping:
+		default:
+			p.reap()
+		}
+		<-p.done
+	})
+	return p
+}
+
+// startReadyUnreaped is startUnreaped until the hub serves health. As
+// startReady, it starts the hub again when the upstream could not bind the
+// port that the hub picked (§5.1); such a hub ends by itself, and is reaped
+// here.
+func (b *boundHub) startReadyUnreaped() *unreapedHub {
+	b.t.Helper()
+	for attempt := 1; ; attempt++ {
+		p := b.startUnreaped()
+		client := unixClient(p.sock)
+		deadline := time.Now().Add(readyWait)
+		for time.Now().Before(deadline) {
+			if resp, err := client.Get("http://hub/_relay/health"); err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					client.CloseIdleConnections()
+					return p
+				}
+			}
+			if strings.Contains(p.stderr.String(), errorPrefix) {
+				break // the hub ends by itself
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		client.CloseIdleConnections()
+		p.reap()
+		code := p.wait()
+		if attempt < portAttempts && code == ExitStartFailed && strings.Contains(p.stderr.String(), "address already in use") {
+			b.t.Logf("the port of the upstream was taken; starting the hub again")
+			continue
+		}
+		b.t.Fatalf("the hub ended with %d before it was ready; stderr:\n%s", code, p.stderr.String())
+	}
+}
+
+// reap starts the one Wait of the process.
+func (p *unreapedHub) reap() {
+	close(p.reaping)
+	go func() {
+		_ = p.cmd.Wait()
+		close(p.done)
+	}()
+}
+
+// reapKilled sends SIGKILL to p, and only then waits for it, within hubWait;
+// it checks that SIGKILL is what ended it.
+func reapKilled(t *testing.T, p *unreapedHub) {
+	t.Helper()
+	p.signal(syscall.SIGKILL)
+	p.reap()
+	select {
+	case <-p.done:
+	case <-time.After(hubWait):
+		t.Fatalf("the hub did not end in %s after SIGKILL", hubWait)
+	}
+	ws, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
+		t.Fatalf("the hub ended with %v, want by SIGKILL", p.cmd.ProcessState)
+	}
 }
 
 // readMeta returns meta.json of dir; it must be there and valid.
@@ -319,11 +456,16 @@ func requireNoRecords(t *testing.T, dir *state.Dir) {
 	}
 }
 
+// earlierUpstreamWarning is the text of the warning of §5.4, as the memo
+// gives it. It is written here, not taken from the cli's constant, so that a
+// change of that constant shows.
+const earlierUpstreamWarning = "an earlier hub may have left its upstream running; see doctor"
+
 // warnLines returns the lines of stderr with the warning of §5.4.
 func warnLines(stderr string) []string {
 	var lines []string
 	for line := range strings.Lines(stderr) {
-		if strings.Contains(line, `msg="`+msgEarlierUpstream+`"`) {
+		if strings.Contains(line, `msg="`+earlierUpstreamWarning+`"`) {
 			lines = append(lines, line)
 		}
 	}
@@ -331,14 +473,15 @@ func warnLines(stderr string) []string {
 }
 
 // requireWarn checks that stderr has the warning of §5.4 once, at level
-// WARN, with only the numbers entries and dropped.
-func requireWarn(t *testing.T, stderr string, entries, dropped int) {
+// WARN, with only the numbers entries and dropped, and returns that line.
+func requireWarn(t *testing.T, stderr string, entries, dropped int) string {
 	t.Helper()
 	lines := warnLines(stderr)
-	want := fmt.Sprintf(` level=WARN msg=%q entries=%d dropped=%d`+"\n", msgEarlierUpstream, entries, dropped)
+	want := fmt.Sprintf(` level=WARN msg=%q entries=%d dropped=%d`+"\n", earlierUpstreamWarning, entries, dropped)
 	if len(lines) != 1 || !strings.HasSuffix(lines[0], want) {
-		t.Errorf("the warnings of an earlier hub are %q, want one line ending in %q", lines, want)
+		t.Fatalf("the warnings of an earlier hub are %q, want one line ending in %q", lines, want)
 	}
+	return lines[0]
 }
 
 // earlierMeta writes meta.json of dir as an earlier hub of pid hubPID would
@@ -367,7 +510,7 @@ func TestHubStateDirUsage(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "upstream.pid")
 			b := newBoundHub(t, `, "-pidfile", `+strconv.Quote(pidFile), t.TempDir())
 			lock := lockOf(t, b.dir)
-			b.flags(lock, b.dir.Path, b.key)
+			b.flags(lock.File(), b.dir.Path, b.key)
 			args := b.hubArgs
 			switch tt.drop {
 			case "--lock-fd":
@@ -414,8 +557,12 @@ func TestHubRecords(t *testing.T) {
 		if *m != want {
 			t.Errorf("meta.json = %+v\nwant %+v", *m, want)
 		}
-		if m.Started.Before(before.Add(-time.Second)) || m.Started.Location() != time.UTC {
-			t.Errorf("started = %v, want a time in UTC after the test began (%v)", m.Started, before)
+		// Started is the hub's own time.Now() in UTC. The test does not order
+		// it against its own clock (a clock that steps back would fail that);
+		// it only rules out a zero or made-up time. That it never changes is
+		// checked below, after the stop.
+		if d := m.Started.Sub(before); m.Started.IsZero() || m.Started.Location() != time.UTC || d < -time.Hour || d > time.Hour {
+			t.Errorf("started = %v, want a time in UTC near the start of the test (%v)", m.Started, before)
 		}
 		p.signal(syscall.SIGTERM)
 		if code := p.wait(); code != ExitOK {
@@ -445,6 +592,28 @@ func TestHubRecords(t *testing.T) {
 		}
 		requireNoRecords(t, b.dir)
 	})
+	t.Run("config elsewhere", func(t *testing.T) {
+		// The definition is not in the working directory: the root of the
+		// key is the working directory's (§5.2), not the folder of --config.
+		b := newBoundHub(t, "", t.TempDir())
+		elsewhere := filepath.Join(t.TempDir(), filepath.Base(b.config))
+		if err := os.Rename(b.config, elsewhere); err != nil {
+			t.Fatal(err)
+		}
+		b.config = elsewhere
+		if other, err := state.ResolveRoot(filepath.Dir(elsewhere)); err != nil || state.Key(other, "srv", b.content) == b.key {
+			t.Fatalf("the folder of the definition gives the same key (%v); the test proves nothing", err)
+		}
+		p := b.startBound()
+		if m := readMeta(t, b.dir); m.Root != b.root || m.HubPID != p.cmd.Process.Pid {
+			t.Errorf("meta.json = %+v, want this hub's with the root %s", m, b.root)
+		}
+		p.signal(syscall.SIGTERM)
+		if code := p.wait(); code != ExitOK {
+			t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
+		}
+		p.requireClean()
+	})
 }
 
 // TestHubBindingMismatch: a hub whose --state-dir, --lock-fd and --key do not
@@ -455,14 +624,14 @@ func TestHubBindingMismatch(t *testing.T) {
 	tests := []struct {
 		name string
 		// setup returns the lock to hand over, --state-dir and --key.
-		setup func(t *testing.T, b *boundHub) (*state.Lock, string, string)
+		setup func(t *testing.T, b *boundHub) (*os.File, string, string)
 		want  error
 	}{
 		{
 			// The lock of another state directory, while the hub.lock of
 			// this one exists.
 			name: "lock",
-			setup: func(t *testing.T, b *boundHub) (*state.Lock, string, string) {
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
 				if err := lockOf(t, b.dir).Close(); err != nil {
 					t.Fatal(err)
 				}
@@ -470,19 +639,36 @@ func TestHubBindingMismatch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return lockOf(t, other), b.dir.Path, b.key
+				return lockOf(t, other).File(), b.dir.Path, b.key
 			},
 			want: errLockMismatch,
 		},
 		{
+			// hub.lock itself, but not a regular file (one that ProbeLock
+			// calls invalid): a directory, which flock takes too.
+			name: "lock type",
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
+				if err := os.Mkdir(b.dir.LockPath(), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				f, err := os.Open(b.dir.LockPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = f.Close() })
+				return f, b.dir.Path, b.key
+			},
+			want: errLockInvalid,
+		},
+		{
 			// The directory of another key, with its own lock.
 			name: "directory name",
-			setup: func(t *testing.T, b *boundHub) (*state.Lock, string, string) {
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
 				other, err := state.Open(b.home, "0123456789abcdef")
 				if err != nil {
 					t.Fatal(err)
 				}
-				return lockOf(t, other), other.Path, b.key
+				return lockOf(t, other).File(), other.Path, b.key
 			},
 			want: errStateDirForm,
 		},
@@ -490,13 +676,13 @@ func TestHubBindingMismatch(t *testing.T) {
 			// A key, and its directory and lock, that the definition and
 			// --name do not give.
 			name: "key",
-			setup: func(t *testing.T, b *boundHub) (*state.Lock, string, string) {
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
 				key := state.Key(b.root, "other", b.content)
 				other, err := state.Open(b.home, key)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return lockOf(t, other), other.Path, key
+				return lockOf(t, other).File(), other.Path, key
 			},
 			want: errKeyMismatch,
 		},
@@ -504,7 +690,7 @@ func TestHubBindingMismatch(t *testing.T) {
 			// The key of the definition in another directory: the hub
 			// computes it again from its own working directory (§5.2).
 			name: "working directory",
-			setup: func(t *testing.T, b *boundHub) (*state.Lock, string, string) {
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
 				otherRoot, err := state.ResolveRoot(t.TempDir())
 				if err != nil {
 					t.Fatal(err)
@@ -514,21 +700,21 @@ func TestHubBindingMismatch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return lockOf(t, other), other.Path, key
+				return lockOf(t, other).File(), other.Path, key
 			},
 			want: errKeyMismatch,
 		},
 		{
 			name: "missing directory",
-			setup: func(t *testing.T, b *boundHub) (*state.Lock, string, string) {
-				return lockOf(t, b.dir), filepath.Join(t.TempDir(), "mcp-repo-relay", b.key), b.key
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
+				return lockOf(t, b.dir).File(), filepath.Join(t.TempDir(), "mcp-repo-relay", b.key), b.key
 			},
 			want: errStateDirMissing,
 		},
 		{
 			name: "not clean",
-			setup: func(t *testing.T, b *boundHub) (*state.Lock, string, string) {
-				return lockOf(t, b.dir), b.dir.Path + "/", b.key
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
+				return lockOf(t, b.dir).File(), b.dir.Path + "/", b.key
 			},
 			want: errStateDirForm,
 		},
@@ -590,14 +776,130 @@ func TestHubCarriesOver(t *testing.T) {
 			if code := p.wait(); code != ExitOK {
 				t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
 			}
-			requireWarn(t, p.stderr.String(), 1, 0)
 			// The line has the numbers only: no pid, no container, no path.
-			if line := warnLines(p.stderr.String())[0]; strings.Contains(line, "4242") || strings.Contains(line, "4241") || strings.Contains(line, b.home) {
+			if line := requireWarn(t, p.stderr.String(), 1, 0); strings.Contains(line, "4242") || strings.Contains(line, "4241") || strings.Contains(line, b.home) {
 				t.Errorf("the warning %q has more than the numbers", line)
 			}
 			p.requireClean()
 		})
 	}
+}
+
+// heldConfig is a definition whose exec upstream is the fake upstream of
+// internal/testutil with -hold-lock holdDir: the test sees whether it runs,
+// and ends it, without a signal to its pid.
+func heldConfig(holdDir string) string {
+	return `
+[upstream]
+kind = "exec"
+command = @EXE@
+args = ["` + fakeupstream.ChildArg + `", "http", "--listen-host", "127.0.0.1", "--port", "${port}", "` + fakeupstream.HoldLockFlag + `", ` + strconv.Quote(holdDir) + `]
+ready_path = "/.well-known/oauth-protected-resource"
+ready_timeout = "20s"
+
+[inject.env]
+` + fakeupstream.EnvMaxLifetime + ` = "5m"
+` + raceexit.Name + ` = "` + raceexit.Value + `"
+`
+}
+
+// waitHoldsLock waits within hubWait until the fake upstream pid of holdDir
+// holds its lock (runs) or not, as want says.
+func waitHoldsLock(t *testing.T, holdDir string, pid int, want bool) {
+	t.Helper()
+	deadline := time.Now().Add(hubWait)
+	for {
+		holds, err := fakeupstream.HoldsLock(holdDir, pid)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if holds == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the upstream %d holds its lock: %v after %s, want %v", pid, holds, hubWait, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// pidInLine is the pid attribute of a log line of the hub.
+var pidInLine = regexp.MustCompile(` pid=([0-9]+)( |$)`)
+
+// TestHubHeldPending (§11.3, exec left pending): a hub that ends after it
+// has started its exec upstream, and before it has recorded its pid, leaves
+// meta.json pending with no pid. The next hub carries that over to leftovers
+// and warns; neither touches the upstream that was left (O-1), which the test
+// ends with the stop file of -hold-lock.
+//
+// The hub is held at the log line "upstream process started"
+// (hubHoldDirEnv, holdWriter): internal/upstream writes it after cmd.Start
+// and before OnSpawn, in the goroutine that calls OnSpawn. The test depends
+// on that position. Nothing of the product code changes for the hold.
+func TestHubHeldPending(t *testing.T) {
+	holdDir, heldDir := t.TempDir(), t.TempDir()
+	t.Cleanup(func() { _ = fakeupstream.RequestStop(holdDir) })
+	b := newBoundHub(t, "", t.TempDir())
+	b.setConfig(heldConfig(holdDir))
+	b.environ = append(b.env(), hubHoldDirEnv+"="+heldDir)
+	lock := lockOf(t, b.dir)
+	b.flags(lock.File(), b.dir.Path, b.key)
+	p := b.startUnreaped()
+	held := filepath.Join(heldDir, strconv.Itoa(p.cmd.Process.Pid)+".held")
+	if !waitForFile(held, hubWait) {
+		t.Fatalf("the hub did not get to the start of its upstream; stderr:\n%s", p.stderr.String())
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := os.ReadFile(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := pidInLine.FindStringSubmatch(string(line))
+	if match == nil {
+		t.Fatalf("the held line %q has no pid", line)
+	}
+	upstreamPID, _ := strconv.Atoi(match[1])
+
+	// What the hub has written by now: pending, with no pid.
+	m := readMeta(t, b.dir)
+	if m.Upstream != (state.MetaUpstream{State: state.UpstreamPending}) || m.HubPID != p.cmd.Process.Pid {
+		t.Fatalf("meta.json while the hub is held = %+v, want hub %d with the upstream pending and no pid", m, p.cmd.Process.Pid)
+	}
+	if l, ok, err := b.dir.TryLock(); err != nil || ok {
+		closeLock(l)
+		t.Fatalf("TryLock while the hub is held = %v, %v; want the lock held by the hub", ok, err)
+	}
+	// The upstream was started: it takes its lock before it listens.
+	waitHoldsLock(t, holdDir, upstreamPID, true)
+
+	reapKilled(t, p)
+	if got := readMeta(t, b.dir); *got != *m {
+		t.Fatalf("meta.json after the kill = %+v, want it as it was (%+v)", got, m)
+	}
+
+	b.environ = nil
+	b.sock = testSocketPath(t)
+	next := b.startBound()
+	l := readLeftovers(t, b.dir)
+	want := state.Leftover{HubPID: m.HubPID, Started: m.Started, Name: "srv", Kind: "exec", Upstream: state.MetaUpstream{State: state.UpstreamPending}}
+	if l == nil || len(l.Entries) != 1 || l.Entries[0] != want || l.Dropped != 0 {
+		t.Errorf("leftovers = %+v, want the one entry %+v", l, want)
+	}
+	next.signal(syscall.SIGTERM)
+	if code := next.wait(); code != ExitOK {
+		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, next.stderr.String())
+	}
+	requireWarn(t, next.stderr.String(), 1, 0)
+	next.requireClean()
+
+	// The upstream that was left still runs, and ends on the stop file.
+	waitHoldsLock(t, holdDir, upstreamPID, true)
+	if err := fakeupstream.RequestStop(holdDir); err != nil {
+		t.Fatal(err)
+	}
+	waitHoldsLock(t, holdDir, upstreamPID, false)
 }
 
 // TestHubCarriesOverNinth: the ninth entry drops the oldest and counts it;
@@ -663,7 +965,12 @@ func TestHubKilledLeavesRunning(t *testing.T) {
 	stopFile := filepath.Join(files, "stop")
 	stoppedFile := filepath.Join(files, "stopped")
 	b := newBoundHub(t, `, "-pidfile", `+strconv.Quote(pidFile)+`, "-addrfile", `+strconv.Quote(addrFile)+`, "-stop-file", `+strconv.Quote(stopFile)+`, "-stopped-file", `+strconv.Quote(stoppedFile)+`, "-lifetime", "120s"`, t.TempDir())
-	p := b.startBound()
+	lock := lockOf(t, b.dir)
+	b.flags(lock.File(), b.dir.Path, b.key)
+	p := b.startReadyUnreaped()
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
 	pid := readPID(t, pidFile)
 	// Read before anything else writes it (the upstream writes it before the
 	// pid).
@@ -676,13 +983,12 @@ func TestHubKilledLeavesRunning(t *testing.T) {
 		_ = os.WriteFile(stopFile, nil, 0o600)
 	})
 	// The hub holds the lock: the SIGKILL goes to the hub of this state
-	// directory, a child of the test that nobody has reaped.
+	// directory, a child of the test that nobody has reaped yet.
 	if l, ok, err := b.dir.TryLock(); err != nil || ok {
 		closeLock(l)
 		t.Fatalf("TryLock while the hub runs = %v, %v; want the lock held by the hub", ok, err)
 	}
-	p.signal(syscall.SIGKILL)
-	<-p.done
+	reapKilled(t, p)
 	m := readMeta(t, b.dir)
 	if m.Upstream != (state.MetaUpstream{State: state.UpstreamRunning, PID: pid}) || m.HubPID != p.cmd.Process.Pid {
 		t.Errorf("meta.json after the kill = %+v, want hub %d with the upstream %d running", m, p.cmd.Process.Pid, pid)
