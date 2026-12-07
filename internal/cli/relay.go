@@ -79,6 +79,26 @@ var (
 	maxRespawns   int
 )
 
+// completeDirs are the directories that relay mode and the hub subcommand
+// add at the end of PATH, in this order, when PATH does not have them yet
+// (README §5.1, D20; docs/design/m3-lifecycle.md §8). Both build the
+// environment that they use and pass to their children once, at their entry,
+// with procenv.CompletePath; the environment of the process itself is not
+// changed. A host started from the GUI may have a narrow PATH without them.
+//
+// TestMain of this package sets it to nil first, in every role: on a
+// developer's Mac these directories hold the real op, docker and git, which
+// no test may reach. Only the tests of the completion set it again, to
+// directories of their own; production has no way to change it.
+var completeDirs = defaultCompleteDirs()
+
+// defaultCompleteDirs returns the directories of D20, in its order: the
+// default of completeDirs. A test checks this list, since completeDirs itself
+// is nil in the tests.
+func defaultCompleteDirs() []string {
+	return []string{"/opt/homebrew/bin", "/usr/local/bin"}
+}
+
 // msgRelayStandardLogWithheld is the line that replaces whatever a library
 // writes to the standard logger in relay mode (§9.3, D34): the relay's
 // http.Transport quotes there bytes that came from the hub, and through the
@@ -239,7 +259,11 @@ func relayMain(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return fail(fmt.Sprintf("%q is not a valid server name: letters, digits, \"_\", \".\" and \"-\", starting with a letter or a digit, at most 63 bytes", name))
 	}
 
-	env := os.Environ()
+	// The environment that the relay uses and passes to the hub, built once:
+	// PATH completed with completeDirs at its end (D20). The relay's own
+	// environment is not changed; the hub gets this one, so its own
+	// completion adds nothing.
+	env := procenv.CompletePath(os.Environ(), completeDirs)
 
 	// The repo root (§4.1).
 	var root string
@@ -254,7 +278,7 @@ func relayMain(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		if err != nil {
 			return fail("cannot find the working directory to look for the repository root; use --root")
 		}
-		// git is looked up in the cleaned PATH only (D29); nothing is added.
+		// git is looked up in the completed PATH, cleaned (D20, D29).
 		clean, _ := procenv.CleanPath(env)
 		gitCtx, cancel := context.WithTimeout(ctx, gitTimeout)
 		r, err := state.RepoRoot(gitCtx, wd, clean)

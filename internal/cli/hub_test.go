@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
+	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
@@ -450,6 +451,13 @@ type hubSetup struct {
 	stderrGone bool       // the hub's stderr is a pipe whose read end is closed before the start
 	stdin      []byte     // what the hub reads on stdin; nil: /dev/null
 	extraFiles []*os.File // descriptors 3, 4, ... of the hub
+
+	// completeDirs, when not nil, runs the hub in the cli-test-completing
+	// role with these directories as completeDirs (path_test.go).
+	completeDirs []string
+	// environ, when not nil, is the environment of the hub instead of env();
+	// the test checks the doubles in it itself.
+	environ []string
 }
 
 // The server definition. The upstream is the cli-test-upstream role; the
@@ -504,11 +512,14 @@ func (s *hubSetup) writeConfig(text string) {
 // the only chance to catch a race that starts late in it (raceexit).
 func (s *hubSetup) env() []string {
 	s.t.Helper()
-	path := s.t.TempDir()
-	if found, ok := opmock.Resolve(path); ok {
+	env := []string{"PATH=" + s.t.TempDir(), "HOME=" + s.dir, tokenEnv + "=" + s.token}
+	// The PATH that the hub uses: completed (with no completeDirs in the hub
+	// role) and cleaned (D20, D29).
+	clean, _ := procenv.CleanPath(procenv.CompletePath(env, completeDirs))
+	if found, ok := opmock.Resolve(pathOf(clean)); ok {
 		s.t.Fatalf("op resolves to %s in a PATH that should have none", found)
 	}
-	return []string{"PATH=" + path, "HOME=" + s.dir, tokenEnv + "=" + s.token}
+	return env
 }
 
 // hubProcess is a running hub process.
@@ -530,8 +541,14 @@ type hubProcess struct {
 func (s *hubSetup) start() *hubProcess {
 	s.t.Helper()
 	args := append([]string{hubRoleArg, "hub", "--config", s.config, "--socket", s.sock}, s.hubArgs...)
+	if s.completeDirs != nil {
+		args = append([]string{completingRoleArg, strings.Join(s.completeDirs, ":")}, args...)
+	}
 	cmd := exec.Command(s.exe, args...)
-	cmd.Env = s.env()
+	cmd.Env = s.environ
+	if cmd.Env == nil {
+		cmd.Env = s.env()
+	}
 	cmd.Dir = s.dir
 	if s.stdin != nil {
 		cmd.Stdin = bytes.NewReader(s.stdin)
