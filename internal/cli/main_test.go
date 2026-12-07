@@ -161,7 +161,13 @@ func TestMain(m *testing.M) {
 // (host:port), before the pid file. With -close-after FILE it closes its
 // listener once FILE exists, writes "cli-test-upstream: closed", and lives on
 // (the port is no longer its own; R3 of docs/design/m2-owner-check.md §8.3).
-// It exits 1 at once with -exit, 1 when it
+// With -stop-file FILE it sends SIGTERM to itself once FILE exists, and so
+// stops as on a SIGTERM of the hub: a test ends an upstream that its hub may
+// have left behind this way, without a signal to a process id
+// (TestRelayNotVerifiedHub). With -stopped-file FILE it writes FILE as the
+// last thing before it exits on SIGTERM or SIGINT: a test sees that end even
+// when nobody reaps the process (signal 0 still finds a zombie; the dev
+// container has no init). It exits 1 at once with -exit, 1 when it
 // cannot listen, 0 on SIGTERM or SIGINT (after -slowstop), and 3 when
 // -lifetime has passed.
 func upstreamMain(args []string) int {
@@ -175,6 +181,8 @@ func upstreamMain(args []string) int {
 	pidFile := flags.String("pidfile", "", "write the process id to this file once listening")
 	addrFile := flags.String("addrfile", "", "write the address to this file once listening, before -pidfile")
 	closeAfter := flags.String("close-after", "", "close the listener once this file exists, and live on")
+	stopFile := flags.String("stop-file", "", "stop as on SIGTERM once this file exists")
+	stoppedFile := flags.String("stopped-file", "", "write this file last before exiting on SIGTERM or SIGINT")
 	if err := flags.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, upstreamRoleArg+": invalid flags")
 		return 2
@@ -187,6 +195,13 @@ func upstreamMain(args []string) int {
 	// Caught before listening: once the hub sees the port, it may stop us.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if *stopFile != "" {
+		go func() {
+			if waitForFile(*stopFile, time.Hour) {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			}
+		}()
+	}
 
 	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
 	if err != nil {
@@ -232,6 +247,11 @@ func upstreamMain(args []string) int {
 	case <-ctx.Done():
 		_ = listener.Close()
 		time.Sleep(*slowStop)
+		if *stoppedFile != "" {
+			// Nothing on stderr: the hub that read it may be gone. A missing
+			// file shows in the test that waits for it.
+			_ = os.WriteFile(*stoppedFile, nil, 0o600)
+		}
 		return 0
 	case <-timer.C:
 		_ = listener.Close()

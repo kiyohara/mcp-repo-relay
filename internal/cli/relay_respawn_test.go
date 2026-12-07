@@ -363,12 +363,14 @@ func TestRelayRespawnShared(t *testing.T) {
 // relayNotVerifiedConfig is an exec upstream that closes its listener once
 // the file @GATE@ exists, and lives on (cli-test-upstream -close-after; R3 of
 // docs/design/m2-owner-check.md §8.3): the owner check of the next dial of
-// its hub fails. The token comes from the op mock.
+// its hub fails. It writes its pid to @PID@, stops once @STOP@ exists, and
+// writes @STOPPED@ last when it stops on a signal. The token comes from the op
+// mock.
 const relayNotVerifiedConfig = `
 [upstream]
 kind = "exec"
 command = @EXE@
-args = ["` + upstreamRoleArg + `", "-port", "${port}", "-lifetime", "10m", "-close-after", @GATE@]
+args = ["` + upstreamRoleArg + `", "-port", "${port}", "-lifetime", "10m", "-close-after", @GATE@, "-pidfile", @PID@, "-stop-file", @STOP@, "-stopped-file", @STOPPED@]
 ready_path = "` + upstreamReadyPath + `"
 ready_timeout = "20s"
 
@@ -391,13 +393,53 @@ TOKEN = "` + relayTokenRef + `"
 // and the relay does not start it again: the request gets the error of §7.4,
 // and the relay ends with 3, with the hint on stderr; op is not asked again,
 // and nothing is recorded. The relay has no session (the upstream is no MCP
-// server), so the mark, not the session, refuses.
+// server), so the mark, not the session, refuses. The hub writes the same
+// fixed line when it could not confirm that its upstream stopped (and ends
+// with 4), so the test checks that the upstream is gone, and that hub.log has
+// no failed cleanup.
 func TestRelayNotVerifiedHub(t *testing.T) {
 	t.Parallel()
 	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
-	gate := filepath.Join(t.TempDir(), "close")
-	f.writeConfig(f.root, strings.NewReplacer("@EXE@", strconv.Quote(f.exe), "@GATE@", strconv.Quote(gate)).Replace(relayNotVerifiedConfig))
+	files := t.TempDir()
+	gate := filepath.Join(files, "close")
+	pidFile := filepath.Join(files, "pid")
+	stopFile := filepath.Join(files, "stop")
+	stoppedFile := filepath.Join(files, "stopped")
+	f.writeConfig(f.root, strings.NewReplacer(
+		"@EXE@", strconv.Quote(f.exe), "@GATE@", strconv.Quote(gate),
+		"@PID@", strconv.Quote(pidFile), "@STOP@", strconv.Quote(stopFile),
+		"@STOPPED@", strconv.Quote(stoppedFile),
+	).Replace(relayNotVerifiedConfig))
 	dir := f.dir(f.root)
+	// Before the hub starts, so that it runs on every path (before the hubs
+	// are stopped and files is removed: the cleanups run in the reverse
+	// order): an upstream that is still there stops through the stop file,
+	// and the test waits for its end, which it only looks at. The end is the
+	// upstream's own stopped file, or signal 0 finding no process; a process
+	// that its hub left behind is not reaped in the dev container (no init),
+	// so signal 0 alone could wait for a zombie. Without a pid file the
+	// upstream never listened.
+	t.Cleanup(func() {
+		if err := os.WriteFile(stopFile, nil, 0o600); err != nil {
+			t.Error(err)
+			return
+		}
+		ended := func() bool {
+			if _, err := os.Stat(stoppedFile); err == nil {
+				return true
+			}
+			pid, ok := upstreamPID(t, pidFile)
+			return !ok || processGone(pid)
+		}
+		deadline := time.Now().Add(relayWait)
+		for !ended() {
+			if time.Now().After(deadline) {
+				t.Errorf("the upstream (pid file %s) did not end within %s of its stop file", pidFile, relayWait)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 	p := f.start(relayStart{})
 	// The relay starts the hub when it starts (§5.5), before any request.
 	// The listener closes only after the hub found its upstream ready.
@@ -416,6 +458,17 @@ func TestRelayNotVerifiedHub(t *testing.T) {
 	if countIn(dir.LogPath(), "code=upstream_not_verified") != 1 || countIn(dir.LogPath(), msgStoppedNotVerified) != 1 {
 		t.Errorf("hub.log has not one failed check and one line ending in %q", msgStoppedNotVerified)
 	}
+	// The hub stopped its upstream and confirmed it: no failed cleanup (exit
+	// code 4), and the process is gone (signal 0 only; the hub reaped it
+	// before it ended).
+	if countIn(dir.LogPath(), "upstream cleanup failed") > 0 {
+		t.Error("hub.log says that the upstream may be left running")
+	}
+	if pid, ok := upstreamPID(t, pidFile); !ok {
+		t.Error("the upstream wrote no pid file")
+	} else if !processGone(pid) {
+		t.Error("the upstream is still there after its hub ended")
+	}
 
 	requireLost(t, p, 2, "could not be verified", "see "+strconv.Quote(dir.LogPath()))
 	f.requireOpReads(1)
@@ -425,6 +478,31 @@ func TestRelayNotVerifiedHub(t *testing.T) {
 	if got := len(upstreamStarted.FindAll([]byte(readFile(t, dir.LogPath())), -1)); got != 1 {
 		t.Errorf("hub.log has %d starts of an upstream, want 1", got)
 	}
+}
+
+// upstreamPID returns the process id that the upstream wrote to pidFile
+// (-pidfile), and false when there is no such file (the upstream never
+// listened).
+func upstreamPID(t *testing.T, pidFile string) (int, bool) {
+	t.Helper()
+	data, err := os.ReadFile(pidFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil || pid <= 0 {
+		t.Fatalf("pid file %s: %q", pidFile, data)
+	}
+	return pid, true
+}
+
+// processGone reports whether signal 0 finds no process with the id pid. It
+// sends no other signal. A zombie is still found.
+func processGone(pid int) bool {
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 // readFile returns the content of the file at path.
