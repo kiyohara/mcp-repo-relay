@@ -53,7 +53,9 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | P4 | #74 | `m3-upstream-spawn` | `41da477` | `8a01821` | issuecomment-7497786937 |
 
 - 4本とも、親は `134656a`。main は、その後 `CLAUDE.md`（PR #72）と `progress.md` だけ進んでいる（rebase しない）。PR の本文、コミットメッセージ、ファイルの一覧を、オーケストレーターが確かめた（個人の情報なし。CI の workflow、`CLAUDE.md`、README、メモの変更なし）。合わせた確かめ（02:23）の stub の `op` の記録（`calls.log`）は、ファイルがない（呼ばれていない）。
-- PR #72 の merge の後の main の CI（`03f6a51`。run 47931295327）は、結果を読んでから、ここに書く。
+- PR #72 の merge の後の main の CI（`03f6a51`。run 47931295327）は成功。
+- **4本の PR の CI は、どれも成功（07:19 に読んだ。test と lint。#73 は run 47931554384、#74 は 47931567155、#75 は 47931569298、#76 は 47931665343）。4本とも draft、MERGEABLE、CLEAN。ユーザーに merge を聞いている。** merge の手順: head を確かめ直す → `gh pr ready` → `gh pr merge --merge --match-head-commit <head>` → pull → 合わせて確かめた tree との比べ（`progress.md` と `CLAUDE.md` を除いて、差がないこと）→ ブランチを消す → main の CI。
+- 次の波の P5a の依頼文は書いた（`.git/orch-notes/briefs/M3-P5a.md`）。ワーカーの起動は、4本が main に入り、手元の main を pull した後。state の error の鎖を hub のログと error の文言に出さないことを、依頼文に入れた（P10 の依頼文と、Codex への問いにも入れる）。`internal/relay/types.go` の古いコメントと、`relay_respawn_test.go` の `respawnsName` の片づけは、P5a に許した。
 
 （02:19 の記録。上が新しい）いまここ（2026-12-08 の 02:19。JST。`date` で確かめた）: M3 の設計メモは main に入った（PR #70。`134656a`）。実装の最初の波（P1〜P4）は、4本とも、実装、Codex のレビュー、直し、オーケストレーターの確かめが済み、staged のまま、署名を待っている（01 時ごろから、署名が出ない）。`CLAUDE.md` に `ops` を足す PR #72 は、CI 成功で、merge の確認を待っている。動いているワーカーはいない。
 
