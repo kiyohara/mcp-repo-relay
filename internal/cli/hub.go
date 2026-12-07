@@ -14,10 +14,13 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/config"
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
@@ -57,6 +60,9 @@ The relay starts the hub with these as well:
                          (lowercase hexadecimal digits, at most 64)
   --lock-fd <n>          the descriptor of the lock that the relay hands over
                          (3 or more)
+  --state-dir <dir>      the state directory of --key, whose hub.lock --lock-fd
+                         is; the hub writes its records there (only with
+                         --lock-fd, --key and --config-stdin)
 `
 
 // Log messages of the hub subcommand.
@@ -79,7 +85,11 @@ const (
 // the lock), then --config-stdin, read from stdin (main passes the process's
 // stdin) and checked
 // against --config-sha256. A failure of either ends with ExitError, and
-// nothing is started. Without them the hub runs as in M1.
+// nothing is started. Without them the hub runs as in M1. With --state-dir
+// (only together with --lock-fd, --key and --config-stdin), the hub binds
+// itself to that state directory and writes its records there before and
+// while hub.Run runs (docs/design/m3-lifecycle.md §5.2); without it, it
+// writes no record.
 func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) int {
 	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
 	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
@@ -103,6 +113,7 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 	configSHA256 := flags.String("config-sha256", "", "SHA-256 of the server definition on stdin, in hex")
 	key := flags.String("key", "", "key of the hub")
 	lockFD := flags.Int("lock-fd", noLockFD, "descriptor of the lock handed over by the relay")
+	stateDir := flags.String("state-dir", "", "the state directory of --key")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stderr, hubUsage)
@@ -111,13 +122,15 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 		return hubUsageError(stderr, err.Error())
 	}
 	// Whether a flag was given, also with an empty value (--config-sha256=).
-	var lockFDSet, digestSet bool
+	var lockFDSet, digestSet, stateDirSet bool
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "lock-fd":
 			lockFDSet = true
 		case "config-sha256":
 			digestSet = true
+		case "state-dir":
+			stateDirSet = true
 		}
 	})
 	switch {
@@ -140,6 +153,10 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 	case !validKey(*key):
 		// The value is not repeated.
 		return hubUsageError(stderr, fmt.Sprintf("--key must be lowercase hexadecimal digits, at most %d", maxKeyLen))
+	case stateDirSet && (!lockFDSet || *key == "" || !*configStdin):
+		// docs/design/m3-lifecycle.md §5.2: a hub is bound to a state
+		// directory only through what the relay hands over.
+		return hubUsageError(stderr, "--state-dir is used only with --lock-fd, --key and --config-stdin")
 	}
 	var wantDigest []byte
 	if *configStdin {
@@ -195,6 +212,40 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 		logger.Info(msgPathCompleted, "added", added)
 	}
 
+	// The records of a hub that a relay bound to its state directory
+	// (docs/design/m3-lifecycle.md §5.2): the binding first, then the
+	// records of the earlier hub and the new meta.json, all before hub.Run.
+	// Any failure ends the hub with ExitError, and nothing is started (§5.6).
+	var onUpstream func(hub.UpstreamRecord) error
+	if stateDirSet {
+		dir, root, err := bindStateDir(*stateDir, *key, *lockFD, hubName(*name, *configPath), configData)
+		if err != nil {
+			fmt.Fprintln(stderr, errorPrefix+"hub: "+err.Error())
+			return ExitError
+		}
+		// The kind comes from the same bytes that hub.Run gets; the file is
+		// not read again. A definition that does not parse gets no record:
+		// hub.Run reports it as it does without --state-dir, and starts
+		// nothing.
+		if cfg, err := config.Parse(configData, *configPath); err == nil {
+			records := &hubRecords{dir: dir, meta: state.Meta{
+				Version: recordVersion,
+				Root:    root,
+				Name:    hubName(*name, *configPath),
+				Kind:    string(cfg.Upstream.Kind),
+				HubPID:  os.Getpid(),
+				Started: time.Now().UTC(),
+				// Upstream is none: nothing is started yet.
+				Upstream: state.MetaUpstream{State: state.UpstreamNone},
+			}}
+			if err := records.start(logger); err != nil {
+				fmt.Fprintln(stderr, errorPrefix+"hub: "+err.Error())
+				return ExitError
+			}
+			onUpstream = records.onUpstream
+		}
+	}
+
 	err := hub.Run(ctx, hub.RunOptions{
 		ConfigPath: *configPath,
 		ConfigData: configData,
@@ -203,11 +254,197 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 		Name:       *name,
 		Env:        env,
 		Logger:     logger,
+		OnUpstream: onUpstream,
+		Clock:      hubClock,
+		IdleTick:   hubIdleTick,
 	})
 	if err != nil {
 		printError(stderr, err)
 	}
 	return exitCode(err)
+}
+
+// hubClock and hubIdleTick become RunOptions.Clock and IdleTick. They are nil
+// except in the hub role of the tests of this package, which sets them
+// before Run (docs/design/m3-lifecycle.md §11.1).
+var (
+	hubClock    func() (wall time.Time, mono time.Duration)
+	hubIdleTick <-chan time.Time
+)
+
+// Log messages about the records of the state directory
+// (docs/design/m3-lifecycle.md §5.3, §5.4). Their attributes are fixed
+// names and numbers: no path, pid or container name.
+const (
+	// msgEarlierUpstream is the warning when leftovers has entries, or
+	// counts dropped ones, after the records of the start (§5.4). Its
+	// attributes are entries and dropped only.
+	msgEarlierUpstream = "an earlier hub may have left its upstream running; see doctor"
+	// msgRecordSetAside is the warning when a record of the earlier hub could
+	// not be used, and was renamed to <record>.rejected (Y10, §5.3). Its
+	// attribute record is meta.json or leftovers.
+	msgRecordSetAside = "a record of the state directory could not be used; it was set aside as .rejected"
+)
+
+// recordVersion is the version of the records that this hub writes
+// (docs/design/m3-lifecycle.md §3.1).
+const recordVersion = 1
+
+// The errors about --state-dir and the records. Each is a fixed text that
+// says which check, or which record and which operation, failed. None wraps
+// the error of internal/state, whose text may name paths read from a record
+// (docs/design/m3-lifecycle.md §10.2): nothing reads that chain, and so
+// nothing can print it.
+var (
+	errStateDirForm     = errors.New("--state-dir: not the absolute, clean path of the state directory of --key")
+	errStateDirUnusable = errors.New("--state-dir: the state directory cannot be used")
+	errStateDirMissing  = errors.New("--state-dir: the state directory does not exist")
+	errLockUnchecked    = errors.New("--state-dir: the lock of the state directory cannot be checked")
+	errLockMismatch     = errors.New("--state-dir: --lock-fd is not the hub.lock of the state directory")
+	errLockInvalid      = errors.New("--state-dir: the hub.lock of the state directory is not a regular file of this user")
+	errRootUnresolved   = errors.New("--state-dir: the working directory cannot be resolved as the root of the repository")
+	errKeyMismatch      = errors.New("--state-dir: the key of the working directory, --name and the definition is not --key")
+	errSetAside         = errors.New("a record of the earlier hub could not be used, and setting it aside failed")
+	errCarryOver        = errors.New("carrying the upstream of the earlier hub over to leftovers failed")
+	errWriteMeta        = errors.New("writing meta.json failed")
+	errReadLeftovers    = errors.New("reading leftovers failed")
+)
+
+// bindStateDir checks that the hub may write the records of the state
+// directory stateDir (docs/design/m3-lifecycle.md §5.2): stateDir is the
+// directory of key below its state home (state.Lookup, which creates
+// nothing), the descriptor lockFD is its hub.lock (the same device and
+// inode), that file is a regular file of this user (what ProbeLock accepts),
+// and the key of the working directory's root
+// (state.ResolveRoot(".")), name and config is key. It returns the directory
+// and the root. The state home comes from stateDir itself, never from the
+// environment.
+func bindStateDir(stateDir, key string, lockFD int, name string, config []byte) (*state.Dir, string, error) {
+	if !filepath.IsAbs(stateDir) || filepath.Clean(stateDir) != stateDir || filepath.Base(stateDir) != key {
+		return nil, "", errStateDirForm
+	}
+	dir, err := state.Lookup(filepath.Dir(filepath.Dir(stateDir)), key)
+	switch {
+	case err != nil:
+		return nil, "", errStateDirUnusable
+	case dir == nil:
+		return nil, "", errStateDirMissing
+	case dir.Path != stateDir:
+		// The folder above it is not the one of this program.
+		return nil, "", errStateDirForm
+	}
+	var held syscall.Stat_t
+	if err := syscall.Fstat(lockFD, &held); err != nil {
+		return nil, "", errLockUnchecked
+	}
+	info, err := os.Lstat(dir.LockPath())
+	if err != nil {
+		return nil, "", errLockUnchecked
+	}
+	named, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, "", errLockUnchecked
+	}
+	if held.Dev != named.Dev || held.Ino != named.Ino {
+		return nil, "", errLockMismatch
+	}
+	// The same file may still be one that ProbeLock calls invalid (a FIFO
+	// can be flocked too): the hub binds only to the lock it would accept.
+	if !info.Mode().IsRegular() || int(named.Uid) != os.Geteuid() {
+		return nil, "", errLockInvalid
+	}
+	root, err := state.ResolveRoot(".")
+	if err != nil {
+		return nil, "", errRootUnresolved
+	}
+	if state.Key(root, name, config) != key {
+		return nil, "", errKeyMismatch
+	}
+	return dir, root, nil
+}
+
+// hubName is the server name of the hub: --name, or the file name of
+// --config without ".toml", as hub.Run takes it.
+func hubName(name, configPath string) string {
+	if name != "" {
+		return name
+	}
+	return strings.TrimSuffix(filepath.Base(configPath), ".toml")
+}
+
+// recordDir is what hubRecords uses of a state directory; *state.Dir has it.
+// The tests give a recorder in its place, to see the order of the calls.
+type recordDir interface {
+	ReadMeta() (*state.Meta, error)
+	ReadLeftovers() (*state.Leftovers, error)
+	SetAside(name string) error
+	CarryOver(prev *state.Meta) error
+	WriteMeta(m *state.Meta) error
+}
+
+// hubRecords writes the records of the hub in its state directory
+// (docs/design/m3-lifecycle.md §5.2). meta is the record of this hub; its
+// HubPID and Started never change after start.
+type hubRecords struct {
+	dir  recordDir
+	meta state.Meta
+}
+
+// start does step 1 of §5.2, in this order: it reads the meta.json and the
+// leftovers of the earlier hub, sets aside the one that it cannot use (Y10),
+// carries the upstream of the earlier meta.json over to leftovers, and only
+// then replaces meta.json with the record of this hub (upstream none). A hub
+// that ends between the last two leaves the earlier meta.json, which the next
+// hub carries over again (CarryOver adds no entry twice). Then it warns, with
+// the numbers only, when leftovers has something (§5.4). An error ends the
+// start: the caller ends with ExitError, and nothing is started (§5.6).
+func (r *hubRecords) start(logger *slog.Logger) error {
+	prev, metaErr := r.dir.ReadMeta()
+	_, leftErr := r.dir.ReadLeftovers()
+	if metaErr != nil {
+		if err := r.setAside(state.MetaName, logger); err != nil {
+			return err
+		}
+		prev = nil
+	}
+	if leftErr != nil {
+		if err := r.setAside(state.LeftoversName, logger); err != nil {
+			return err
+		}
+	}
+	if err := r.dir.CarryOver(prev); err != nil {
+		return errCarryOver
+	}
+	if err := r.dir.WriteMeta(&r.meta); err != nil {
+		return errWriteMeta
+	}
+	left, err := r.dir.ReadLeftovers()
+	if err != nil {
+		return errReadLeftovers
+	}
+	if left != nil && (len(left.Entries) > 0 || left.Dropped != 0) {
+		logger.Warn(msgEarlierUpstream, "entries", len(left.Entries), "dropped", left.Dropped)
+	}
+	return nil
+}
+
+// setAside renames the record name to name.rejected and warns (Y10).
+func (r *hubRecords) setAside(name string, logger *slog.Logger) error {
+	if err := r.dir.SetAside(name); err != nil {
+		return errSetAside
+	}
+	logger.Warn(msgRecordSetAside, "record", name)
+	return nil
+}
+
+// onUpstream is RunOptions.OnUpstream: it writes meta.json with the new
+// state of the upstream. hub.Run calls it from one goroutine at a time.
+func (r *hubRecords) onUpstream(u hub.UpstreamRecord) error {
+	r.meta.Upstream = state.MetaUpstream{State: state.UpstreamState(u.State), PID: u.PID, Container: u.Container}
+	if err := r.dir.WriteMeta(&r.meta); err != nil {
+		return errWriteMeta
+	}
+	return nil
 }
 
 // addedPathDirs returns the dirs that procenv.CompletePath(env, dirs) adds to

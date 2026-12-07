@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -52,6 +54,13 @@ import (
 //     argument, then the cli-test-hub or cli-test-relay role of its second,
 //     with the rest (see completingRole). The tests of the completion of PATH
 //     use it; every other role runs with no completeDirs.
+//
+// The hub and cli-test-hub roles go through hubRole, which has the two
+// points of observation of docs/design/m3-lifecycle.md §11.1, each turned on
+// by a variable of the hub's environment: hubExitDirEnv (the exit code) and
+// hubClockDirEnv (the clock gate); and a hold for the tests of §11.3
+// (hubHoldDirEnv). A relay passes its environment to the hub
+// it starts, so a test sets them in the environment of the relay role.
 const (
 	hubRoleArg               = "cli-test-hub"
 	relayRoleArg             = "cli-test-relay"
@@ -60,6 +69,170 @@ const (
 	stoppableUpstreamRoleArg = "cli-test-stoppable-upstream"
 	completingRoleArg        = "cli-test-completing"
 )
+
+// The variables of the hub's environment that turn on the points of
+// observation of hubRole (docs/design/m3-lifecycle.md §11.1). Their values
+// are directories of the test (below its t.TempDir()), which exist.
+const (
+	// hubExitDirEnv: the hub writes <dir>/<pid>.exit, the exit code of the
+	// hub subcommand in decimal, as the last thing before the process ends.
+	// The file is renamed into place: it is complete once it is there. A hub
+	// killed by a signal writes nothing.
+	hubExitDirEnv = "CLI_TEST_HUB_EXIT_DIR"
+	// hubClockDirEnv: the idle watch of the hub runs on a clock of the test
+	// (see gateClock), through the directory <dir>/<pid>, which the hub makes
+	// before Run.
+	hubClockDirEnv = "CLI_TEST_HUB_CLOCK_DIR"
+	// hubHoldDirEnv: the hub holds at the log line of an exec upstream that
+	// has just been started (see holdWriter), and writes that line to
+	// <dir>/<pid>.held.
+	hubHoldDirEnv = "CLI_TEST_HUB_HOLD_DIR"
+)
+
+// heldLogLine is what holdWriter waits for: the message of the line that
+// internal/upstream (StartExec) writes right after cmd.Start, before it calls
+// OnSpawn, in the same goroutine. The hold depends on that position of the
+// line: if the line moves after OnSpawn, the hub records running before it
+// holds, and the tests that use the hold fail (they do not pass wrongly).
+const heldLogLine = `msg="upstream process started"`
+
+// holdWriter is the stderr of a hub of hubHoldDirEnv. It passes every write
+// on; the first write with heldLogLine is passed on, then copied to name
+// (renamed into place), and then never returns: the goroutine that logs it,
+// and every later log line of the hub, waits for good. The test ends the hub
+// with SIGKILL. Nothing of the hub's code changes.
+type holdWriter struct {
+	w    io.Writer
+	name string
+}
+
+func (h *holdWriter) Write(p []byte) (int, error) {
+	n, err := h.w.Write(p)
+	if strings.Contains(string(p), heldLogLine) {
+		if werr := writeRenamed(h.name, p); werr != nil {
+			fmt.Fprintln(h.w, "cli test hub: the held file could not be written")
+		}
+		select {}
+	}
+	return n, err
+}
+
+// hubRole runs the hub subcommand (args starts with "hub") as main does, with
+// the points of observation of hubExitDirEnv and hubClockDirEnv, and the hold
+// of hubHoldDirEnv, when the environment has them. Nothing else changes: without them, it is Run.
+func hubRole(args []string) int {
+	if dir := os.Getenv(hubClockDirEnv); dir != "" {
+		if err := gateClock(filepath.Join(dir, strconv.Itoa(os.Getpid()))); err != nil {
+			fmt.Fprintln(os.Stderr, "cli test hub: the clock gate could not be set up")
+			return 64
+		}
+	}
+	var stderr io.Writer = os.Stderr
+	if dir := os.Getenv(hubHoldDirEnv); dir != "" {
+		stderr = &holdWriter{w: os.Stderr, name: filepath.Join(dir, strconv.Itoa(os.Getpid())+".held")}
+	}
+	code := Run(context.Background(), args, os.Stdin, os.Stdout, stderr)
+	if dir := os.Getenv(hubExitDirEnv); dir != "" {
+		name := filepath.Join(dir, strconv.Itoa(os.Getpid())+".exit")
+		if err := writeRenamed(name, []byte(strconv.Itoa(code))); err != nil {
+			// A missing file shows in the test that waits for it.
+			fmt.Fprintln(os.Stderr, "cli test hub: the exit file could not be written")
+		}
+	}
+	return code
+}
+
+// gateClock sets hubClock and hubIdleTick to a clock that the test moves,
+// through the directory gate (made here, 0700):
+//
+//   - The clock stands still: its wall-clock time is the time of the start,
+//     and its monotonic reading 0, each plus the sum of the moves so far. It
+//     never blocks (the Server reads it under its lock).
+//   - The test writes gate/tick-1, gate/tick-2 and so on, in this order, each
+//     renamed into place, holding a Go duration (see writeRenamed). For
+//     each, the hub moves the clock by that duration, then sends one tick on
+//     an unbuffered channel to the idle watch, then waits until the clock has
+//     been read after the move, and only then writes gate/tick-<n>.taken and
+//     looks for the next tick file.
+//   - The clock is read in three places: by the watch for a tick (claimIdle),
+//     only when no request is in flight and the hub is not stopping; at the
+//     end of each request; and by Run once, for the base of the watch, right
+//     before it logs `msg="hub is ready"`. Run serves health before that
+//     read, so a health answer does not say that the read is done.
+//   - So tick-<n>.taken says that the watch has decided on tick n at the
+//     clock of tick n (no later move can reach that decision) only when the
+//     test keeps to all of these:
+//     1. It writes the first tick file only after the line
+//     `msg="hub is ready"` is in the hub's log.
+//     2. It writes the tick files one at a time: tick-<n+1> only after
+//     tick-<n>.taken.
+//     3. It writes a tick only when health says that nothing is in flight,
+//     and sends no request, nor has one under way, until tick-<n>.taken is
+//     there.
+//     4. The watch is healthy: the hub is not stopping, and its watch has not
+//     ended.
+//   - A tick that ends the hub may get no tick-<n>.taken (the process may end
+//     first). The test sees that end by <pid>.exit (hubExitDirEnv) and the
+//     lock, not by the gate.
+//
+// The test learns the pid of the hub from its records or its health. The
+// files are looked for every 10ms; no time decides anything.
+func gateClock(gate string) error {
+	if err := os.Mkdir(gate, 0o700); err != nil {
+		return err
+	}
+	start := time.Now().Round(0)
+	var moved atomic.Int64
+	// read, when set, is closed by the first read of the clock after it was
+	// set; the read does not wait for anything.
+	var read atomic.Pointer[chan struct{}]
+	hubClock = func() (time.Time, time.Duration) {
+		d := time.Duration(moved.Load())
+		if ch := read.Swap(nil); ch != nil {
+			close(*ch)
+		}
+		return start.Add(d), d
+	}
+	tick := make(chan time.Time)
+	hubIdleTick = tick
+	go func() {
+		for n := 1; ; n++ {
+			name := filepath.Join(gate, "tick-"+strconv.Itoa(n))
+			if !waitForFile(name, time.Hour) {
+				return
+			}
+			data, err := os.ReadFile(name)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "cli test hub: a tick file could not be read")
+				return
+			}
+			d, err := time.ParseDuration(strings.TrimSpace(string(data)))
+			if err != nil || d < 0 {
+				fmt.Fprintln(os.Stderr, "cli test hub: a tick file does not hold a duration")
+				return
+			}
+			moved.Add(int64(d))
+			// Set before the send: the watch may read the clock as soon as it
+			// has taken the tick.
+			readAfter := make(chan struct{})
+			read.Store(&readAfter)
+			tick <- start.Add(time.Duration(moved.Load()))
+			<-readAfter
+			_ = writeRenamed(name+".taken", nil)
+		}
+	}()
+	return nil
+}
+
+// writeRenamed writes data to a new file next to name and renames it to name,
+// so that a reader that sees name sees all of data.
+func writeRenamed(name string, data []byte) error {
+	tmp := name + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, name)
+}
 
 // completingRole is the cli-test-completing role: args[0] is the list of the
 // directories for completeDirs, separated by ":" (empty: none), args[1] is
@@ -137,7 +310,7 @@ func TestMain(m *testing.M) {
 	// completing role sets them again, to directories of its test.
 	completeDirs = nil
 	if len(os.Args) > 1 && os.Args[1] == "hub" {
-		os.Exit(Run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(hubRole(os.Args[1:]))
 	}
 	// fake-upstream: the fake upstream of internal/testutil, an MCP server
 	// for the flow of the completion criterion (TestHubFlow, and the relay
@@ -147,7 +320,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case hubRoleArg:
-			os.Exit(Run(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+			os.Exit(hubRole(os.Args[2:]))
 		case relayRoleArg:
 			os.Exit(relayRole(os.Args[2:]))
 		case upstreamRoleArg:

@@ -598,6 +598,7 @@ func TestStartReady(t *testing.T) {
 		"--key", f.dir.Key,
 		"--socket", f.ownSocket(),
 		"--lock-fd", "3",
+		"--state-dir", f.dir.Path,
 	}
 	if !slices.Equal(r.Args, wantArgs) {
 		t.Errorf("args = %q\nwant %q", r.Args, wantArgs)

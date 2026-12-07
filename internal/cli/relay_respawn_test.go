@@ -30,9 +30,6 @@ const (
 	// duration), and relayMaxRespawnsEnv sets maxRespawns (a number).
 	relayRespawnWindowEnv = "CLI_TEST_RELAY_RESPAWN_WINDOW"
 	relayMaxRespawnsEnv   = "CLI_TEST_RELAY_MAX_RESPAWNS"
-	// respawnsName is the record of respawns in a state directory
-	// (internal/state).
-	respawnsName = "respawns"
 )
 
 // endHub ends the hub of dir while relays use it: SIGTERM to the pid in the
@@ -54,7 +51,7 @@ func (f *relayFixture) endHub(dir *state.Dir) {
 // respawnRecord returns the record of respawns of dir, nil without one.
 func respawnRecord(t *testing.T, dir *state.Dir) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(dir.Path, respawnsName))
+	data, err := os.ReadFile(dir.RespawnsPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -223,7 +220,7 @@ func TestRelayRespawnLimit(t *testing.T) {
 			hint := []string{
 				"reached the limit of 1 starts",
 				"see " + strconv.Quote(dir.LogPath()),
-				"to count again, remove " + strconv.Quote(filepath.Join(dir.Path, respawnsName)),
+				"to count again, remove " + strconv.Quote(dir.RespawnsPath()),
 			}
 			requireLost(t, a, 3, hint...)
 			requireLost(t, b, 2, hint...)
@@ -259,7 +256,7 @@ func TestRelayRespawnWindow(t *testing.T) {
 	f := newRelayFixture(t, config.KindExec, fixtureOptions{})
 	dir := f.dir(f.root)
 	record := []byte("not a time\n")
-	if err := os.WriteFile(filepath.Join(dir.Path, respawnsName), record, 0o600); err != nil {
+	if err := os.WriteFile(dir.RespawnsPath(), record, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p := f.start(relayStart{env: f.env(relayRespawnWindowEnv+"=1h", relayMaxRespawnsEnv+"=1")})
