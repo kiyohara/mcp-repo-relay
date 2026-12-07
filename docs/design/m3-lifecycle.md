@@ -108,7 +108,7 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 | B1 止まれの口の呼び手と契約 | 呼び手は U2 で決まった。世代の照合は消えた。残る契約は §6.1 |
 | B2 壊す動作の持ち主の確かめ | 消えた（U1）。R13 と D50 は O-1 の範囲の外（§2.2） |
 | B3 回転と2つの読み手 | 消えた（U3） |
-| B4 持ち越しで残りを忘れる | `leftovers` を別のファイルにし（§5.3）、外し方は 〔Y9 = (a)〕。消し方を添えるのは、記録の名前と label が合うコンテナだけ（§5.4）。書くのは lock を持つ hub だけで、hub の中の書き込みは並ばない（§5.2） |
+| B4 持ち越しで残りを忘れる | `leftovers` を別のファイルにし（§5.3）、外し方は 〔Y9 = (a)〕。プログラムは消し方（`docker rm -f`）を出さず、`doctor` の「記録のコンテナ」（記録の名前と label が合うコンテナ）にだけ、コンテナ名と README の節への案内を添える（5回目の決め。§5.4、§13.2）。書くのは lock を持つ hub だけで、hub の中の書き込みは並ばない（§5.2） |
 | B5 「手がかりがない」と「片づいた」が混ざる | upstream の状態を none / pending / running に分けた（§5.2）。読めない記録は Y10（§5.3）。最後の書き込みの失敗は §5.6。開いた fd で確かめる（§3.1） |
 | B6 `ProbeLock` と `stop` が1つの観察でない | 世代を使わず、答えた hub と、その後の観察で言う（§7.3）。`stop` は lock を取らない。lock は作らずに見て、5つに分ける（§3.1）。`List` は誤りの行にも key とパスを残す |
 | B7 予算 | 起動の予算は変わらない（O-2。§2.3）。`start_budget` は消えた。`doctor` の Docker の問い合わせは key ごとに1回（§7.5） |
@@ -808,7 +808,7 @@ func CompletePath(env []string, dirs []string) []string
 |---|---|---|---|---|---|
 | P1 | `m3-path` | `internal/procenv`（`CompletePath`）、`internal/cli/relay.go` と `hub.go`（入口で補う）、`internal/cli/main_test.go`（`completeDirs` を空に。このファイルの持ち主は P1） | なし | 1 | 表のテスト。cli のテストの全部が、補うフォルダなしで通る。§11.5 の relay と hub の分 |
 | P2 | `m3-state` | `internal/state`（§3.1 の全部。`BoundSocketPath` を含む）、`internal/relay/relay.go` と `start.go`（読む所を `OpenPrivate` に、`RespawnsPath`） | なし（〔Y9 = (a)〕。項目を外す関数は作らない） | 1 | §11.2 の state。`test-darwin.sh` の state と relay |
-| P3 | `m3-hub-idle` | `internal/hub`（見張り、`claimIdle`、`last` と基準、時計、判定と優先、止め方、固定の行、health の `activity`、`Clock` と `IdleTick`） | なし（〔Y2 = (a)〕、〔Y3 = (c)〕で中身が変わる） | 1 | §11.2 の hub、§11.3 の確認の失敗と idle。`--race` |
+| P3 | `m3-hub-idle` | `internal/hub`（見張り、`claimIdle`、`last` と基準、時計、判定と優先、止め方、固定の行、health の `activity`、`Clock` と `IdleTick`） | なし（〔Y2 = (a)〕、〔Y3 = (c)〕で中身が決まる） | 1 | §11.2 の hub、§11.3 の確認の失敗と idle。`--race` |
 | P4 | `m3-upstream-spawn` | `internal/upstream`（`OnSpawn`、`StageRecord`）、`internal/testutil/fakedocker` と `fakeupstream`（§11.4）、`docs/test-doubles.md` | なし | 1 | §11.2 の upstream。偽の Docker の CLI とコンテナが別に終わること。Linux と macOS。`--race` |
 | P5a | `m3-hub-records` | `internal/cli/hub.go`（`--state-dir`、root と結びつけ、kind、§5.2 の書く時、Y10）、`internal/hub/run.go`（`OnUpstream`、none に戻す条件、§5.6 の取り消しとの順）、`internal/relay/start.go`（`--state-dir` を渡す）、`internal/relay/hubrole_test.go`、`internal/cli/hub_relay_test.go`、`internal/cli/main_test.go`（終了の観測の口と時計の関門） | P1（同じ `internal/cli/hub.go` と `main_test.go`）、P2、P3、P4 | 2 | 記録のテスト（lock だけ、両方、食い違い、作業フォルダから計算し直した key の食い違い）。§11.3 のうち P5a の印のもの（`ps` を使わない）。`--race` |
 | P10 | `m3-hub-stop` | `internal/hub/server.go`（`/_relay/stop`）、`internal/hub/run.go`（`RequestStop` の受け渡し）、`internal/cli/hub.go`（cancel を渡す。stop の後の signal） | P3、P5a（同じ `internal/cli/hub.go` と `run.go`） | 2（P5a の後） | §11.2 の P10。`--race` |
