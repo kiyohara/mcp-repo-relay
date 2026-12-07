@@ -33,6 +33,7 @@
 - このリポジトリと E2E リポジトリ以外への変更（slapex などは参照のみ）。
 - ホストの Mac へのツールのインストールや設定変更。
 - ユーザーに別のローカルセッションを起動してもらうとき（依頼文と起動の手順を添える）。
+- **MCP host（`claude`、`codex`、`cursor`、`agent`、`cursor-agent`）を起動しない。** host を使う確認は、ユーザー本人が、手順書に沿って行う（`docs/host-protocol-probe.md`、`scripts/manual/host-probe/`）。起動すると、ユーザーの側の MCP server、hook、plugin も動き、承認や trust の記録が残るため。
 
 確認が要ることに当たったら、そこで止まって相談する。選択肢と、推奨とその理由を添え、複数あればまとめて聞く。それ以外は、区切り（PR ができたとき、マイルストーンの区切り）でまとめて短く報告する。
 
@@ -71,12 +72,13 @@
   - token を書きうる config の値（`[inject.headers]` と `[inject.env]` の値、`args`。展開した後も）と、`env:` の参照の名前。
   - upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言）。外の package のエラーは、固定の分類と型の名前だけをログに出す（README §10 の D34）。secret を伏せる仕組み（`Redactor`）は、upstream の子プロセスの出力に使うもので、この決まりを守る手段にはしない。
   - hub のプロセスでは `slog.SetDefault` を使わない。標準の `log` の出力が slog に流れ、`net/http` がそこに書く upstream のバイト列がログに出るため。
+  - relay も、同じ決まりに従う（README §10 の D71、D73）。relay が自分で書くもの（stderr、エラー、relay が作る JSON-RPC の error）に、hub か upstream が決められるバイト列、外の package のエラーの文言、config の値を出さない。relay のプロセスでも `slog.SetDefault` を使わず、標準の `log` は、入口で、固定の1行だけを出す writer に向ける。
 - `.worktreeinclude` には、raw secret を含むファイルを載せない。
 
 ## 実装上の原則（README §15）
 
 - relay の stdout は MCP の JSON-RPC 専用。診断メッセージは stderr へ出す。
-- 中継は JSON-RPC の中身を解釈せず素通しする（v1。`server/discover` の扱いは README §10 の D14）。これは本文についての原則で、hub は受けるパスとクライアントのヘッダを制限する（D21）。
+- 中継は、JSON-RPC の本文を書き換えずに素通しする（v1。relay が読む欄は README §10 の D69。`server/discover` の扱いは D14）。これは本文についての原則で、hub は受けるパスとクライアントのヘッダを制限する（D21）。
 - fail-loud。失敗時に暗黙の代替手段へ切り替えない。
 
 ## テストの書き方の制約（README §14.1）
@@ -89,6 +91,7 @@ macOS 固有の挙動は、コンテナでクロスビルドしたテスト用�
 - socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。socket は、`t.TempDir()` の下に作った 0700 のフォルダに置く（`t.TempDir()` が返すフォルダは 0755 で、hub の親フォルダの検査に通らない。README §10 の D33）。socket のパスが OS の上限（macOS は 103 バイト）に収まらないときに限り、`os.MkdirTemp` で作った短い名前のフォルダに置き、`t.Cleanup` で消す。
 - `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンド（`internal/testutil/fakedocker`）で引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する。テストは、`docker` を名前で実行する前に、解決先が偽物であることを確かめる（`op` と同じ。この Mac には本物の `docker` がある）。テスト対象が使う PATH の値を、`fakedocker` の `RequireFirstInPath` か `Resolve` に渡す。絶対パスを受け取る関数には、偽物のパス（`f.Path()`）を渡す。使い方は `docs/test-doubles.md` の §6。
 - **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（README §10 の D20）。この Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届いて承認ダイアログが開く（コンテナと CI には `op` がないので気づけない）。テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath` か `Resolve` に渡して確かめる（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする。使い方は `docs/test-doubles.md` の §1.1。
+- **テストは、`git` を名前で実行する前に、解決先が偽の `git`（`internal/testutil/fakegit`）であることを確かめる**（`op`、`docker` と同じ。この Mac には本物の `git` がある）。relay は、repo root を決めるために `git` を実行する。テスト対象が使う PATH の値を、`fakegit` の `RequireFirstInPath` か `Resolve` に渡す。使い方は `docs/test-doubles.md` の §7。
 - テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする。`ghp_` で始まる値と16進40桁の値は、本物の upstream に送ると GitHub への通信を引き起こす（`docs/test-doubles.md` の §3）。本物の image に何かを送って確かめるときは、コンテナの外向きの通信を止める（同 §2.3）。
 - `internal/testutil`（テスト用の代役）を import するのは `_test.go` だけ。
 
@@ -117,4 +120,4 @@ Go と golangci-lint は `dev` コンテナの中にだけある。ホストで 
 - macOS でのテスト: `scripts/test-darwin.sh [--race] [パッケージ...] [-- -test.v など]`。socket、lock、プロセスの起動、`$TMPDIR`、パスに関わる変更をしたときは、必ず実行する。プロセスを扱う変更（socket、lock、子プロセスの起動と停止、signal）の PR と、マイルストーンの区切りでは、`--race`（ハイフン2つ）を付けた実行も行う（race detector つきのテスト用バイナリ。opt-in。時間は README §14.2）。`--` より前に書けるのは `--race` とパッケージだけで、ほかの `-` で始まる引数はエラーになる。テスト用バイナリへのフラグは、`--` の後ろに `-test.` を付けて書く。
 - Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` で決まり、`tools/dev/Dockerfile` はそれに合わせてある。版を上げるときは、Go なら `go.mod` と `tools/dev/Dockerfile`、golangci-lint なら `ci.yml` と `tools/dev/Dockerfile` を揃え、`docker compose build dev` で image を作り直し、`scripts/dev-doctor.sh` で確かめる。版を上げると、合意済みでない Docker image の pull（と、golangci-lint なら CI の workflow の変更）を伴うので、先にユーザーの確認を得る。
 - CI は Linux だけ。darwin のコードは、Linux の CI と `check` で vet と lint を通す（実行はしない）。macOS での実行は、手元の `scripts/test-darwin.sh` で担保する。race detector は、Linux（`dev` コンテナの `check` と CI）では毎回、macOS では `scripts/test-darwin.sh --race` のときだけ走る。
-- レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,procenv,state,secret,upstream,hub,relay}`（M1 以降で実装）、`internal/testutil/{opmock,fakeupstream,fakedocker,fakegit,raceexit}`（テスト用の代役と、race のもとでの子の扱いの helper。使い方は `docs/test-doubles.md`）、`tools/dev`（開発用の image）、`tools/mcp-host-probe`（host のプロトコル確認用の記録 server。手順は `docs/host-protocol-probe.md`）、`scripts/`（開発用のスクリプト）。
+- レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,procenv,state,secret,upstream,hub,relay}`（M1 以降で実装）、`internal/testutil/{opmock,fakeupstream,fakedocker,fakegit,raceexit}`（テスト用の代役と、race のもとでの子の扱いの helper。使い方は `docs/test-doubles.md`）、`tools/dev`（開発用の image）、`tools/mcp-host-probe`（host のプロトコル確認用の記録 server。手順は `docs/host-protocol-probe.md`）、`scripts/`（開発用のスクリプト）、`scripts/manual/`（ユーザーが手で行う確認のスクリプト）。
