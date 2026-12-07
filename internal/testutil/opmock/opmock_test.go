@@ -625,7 +625,7 @@ func TestSleepFails(t *testing.T) {
 	m := opmock.New(t)
 	m.SetSecret(refToken, dummyToken)
 	m.SetDelay(time.Second)
-	got := run(t, m.Env([]string{"PATH=" + bad + ":/usr/bin:/bin"}), m, "read", refToken)
+	got := startOp(t, m, m.Env([]string{"PATH=" + bad + ":/usr/bin:/bin"}), "read", refToken).wait(t)
 	wantMisuse(t, got)
 	if !strings.Contains(got.stderr, "failed with exit status 3") {
 		t.Errorf("stderr = %q, want the failure of sleep", got.stderr)

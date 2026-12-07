@@ -868,10 +868,14 @@ func echoError(res any) error {
 		return fmt.Errorf("the result of the echo tool: %w", err)
 	}
 	var raw struct {
+		IsError           bool                    `json:"isError"`
 		StructuredContent fakeupstream.EchoResult `json:"structuredContent"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("the result of the echo tool: %w", err)
+	}
+	if raw.IsError {
+		return fmt.Errorf("the echo tool returned an error result (result %s)", data)
 	}
 	if !raw.StructuredContent.Authorization.MatchesExpected {
 		return fmt.Errorf("the upstream did not get the injected Authorization (result %s)", data)
@@ -1435,7 +1439,16 @@ func TestRelayApprovalWait(t *testing.T) {
 			for _, p := range []*relayProc{first, second} {
 				result(t, p.answer(1))
 				p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-				requireEcho(t, result(t, p.call(2, "tools/call", map[string]any{"name": fakeupstream.ToolName, "arguments": map[string]any{}})))
+				tools, _ := result(t, p.call(2, "tools/list", map[string]any{}))["tools"].([]any)
+				var name any
+				if len(tools) == 1 {
+					tool, _ := tools[0].(map[string]any)
+					name = tool["name"]
+				}
+				if name != fakeupstream.ToolName {
+					t.Errorf("tools/list: %v, want only %s", tools, fakeupstream.ToolName)
+				}
+				requireEcho(t, result(t, p.call(3, "tools/call", map[string]any{"name": fakeupstream.ToolName, "arguments": map[string]any{}})))
 				p.closeStdin()
 				p.requireExit(ExitOK)
 			}
