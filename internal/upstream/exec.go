@@ -90,7 +90,9 @@ var defaultExecHooks = execHooks{kill: syscall.Kill, killWait: cleanupMargin, ow
 // An invalid spec or invalid options, and a failure to start the process,
 // are a *StartError with StageSpawn. A child that exits before it is ready
 // is StageExited (Err is an *ExitError), and one that is not ready within
-// Options.ReadyTimeout is StageReady. Whenever StartExec returns an error,
+// Options.ReadyTimeout is StageReady. An error of Options.OnSpawn, which is
+// called right after the start and before the wait for readiness, is
+// StageRecord. Whenever StartExec returns an error,
 // it has stopped the child first (SIGTERM to the group, SIGKILL after
 // Options.StopGrace) and waited for it; if it could not confirm that, the
 // error also wraps ErrLeftBehind.
@@ -156,6 +158,21 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 	go u.wait()
 	log.Info("upstream process started", "path", s.Path, "pid", u.pid, "port", s.Port, "env", s.Env)
 
+	// Never return an error with the child still running. The cleanup has
+	// its own time limit (StopGrace, then cleanupMargin), apart from ctx.
+	fail := func(startErr error) (Upstream, error) {
+		if err := u.Stop(context.Background()); err != nil {
+			return nil, errors.Join(startErr, err)
+		}
+		return nil, startErr
+	}
+
+	// Before the wait for ready, and whatever ctx says: a caller that cannot
+	// record the child must not have it running unrecorded (StageRecord).
+	if err := o.spawned(SpawnInfo{PID: u.pid}, log); err != nil {
+		return fail(err)
+	}
+
 	started := time.Now()
 	outcome, readyErr := waitReady(ctx, target, o.ReadyAnyStatus, o.ReadyTimeout, u.done)
 	var startErr error
@@ -188,12 +205,7 @@ func startExec(ctx context.Context, s ExecSpec, o Options, hooks execHooks) (Ups
 		startErr = &StartError{Stage: StageReady, Err: errors.New("no ready response before the ready timeout (last attempt: " + readyErr.Error() + ")")}
 	}
 
-	// Never return an error with the child still running. The cleanup has
-	// its own time limit (StopGrace, then cleanupMargin), apart from ctx.
-	if err := u.Stop(context.Background()); err != nil {
-		return nil, errors.Join(startErr, err)
-	}
-	return nil, startErr
+	return fail(startErr)
 }
 
 // startCanceled wraps the error of a ctx that ended during the start.

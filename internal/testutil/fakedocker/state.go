@@ -19,26 +19,42 @@ import (
 //
 // Whether a container is running is not decided by its pid: a pid can be
 // reused by an unrelated process, and a process that has exited but was not
-// reaped yet still has one. Instead the `docker run` process holds an
-// exclusive flock on its state file for as long as it lives. The kernel drops
-// the lock when the process ends, however it ends. The other commands probe
-// the lock with a shared, non-blocking request: if they get it, the container
-// is gone and the file is a leftover. Only a pid whose lock is held is ever
+// reaped yet still has one. Instead the container process holds an exclusive
+// flock on its state file for as long as it lives. The kernel drops the lock
+// when the process ends, however it ends. The other commands probe the lock
+// with a shared, non-blocking request: if they get it, the container is gone
+// and the file is a leftover. Only a pid whose lock is held is ever
 // signalled.
 
-// Container is what `docker run` records about itself.
+// Container is what the container process records about itself.
 type Container struct {
 	// Name is the value of --name.
 	Name string `json:"name"`
-	// PID is the process id of the `docker run` process, which is also the
-	// container.
+	// ID is the id of the container: 64 hexadecimal digits, new for every
+	// container. `docker ps` shows the first 12 unless --no-trunc is given.
+	ID string `json:"id"`
+	// PID is the process id of the container: a process of its own, in a
+	// process group of its own, apart from the `docker run` CLI. It is what
+	// `docker stop` and `docker rm -f` signal.
 	PID int `json:"pid"`
+	// CLIPID is the process id of the `docker run` CLI that started the
+	// container. The container does not end with the CLI: when the CLI is
+	// killed, the container goes on (as with Docker).
+	CLIPID int `json:"cli_pid"`
 	// HostPort is the port on 127.0.0.1 that `docker port` reports.
 	HostPort int `json:"host_port"`
 	// ContainerPort is the port from -p 127.0.0.1::<port>.
 	ContainerPort int `json:"container_port"`
 	// Image is the image argument.
 	Image string `json:"image"`
+}
+
+// stateRecord is the content of a state file: the container and its labels
+// (--label). The labels are kept out of Container so that a Container stays
+// comparable with ==; `docker ps` shows and filters them.
+type stateRecord struct {
+	Container
+	Labels map[string]string `json:"labels"`
 }
 
 // containerName is what Docker accepts as a container name. It also makes the
@@ -101,7 +117,7 @@ func waitReleased(f *os.File, timeout time.Duration) bool {
 	}
 }
 
-// ownedState is the state file of the running `docker run` process. The file
+// ownedState is the state file of the running container process. The file
 // must stay open, and therefore referenced, until the process ends: closing
 // it would release the lock.
 type ownedState struct {
@@ -116,8 +132,9 @@ type ownedState struct {
 // The file is written and locked under a temporary name and then linked to
 // its final name, so that whoever can open <name>.json sees complete content
 // and a held lock.
-func publishState(dir string, c Container) (*ownedState, error) {
-	data, err := json.Marshal(c)
+func publishState(dir string, rec stateRecord) (*ownedState, error) {
+	c := rec.Container
+	data, err := json.Marshal(rec)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +203,13 @@ func removeState(dir, name string, f *os.File) {
 // errNoSuchContainer when there is none; a leftover file of a container whose
 // process is gone is removed on the way.
 func openContainer(dir, name string) (Container, *os.File, error) {
-	var none Container
+	rec, f, err := openRecord(dir, name)
+	return rec.Container, f, err
+}
+
+// openRecord is openContainer with the labels.
+func openRecord(dir, name string) (stateRecord, *os.File, error) {
+	var none stateRecord
 	if !containerName.MatchString(name) {
 		return none, nil, errNoSuchContainer
 	}
@@ -212,33 +235,46 @@ func openContainer(dir, name string) (Container, *os.File, error) {
 		_ = f.Close()
 		return none, nil, err
 	}
-	var c Container
-	if err := json.Unmarshal(data, &c); err != nil {
+	var rec stateRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
 		_ = f.Close()
 		return none, nil, fmt.Errorf("state file of %s: %w", name, err)
 	}
 	// A pid of 0, 1 or below would address a process group, init or every
 	// process. Never pass such a value to kill(2).
-	if c.Name != name || c.PID <= 1 {
+	if rec.Name != name || rec.PID <= 1 {
 		_ = f.Close()
 		return none, nil, fmt.Errorf("state file of %s is not valid", name)
 	}
-	return c, f, nil
+	return rec, f, nil
 }
 
 // listContainers returns the running containers in dir, sorted by name.
 func listContainers(dir string) ([]Container, error) {
+	records, err := listRecords(dir)
+	if err != nil {
+		return nil, err
+	}
+	containers := make([]Container, 0, len(records))
+	for _, rec := range records {
+		containers = append(containers, rec.Container)
+	}
+	return containers, nil
+}
+
+// listRecords is listContainers with the labels.
+func listRecords(dir string) ([]stateRecord, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	var containers []Container
+	var records []stateRecord
 	for _, entry := range entries {
 		name, ok := strings.CutSuffix(entry.Name(), stateSuffix)
 		if !ok || !containerName.MatchString(name) {
 			continue
 		}
-		c, lock, err := openContainer(dir, name)
+		rec, lock, err := openRecord(dir, name)
 		if errors.Is(err, errNoSuchContainer) {
 			continue
 		}
@@ -246,10 +282,10 @@ func listContainers(dir string) ([]Container, error) {
 			return nil, err
 		}
 		_ = lock.Close()
-		containers = append(containers, c)
+		records = append(records, rec)
 	}
-	sort.Slice(containers, func(i, j int) bool { return containers[i].Name < containers[j].Name })
-	return containers, nil
+	sort.Slice(records, func(i, j int) bool { return records[i].Name < records[j].Name })
+	return records, nil
 }
 
 // signalContainer sends sig to the process of c. A process that is already

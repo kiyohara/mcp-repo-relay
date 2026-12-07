@@ -150,15 +150,15 @@ func TestStageString(t *testing.T) {
 	t.Parallel()
 	// The numbers are part of the contract (docs/design/m1-hub.md §2.2).
 	want := map[Stage]string{
-		1: "preflight", 2: "spawn", 3: "port", 4: "ready", 5: "exited", 6: "owner",
-		0: "stage(0)", 7: "stage(7)",
+		1: "preflight", 2: "spawn", 3: "port", 4: "ready", 5: "exited", 6: "owner", 7: "record",
+		0: "stage(0)", 8: "stage(8)",
 	}
 	for stage, name := range want {
 		if got := stage.String(); got != name {
 			t.Errorf("Stage(%d).String() = %q, want %q", int(stage), got, name)
 		}
 	}
-	if StagePreflight != 1 || StageSpawn != 2 || StagePort != 3 || StageReady != 4 || StageExited != 5 || StageOwner != 6 {
+	if StagePreflight != 1 || StageSpawn != 2 || StagePort != 3 || StageReady != 4 || StageExited != 5 || StageOwner != 6 || StageRecord != 7 {
 		t.Error("the Stage constants do not have the values of the contract")
 	}
 }
@@ -188,7 +188,7 @@ func TestStartError(t *testing.T) {
 		t.Errorf("errors.Is does not find ErrLeftBehind in %v", joined)
 	}
 
-	for stage := StagePreflight; stage <= StageOwner; stage++ {
+	for stage := StagePreflight; stage < StageRecord; stage++ {
 		message := (&StartError{Stage: stage, Err: errors.New("cause")}).Error()
 		if !strings.HasPrefix(message, "upstream ") || !strings.HasSuffix(message, ": cause") {
 			t.Errorf("Error() of %v = %q", stage, message)
@@ -196,6 +196,40 @@ func TestStartError(t *testing.T) {
 		if bare := (&StartError{Stage: stage}).Error(); strings.Contains(bare, "nil") || strings.HasSuffix(bare, ": ") {
 			t.Errorf("Error() of %v without a cause = %q", stage, bare)
 		}
+	}
+}
+
+// The cause of StageRecord comes from the caller's OnSpawn: its text stays
+// out of the message, alone and joined with ErrLeftBehind, while errors.Is
+// and errors.As still find it.
+func TestStartErrorOfRecordHidesTheCause(t *testing.T) {
+	t.Parallel()
+	const secretText = "github_pat_dummyRecord /private/state/dir"
+	cause := errors.New(secretText)
+	const want = "upstream process could not be recorded"
+	single := error(&StartError{Stage: StageRecord, Err: cause})
+	joined := errors.Join(single, fmt.Errorf("upstream process (pid 123): %w", ErrLeftBehind))
+	for _, err := range []error{single, joined} {
+		message := err.Error()
+		if !strings.HasPrefix(message, want) || strings.Contains(message, secretText) {
+			t.Errorf("Error() = %q, want %q without the text of the cause", message, want)
+		}
+		if !errors.Is(err, cause) {
+			t.Errorf("errors.Is does not find the cause in %v", err)
+		}
+		var startErr *StartError
+		if !errors.As(err, &startErr) || startErr.Stage != StageRecord || !errors.Is(startErr.Err, cause) {
+			t.Errorf("errors.As does not find the *StartError of StageRecord in %v", err)
+		}
+	}
+	if got := single.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	if !errors.Is(joined, ErrLeftBehind) {
+		t.Errorf("errors.Is does not find ErrLeftBehind in %v", joined)
+	}
+	if got := (&StartError{Stage: StageRecord}).Error(); got != want {
+		t.Errorf("Error() without a cause = %q, want %q", got, want)
 	}
 }
 

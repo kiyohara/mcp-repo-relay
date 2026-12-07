@@ -60,10 +60,18 @@ var childHookInstalled bool
 // case. Otherwise it does nothing. Call it at the top of TestMain in every
 // test package that uses the fake; the order with fakeupstream.RunIfChild
 // does not matter.
+//
+// It also takes the role of the container process that `docker run` starts
+// (containerArg), which is not a docker command and is not recorded.
 func RunIfChild() {
 	childHookInstalled = true
-	if len(os.Args) > 1 && os.Args[1] == ChildArg {
-		os.Exit(Main(os.Args[2:], os.Stdout, os.Stderr))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case ChildArg:
+			os.Exit(Main(os.Args[2:], os.Stdout, os.Stderr))
+		case containerArg:
+			os.Exit(containerMain(os.Stdin, os.Stderr))
+		}
 	}
 }
 
@@ -101,7 +109,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return misuse("%v", err)
 	}
 	if len(args) == 0 {
-		return misuse("no command given (supported: run, port, stop, rm -f, image inspect)")
+		return misuse("no command given (supported: run, port, stop, rm -f, image inspect, ps)")
 	}
 	switch args[0] {
 	case "run":
@@ -109,6 +117,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return misuse("docker run: %v; the only accepted form is: %s", runErr, runUsage)
 		}
 		return cmdRun(run, s, stderr)
+	case "ps":
+		return cmdPs(args[1:], s, stdout, stderr, misuse)
 	case "port":
 		return cmdPort(args[1:], s, stdout, stderr, misuse)
 	case "stop":
@@ -118,7 +128,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	case "image":
 		return cmdImage(args[1:], s, stdout, stderr, misuse)
 	default:
-		return misuse("unsupported command: %s (supported: run, port, stop, rm -f, image inspect)", args[0])
+		return misuse("unsupported command: %s (supported: run, port, stop, rm -f, image inspect, ps)", args[0])
 	}
 }
 
@@ -132,6 +142,7 @@ type settings struct {
 	crashAfter  time.Duration
 	readyDelay  time.Duration
 	maxLifetime time.Duration
+	pauseDir    string // EnvPauseBeforeGoAhead; "" when not set
 }
 
 func readSettings() (settings, error) {
@@ -172,11 +183,15 @@ func readSettings() (settings, error) {
 	}
 	if value, ok := os.LookupEnv(EnvMaxLifetime); ok {
 		d, err := time.ParseDuration(value)
-		if err != nil || d < 0 {
-			return s, fmt.Errorf("invalid %s: %q is not a duration such as 10m (0 disables the limit)", EnvMaxLifetime, value)
+		if err != nil || d <= 0 {
+			return s, fmt.Errorf("invalid %s: %q is not a positive duration such as 10m (the limit cannot be turned off)", EnvMaxLifetime, value)
 		}
 		s.maxLifetime = d
 	}
+	if value, ok := os.LookupEnv(EnvPauseBeforeGoAhead); ok && !filepath.IsAbs(value) {
+		return s, fmt.Errorf("%s must be the absolute path of a directory", EnvPauseBeforeGoAhead)
+	}
+	s.pauseDir = os.Getenv(EnvPauseBeforeGoAhead)
 	return s, nil
 }
 
@@ -258,6 +273,7 @@ func redactEnvValues(args []string) []string {
 // runSpec is an accepted `docker run` command line.
 type runSpec struct {
 	name          string
+	labels        map[string]string // from --label; a later key wins, as with Docker
 	containerPort int
 	envNames      []string
 	image         string
@@ -310,9 +326,14 @@ loop:
 			if err != nil {
 				return spec, err
 			}
-			if key, _, ok := strings.Cut(value, "="); !ok || key == "" {
+			key, labelValue, ok := strings.Cut(value, "=")
+			if !ok || key == "" {
 				return spec, errors.New("--label must have the form <key>=<value>")
 			}
+			if spec.labels == nil {
+				spec.labels = map[string]string{}
+			}
+			spec.labels[key] = labelValue
 			i++
 		case arg == "-p":
 			value, err := next(i, arg)
@@ -419,18 +440,23 @@ func checkUpstreamArgs(args []string, containerPort int, stderr io.Writer) bool 
 	return ok
 }
 
-// cmdRun is `docker run`: the container. It serves the fake upstream until it
-// is stopped, crashes on request, or its lifetime ends.
+// cmdRun is `docker run`: the attached CLI. It checks what Docker would
+// check before it creates a container, then starts the container as a
+// process of its own (startContainer) and watches it: it passes the output of
+// the container on to its own stderr, forwards SIGTERM and SIGINT to it, and
+// ends when the container ends, the way the container ended. The container
+// does not end with the CLI.
 func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 	logf := func(format string, a ...any) {
 		fmt.Fprintf(stderr, "fake-docker: "+format+"\n", a...)
 	}
 
-	// Before the container is visible to `docker stop`, so that a SIGTERM
-	// never finds the default action (which would end the process with a
-	// signal instead of status 0).
+	// Caught from the start, to be forwarded once the container runs.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	// The CLI outlives the reader of its output (a hub killed with SIGKILL)
+	// and keeps watching its container, like the container itself.
+	signal.Ignore(syscall.SIGPIPE)
 
 	if s.fails[FailDaemonDown] {
 		fmt.Fprintln(stderr, "docker: "+msgDaemonDown)
@@ -449,6 +475,20 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 		logf("container %s exits before it is ready (%s=%s)", spec.name, EnvFail, FailExitEarly)
 		return ExitDockerError
 	}
+	return superviseContainer(spec, s, signals, stderr)
+}
+
+// serveContainer is the container: it serves the fake upstream until it is
+// stopped, crashes on request, or its lifetime ends. It runs in the container
+// process (containerMain), which is not the `docker run` CLI. link is how it
+// tells the CLI that it exists, and learns that the CLI saw it.
+func serveContainer(spec runSpec, cliPID int, s settings, link containerLink, signals <-chan os.Signal, stderr io.Writer) int {
+	logf := func(format string, a ...any) {
+		fmt.Fprintf(stderr, "fake-docker: "+format+"\n", a...)
+	}
+	// The limit counts from here, before the state is published and before
+	// the handshake, and cannot be turned off (readSettings).
+	lifetime := time.After(s.maxLifetime)
 
 	// The environment of the container is what -e names, and nothing else.
 	expectedAuthorization := ""
@@ -467,12 +507,23 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 		return ExitRunFailed
 	}
 	hostPort := listener.Addr().(*net.TCPAddr).Port
-	state, err := publishState(s.stateDir, Container{
-		Name:          spec.name,
-		PID:           os.Getpid(),
-		HostPort:      hostPort,
-		ContainerPort: spec.containerPort,
-		Image:         spec.image,
+	id, err := newContainerID()
+	if err != nil {
+		_ = listener.Close()
+		fmt.Fprintf(stderr, "docker mock: cannot make an id for %s: %v\n", spec.name, err)
+		return ExitMockMisuse
+	}
+	state, err := publishState(s.stateDir, stateRecord{
+		Container: Container{
+			Name:          spec.name,
+			ID:            id,
+			PID:           os.Getpid(),
+			CLIPID:        cliPID,
+			HostPort:      hostPort,
+			ContainerPort: spec.containerPort,
+			Image:         spec.image,
+		},
+		Labels: spec.labels,
 	})
 	if err != nil {
 		_ = listener.Close()
@@ -485,6 +536,24 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 	}
 	// --rm: whichever way the container ends by itself, it is gone afterwards.
 	defer state.remove()
+
+	// The container is visible now. It goes on only once the CLI has seen
+	// that: a CLI killed before then would leave a container that nobody
+	// started, and that the cleanup of a test could miss.
+	switch link.handshake(signals, lifetime) {
+	case handshakeCLIGone:
+		_ = listener.Close()
+		logf("container %s: the docker run CLI ended before it saw the container; the container goes", spec.name)
+		return ExitDockerError
+	case handshakeSignaled:
+		_ = listener.Close()
+		logf("container %s stopped", spec.name)
+		return 0
+	case handshakeExpired:
+		_ = listener.Close()
+		logf("%s (%v) elapsed before the docker run CLI saw container %s", EnvMaxLifetime, s.maxLifetime, spec.name)
+		return ExitLifetime
+	}
 
 	upstream := fakeupstream.NewHandler(fakeupstream.Options{
 		ExpectedAuthorization: expectedAuthorization,
@@ -513,7 +582,6 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 		ready       <-chan time.Time
 		firstAnswer <-chan struct{}
 		crash       <-chan time.Time
-		lifetime    <-chan time.Time
 	)
 	if s.crash {
 		firstAnswer = answered
@@ -522,9 +590,6 @@ func cmdRun(spec runSpec, s settings, stderr io.Writer) int {
 		serving = true
 		go func() { serveErr <- server.Serve(listener) }()
 		logf("container %s accepts connections on 127.0.0.1:%d", spec.name, hostPort)
-	}
-	if s.maxLifetime > 0 {
-		lifetime = time.After(s.maxLifetime)
 	}
 	if s.readyDelay > 0 {
 		logf("container %s is not ready for %v (%s)", spec.name, s.readyDelay, EnvReadyDelay)

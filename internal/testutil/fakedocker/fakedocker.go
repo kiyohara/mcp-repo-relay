@@ -29,10 +29,12 @@
 //
 // `docker run` accepts only the command line the hub is supposed to build
 // (attached, --rm, --pull=never, a name, a loopback port with a port chosen by
-// Docker, environment variables by name only). The "container" is the
-// `docker run` process itself: it serves [fakeupstream.NewHandler] on a free
-// port of 127.0.0.1 and records itself in a state directory, where the other
-// commands find it.
+// Docker, environment variables by name only). As with Docker, the CLI and
+// the container are two processes: `docker run` starts a container process
+// in a process group of its own, which serves [fakeupstream.NewHandler] on a
+// free port of 127.0.0.1 and records itself in a state directory, where the
+// other commands find it. The CLI only watches it, and ends when it ends;
+// killing the CLI leaves the container running.
 //
 // A developer's Mac has the real `docker`. The fake only works while its
 // directory comes before the real one in the PATH that the code under test
@@ -79,10 +81,21 @@ const (
 	// EnvReadyDelay is a Go duration during which `docker run` does not accept
 	// connections yet, although its port is already published.
 	EnvReadyDelay = "FAKE_DOCKER_READY_DELAY"
-	// EnvMaxLifetime is a Go duration after which `docker run` exits with
-	// status 3, so that a process left behind by a failed test does not stay
-	// around. The default is 10 minutes; "0" disables the limit.
+	// EnvMaxLifetime is a positive Go duration after which a container exits
+	// with status 3 (and its `docker run` with it, if that still runs), so
+	// that a process left behind by a failed test does not stay around. The
+	// container process starts to count once it has read its spec from the
+	// CLI, before it publishes its state and before the handshake with the
+	// CLI. The default is 10 minutes. The limit cannot be turned
+	// off: "0" and negative values are a misuse (exit status 64).
 	EnvMaxLifetime = "FAKE_DOCKER_MAX_LIFETIME"
+	// EnvPauseBeforeGoAhead is for the tests of the fake itself: the absolute
+	// path of a directory. The `docker run` CLI stops after the notice of its
+	// container that the state is published, and never sends the go-ahead; it
+	// writes the empty file <dir>/<its pid> and waits there until it is
+	// killed, or until the container has ended without the go-ahead (by its
+	// lifetime, for example).
+	EnvPauseBeforeGoAhead = "FAKE_DOCKER_PAUSE_BEFORE_GO_AHEAD"
 )
 
 // Exit codes of the fake.
@@ -132,6 +145,19 @@ const (
 	// FailPortMultiline makes `docker port` print two lines, 0.0.0.0:<port>
 	// and [::]:<port>.
 	FailPortMultiline FailKind = "port_multiline"
+	// FailPsFails makes `docker ps` exit 1 without output, as when the daemon
+	// answers with an error.
+	FailPsFails FailKind = "ps_fails"
+	// FailPsTruncated makes `docker ps` end its output in the middle of its
+	// last line, without the line break, and still exit 0. Without a line to
+	// print, the output stays empty.
+	FailPsTruncated FailKind = "ps_truncated"
+	// FailPsDuplicate makes `docker ps` print every line twice, so that one
+	// container shows up two times.
+	FailPsDuplicate FailKind = "ps_duplicate"
+	// FailIgnoreTerm makes the container ignore SIGTERM (SIGINT still stops
+	// it), so that `docker stop` has to kill it after its timeout.
+	FailIgnoreTerm FailKind = "ignore_term"
 )
 
 // failCrashAfter is the name of the failure that takes a duration:
@@ -143,6 +169,7 @@ const failCrashAfter = "crash_after"
 var failKinds = []FailKind{
 	FailDaemonDown, FailImageMissing, FailExitEarly, FailStopFails,
 	FailRmFails, FailPortWildcard, FailPortMultiline,
+	FailPsFails, FailPsTruncated, FailPsDuplicate, FailIgnoreTerm,
 }
 
 // Fake is one configuration of the fake docker: a state directory, a call log
@@ -165,8 +192,10 @@ type Fake struct {
 }
 
 // New locates the shim and creates an empty state directory and call log
-// under t.TempDir(). When the test ends, it kills every container of this
-// Fake that is still running.
+// under t.TempDir(). When the test ends (also when it fails or stops early
+// with t.FailNow), it kills every container of this Fake that is still
+// running, with SIGKILL to the container process; a `docker run` CLI that
+// still watches one then ends as well.
 //
 // It fails the test when TestMain of the package does not call [RunIfChild]:
 // without the hook the shim would start the tests again instead of the fake.
@@ -458,8 +487,9 @@ func (f *Fake) RunCalls() []RunCall {
 }
 
 // Containers returns the containers that are running now, sorted by name: the
-// `docker run` processes of this Fake that are still alive. Use it to check
-// that the code under test left nothing behind.
+// container processes of this Fake that are still alive, whether or not
+// their `docker run` CLI still runs. Use it to check that the code under test
+// left nothing behind.
 func (f *Fake) Containers() []Container {
 	f.t.Helper()
 	containers, err := listContainers(f.stateDir)

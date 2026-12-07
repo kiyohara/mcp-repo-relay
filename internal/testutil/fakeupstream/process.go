@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,7 +100,8 @@ func ChildArgs(host string, port int) []string {
 // hub: --listen-host is required and must be a loopback address (the real
 // server listens on all interfaces without it, README §7), and every other
 // flag except --port is rejected (the hub must not pass filtering flags,
-// README §5.2).
+// README §5.2). The one exception is [HoldLockFlag], which only a test puts
+// on the command line of an upstream (holdlock.go).
 func Main(args []string, stderr io.Writer) int {
 	logf := func(format string, a ...any) {
 		fmt.Fprintf(stderr, "fake-upstream: "+format+"\n", a...)
@@ -113,6 +115,8 @@ func Main(args []string, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	host := flags.String("listen-host", "", "loopback address to listen on (required)")
 	port := flags.Int("port", 8082, "port to listen on; 0 picks a free one")
+	// Not a flag of github-mcp-server: a test asks for it (holdlock.go).
+	holdLockDir := flags.String(HoldLockFlag[1:], "", "hold a lock in this directory until the process ends, and stop when a stop file appears there (tests only)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return exitUsage
 	}
@@ -135,6 +139,33 @@ func Main(args []string, stderr io.Writer) int {
 		maxLifetime = d
 	}
 
+	// Before anything can see this process as started (the lock, the
+	// "listening on" line): a SIGTERM from then on stops it gracefully.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	// Given at all, even with an empty value (which holdLock rejects).
+	holdLockGiven := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == HoldLockFlag[1:] {
+			holdLockGiven = true
+		}
+	})
+	var stopRequested <-chan struct{}
+	if holdLockGiven {
+		// Before anything is written that a killed hub no longer reads.
+		signal.Ignore(syscall.SIGPIPE)
+		lock, err := holdLock(*holdLockDir)
+		if err != nil {
+			logf("%v", err)
+			return exitUsage
+		}
+		// The lock goes with the process: never closed here, and kept
+		// reachable so that the finalizer of the file does not close it.
+		defer runtime.KeepAlive(lock)
+		stopRequested = watchStop(*holdLockDir)
+	}
+
 	listener, err := net.Listen("tcp", net.JoinHostPort(*host, strconv.Itoa(*port)))
 	if err != nil {
 		logf("%v", err)
@@ -149,8 +180,6 @@ func Main(args []string, stderr io.Writer) int {
 	}
 	logf("listening on %s", listener.Addr())
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 	var lifetime <-chan time.Time
 	if maxLifetime > 0 {
 		timer := time.NewTimer(maxLifetime)
@@ -170,6 +199,8 @@ func Main(args []string, stderr io.Writer) int {
 		code = exitLifetime
 	case <-ctx.Done():
 		logf("shutting down server")
+	case <-stopRequested:
+		logf("the stop file appeared; shutting down server")
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

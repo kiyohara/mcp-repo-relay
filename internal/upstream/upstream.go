@@ -182,6 +182,38 @@ type Options struct {
 	Output io.Writer
 	// Logger receives the diagnostics of this package. Nil discards them.
 	Logger *slog.Logger
+	// OnSpawn is called, when not nil, right after cmd.Start and before the
+	// wait for ready, in the goroutine of StartExec or StartDocker. An error
+	// makes the start fail: what was started is stopped as after any failed
+	// start (D37), and the error is a *StartError of a new stage StageRecord,
+	// joined with an error that wraps ErrLeftBehind when that stop could not
+	// confirm the end.
+	//
+	// It is not called when nothing was started (an invalid spec or invalid
+	// options, a ctx that had ended, a failed cmd.Start). It is called whether
+	// or not ctx has ended meanwhile. The text of its error is not logged by
+	// this package.
+	OnSpawn func(SpawnInfo) error
+}
+
+// SpawnInfo is what the upstream package tells its caller right after it
+// started a process: the child (exec) or the docker CLI (docker).
+type SpawnInfo struct {
+	PID int
+}
+
+// spawned calls OnSpawn, if set, and turns its error into the error of the
+// start (StageRecord). log gets a fixed line without the text of the error,
+// which comes from the caller's package.
+func (o Options) spawned(info SpawnInfo, log *slog.Logger) error {
+	if o.OnSpawn == nil {
+		return nil
+	}
+	if err := o.OnSpawn(info); err != nil {
+		log.Warn("the caller could not record the started upstream process; stopping it", "pid", info.PID)
+		return &StartError{Stage: StageRecord, Err: err}
+	}
+	return nil
 }
 
 // validate reports the first problem of o. The messages carry no values.
@@ -237,7 +269,9 @@ func PickLoopbackPort() (int, error) {
 // Stage says where starting an upstream failed.
 type Stage int
 
-// The stages of a start, in the order they happen.
+// The stages of a start. The numbers follow the order in which the stages
+// happen, except StageRecord, which comes right after the start of the
+// process (before StagePort and StageReady) but has the last number.
 const (
 	// StagePreflight: CheckDockerImage failed.
 	StagePreflight Stage = iota + 1
@@ -255,6 +289,14 @@ const (
 	// only). The child has been stopped. StartError.Err is an *OwnerError,
 	// which wraps ErrNotVerified.
 	StageOwner
+	// StageRecord: Options.OnSpawn returned an error. What was started has
+	// been stopped, or, when the stop could not confirm the end, the
+	// returned error also wraps ErrLeftBehind. StartError.Err is the error
+	// of OnSpawn; StartError.Error does not include its text. It comes after
+	// the process was started and before the wait for the port and for
+	// ready, but has the last number so that the numbers of the other stages
+	// stay as they were.
+	StageRecord
 )
 
 // String returns a short name of the stage.
@@ -272,6 +314,8 @@ func (s Stage) String() string {
 		return "exited"
 	case StageOwner:
 		return "owner"
+	case StageRecord:
+		return "record"
 	}
 	return "stage(" + strconv.Itoa(int(s)) + ")"
 }
@@ -300,6 +344,11 @@ func (e *StartError) Error() string {
 		what = "upstream exited before it was ready"
 	case StageOwner:
 		what = "upstream port could not be verified"
+	case StageRecord:
+		// Only the fixed text: Err comes from the caller's OnSpawn, and its
+		// text is not this package's to write (it may end up in a log).
+		// errors.Is and errors.As still reach it through Unwrap.
+		return "upstream process could not be recorded"
 	default:
 		what = "upstream failed to start (" + e.Stage.String() + ")"
 	}
