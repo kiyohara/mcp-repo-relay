@@ -57,21 +57,14 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 - `CLAUDE.md` の直し（承認された文面で）。
 - M3 の設計メモのワーカーを起動する（新しい `relay-worker`、Opus／高、worktree）。依頼文に入れること: README §12 の M3、§6.3、§8、§4 の「M3 で決める」「M3 のレビューの候補」、メモ `docs/design/m2-relay.md` の §16 の「M3 への申し送り」、`docs/design/m1-hub.md` と `m2-owner-check.md` の M3 への申し送り。
-- 要らなくなった worktree と手元のブランチを消す（§2.3）。
 
-### 2.3 ワーカーと worktree（2026-12-07 の時点）
+### 2.3 ワーカーと worktree（2026-12-07 の 17 時ごろ）
 
-M2 のワーカーは、全部、仕事を終えている。再開する予定はない（文脈が長い。M3 は、新しいワーカーで始める）。worktree と手元のブランチは、オーケストレーターが消してよい（自分たちが作ったもの）。**消す前に、worktree に、commit していない変更がないことを確かめる。**
+M2 のワーカーは、全部、仕事を終えた。**役目を終えた worktree 6つ（Q3、Q5a と関門、Q5b、文書の作者、メモ（Q5b）、Q6）と、その手元のブランチは、消した**（どれも、commit していない変更がなく、head が main に入っていることを確かめてから）。remote に残っているブランチは `main` だけ。M3 は、新しいワーカーで始める。
 
-| worktree（`.claude/worktrees/` の下） | ブランチ | ワーカー | 扱い |
+| 残っている worktree | ブランチ | ワーカー | 扱い |
 |---|---|---|---|
-| `agent-a06ae2f334eb18575` | `m2-host-probe-cursor-redo`（手元に `m2-host-probe-ja` も） | host の確認のスクリプトの作者 | 続きの PR（§4 の候補）を頼むなら残す。頼まないなら消す |
-| `q3-relay-proxy` | `m2-relay-proxy` | Q3 `a26107bc494eb7d5c` | 消す |
-| `agent-aea455a3f0a17ff61` | `m2-opmock-gate`（手元に `m2-relay-cli` も） | Q5a と関門 `aea455a3f0a17ff61` | 消す |
-| `agent-ac68b9bdcd100964f` | `m2-relay-respawn` | Q5b `ac68b9bdcd100964f` | 消す |
-| `agent-ab474796948388890` | `m2-relay-memo-q5a`（手元に `m2-relay-memo-q3`、`m2-host-probe-results` も） | 文書の作者 | 消す |
-| `agent-a9db92da1f31b241b` | `m2-relay-memo-q5b` | メモ（Q5b） | 消す |
-| `agent-aa30534c7153638ad` | `m2-readme` | Q6 | 消す |
+| `.claude/worktrees/agent-a06ae2f334eb18575` | `m2-host-probe-cursor-redo`（手元に `m2-host-probe-ja`、`worktree-agent-a06ae2f334eb18575` も。どれも merge 済み） | host の確認のスクリプトの作者 | 続きの PR（§4 の候補）を頼むなら、再開する。頼まないと決まったら消す |
 
 ### 2.4 オーケストレーターの手元のノート（リポジトリには入れない）
 
@@ -94,7 +87,7 @@ M2 のワーカーは、全部、仕事を終えている。再開する予定�
 
 ## 4. 未決事項
 
-**M1 で決める**
+**M1 で決めたこと（済み。`docs/design/m1-hub.md` と README §10）**
 
 - hub が secret を解決する方法（`op read` を reference ごとに呼ぶか、`op inject` で一括か）。op のモックは `op read` と `op --version` だけに対応している。決まったら必要な分を足す。
 - config（TOML）のスキーマの確定（`[upstream]` の `exec` / `docker`、`[inject.headers]`、`[secrets]`）。
