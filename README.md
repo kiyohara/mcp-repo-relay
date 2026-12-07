@@ -5,7 +5,7 @@
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する。リポジトリが違えば別の MCP server が起動する。
 
 > **Status: M2（relay）まで完了。M3（ライフサイクルと運用コマンド）以降は未実装**
-> MCP host から `mcp-repo-relay <name>` として起動された relay が、state dir の lock を取って hub を切り離して起動するか、動いている hub を使い、stdio と hub の間を中継する（§12 の M2）。hub は、`exec` と `docker` の upstream を起動し、unix socket で受けて中継する（§12 の M1）。idle での終了、運用コマンド（`ps`、`stop`、`logs`、`doctor`、`init`）、PATH の補完は、まだない。そのため、relay が起動した hub は、idle だけでは終わらない（終わるのは、運転中に upstream を失ったとき（§6.3）、signal を受けたとき、socket で受けるのが思いがけず止まったとき）。Mac で使うには、`scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を PATH に置く（Homebrew での配布は M5。§5.1）。本物の MCP host と本物の upstream（github-mcp-server と 1Password）を通した確認は M4。
+> MCP host から `mcp-repo-relay <name>` として起動された relay が、state dir の lock を取って hub を切り離して起動するか、動いている hub を使い、stdio と hub の間を中継する（§12 の M2）。hub は、`exec` と `docker` の upstream を起動し、unix socket で受けて中継する（§12 の M1）。idle での終了、運用コマンド（`ps`、`stop`、`logs`、`doctor`、`init`）、PATH の補完は、まだない。そのため、relay が起動した hub は、idle だけでは終わらない（終わるのは、運転中に upstream を失ったとき（§6.3）、upstream の port の確認が運転中に失敗したとき（§7）、signal を受けたとき、など）。Mac で使うには、`scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を PATH に置く（Homebrew での配布は M5。§5.1）。本物の MCP host と本物の upstream（github-mcp-server と 1Password）を通した確認は M4。
 > この README は、実装を担当するセッションへの仕様書・申し送りも兼ねている。実装中に判断が変わった場合は、この README と「設計判断の記録」節を更新すること。
 > 開発はユーザーの Mac 上で行い、Go は Docker コンテナの中で動かす（§14.2）。作業ルールは [CLAUDE.md](CLAUDE.md)。
 
@@ -738,7 +738,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
   - 後始末が固まったときの強制終了の口（watchdog）を検討する。最初の signal から、hub が止まるまでの上限に余裕を足した時間が過ぎても止まらなければ、ログより先に終了コード 4 で終わる、など（stderr が詰まると、ログの書き込みで止まるため。§8、D44）。M2 で切り離した hub が SIGHUP を受けたらどうするか（いまは止まる。D43）も、ここで決める。
 - `ps` / `stop` / `logs` / `doctor`。
   - `stop` が hub を待つ時間は、hub が止まるまでの全体の上限（既定で exec 約 28 秒、docker 約 48 秒。§8、D37）より長くする。
-  - `stop` と `ps` は、hub が生きているかを lock で見られる（`hub.lock` を `LOCK_NB` で試し、取れなければ生きている。D62）。案（設計メモ `docs/design/m2-relay.md` §16 の M3 への申し送り）: `stop` は health の `pid` に SIGTERM を送り、lock が空くまで待つ。`hub.pid` と `meta.json` は、`ps` の表示に要るなら足す（M2 では作らない。§6.1）。
+  - `stop` と `ps` は、hub がいないことを lock で見られる（`hub.lock` を `LOCK_NB` で試し、取れれば、この lock を引き継いだ hub は生きていない。取れなければ、hub か、起動の途中や失敗の記録の途中の relay が持っている。lock のエラーは、取り合いと区別する。D62、§6.1）。案（設計メモ `docs/design/m2-relay.md` §16 の M3 への申し送り）: `stop` は health の `pid` に SIGTERM を送り、lock が空くまで待つ。`hub.pid` と `meta.json` は、`ps` の表示に要るなら足す（M2 では作らない。§6.1）。
 - PATH の補完（`/opt/homebrew/bin`、`/usr/local/bin` を末尾に足す。補うフォルダはテストで差し替えられる形にし、実装の形はここで決める。§5.1、D20）。
 - **完了条件:** idle 後に hub と upstream が消える。hub を kill -9 しても次の relay が復旧する（hub の起動し直しは M2 で入った。M3 では、残った upstream も消える）。
 
