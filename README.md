@@ -125,7 +125,7 @@ slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決
 - cwd から repo root を求める（`git rev-parse --show-toplevel`。`--root` で上書き可能）。`git` は、受け取った環境の PATH から空の要素と相対の要素を除いたものだけで探し、PATH は補わない（M3。§5.1）。
 - `<repo root>/.config/mcp-repo-relay/<name>.toml`（`--config` で上書き可能）を読んで検証し、key を計算する。relay が TOML を読んで分かる誤り（構文、キー、型、secret の参照の接頭辞）は、hub を起動する前に、終了コード 1 で知らせる。secret の参照の細かい形と、`env:` の変数があるか、`op` や upstream のコマンドが見つかるか、exec の upstream なら listener の持ち主の確認の自己試験が通るか（D57）は、hub が、起動の後、secret を解決する前（1Password の承認より前）に確かめ、誤りなら何も起動せずに終了コード 1 で終わる（relay も終了コード 1。§6.2）。
 - 使える hub があれば再利用する。なければ、state dir の `hub.lock` を取り、hub を detach して起動し、lock を hub に引き渡す（hub が終わるまで持つ。D62）。**lock が取り合いになったら、ほかの relay か hub が持っている**（起動中や止まる途中の hub、hub を起動しようとしている relay、起動の失敗を記録している relay）ので、起動せずに、使える hub が現れるのを待つ。lock を取ること自体のエラーは、待たずに終了コード 1。config は、key の計算に使った内容を、hub の stdin で渡す（D68）。手順は §6.2。
-- 起動後は stdio（MCP host 側、改行区切りの JSON-RPC）と hub（Streamable HTTP over unix socket）の間を中継する。`server/discover` は hub に送らない（D14）: id のある単独の要求には自分で `-32601` を返し、id のない通知には答えない。`server/discover` を含む batch は hub に送らず、その中の要求ごとに `-32600` を返す。JSON として読めない行（空白だけの行を除く）には `-32700` を返す。hub を待つ間も stdin を読むが、行を取り込むのは、hub を待つ行の待ち行列（1,024 行か 64 MiB まで）に収まるときだけ。取り込んだ行のうち、自分で答える行（`server/discover`、JSON として読めない行、64 MiB を超える行など）はすぐ答え、hub に送る行は待ち行列に貯めて、つながってから順に送る。待ち行列が上限に達すると、次の行は、`server/discover` でも、hub に送れて空きができるまで待つ（その間 stdin を読むのを止める）。
+- 起動後は stdio（MCP host 側、改行区切りの JSON-RPC）と hub（Streamable HTTP over unix socket）の間を中継する。`server/discover` は hub に送らない（D14）: id のある単独の要求には自分で `-32601` を返し、id のない通知には答えない。`server/discover` を含む batch は hub に送らず、その中の要求ごとに `-32600` を返す。64 MiB 以下の、空白だけでない行が JSON として読めなければ `-32700` を返し、64 MiB を超える行には（JSON かを見ずに）`-32600`（`message_too_large`）を返す。hub を待つ間も stdin を読み、読んだ行は、hub を待つ行の待ち行列（1,024 行、合わせて 64 MiB まで）に収まるときに扱う。自分で答える行（`server/discover`、JSON として読めない行、64 MiB を超える行など）にはすぐ答え、hub に送る行は待ち行列に貯めて、つながってから順に送る。次の行が待ち行列に収まらなければ（64 MiB に達する前でも、残りにその行が収まらなければ）、`server/discover` でも、hub に送れて空きができるまで、答えを待つ。その間、relay はその行を持ったまま、さらに1行まで先に読み、それより先は読まない。
 - 運転中に hub がいなくなったら、次の要求で hub を起動し直す（上限つき。§6.3、D64）。
 - secret は一切扱わない。
 
@@ -173,7 +173,7 @@ MCP host        relay                         hub                       upstream
 ```
 
 - relay は、lock を hub に引き渡し（`--lock-fd 3`）、hub が ready になるか、起動に失敗したと分かる（失敗を記録し終える）まで、自分の fd も持つ。ready の後に自分の fd を閉じても、lock は hub が終わるまで持たれたまま（D62）。
-- `server/discover` を最初に送るのは Claude Code と Codex で、Cursor（IDE と cursor-agent）は `initialize` から始める（D14）。relay は、hub を待つ間も、id のある単独の `server/discover` に、hub を待たずに答える。ただし、hub を待つ行の待ち行列が上限に達していれば、`server/discover` の行も、空きができるまで読まれない（図はふつうの場合。扱いの全部は §4.2）。
+- `server/discover` を最初に送るのは Claude Code と Codex で、Cursor（IDE と cursor-agent）は `initialize` から始める（D14）。relay は、hub を待つ間も、id のある単独の `server/discover` に、hub を待たずに答える。ただし、次の `server/discover` が hub を待つ行の待ち行列に収まらなければ、空きができるまで、答えを待つ（図はふつうの場合。扱いの全部は §4.2）。
 
 ### 4.4 MCP セッションの扱い
 
@@ -382,7 +382,7 @@ relay は、hub を使えるようになるまで、次を 100ms おきに繰り
 5. hub が ready になるまで待つ。ready になったら、`start-failed` を消し（消せなければ stderr に警告を出すだけ）、自分の lock の fd を閉じる（lock は hub が持ち続ける）。
    - **待つ時間は、docker の `image inspect`（最大 10 秒）+ secret の解決の上限（90 秒。D31）+ 2×`KillGrace` + 1 秒（期限切れの後、`op` を止めて戻るまでの最悪。`KillGrace` は `op` に SIGTERM を送ってから SIGKILL までの猶予で 2 秒なので、約 5 秒）+ `ready_timeout` より長くする。** hub の側の見積もり（`hub.StartBudget`）は、既定値の docker で 10 + 90 + 5 + 30 = 135 秒、exec で `image inspect` の代わりに持ち主の確認の 1 秒を足して 126 秒。relay は、これに hub のプロセスの起動、config の読み込み、socket の listen の分の 5 秒を足して、既定で docker は 140 秒、exec は 131 秒を予算にする（以前の例の 120 秒では足りない）。予算は1回の起動の待ちごとのもので、待ち始めた時刻から数え、この relay が自分で hub を spawn したときに、その時刻から取り直す。
    - docker の upstream では、hub は image が手元にあるかを、secret の解決より前に確かめる（D25）。image がなければ、1Password の承認を求めずに失敗し、`docker pull <image>` を案内する（Docker が動いていないときも、同じ失敗になる。案内は「image が手元にないか、Docker が動いていない」）。
-   - 待っている間も stdin を読む。行を取り込むのは、hub を待つ行の待ち行列（1,024 行か 64 MiB まで）に収まるときだけで、取り込んだ行のうち、自分で答える行（`server/discover` など）はすぐ答え、hub に送る行は貯めて、hub につながってから順に送る。待ち行列が上限に達すると、次の行は、自分で答える行でも待つ（§4.2）。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う）。
+   - 待っている間も stdin を読む。読んだ行は、hub を待つ行の待ち行列（1,024 行、合わせて 64 MiB まで）に収まるときに扱い、自分で答える行（`server/discover` など）にはすぐ答え、hub に送る行は貯めて、hub につながってから順に送る。次の行が待ち行列に収まらなければ（64 MiB に達する前でも、残りにその行が収まらなければ）、自分で答える行でも、空きができるまで、答えを待つ（§4.2）。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う）。
 6. 起動に失敗したとき:
    - **hub が ready の前に終わった:** relay は、lock を持ったまま `start-failed` に hub の終わり方（終了コードか signal）を書き（書けなければ stderr に警告を出すだけ）、stale な socket を消し（何かが答えれば残す）、自分の fd を閉じる。`hub.log` のその回の分から、hub が自分で書いた WARN と ERROR の行と `mcp-repo-relay: ` で始まる行を、最大 50 行、16 KiB まで stderr に写し、`hub.log` のパスを出す（upstream の出力の行は写さない）。host が送った要求（ふつうは `initialize`）には JSON-RPC の error を返してから終わる。hub の終了コードが 1（config や前提の誤り。ふつうは何も起動していない。§8）なら relay も終了コード 1、ほかは 2（signal で終わった場合を含む。upstream かコンテナが残っているかもしれないことを案内するだけで、消さない。コンテナは `docker ps --filter label=mcp-repo-relay.key=<key>`）。
    - **待つ時間を超えた:** 自分が起動した hub に SIGTERM を1回送り、hub が止まるまでの上限（`hub.StopBudget`。§8、D37）+ 2 秒まで終わりを待ち、`start-failed` に `timeout` を書いて、終了コード 2。SIGKILL は送らない。別のセッションが起動した hub を待っていたなら、signal を送らずに終了コード 2。
