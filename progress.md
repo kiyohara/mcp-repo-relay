@@ -9,16 +9,17 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ---
 
-## 1. いまの状態（2026-12-07）
+## 1. いまの状態（2026-12-08）
 
 | マイルストーン | 状態 |
 |---|---|
 | M0（調査と雛形） | **完了。** PR #1〜#4 |
 | M1（hub 単体） | **完了（2026-11-30）。** 設計メモ（PR #6。`docs/design/m1-hub.md`）、実装の PR #7〜#23、後片付けと直しの PR #24〜#26、#28〜#34。exec と docker の両方で、完了条件の自動テストが通る。実物（Docker、`op`、MCP host）での確認は M4 |
 | M2（relay） | **完了（2026-12-07）。** 設計メモ2本（PR #36 = `docs/design/m2-owner-check.md`、PR #37 = `docs/design/m2-relay.md`）、実装（下の表）、README（PR #67）。完了条件の自動テストが、Linux と macOS（`--race`）で通る。本物の host と upstream での確認は M4 |
-| M3（ライフサイクルと運用コマンド）〜 M5（配布） | 未着手 |
+| M3（ライフサイクルと運用コマンド） | **設計の段階。** 設計メモ（PR #70。`docs/design/m3-lifecycle.md`）は、Codex のレビュー5回の直しと、ユーザーの判断10件（U1〜U4、Y2〜Y9 の6件）が入った。実装は未着手（10 本の PR の見込み。メモ §12） |
+| M4、M5（配布） | 未着手 |
 
-- **main の先頭は、PR #67 の merge commit `ceba61a`（2026-12-07）と、その後の `progress.md` だけのコミット。main の CI（`ceba61a`。run 47773642536）は成功。** 開いている PR はない。
+- **main には、M2 の完了（PR #67。`ceba61a`）の後、PR #68（`CLAUDE.md`。`efa34e4`）、PR #69（メモに Q6 の印。`5f184ec`）、PR #71（テスト4本を関門に。`422f3ad`）が入った（2026-12-08）。その後は `progress.md` だけのコミット。** main の CI（`422f3ad`。run 47852955282）は成功。開いている PR は #70 だけ。
 - **M2 の PR（全部 merge 済み。経過は、PR の本文とコメント、古い版の `progress.md`）:**
 
 | 役 | PR | 中身 |
@@ -42,7 +43,17 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
-**いまここ（2026-12-07 の 19:37。JST。`date` で確かめた）: M2 は完了。M3 は、設計メモの3回目の直しの第1段（骨子）を、新しいワーカーが作っている。merge の確認を待つ PR が2つ（#69、#71）。**
+**いまここ（2026-12-08 の 00:25。JST。`date` で確かめた）: M2 は完了し、M2 の残りの PR（#69、#71）も main に入った。M3 の設計メモ（PR #70）は、レビュー5回の直しと、ユーザーの判断10件（U1〜U4、Y2〜Y9 の6件）が全部入り、ユーザーの merge の確認を待っている。動いているワーカーはいない。**
+
+- **署名:** 2026-12-08 の 00:16 に、ユーザーが承認した（このセッションのプロセスと、メモの作者のプロセス）。
+- **判断点の第2群（2026-12-08。AskUserQuestion。6件とも推奨のとおり）:** Y2 = (a) 本文の読みの期限を付けない。Y3 = (c) idle を壁時計と monotonic の両方で数える。Y4 = (a) 起動の途中の hub への `stop` は、ready まで待って止める（既定で 131/140 秒まで）。Y5 = (c) watchdog を作らない。Y8 = (b) `logs` は既定で hub の行だけ、`--raw` で全部。Y9 = (a) 利用者が `leftovers` を手で消す。選択肢と理由は、メモの §13.1。
+- **PR #70（`m3-design-memo`）:** head `9e6ce40`（tree `3c901be`。1,101 行。3 コミットとも署名あり）。`56d3ccc`（書き直しと、レビュー3〜5回目の直し。tree `b439207`）の上に、`8709b32`（6件の答え。印の付け替えと、§13.3 から §13.1 への移動、§11.3 の P7b に 503 の枝のテストを1行）と、`9e6ce40`（言い回しを2行: §0.6 の B4 の行を5回目の決めに合わせた、§12.1 の P3 の行）。**後の2つは、オーケストレーターが、差分を1文字単位で読んで確かめた（設計の中身は変わっていない）。Codex には出していない。** コミットの末尾の行は、作者のモデルに合わせて `Co-Authored-By: Claude Opus 5.5`（依頼文の行と違うが、amend していない）。 レビューの記録を PR のコメントに書いた（伏せた要約。issuecomment-7486801275）。本文の先頭は「all decisions made — awaiting the user's merge confirmation」。draft のまま。**CI は、`9e6ce40`（run 47854229398）で成功（2026-12-08 の 00:33）。ユーザーに merge を聞いた（答えを待つ）。merge は `--match-head-commit 9e6ce40ec37fb889481721a534b34fd83514b639` で。**
+- **PR #69 と PR #71:** ユーザーの確認（2026-12-08）を得て、merge commit で merge した（`5f184ec`、`422f3ad`。どちらも `--match-head-commit` つき。merge の後の main と PR の head の中身が同じことを確かめた）。リモートのブランチは消した。main の CI は、`422f3ad`（run 47852955282）で成功（test、lint。2026-12-08 の 00:27）。`5f184ec` の実行は、続けて merge したので取り消された（`422f3ad` が両方を含む）。
+- **次（PR #70 の merge の後）:** メモの §12 のとおり、実装を 10 本の PR に分ける（波: P1、P2、P3、P4 / P5a、P10 / P7a、P7b / P9 / P8）。最初の波の依頼文を書く前に、`internal/ops` を `CLAUDE.md` のレイアウトに足すことを、ユーザーに聞く。片づけ: worktree `agent-afbcbb93068f93e9f`（PR #69）と `agent-a7716843ab9ebb7a2`（PR #71）は、続きがなければ消す。M3 のメモの作者（`a21a277007884835b`。文脈は 24 万ほど）の worktree は、PR #70 の merge まで残す。
+
+**ここから下は、2026-12-07 の経過の記録（上の状態が新しい）。**
+
+**（前の状態）（2026-12-07 の 19:37。JST。`date` で確かめた）: M2 は完了。M3 は、設計メモの3回目の直しの第1段（骨子）を、新しいワーカーが作っている。merge の確認を待つ PR が2つ（#69、#71）。**
 
 - **PR #69（メモに Q6 の印）:** CI 成功、merge できる。**merge を聞いた（19:35。答えを待つ）。**
 - **PR #71（テスト4本を関門に）:** 2回目のレビューの直しを push した（head `ee6d97e`、tree `76d51e2` = オーケストレーターが確かめた tree。署名あり）。レビューの記録を PR のコメントに残した。**CI 成功（19:36）。merge を聞く。** 担当 `a7716843ab9ebb7a2` の worktree は、merge まで残す。
@@ -101,9 +112,9 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | 作業 | ブランチ／PR | 担当 | 依頼文（`.git/orch-notes/briefs/`） | 次 |
 |---|---|---|---|---|
 | `CLAUDE.md` の直し | **PR #68。merge 済み**（`efa34e4`。ユーザーが承認した4点の文面どおり。`CLAUDE.md` だけ） | オーケストレーター | — | 済み。worktree と手元のブランチ、remote のブランチは消した |
-| M3 の設計メモ | `m3-design-memo`（`docs/design/m3-lifecycle.md` を新しく） | `a9be88d8894457ec3`（Opus／高） | `M3-memo.md` | 報告 → Codex のレビュー（1回目は全体、2回目は must-fix）→ **判断点をまとめて、ユーザーに聞く** → merge → 実装の PR に分ける |
-| テスト4本を関門に | `m2-gate-tests`（`internal/secret/op_test.go`、`internal/hub/run_test.go`） | `a7716843ab9ebb7a2`（Opus／高） | `gate-tests.md` | 報告 → Codex のレビュー → オーケストレーターの確かめ → merge を聞く |
-| メモに Q6 の印 | `m2-relay-memo-q6`、**PR #69**（draft。head `5846a57`。2 コミット、署名あり。`docs/design/m2-relay.md` だけ。§15.2、§15.3 の行のほか、メモの中の「Q6 が書く」の箇所にも印。README と `docs/manual-test.md` を行ごとに照らし、メモの案と違う行は、違いを書いてある） | `afbcbb93068f93e9f`（Opus／高） | `Q6-marks.md` | Codex の照らし合わせ（1回目）の結果 → 直し → 2回目 → merge を聞く |
+| M3 の設計メモ | `m3-design-memo`、**PR #70**（draft。`docs/design/m3-lifecycle.md` だけ） | 1回目と2回目は `a9be88d8894457ec3`、骨子は `a74668f5f4326ae31`、書き直しからは `a21a277007884835b`（どれも Opus／高） | `M3-memo.md`、`M3-memo-r3.md`、`M3-memo-r3-stage2.md` | 上の「いまここ」。merge の後、実装の PR に分ける |
+| テスト4本を関門に | **PR #71。merge 済み**（`422f3ad`。2026-12-08） | `a7716843ab9ebb7a2`（Opus／高） | `gate-tests.md` | 済み。残る限界（`op` を待たずに戻る製品を、テストが見つけられない。モックに口が要る）は、§4 の候補 |
+| メモに Q6 の印 | **PR #69。merge 済み**（`5f184ec`。2026-12-08。`docs/design/m2-relay.md` だけ） | ワーカー（worktree `agent-afbcbb93068f93e9f`） | — | 済み |
 
 - M3 の設計メモの依頼文に入れたもの: README §12 の M3 の全部、§4 の「M3 で決める」「M3 のレビューの候補」、M1 と M2 のメモの M3 への申し送り。**判断点は、選択肢、引き換え、推奨と理由の形で、1つの節にまとめさせる。** 本物の Docker、`op`、host を使う実測は、手順を書かせるだけ（実行させない）。
 
@@ -146,7 +157,7 @@ M2 のワーカーは、全部、仕事を終えた。**役目を終えた workt
 
 - 予約名（D65）、`.golangci.yml`（足さない。B5）、macOS のランナー（足さない。darwin の vet と lint を Linux の CI に足した。D61）、socket のパス（D72、D75）、2026-07-28 のヘッダ（作らない。`server/discover` には `-32601`。D14）。
 
-**M3 で決める**
+**M3 で決める（2026-12-08: 下の3項目は、設計メモ `docs/design/m3-lifecycle.md` で決まった。PR #70 の merge の後、この見出しを「M3 で決めたこと」に替える）**
 
 - PATH の補完の実装の形（自身の環境を書き換えるか、子プロセスに渡す環境だけを組み立てるか。relay と hub のどちらが補うか）。補うフォルダはテストで差し替えられる形にする（D20）。いまの relay と hub は、PATH の空の要素と相対の要素を除くだけ。
 - idle での hub の終了、`ps`、`stop`、`logs`、`doctor`、異常な終了の後に残った upstream（key の label）の掃除（README §12 の M3）。`stop`、掃除、`doctor` は `hub.lock` を消さない。`hub.pid`、`meta.json` を作るか。
@@ -159,6 +170,8 @@ M2 のワーカーは、全部、仕事を終えた。**役目を終えた workt
 - ready の直後に終わった hub は、起動の失敗として扱われる（Q4 の動き）。
 
 **M3 の前後で扱う候補（小さな作業。ユーザーに、いつ入れるかを聞いた）**
+
+- （2026-12-08）下の1つ目（テスト4本を関門に）は PR #71 で、3つ目の前半（メモ §15.2、§15.3 の印）は PR #69 で済んだ。残り: 子の終わりを見届ける口を op のモックに足す（PR #71 の Known limits）、`docs/design/m1-hub.md` の 413 の注、host の確認のスクリプト、手で確かめる #42〜#44。
 
 - 遅延を「op が答えない」の意味で使い、上限の時間で判定するテスト4本を、関門に替える（`internal/secret/op_test.go` の `TestOpResolveDeadline`、`TestOpResolveCancel`、`internal/hub/run_test.go` の `TestRunOpTimeout`、`TestRunOpStop`）。
 - host の確認のスクリプト（`scripts/manual/host-probe/`）の続き（1回でも止めた回のやり直し、案内の文の直し。`.git/orch-notes/host-probe-findings.md` の末尾と、PR #58 の受け入れた限界）。未測定の回（フラグの回、全部の回、Codex の SIGKILL、Cursor の起動し直しの繰り返し）を測るかは、M4 で決める。
