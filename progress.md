@@ -42,7 +42,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
-**いまここ（2026-12-07 の 16 時 55 分ごろ。JST）: M2 は完了。ユーザーが、M2 の区切りの3つの問いに答えた（下）。`CLAUDE.md` の直しは PR #68（draft）で、ユーザーに merge を聞いた。M3 の設計メモと、小さな作業2つを、新しいワーカーが進めている。**
+**いまここ（2026-12-07 の 17:10 ごろ。JST。`date` で確かめた）: M2 は完了。`CLAUDE.md` の直し（PR #68）は、ユーザーの確認を得て merge した（merge commit `efa34e4`。main の CI（run 47776685348）は成功）。開いている PR は #69（メモに Q6 の印。Codex の照らし合わせの最中）。M3 の設計メモと、テスト4本の関門への置き換えは、ワーカーが進めている。**
+
+**署名が出ていない（2026-12-07 の 17 時 10 分ごろから。ユーザーが席を外している。この追記は 17:16 ごろ）。この `progress.md` の更新も、staged のまま（写しは `.git/orch-notes/progress-staged-copy.md`）。** ワーカー3つには、署名が戻るまで `git commit` を試さないよう伝えた。
+
+- **PR #69:** Codex の1回目（`.git/orch-notes/Q6-marks-codex-1.md`。K1〜K9）と2回目（`Q6-marks-codex-2.md`。K1、K2 は closed。新しい1件）の直しが、担当の worktree（`.claude/worktrees/agent-afbcbb93068f93e9f`）に **staged で止まっている（tree `50a29963e94c7c22e54620c810ab0f4fe3602641`。head は `5846a57` のまま）**。下書きは scratchpad の `Q6-marks/commit-msg3.txt` と `Q6-marks/pr-body-v3.md`。照らし合わせは2回で終えた（最後の §13.2 の1語の直しは、照らし合わせの後に入った）。
+- **ユーザーが戻ったら:** (1) `signing-warmup` を流す。(2) この `progress.md` を commit、push。(3) 担当 `afbcbb93068f93e9f` に合図（`git commit -F`、署名の確認、`git push`、`gh pr edit 69 --body-file`）。tree が `50a2996` であることを確かめる。(4) Codex の2回分を PR #69 のコメントに残し、CI を読んで、merge を聞く。(5) ほかの2つのワーカー（`a7716843ab9ebb7a2`、`a9be88d8894457ec3`）が staged で止まっていれば、同じに合図する。
 
 ### 2.1 ユーザーの答え（2026-12-07。AskUserQuestion）
 
@@ -54,10 +59,10 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 | 作業 | ブランチ／PR | 担当 | 依頼文（`.git/orch-notes/briefs/`） | 次 |
 |---|---|---|---|---|
-| `CLAUDE.md` の直し | `m2-claude-md`、**PR #68**（draft。head `26b375b`。署名あり。`CLAUDE.md` だけ） | オーケストレーター（worktree `.claude/worktrees/claude-md-m2`） | — | CI を読んで、ユーザーの merge の確認 → merge → worktree とブランチを消す |
+| `CLAUDE.md` の直し | **PR #68。merge 済み**（`efa34e4`。ユーザーが承認した4点の文面どおり。`CLAUDE.md` だけ） | オーケストレーター | — | 済み。worktree と手元のブランチ、remote のブランチは消した |
 | M3 の設計メモ | `m3-design-memo`（`docs/design/m3-lifecycle.md` を新しく） | `a9be88d8894457ec3`（Opus／高） | `M3-memo.md` | 報告 → Codex のレビュー（1回目は全体、2回目は must-fix）→ **判断点をまとめて、ユーザーに聞く** → merge → 実装の PR に分ける |
 | テスト4本を関門に | `m2-gate-tests`（`internal/secret/op_test.go`、`internal/hub/run_test.go`） | `a7716843ab9ebb7a2`（Opus／高） | `gate-tests.md` | 報告 → Codex のレビュー → オーケストレーターの確かめ → merge を聞く |
-| メモに Q6 の印 | `m2-relay-memo-q6`（`docs/design/m2-relay.md`） | `afbcbb93068f93e9f`（Opus／高） | `Q6-marks.md` | 報告 → Codex の照らし合わせ → merge を聞く |
+| メモに Q6 の印 | `m2-relay-memo-q6`、**PR #69**（draft。head `5846a57`。2 コミット、署名あり。`docs/design/m2-relay.md` だけ。§15.2、§15.3 の行のほか、メモの中の「Q6 が書く」の箇所にも印。README と `docs/manual-test.md` を行ごとに照らし、メモの案と違う行は、違いを書いてある） | `afbcbb93068f93e9f`（Opus／高） | `Q6-marks.md` | Codex の照らし合わせ（1回目）の結果 → 直し → 2回目 → merge を聞く |
 
 - M3 の設計メモの依頼文に入れたもの: README §12 の M3 の全部、§4 の「M3 で決める」「M3 のレビューの候補」、M1 と M2 のメモの M3 への申し送り。**判断点は、選択肢、引き換え、推奨と理由の形で、1つの節にまとめさせる。** 本物の Docker、`op`、host を使う実測は、手順を書かせるだけ（実行させない）。
 
