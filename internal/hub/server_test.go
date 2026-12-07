@@ -596,6 +596,11 @@ func TestHealth(t *testing.T) {
 		if err := json.Unmarshal([]byte(r.Body), &got); err != nil {
 			t.Fatalf("GET %s: %v", target, err)
 		}
+		// The activity (M3, added only): no request has come.
+		if got.Activity == nil || *got.Activity != (HealthActivity{}) {
+			t.Errorf("GET %s: activity %+v, want an empty one", target, got.Activity)
+		}
+		got.Activity = nil
 		want := testHealth
 		want.Status = "ok"
 		if got != want {
@@ -611,7 +616,7 @@ func TestHealth(t *testing.T) {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		if want := []string{"name", "pid", "status", "upstream", "version"}; !slices.Equal(names, want) {
+		if want := []string{"activity", "name", "pid", "status", "upstream", "version"}; !slices.Equal(names, want) {
 			t.Errorf("GET %s: fields %v, want %v", target, names, want)
 		}
 	}
@@ -1949,6 +1954,12 @@ func TestActivity(t *testing.T) {
 	for i, request := range requests {
 		before := time.Now()
 		h.raw(t, request)
+		// The end of the request moves last as well (M3, A1), when the
+		// handler returns: after is taken once it has.
+		eventually(t, "the handler to return", func() bool {
+			_, inFlight := h.Server.Activity()
+			return inFlight == 0
+		})
 		after := time.Now()
 		last, _ := h.Server.Activity()
 		if last.Before(before) || last.After(after) {
@@ -1958,10 +1969,6 @@ func TestActivity(t *testing.T) {
 			t.Errorf("request %d: last did not advance", i)
 		}
 		previous = last
-		eventually(t, "the handler to return", func() bool {
-			_, inFlight := h.Server.Activity()
-			return inFlight == 0
-		})
 	}
 	if n := len(up.requests()); n != len(requests) {
 		t.Errorf("%d requests reached the upstream, want %d", n, len(requests))
@@ -2381,6 +2388,9 @@ func TestBodyLimit(t *testing.T) {
 	// here would run into the connection's deadline. This case comes first,
 	// so that such a hang is this case's.
 	tooLarge(t, "chunked over the limit", h.raw(t, chunked(strings.Repeat("x", testLimit+1), false)))
+	// The end of the request moves the time as well (M3, A1): read it once
+	// the handler has returned.
+	eventually(t, "the handler to return", func() bool { _, inFlight := h.Server.Activity(); return inFlight == 0 })
 	counted, _ := h.Server.Activity()
 	if counted.IsZero() {
 		t.Error("Activity() did not count a chunked request that passed the checks on entry")
