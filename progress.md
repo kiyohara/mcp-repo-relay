@@ -43,6 +43,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-08 の 08:07。JST。`date` で確かめた）: PR #77（P5a）の Codex の1回目が戻った（revise first。must-fix 3、should-fix 3、nit 1。`.git/orch-notes/M3-P5a-codex-1.md` に、指摘と扱い）。全部を直すと決め、同じ作者（`a08b97540150d6624`）に直しを頼んだ（新しいコミットを足す）。直しの後、Codex の2回目を出す。**
+
+- **扱いの要点:** M1（起動の失敗の 2 が、none を書く間の取り消しで 0 になる）は、`output.Close()` の直後に取り消しを取っておく形で直す。M2（時計の関門の `.taken` が、時計の読みを保証しない）と M3（pending のままの exec を、本物の道で確かめる。テストの役の stderr の writer で、ログの行 `upstream process started` の所で止める。製品は変えない）は、テストの側で直す。S2 は、オーケストレーターの決めで、結びつけに「`hub.lock` が通常のファイルで、自分の持ち物」を足す（`ProbeLock` の分類と同じ範囲。fail closed。P8 でメモ §5.2 に1文）。作者の判断点 2〜6 は認めた。**Codex の D: state の error の文言や記録のパスが、ログや error の文言に出る道は見つからない。**
+
+（08:01 の記録。上が新しい）
+
 **いまここ（2026-12-08 の 08:01。JST。`date` で確かめた）: P5a（`m3-hub-records`）の実装が終わり、draft PR #77 になった（head `4b99093`、tree `2119aca`、親は `444e8b2`。署名あり。11 ファイル、+1,724/−17。作者 `a08b97540150d6624`、worktree `.claude/worktrees/agent-a08b97540150d6624`）。Codex の1回目を出した（`a9dc2cc0262929b48`。問い A〜J。state の error の鎖がログに出ないかを、名指しで聞いている）。次: 指摘を裁定 → 同じ作者に直し → 2回目か、差分の確かめ → CI → ユーザーに merge を聞く。P10 の依頼文は、P5a の tree が固まってから。**
 
 - **P5a の作者が決めて、オーケストレーターが受け入れる方向のもの（Codex の答えを見て確定）:** (1) §11.3 の「pending のままの exec」は、製品のコードに関門の口を足さず、hub のテスト（`OnUpstream` が起動の前に pending を見る）と、cli のテスト（pending の `meta.json` を置き、次の hub の `leftovers` と WARN を確かめる）に分けた。(2) config を parse できないときは、結びつけだけ確かめ、記録を読み書きしない（`hub.Run` が従来どおり 1）。(3) `hub.lock` がない／`Lstat` できないときは 1。(4) `WriteMeta` の後の `leftovers` の読み直しの失敗は 1。(5) Y10 の WARN は、脇に置いた記録ごとに1行（欄 `record` は固定のファイル名）。(6) `internal/relay/start_test.go` の期待の引数に1組を足した（§12.1 の一覧の外。`spawn` の変更から直接出る）。
