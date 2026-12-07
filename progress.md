@@ -19,7 +19,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | M3（ライフサイクルと運用コマンド） | **実装中。** 設計メモ（PR #70。`docs/design/m3-lifecycle.md`。Codex のレビュー5回の直しと、ユーザーの判断10件）は main に入った（2026-12-08）。実装は 10 本の PR（メモ §12）。最初の波（P1〜P4）が進行中 |
 | M4、M5（配布） | 未着手 |
 
-- **main には、M2 の完了（PR #67。`ceba61a`）の後、PR #68（`CLAUDE.md`。`efa34e4`）、PR #69（メモに Q6 の印。`5f184ec`）、PR #71（テスト4本を関門に。`422f3ad`）が入った（2026-12-08）。続いて、PR #70（M3 の設計メモ。`134656a`）が入った。その後は `progress.md` だけのコミット。** 開いている PR は #72（`CLAUDE.md` に `ops`）と、M3 の実装の PR（§2 の表）。
+- **main には、M2 の完了（PR #67。`ceba61a`）の後、PR #68（`CLAUDE.md`。`efa34e4`）、PR #69（メモに Q6 の印。`5f184ec`）、PR #71（テスト4本を関門に。`422f3ad`）が入った（2026-12-08）。続いて、PR #70（M3 の設計メモ。`134656a`）が入った。続いて、PR #72（`CLAUDE.md` のレイアウトの行に `ops`。`03f6a51`）が入った。ほかは `progress.md` だけのコミット。** 開いている PR は、M3 の実装の PR（§2 の表）。
 - **M2 の PR（全部 merge 済み。経過は、PR の本文とコメント、古い版の `progress.md`）:**
 
 | 役 | PR | 中身 |
@@ -43,13 +43,15 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
-**いまここ（2026-12-08 の 00:46。JST。`date` で確かめた）: M3 の設計メモは main に入った（PR #70。`134656a`）。実装の最初の波（P1〜P4）を、4つのワーカーが、別々の worktree で進めている。`CLAUDE.md` に `ops` を足す PR #72 は、merge の確認を待っている。**
+**いまここ（2026-12-08 の 07:11。JST。`date` で確かめた）: 署名が戻った（`signing-warmup` が ok。07:11）。PR #72（`CLAUDE.md` に `ops`）は、ユーザーの確認（「merge する」）を得て merge した（`03f6a51`。ブランチと worktree は消した）。実装の最初の波（P1〜P4）は、4本とも、実装、Codex のレビュー、直し、オーケストレーターの確かめが済んでいる。作者に、commit、push、draft PR の作成の合図を出した。次: 4本の CI を読む → レビューの記録を PR のコメントに残す → ユーザーに merge を聞く。**
+
+（02:19 の記録。上が新しい）いまここ（2026-12-08 の 02:19。JST。`date` で確かめた）: M3 の設計メモは main に入った（PR #70。`134656a`）。実装の最初の波（P1〜P4）は、4本とも、実装、Codex のレビュー、直し、オーケストレーターの確かめが済み、staged のまま、署名を待っている（01 時ごろから、署名が出ない）。`CLAUDE.md` に `ops` を足す PR #72 は、CI 成功で、merge の確認を待っている。動いているワーカーはいない。
 
 - **署名:** 2026-12-08 の 00:16 に、ユーザーが承認した。ワーカーのコミットは、ユーザーが席を外すと失敗しうる（その場合は、staged のまま報告して止まる、と依頼文に書いた）。
 - **判断点の第2群（2026-12-08。AskUserQuestion。6件とも推奨のとおり）:** Y2 = (a) 本文の読みの期限を付けない。Y3 = (c) idle を壁時計と monotonic の両方で数える。Y4 = (a) 起動の途中の hub への `stop` は、ready まで待って止める（既定で 131/140 秒まで）。Y5 = (c) watchdog を作らない。Y8 = (b) `logs` は既定で hub の行だけ、`--raw` で全部。Y9 = (a) 利用者が `leftovers` を手で消す。選択肢と理由は、メモの §13.1。
 - **PR #70（M3 の設計メモ）: merge 済み**（`134656a`。2026-12-08。ユーザーの確認あり。`--match-head-commit 9e6ce40`）。3 コミット: `56d3ccc`（書き直しと、レビュー3〜5回目の直し）、`8709b32`（6件の答え）、`9e6ce40`（言い回し2行）。後の2つは Codex に出さず、オーケストレーターが差分を1文字単位で読んで確かめた（PR のコメント issuecomment-7486801275 に、レビューの記録）。main の CI は、`134656a`（run 47857482392）で成功（2026-12-08 の 00:48）。
 - **PR #69 と PR #71: merge 済み**（`5f184ec`、`422f3ad`。2026-12-08。ユーザーの確認あり）。main の CI（`422f3ad`。run 47852955282）は成功。
-- **PR #72（`m3-claude-md-ops`。head `7149848`。`CLAUDE.md` のレイアウトの行に `ops` を足す1語）:** 文面は、ユーザーが承認した（2026-12-08。AskUserQuestion）。オーケストレーターが作った（worktree `.claude/worktrees/orch-claude-md-ops`）。draft。**merge を聞く。**
+- **PR #72（`m3-claude-md-ops`。head `7149848`。`CLAUDE.md` のレイアウトの行に `ops` を足す1語）:** 文面は、ユーザーが承認した（2026-12-08。AskUserQuestion）。オーケストレーターが作った。**merge 済み（`03f6a51`。07:11。ユーザーの確認あり。CI の workflow の変更はない）。** ブランチと worktree は消した。
 - **実装の最初の波（00:45 ごろに起動。どれも Opus／高、`relay-worker`、worktree）:**
 
 | PR | ブランチ | 担当 | 依頼文（`.git/orch-notes/briefs/`） |
@@ -59,6 +61,14 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | P3 hub の idle | `m3-hub-idle` | `ab4b2d283732d3160` | `M3-impl-common.md` と `M3-P3.md` |
 | P4 upstream の口と代役 | `m3-upstream-spawn` | `a6515a5103a3abcbd` | `M3-impl-common.md` と `M3-P4.md` |
 
+  - **署名が出ない（01 時ごろから。P1 と P2 の作者のコミットが `1Password: failed to fill whole buffer` で失敗。やり直していない）。** どの PR も staged のまま、レビューと直しを進めている。下書きは、scratchpad の `M3-P1/`、`M3-P2/`（`commit-msg.txt`、`pr-body.md`）。**署名が戻ったら:** `signing-warmup` → この `progress.md` を commit、push → それぞれの作者に合図（`git commit -F` → 署名の確認 → push → `gh pr create --draft`）→ CI → merge を聞く。
+  - **P1（01:14）:** 実装、Codex の1回目（`.git/orch-notes/M3-P1-codex-1.md`。指摘6件）、直しが済み、オーケストレーターが直しの差分を読んで確かめた。staged の tree は `fa8a14c57ece0dc883e7b34d658b1cfb307c0611`。オーケストレーターの決め: PATH がなく、足すものもないとき、`PATH=` を作らない（doc comment に明示。P8 でメモ §3.4 に1文）。残りは、署名だけ。
+  - **P2（01:27）:** 実装、Codex の1回目（must-fix 3、should-fix 7、nit 3）と直し、2回目（10 件が閉じ、残り3件）と直しが済み、オーケストレーターが最後の差分を読んで確かめた（`.git/orch-notes/M3-P2-codex-1.md`）。staged の tree は `6655414c7d2d0196ed5e8e41cd4cf0e48a875e56`。オーケストレーターの決め: 記録は「decode した値を encode し直したバイト列と完全に同じときだけ使う」（P8 でメモ §3.1、§5.2 に1文）。同じ UID の敵対的な差し替えを防ぐ仕組みは足さない。state の error の鎖にパスが残る性質（M2 から）は、この PR では直さない（Known limits、P7a への申し送り、M3 の後の候補）。残りは、署名だけ。
+  - **P3（01:53）:** 実装、Codex の1回目（must-fix 4、should-fix 4、nit 1）と直し、2回目（must-fix なし。テストだけの3件）と直しが済み、オーケストレーターが最後の差分を読んで確かめた（`.git/orch-notes/M3-P3-codex-1.md`）。staged の tree は `a2444943c5cd9c9b207f1385e0b49d5fb40f72de`。オーケストレーターの決め: `claimIdle` は鍵の中で時計を読む（P8 でメモ §4.4 に1文）。理由は、select の直後に取った状態から、純関数 `decideEnd` で決める。idle 以外が勝ったときは、claim だけが立てた `draining` を戻す（`unclaimIdle`。Known limits にする案は、Codex の反対で取り下げた）。`claimIdle` に「upstream が終わった」の条件は足さない。P10 への注意: stop の口が `draining` を立てるなら、`claimed` を下ろす。残りは、署名だけ。
+  - **P4（02:19）:** 実装、Codex の1回目（must-fix 2、should-fix 7、nit 2）と直し、2回目（must-fix 2（テストの signal）、ほか6件）と直しが済み、オーケストレーターが最後の差分を読んで確かめた（`.git/orch-notes/M3-P4-codex-1.md`）。staged の tree は `8a018214d59791604b18ae42364f69665177a981`。コミットは1つ（下書きは `commit-msg.txt`。`commit-a.txt`、`commit-b.txt` は使わない）。オーケストレーターの決め: `StageRecord` の文言は固定（フックの error の本文を出さない）。テストは、回収した後の pid や group に signal を送らない。偽物の、状態のファイルの pid への signal の隙間（T20。main から）は直さず、Known limits。残りは、署名だけ。
+  - 下書きの写し（消えない場所）: `.git/orch-notes/drafts/M3-P1/` 〜 `M3-P4/`。
+  - **Codex の道具の注意:** 依頼文に `-` で始まる語（`-C` など）とバッククォートを書かない（補助スクリプトが、語をオプションとして読む。`M3-P1-codex-1.md` の末尾）。
+  - **4本を合わせた確かめ（02:23。オーケストレーター）:** コミットなしの確認用 worktree（`.claude/worktrees/orch-m3-wave1-integration`。main の `134656a` を detach で開き、4つの worktree の `git diff --cached` を `git apply --index` で重ねた。49 ファイル、+7,144/−204。触るファイルは重ならない）で、`scripts/dev.sh check` と `scripts/test-darwin.sh --race`（全部）が通った。stub の `op` の記録は空。**4本を main に入れた後の食い違いは、いまの所、見つかっていない。** この worktree は、4本の merge の後に消す（コミットはない）。
   - **報告が届いたら（PR ごと）:** 報告を読む → Codex のレビュー（`codex:codex-rescue`。読むだけ）→ 直しは同じ作者 → オーケストレーターが確かめる → ユーザーに merge を聞く。P1〜P4 は、触るファイルが重ならない（メモ §12.2）。
   - **次の波:** P5a（P1〜P4 の全部の後）、P10（P5a の後。書き始めは並べてよい）→ P7a、P7b → P9 → P8。
 - **片づけ（00:46）:** 役目を終えた worktree 4つ（PR #69、M3 のメモの作者3人）と、その手元のブランチを消した（どれも、変更がなく、head が main に入っていることを確かめた）。残る worktree: `agent-a06ae2f334eb18575`（host の確認のスクリプト）、`agent-a7716843ab9ebb7a2`（PR #71 の作者。op のモックの口の続きを頼むなら再開する）、`orch-claude-md-ops`（PR #72）、最初の波の4つ。
