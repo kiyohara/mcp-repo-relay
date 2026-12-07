@@ -43,6 +43,13 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-08 の 08:01。JST。`date` で確かめた）: P5a（`m3-hub-records`）の実装が終わり、draft PR #77 になった（head `4b99093`、tree `2119aca`、親は `444e8b2`。署名あり。11 ファイル、+1,724/−17。作者 `a08b97540150d6624`、worktree `.claude/worktrees/agent-a08b97540150d6624`）。Codex の1回目を出した（`a9dc2cc0262929b48`。問い A〜J。state の error の鎖がログに出ないかを、名指しで聞いている）。次: 指摘を裁定 → 同じ作者に直し → 2回目か、差分の確かめ → CI → ユーザーに merge を聞く。P10 の依頼文は、P5a の tree が固まってから。**
+
+- **P5a の作者が決めて、オーケストレーターが受け入れる方向のもの（Codex の答えを見て確定）:** (1) §11.3 の「pending のままの exec」は、製品のコードに関門の口を足さず、hub のテスト（`OnUpstream` が起動の前に pending を見る）と、cli のテスト（pending の `meta.json` を置き、次の hub の `leftovers` と WARN を確かめる）に分けた。(2) config を parse できないときは、結びつけだけ確かめ、記録を読み書きしない（`hub.Run` が従来どおり 1）。(3) `hub.lock` がない／`Lstat` できないときは 1。(4) `WriteMeta` の後の `leftovers` の読み直しの失敗は 1。(5) Y10 の WARN は、脇に置いた記録ごとに1行（欄 `record` は固定のファイル名）。(6) `internal/relay/start_test.go` の期待の引数に1組を足した（§12.1 の一覧の外。`spawn` の変更から直接出る）。
+- **P5a の申し送り:** P10 は、`runHub` の `if stateDirSet` の中、`bindStateDir` が通った後に `RequestStop` をつなぐ。socket と `BoundSocketPath` の比べは、まだない。`stopOnSignals` は、まだ自分の `stopping` を持つ。テストの役の口は `CLI_TEST_HUB_EXIT_DIR`（`<pid>.exit`）と `CLI_TEST_HUB_CLOCK_DIR`（`tick-N` と `tick-N.taken`）。
+
+（07:21 から 07:30 の記録。上が新しい）
+
 **いまここ（2026-12-08 の 07:21。JST。`date` で確かめた）: M3 の最初の波の4本（P1〜P4）は、ユーザーの確認（「4本とも merge する」）を得て、main に入った（#73 `e0c0fac`、#76 `cc45b69`、#75 `f24224b`、#74 `444e8b2`。main の先頭は `444e8b2`）。main の中身は、4本を合わせて確かめた tree（`94093db`。`check` と macOS の `--race` が通ったもの）と、`progress.md` と `CLAUDE.md` を除いて同じ（`git diff` が空）。リモートのブランチ4本と、合わせ用の worktree は消した。作者4人の worktree は、続きの直しに備えて残す。次の波の P5a（`m3-hub-records`）のワーカーを起動した（`a08b97540150d6624`。依頼文は `.git/orch-notes/briefs/M3-P5a.md`）。P10 は、P5a の tree が固まってから（Codex の1回目の後）依頼文を書いて出す。merge の後の main の CI: `444e8b2` の run 47933047965 は、直後の `progress.md` の push で取り消された（新しい push が前の実行を取り消す）。同じコードを含む `e1c6745` の run 47933194087 は成功（07:30 に読んだ）。**
 
 （07:11 から 07:19 の記録。上が新しい）
