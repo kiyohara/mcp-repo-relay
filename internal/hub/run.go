@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/config"
@@ -72,6 +73,19 @@ const (
 	// text are a contract with the relay (docs/design/m2-owner-check.md
 	// §6.3, 4): change them only together with the relay.
 	msgStoppedNotVerified = "the upstream was stopped because its port could not be verified"
+	// msgIdle is logged at level INFO, with the attribute idle_timeout only,
+	// when the hub stops because it was idle (docs/design/m3-lifecycle.md
+	// §4.6). It says that the hub is going to stop, not that it stopped
+	// cleanly. The relay does not read it.
+	msgIdle = "stopping the hub because it was idle"
+)
+
+// The interval of the idle watch: idle_timeout / 4, at most
+// maxIdleInterval and at least minIdleInterval (docs/design/m3-lifecycle.md
+// §4.3, §14 A3).
+const (
+	maxIdleInterval = 30 * time.Second
+	minIdleInterval = 10 * time.Millisecond
 )
 
 // errStoppedNotVerified is the cause of a Run whose upstream was stopped by a
@@ -119,6 +133,19 @@ type RunOptions struct {
 	// OnReady is called once, right after the hub has started to listen.
 	// Nil is allowed.
 	OnReady func()
+
+	// Clock and IdleTick replace, when not nil, the clock and the ticker of
+	// the idle watch. Clock returns a wall-clock time and a monotonic reading
+	// taken together (§4.3). Only tests set them (§11.1, §11.2).
+	//
+	// (Sections of docs/design/m3-lifecycle.md.) Clock is called from several
+	// goroutines, also while the Server holds its lock: it must not block.
+	// Its wall-clock time is used without a monotonic reading. At each value
+	// from IdleTick the watch asks the Server, which reads Clock unless a
+	// request is in flight or the hub is stopping; the value itself is not
+	// used.
+	Clock    func() (wall time.Time, mono time.Duration)
+	IdleTick <-chan time.Time
 }
 
 // Run starts a hub and serves it until ctx is done.
@@ -134,7 +161,13 @@ type RunOptions struct {
 // empty and relative entries.
 //
 // When ctx is done Run stops: it drains the requests in flight, stops the
-// upstream, closes the socket and returns nil. Every other end is an *Error.
+// upstream, closes the socket and returns nil. When the hub has been idle for
+// lifecycle.idle_timeout (no /mcp request in flight, and that long since the
+// later of the ready and the latest request, by the wall clock or the
+// monotonic clock), Run closes the socket first, stops the upstream and
+// returns nil (docs/design/m3-lifecycle.md §4); a cancellation, an exit of
+// the upstream or a failed owner check that Run sees when it wakes up wins
+// over the idle end. Every other end is an *Error.
 // For exec, every new connection to the upstream goes through the owner check
 // of its port (Upstream.Dial). A failed check at ready ends Run in
 // PhaseUpstream; one while serving stops the forwarding and the upstream, and
@@ -160,13 +193,16 @@ func Run(ctx context.Context, o RunOptions) error {
 // runHooks are the points where the tests replace parts of Run: the start of
 // the upstream, the check of a docker image, and the making of the secret
 // resolver (to see the environment that op gets), and the self-test of the
-// owner check. Tests replace single fields of defaultRunHooks.
+// owner check; and afterWake, nil outside tests, which runs right after Run
+// has taken what it saw when it woke up from serving, before it joins the
+// idle watch. Tests replace single fields of defaultRunHooks.
 type runHooks struct {
 	startExec         func(ctx context.Context, s upstream.ExecSpec, o upstream.Options) (upstream.Upstream, error)
 	startDocker       func(ctx context.Context, s upstream.DockerSpec, o upstream.Options) (upstream.Upstream, error)
 	checkDockerImage  func(ctx context.Context, s upstream.DockerSpec) error
 	newResolver       func(env []string, opPath string) *secret.Resolver
 	checkOwnerSupport func() error
+	afterWake         func()
 }
 
 var defaultRunHooks = runHooks{
@@ -439,23 +475,37 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		Logger: log,
 		Dial:   upstreamDial(up),
 	})
+	clock := o.Clock
+	if clock == nil {
+		clock = systemClock
+	}
+	// Before Serve, like maxBody: the Server reads it only while it serves.
+	srv.clock = clock
 	l, err := ListenUnix(o.SocketPath)
 	if err != nil {
 		canceled := ctx.Err() != nil
 		return finish(log, canceled, PhaseListen, err, stop(up, output))
 	}
 
-	// 9. Serve until ctx is done, the upstream exits, or serving fails.
+	// 9. Serve until ctx is done, the upstream exits, serving fails, or the
+	// hub has been idle for idle_timeout.
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	readyAttrs := []any{"name", p.name, "socket", o.SocketPath}
 	if p.key != "" {
 		readyAttrs = append(readyAttrs, "key", p.key)
 	}
+	// The base of the idle watch when no request came
+	// (docs/design/m3-lifecycle.md §4.2).
+	readyAt := stampOf(clock)
 	log.Info(msgReady, readyAttrs...)
 	if o.OnReady != nil {
 		o.OnReady()
 	}
+	idleTimeout := p.cfg.Lifecycle.IdleTimeout
+	idle, endWatch := watchIdle(srv, o.IdleTick, readyAt, idleTimeout)
+	// The watch ends on every path from here; when Run returns, it has.
+	defer endWatch()
 
 	var (
 		phase    Phase
@@ -465,36 +515,49 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		stopErr  error
 		stopped  bool // stopErr is the result of the stop
 	)
-	checkFailed := false
+	var w wake
 	select {
 	case <-ctx.Done():
 	case <-up.Done():
 	case <-srv.checkFailed():
-		checkFailed = true
+		w.onCheck = true
 	case serveErr = <-served:
 		serveEnd = nil
 		if serveErr == nil {
 			serveErr = errors.New("the server stopped unexpectedly")
 		}
+	case <-idle:
+		w.onIdle = true
 	}
-	// Decided now, before anything waits: a cancellation during the cleanup
-	// below does not turn an exit of the upstream, a failed check or a
-	// failure to serve into a stop. A cancellation that select saw first
-	// is a stop (§5.1), even if the check failed at the same time.
-	canceled := ctx.Err() != nil && !checkFailed
-	if !canceled && isDone(srv.checkFailed()) {
-		// Woken up for something else (Serve ended, say) after the Server
-		// had already seen a failed check: that is the end.
-		checkFailed = true
+	// Taken now, before anything waits (the join of the watch below, the
+	// cleanup): a cancellation that comes later does not turn an exit of
+	// the upstream, a failed check or a failure to serve into a stop.
+	w.canceled = ctx.Err() != nil
+	w.checkSeen = isDone(srv.checkFailed())
+	w.upstreamGone = isDone(up.Done())
+	if hooks.afterWake != nil {
+		hooks.afterWake()
 	}
-	if checkFailed {
+	// No claim after this point. A claim that came with the wake-up and
+	// lost is taken back below.
+	endWatch()
+	end := decideEnd(w)
+	if end != endIdle {
+		// On a path without Drain (the upstream exited, a failed check), the
+		// requests during the cleanup get what they got before M3
+		// (upstream_exited, upstream_not_verified), not shutting_down, which
+		// the relay does not answer by starting a hub again (D66).
+		srv.unclaimIdle()
+	}
+	canceled := end == endCanceled
+	if end == endCheckFailed {
 		// A dial failed the owner check: the upstream has latched and
 		// started to stop its child. Done closes when the child is gone, but
 		// not if that stop cannot end it; Stop shares the stop and returns
 		// its result in either case (docs/design/m2-owner-check.md §6.2).
 		stopErr, stopped = stop(up, output), true
 	}
-	upstreamGone := isDone(up.Done())
+	upstreamGone := end == endUpstreamGone || (stopped && isDone(up.Done()))
 	switch {
 	case canceled:
 		// Cancellation wins over an upstream that ended at the same time.
@@ -526,6 +589,10 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		// the same, and the relay reads that line.
 		phase, cause = PhaseRuntime, errStoppedNotVerified
 		log.Error(msgStoppedNotVerified)
+	case end == endIdle:
+		// Idle, and none of the above when Run woke up
+		// (docs/design/m3-lifecycle.md §4.4, 1).
+		return stopIdle(log, srv, l, up, serveEnd, idleTimeout, func() error { return stop(up, output) })
 	default:
 		phase, cause = PhaseListen, fmt.Errorf("serving on the socket stopped: %w", serveErr)
 		log.Error("serving on the socket stopped", "error_type", fmt.Sprintf("%T", serveErr))
@@ -541,25 +608,165 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	if !stopped {
 		stopErr = stop(up, output)
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Warn("closing the socket failed", "error_type", fmt.Sprintf("%T", err))
-	}
-	cancel()
-	if serveEnd != nil {
-		select {
-		case err := <-serveEnd:
-			if err != nil {
-				log.Warn("the server stopped with an error", "error_type", fmt.Sprintf("%T", err))
-			}
-		case <-time.After(serveReturnTimeout):
-			log.Warn("the server did not stop in time")
-		}
-	}
+	shutdown(log, srv)
+	waitServe(log, serveEnd)
 	// Serve has closed the listener, which removed the socket file. Closing
 	// it once more makes sure of that if Serve did not return.
 	_ = l.Close()
 	return finish(log, canceled, phase, cause, stopErr)
+}
+
+// wake is what Run saw when the select of step 9 returned: the case it woke
+// on (onCheck, onIdle) and the state of the other signals at that moment.
+type wake struct {
+	onCheck      bool // woke on the Server's failed check
+	onIdle       bool // woke on the idle claim
+	canceled     bool // ctx was done
+	checkSeen    bool // the Server had seen a failed check
+	upstreamGone bool // the upstream's Done was closed
+}
+
+// endKind is the end of a Run that was serving.
+type endKind int
+
+const (
+	endServe        endKind = iota // serving on the socket stopped
+	endCanceled                    // a stop by the caller
+	endCheckFailed                 // a failed owner check
+	endUpstreamGone                // the upstream exited
+	endIdle                        // the hub was idle
+)
+
+// decideEnd decides the end from what Run saw when it woke up, and from
+// nothing else (docs/design/m3-lifecycle.md §4.4, 1). A cancellation wins,
+// unless Run woke on the failed check; then a failed check, then an exit of
+// the upstream; idle only when Run woke on it and none of those was seen.
+func decideEnd(w wake) endKind {
+	switch {
+	case w.canceled && !w.onCheck:
+		return endCanceled
+	case w.onCheck || w.checkSeen:
+		return endCheckFailed
+	case w.upstreamGone:
+		return endUpstreamGone
+	case w.onIdle:
+		return endIdle
+	}
+	return endServe
+}
+
+// shutdown closes the Server's listener (which removes the socket file) and
+// its connections, within shutdownTimeout.
+func shutdown(log *slog.Logger, srv *Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Warn("closing the socket failed", "error_type", fmt.Sprintf("%T", err))
+	}
+}
+
+// waitServe waits, at most serveReturnTimeout, for Serve to return on
+// serveEnd. A nil serveEnd (Serve has returned already) does not wait.
+func waitServe(log *slog.Logger, serveEnd <-chan error) {
+	if serveEnd == nil {
+		return
+	}
+	select {
+	case err := <-serveEnd:
+		if err != nil {
+			log.Warn("the server stopped with an error", "error_type", fmt.Sprintf("%T", err))
+		}
+	case <-time.After(serveReturnTimeout):
+		log.Warn("the server did not stop in time")
+	}
+}
+
+// stopIdle stops a hub whose Server claimIdle found idle, in the order of
+// docs/design/m3-lifecycle.md §4.5 (O-3, I1): the listener first (the Server
+// is already stopping, and nothing is in flight, so there is nothing to
+// drain), the fixed line, the return of Serve, the stop of the upstream
+// (stop), and then the one look at a failed owner check (§4.4, 2).
+//
+// The result: nil when the upstream was stopped and nothing is left (also
+// when it had exited on its own after the claim); PhaseRuntime with the
+// failed check, and its fixed line once, when the Server had seen one or the
+// upstream had latched one before the stop (exit code 3); PhaseCleanup when
+// the stop could not confirm that nothing is left (exit code 4), which wins
+// over both (finish).
+func stopIdle(log *slog.Logger, srv *Server, l net.Listener, up upstream.Upstream, serveEnd <-chan error, timeout time.Duration, stop func() error) error {
+	shutdown(log, srv)
+	// Closed here as well, before the line: Shutdown cannot close a
+	// listener that Serve has not taken yet.
+	_ = l.Close()
+	log.Info(msgIdle, "idle_timeout", timeout)
+	waitServe(log, serveEnd)
+	stopErr := stop()
+
+	// What the stop shows: only a latch of the exec upstream that came before
+	// the stop (Err keeps it), or the Server's mark of a failed dial. A
+	// failed check after the stop began is not latched (§4.4, 2).
+	latched := isDone(up.Done()) && errors.Is(up.Err(), upstream.ErrNotVerified)
+	if latched || isDone(srv.checkFailed()) {
+		cause := errStoppedNotVerified
+		if latched {
+			cause = up.Err()
+		}
+		log.Error(msgStoppedNotVerified)
+		return finish(log, false, PhaseRuntime, cause, stopErr)
+	}
+	return finish(log, false, 0, nil, stopErr)
+}
+
+// watchIdle starts the idle watch of a ready hub: at each tick (of tick, or
+// of a ticker of idleInterval(timeout) when tick is nil), it asks
+// srv.claimIdle, which reads the Server's clock under its lock. It closes
+// idle when the Server claimed it, and then ends. end stops the watch and
+// returns once it has ended.
+func watchIdle(srv *Server, tick <-chan time.Time, ready stamp, timeout time.Duration) (idle <-chan struct{}, end func()) {
+	idleCh := make(chan struct{})
+	quit := make(chan struct{})
+	ended := make(chan struct{})
+	var ticker *time.Ticker
+	if tick == nil {
+		ticker = time.NewTicker(idleInterval(timeout))
+		tick = ticker.C
+	}
+	go func() {
+		defer close(ended)
+		if ticker != nil {
+			defer ticker.Stop()
+		}
+		for {
+			select {
+			case <-quit:
+				return
+			case _, ok := <-tick:
+				if !ok {
+					// A closed tick never ticks again.
+					tick = nil
+					continue
+				}
+			}
+			if isDone(quit) {
+				return
+			}
+			if srv.claimIdle(ready, timeout) {
+				close(idleCh)
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return idleCh, func() {
+		once.Do(func() { close(quit) })
+		<-ended
+	}
+}
+
+// idleInterval is the interval of the idle watch: timeout / 4, at most
+// maxIdleInterval and at least minIdleInterval.
+func idleInterval(timeout time.Duration) time.Duration {
+	return max(min(timeout/4, maxIdleInterval), minIdleInterval)
 }
 
 // finish decides the result of Run once an upstream has been started, with

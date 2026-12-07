@@ -801,6 +801,11 @@ func TestRunFlow(t *testing.T) {
 	if status := getJSON(t, unixClient(t, h.opts.SocketPath, nil), HealthPath, &health); status != http.StatusOK {
 		t.Errorf("health: status %d", status)
 	}
+	// The activity (M3) is checked by the tests of the idle watch.
+	if health.Activity == nil {
+		t.Error("health has no activity")
+	}
+	health.Activity = nil
 	want := Health{Status: "ok", Name: "srv", Version: version.String(), PID: os.Getpid(), Upstream: HealthUpstream{Kind: "exec"}}
 	if health != want {
 		t.Errorf("health is %+v, want %+v", health, want)

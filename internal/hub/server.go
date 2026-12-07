@@ -191,6 +191,21 @@ type Health struct {
 	// Key is RunOptions.Key: the key that the relay computed for this hub.
 	// Empty (and left out) for a hub started without one.
 	Key string `json:"key,omitempty"`
+	// Activity is set by the Server of an M3 hub, in every answer; it is
+	// absent from an older one (docs/design/m3-lifecycle.md §3.2). The
+	// caller leaves it nil.
+	Activity *HealthActivity `json:"activity,omitempty"`
+}
+
+// HealthActivity is the activity of the /mcp requests in [Health]
+// (docs/design/m3-lifecycle.md §4.2).
+type HealthActivity struct {
+	// LastRequest is the latest of the times when a counted request arrived
+	// or ended (see [Server.Activity]), in RFC 3339 and UTC; "" when no
+	// request came.
+	LastRequest string `json:"last_request"`
+	// InFlight is how many counted requests are in flight.
+	InFlight int `json:"in_flight"`
 }
 
 // HealthUpstream describes the upstream in [Health].
@@ -233,12 +248,17 @@ type Server struct {
 	proxy     *httputil.ReverseProxy
 	http      *http.Server
 	maxBody   int64 // MaxRequestBody; a test may lower it before Serve
+	// clock gives the times of the requests (systemClock; Run sets
+	// RunOptions.Clock before Serve). It is called under mu, and must not
+	// block.
+	clock func() (wall time.Time, mono time.Duration)
 
 	mu       sync.Mutex
-	draining bool                 // set by Drain and Shutdown, never cleared
+	draining bool                 // set by Drain, Shutdown and claimIdle; cleared only by unclaimIdle
+	claimed  bool                 // draining was set by claimIdle alone
 	failed   bool                 // a dial failed the owner check (ErrUpstreamNotVerified); never cleared
 	failedCh chan struct{}        // closed when failed is set
-	last     time.Time            // when the latest forwarded request arrived
+	last     stamp                // the latest arrival or end of a counted request
 	flights  map[*flight]struct{} // the /mcp requests being forwarded
 
 	watchOnce sync.Once
@@ -275,6 +295,7 @@ func NewServer(o ServerOptions) *Server {
 		log:       logger,
 		userAgent: "mcp-repo-relay/" + version.String(),
 		maxBody:   MaxRequestBody,
+		clock:     systemClock,
 		flights:   map[*flight]struct{}{},
 		failedCh:  make(chan struct{}),
 		stop:      make(chan struct{}),
@@ -397,7 +418,7 @@ func (s *Server) watchUpstream() {
 // can stop the upstream. Drain may be called more than once.
 func (s *Server) Drain(ctx context.Context) {
 	s.mu.Lock()
-	s.draining = true
+	s.draining, s.claimed = true, false
 	waiting := make([]*flight, 0, len(s.flights))
 	for f := range s.flights {
 		waiting = append(waiting, f)
@@ -450,7 +471,7 @@ func waitFlights(stop <-chan struct{}, flights []*flight) bool {
 // does not cancel requests to the upstream itself: call Drain first.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
-	s.draining = true
+	s.draining, s.claimed = true, false
 	s.mu.Unlock()
 
 	err := s.http.Shutdown(ctx)
@@ -464,10 +485,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 // Activity reports on the /mcp requests that passed the checks on entry
 // (path, method, not stopping, upstream not gone, no Content-Encoding, no
-// Content-Length over the limit): when the latest of them arrived (the zero
-// time if there was none) and how many are in flight. A request is in flight
-// from the end of those checks, while the hub reads its body, until its
-// handler returns, which for an SSE response is when the stream ends.
+// Content-Length over the limit): the latest time at which one of them
+// arrived or ended (the zero time if there was none; see below) and how many
+// are in flight. A request is in flight from the end of those checks, while
+// the hub reads its body, until its handler returns, which for an SSE
+// response is when the stream ends.
 //
 // Whatever happens after the checks does not change that a request counts:
 // one that ends in the hub's own 400 or 413 (a body that could not be read,
@@ -476,12 +498,108 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // requests and requests refused on entry (404, 405, 415, the 413 of a
 // Content-Length over the limit, 503 while stopping or after the upstream
 // exited, and 502 upstream_not_verified after a dial failed the owner check)
-// do not count. The time is that of the arrival; the end of
-// a long response does not move it.
+// do not count.
+//
+// The time is the later of the arrival and the end of each counted request,
+// the latest of them all (docs/design/m3-lifecycle.md §4.2): the end of a
+// long response moves it. It is the wall-clock time, without a monotonic
+// reading. A request leaves the flights and moves the time in one step, so
+// that inFlight 0 comes with the time of its end.
 func (s *Server) Activity() (last time.Time, inFlight int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.last, len(s.flights)
+	return s.last.wall, len(s.flights)
+}
+
+// stamp is a time of the idle watch: a wall-clock time without a monotonic
+// reading, and a monotonic reading, taken together
+// (docs/design/m3-lifecycle.md §4.3). set is false for "no time".
+type stamp struct {
+	wall time.Time
+	mono time.Duration
+	set  bool
+}
+
+// monoEpoch is the origin of the monotonic readings of systemClock.
+var monoEpoch = time.Now()
+
+// systemClock is the default clock: the wall-clock time of time.Now, and its
+// monotonic reading as the time since monoEpoch.
+func systemClock() (time.Time, time.Duration) {
+	now := time.Now()
+	return now, now.Sub(monoEpoch)
+}
+
+// stampOf reads clock. The monotonic reading of the wall-clock time is
+// stripped (Round(0)): with it, Sub would compare the monotonic readings, not
+// the wall-clock times.
+func stampOf(clock func() (time.Time, time.Duration)) stamp {
+	wall, mono := clock()
+	return stamp{wall: wall.Round(0), mono: mono, set: true}
+}
+
+// later returns the later of older and newer by the monotonic reading, as a
+// pair: a wall clock that was set back does not make the older pair win. On
+// the same monotonic reading it is newer, the event seen later (its wall
+// clock may have moved on alone). A stamp that is not set loses.
+func later(older, newer stamp) stamp {
+	switch {
+	case !newer.set:
+		return older
+	case !older.set:
+		return newer
+	case newer.mono >= older.mono:
+		return newer
+	}
+	return older
+}
+
+// idleSince reports whether timeout has passed from base to now by either
+// clock: the monotonic readings, or the wall-clock times
+// (docs/design/m3-lifecycle.md §4.3, Y3 = (c)).
+func idleSince(base, now stamp, timeout time.Duration) bool {
+	return now.mono-base.mono >= timeout || now.wall.Sub(base.wall) >= timeout
+}
+
+// touchLocked moves the time of the latest request to now, if now is later.
+// s.mu is held.
+func (s *Server) touchLocked() {
+	s.last = later(s.last, stampOf(s.clock))
+}
+
+// claimIdle decides, in one critical section with the checks on entry of
+// /mcp, whether the hub is idle now, and if it is, puts the Server into the
+// stopping state (as Drain does, without waiting: nothing is in flight) and
+// returns true. The hub is idle when no request is in flight, the Server is
+// not stopping, no dial failed the owner check, and timeout has passed since
+// the later of ready (when Run became ready) and the latest request (the
+// request on the same monotonic reading), by either clock
+// (docs/design/m3-lifecycle.md §4.4). The clock is read here, under the
+// lock, after those checks: a request cannot end between the reading and the
+// decision. A request that comes after a true is refused on entry with 503
+// shutting_down, until unclaimIdle.
+func (s *Server) claimIdle(ready stamp, timeout time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.flights) > 0 || s.draining || s.failed {
+		return false
+	}
+	if !idleSince(later(ready, s.last), stampOf(s.clock), timeout) {
+		return false
+	}
+	s.draining, s.claimed = true, true
+	return true
+}
+
+// unclaimIdle takes back a claim of claimIdle that lost to another end of Run
+// (docs/design/m3-lifecycle.md §4.4, 1): the stopping state goes, if the
+// claim alone had set it. After Drain or Shutdown it stays.
+func (s *Server) unclaimIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.claimed {
+		s.draining, s.claimed = false, false
+	}
 }
 
 // notVerified records that the owner check of the upstream's port failed:
@@ -554,7 +672,12 @@ func (s *Server) serveHealth(w http.ResponseWriter) {
 
 	s.mu.Lock()
 	draining := s.draining
+	activity := &HealthActivity{InFlight: len(s.flights)}
+	if s.last.set {
+		activity.LastRequest = s.last.wall.UTC().Format(time.RFC3339)
+	}
 	s.mu.Unlock()
+	health.Activity = activity
 	switch {
 	case draining:
 		health.Status, status = HealthStopping, http.StatusServiceUnavailable
@@ -601,7 +724,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		// is checked while it is read).
 		status, code, message = http.StatusRequestEntityTooLarge, CodeRequestTooLarge, s.tooLargeMessage()
 	default:
-		s.last = time.Now()
+		s.touchLocked()
 		s.flights[f] = struct{}{}
 	}
 	s.mu.Unlock()
@@ -617,7 +740,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		s.mu.Lock()
+		// The end of the request counts as well (docs/design/m3-lifecycle.md
+		// §4.2), in the same step as leaving the flights.
 		delete(s.flights, f)
+		s.touchLocked()
 		s.mu.Unlock()
 		close(f.done)
 		if s.upstreamExited() || s.unverified() {
