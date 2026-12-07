@@ -5,7 +5,7 @@
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する。リポジトリが違えば別の MCP server が起動する。
 
 > **Status: M2（relay）まで完了。M3（ライフサイクルと運用コマンド）以降は未実装**
-> MCP host から `mcp-repo-relay <name>` として起動された relay が、state dir の lock を取って hub を切り離して起動するか、動いている hub を使い、stdio と hub の間を中継する（§12 の M2）。hub は、`exec` と `docker` の upstream を起動し、unix socket で受けて中継する（§12 の M1）。idle timeout、運用コマンド（`ps`、`stop`、`logs`、`doctor`、`init`）、PATH の補完は、まだない。そのため、relay が起動した hub は、運転中に upstream を失う（§6.3）か signal を受けるまで、自分では終わらない。本物の MCP host と本物の upstream（github-mcp-server と 1Password）を通した確認は M4。
+> MCP host から `mcp-repo-relay <name>` として起動された relay が、state dir の lock を取って hub を切り離して起動するか、動いている hub を使い、stdio と hub の間を中継する（§12 の M2）。hub は、`exec` と `docker` の upstream を起動し、unix socket で受けて中継する（§12 の M1）。idle での終了、運用コマンド（`ps`、`stop`、`logs`、`doctor`、`init`）、PATH の補完は、まだない。そのため、relay が起動した hub は、idle だけでは終わらない（終わるのは、運転中に upstream を失ったとき（§6.3）、signal を受けたとき、socket で受けるのが思いがけず止まったとき）。Mac で使うには、`scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を PATH に置く（Homebrew での配布は M5。§5.1）。本物の MCP host と本物の upstream（github-mcp-server と 1Password）を通した確認は M4。
 > この README は、実装を担当するセッションへの仕様書・申し送りも兼ねている。実装中に判断が変わった場合は、この README と「設計判断の記録」節を更新すること。
 > 開発はユーザーの Mac 上で行い、Go は Docker コンテナの中で動かす（§14.2）。作業ルールは [CLAUDE.md](CLAUDE.md)。
 
@@ -76,13 +76,13 @@ slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決
 
 ### 3.1 一言で
 
-> MCP host からは普通の stdio MCP server に見える薄い **relay** と、`(リポジトリ, server 名)` ごとに1つだけ常駐する **hub** に分ける。hub が secret を一度だけ解決して保持し、upstream の MCP server へ中継する。
+> MCP host からは普通の stdio MCP server に見える薄い **relay** と、`(リポジトリ, server 名)` ごとに1つだけ常駐する **hub** に分ける（正確には、server 定義の内容も含めた key ごと。§6.1）。hub が secret を一度だけ解決して保持し、upstream の MCP server へ中継する。
 
 ### 3.2 原則
 
 - **実装は1か所、config は各リポジトリ。** 実装は `mcp-repo-relay` という単一の Go バイナリとして配布する。各リポジトリには `.config/mcp-repo-relay/<name>.toml` と、MCP host の起動定義だけを置く。
 - **登録はプロジェクト単位のまま。** user 全体の設定ではなく、各リポジトリにコミットした `.mcp.json` などから `mcp-repo-relay <name>` を呼ぶ。
-- **共有の単位は `(repo root, server 名)`。** 同じ組なら複数セッションで hub を共有する。どちらかが違えば別の hub になる。
+- **共有の単位は `(repo root, server 名)`。** 同じ組なら複数セッションで hub を共有する。どちらかが違えば別の hub になる。正確には、server 定義のファイルの内容も key に入るので、内容が違えば別の hub になる。同じ key でも、state dir の置き場所（`XDG_STATE_HOME` か `HOME`）が違うセッションどうしは、lock も hub も共有しない（§6.1）。
 - **server ごとに別プロセス。** 1リポジトリの全 server を1プロセスに束ねる gateway 型にはしない（理由は §10）。
 - **汎用ツールとして作る。** GitHub 用の設定はプリセットやサンプルとして同梱する。
 - **失敗したら止まる（fail-loud）。** config がない、`op` がない、承認されない、といった場合は明確なメッセージを出して止まる。勝手に別の手段へ切り替えない。
@@ -93,7 +93,7 @@ slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決
 |---|---|
 | **MCP host** | Claude Code / Codex / Cursor など、MCP client として server を起動・接続する側 |
 | **relay** | `mcp-repo-relay <name>` として MCP host から stdio で起動される薄いプロセス。セッションごとに1つ |
-| **hub** | `(repo root, server 名)` ごとに1つ常駐するプロセス（同じバイナリの内部 subcommand）。secret を保持し、upstream へ中継する |
+| **hub** | `(repo root, server 名)` ごとに（正確には key と state dir ごとに）1つ常駐するプロセス（同じバイナリの内部 subcommand）。secret を保持し、upstream へ中継する |
 | **upstream** | 実際の MCP server（例: github-mcp-server の HTTP モード） |
 | **key** | hub を識別する値。`hash(repo root + server 名 + config の内容)` |
 | **state dir** | key ごとの hub の lock、log、socket と、relay の記録を置く場所。例: `~/.local/state/mcp-repo-relay/<key>/`（§6.1） |
@@ -123,9 +123,9 @@ slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決
 **relay（`mcp-repo-relay <name>`）**
 
 - cwd から repo root を求める（`git rev-parse --show-toplevel`。`--root` で上書き可能）。`git` は、受け取った環境の PATH から空の要素と相対の要素を除いたものだけで探し、PATH は補わない（M3。§5.1）。
-- `<repo root>/.config/mcp-repo-relay/<name>.toml`（`--config` で上書き可能）を読んで検証し、key を計算する。config の誤りは、hub を起動する前（1Password の承認より前）に、終了コード 1 で知らせる。
-- 生きている hub があれば再利用する。なければ、state dir の `hub.lock` を取り、hub を detach して起動し、lock を hub に引き渡す（hub が終わるまで持つ。D62）。**lock が取れなければ、この key の hub が生きている（起動中や、止まる途中を含む）**ので、起動せずに、その hub が使えるようになるのを待つ。config は、key の計算に使った内容を、hub の stdin で渡す（D68）。手順は §6.2。
-- 起動後は stdio（MCP host 側、改行区切りの JSON-RPC）と hub（Streamable HTTP over unix socket）の間を中継する。`server/discover` は hub に送らず、自分で `-32601` を返す（D14）。hub を待つ間も stdin を読み、`server/discover` にはすぐ答え、ほかの行は貯めて、つながってから順に送る。
+- `<repo root>/.config/mcp-repo-relay/<name>.toml`（`--config` で上書き可能）を読んで検証し、key を計算する。relay が TOML を読んで分かる誤り（構文、キー、型、secret の参照の接頭辞）は、hub を起動する前に、終了コード 1 で知らせる。secret の参照の細かい形と、`env:` の変数があるか、`op` や upstream のコマンドが見つかるかは、hub が、起動の後、secret を解決する前（1Password の承認より前）に確かめ、誤りなら何も起動せずに終了コード 1 で終わる（relay も終了コード 1。§6.2）。
+- 使える hub があれば再利用する。なければ、state dir の `hub.lock` を取り、hub を detach して起動し、lock を hub に引き渡す（hub が終わるまで持つ。D62）。**lock が取り合いになったら、ほかの relay か hub が持っている**（起動中や止まる途中の hub、hub を起動しようとしている relay、起動の失敗を記録している relay）ので、起動せずに、使える hub が現れるのを待つ。lock を取ること自体のエラーは、待たずに終了コード 1。config は、key の計算に使った内容を、hub の stdin で渡す（D68）。手順は §6.2。
+- 起動後は stdio（MCP host 側、改行区切りの JSON-RPC）と hub（Streamable HTTP over unix socket）の間を中継する。`server/discover` は hub に送らない（D14）: id のある単独の要求には自分で `-32601` を返し、id のない通知には答えない。`server/discover` を含む batch は hub に送らず、その中の要求ごとに `-32600` を返す。hub を待つ間も stdin を読み、自分で答える行（`server/discover`、JSON として読めない行、64 MiB を超える行など）はすぐ扱い、hub に送る行だけを、1,024 行か 64 MiB までの上限の中で貯めて、つながってから順に送る（上限に達すると、つながるまで stdin を読むのを止める）。
 - 運転中に hub がいなくなったら、次の要求で hub を起動し直す（上限つき。§6.3、D64）。
 - secret は一切扱わない。
 
@@ -137,10 +137,10 @@ slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決
   - 受けるパスは `/mcp` と `/_relay/health` だけ。`/mcp` へのリクエストは、config の `path` に転送する（転送先のパスをリクエストから作らない）。ほかのパスは 404 で断る。
   - クライアントのヘッダは、許可したもの（`Content-Type`、`Accept`、`Last-Event-ID`、`Mcp-` で始まるもの）だけを upstream に通す。ほかは消してから注入する（D21）。
   - リクエストの本文は、最後まで受け取ってから、`Content-Length` を付けて upstream に渡す（chunked で受けたものも）。本文は解釈しない（§15）。本文がそろうまで upstream には何も送らない（D51）。
-    - 1件の本文の上限は 64 MiB。超えると、hub は upstream に渡さずに、413 と `X-Relay-Error: request_too_large`（JSON の本文の `code` も同じ）を返し、その接続を閉じる。`Content-Length` で超えると分かるときは、本文を読む前に断る。ただし、そのとき本文を送り続けているクライアントは、413 を読む前に書き込みのエラー（`broken pipe`）を受けることが多い（Go の `http.Transport` で、新しい接続ごとに 10 回中 8 回。chunked の本文では 413 が届いた）。relay は、64 MiB を超える本文を送る前に自分で断る（§12 の M2）。64 MiB 以下の本文は upstream に渡り、upstream 自身の上限を超えていれば、upstream の 413 が印なしで返る（github-mcp-server は 5 MiB）。
+    - 1件の本文の上限は 64 MiB。超えると、hub は upstream に渡さずに、413 と `X-Relay-Error: request_too_large`（JSON の本文の `code` も同じ）を返し、その接続を閉じる。`Content-Length` で超えると分かるときは、本文を読む前に断る。ただし、そのとき本文を送り続けているクライアントは、413 を読む前に書き込みのエラー（`broken pipe`）を受けることが多い（Go の `http.Transport` で、新しい接続ごとに 10 回中 8 回。chunked の本文では 413 が届いた。これは PR #30 のレビューの測定の条件での結果で、その条件（keep-alive を切った形だったか）は確かめられていない。keep-alive のままの別の調査（`docs/investigation/m1-hub-entry-refusals.md`）では 413 が届いた。§12 の M2）。ふつうの relay は、64 MiB を超える本文を、送る前に自分で断る（§12 の M2）。64 MiB 以下の本文は upstream に渡り、upstream 自身の上限を超えていれば、upstream の 413 が印なしで返る（github-mcp-server は 5 MiB）。
     - 本文を読めなかったとき（壊れた chunked）は、upstream を呼ばずに 400 と `X-Relay-Error: bad_request` を返す。
     - 応答は、届いた順にそのまま流す（SSE を溜めない）。
-- 最後にリクエストを受けた時刻と、応答中のリクエストの数を追跡し、idle timeout 後に upstream ごと終了する（§6.3。M3 で入れる。いまの hub は idle で終わらない）。
+- 最後にリクエストを受けた時刻と、応答中のリクエストの数を追跡する（いまの hub も記録している）。それを使って、idle timeout 後に upstream ごと終了する（§6.3。この終了は M3 で入れる。いまの hub は idle では終わらない）。
 - 構造化ログ（slog の text の形）を stderr に書く。relay が起動した hub では、relay が hub の stdout と stderr を state dir の `hub.log` に向ける（§6.2）。
 
 **upstream**
@@ -172,8 +172,8 @@ MCP host        relay                         hub                       upstream
    │◀──────────────│◀────────────────────────────│◀──────────────────────────│
 ```
 
-- relay は、lock を hub に引き渡し（`--lock-fd 3`）、hub が ready になるか、起動に失敗したと分かるまで、自分の fd も持つ。ready の後に自分の fd を閉じても、lock は hub が終わるまで持たれたまま（D62）。
-- `server/discover` を最初に送るのは Claude Code と Codex で、Cursor（IDE と cursor-agent）は `initialize` から始める（D14）。relay は、hub を待つ間も `server/discover` にすぐ答える。
+- relay は、lock を hub に引き渡し（`--lock-fd 3`）、hub が ready になるか、起動に失敗したと分かる（失敗を記録し終える）まで、自分の fd も持つ。ready の後に自分の fd を閉じても、lock は hub が終わるまで持たれたまま（D62）。
+- `server/discover` を最初に送るのは Claude Code と Codex で、Cursor（IDE と cursor-agent）は `initialize` から始める（D14）。relay は、hub を待つ間も、id のある単独の `server/discover` にすぐ答える（扱いの全部は §4.2）。
 
 ### 4.4 MCP セッションの扱い
 
@@ -215,8 +215,8 @@ args = ["github"]
 ```
 
 - Cursor の `type: "stdio"` は、Cursor のドキュメントが stdio の server に必須としているので、書いておく（2026-12-06 の host の確認では、Cursor（IDE）3.33.23 と cursor-agent 2026.12.04-3564be9 は、`type` がなくても起動した。手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の §6）。
-- 絶対パスを書かない。`mcp-repo-relay` は PATH（`brew install`）から解決する。
-- GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（asahimaru の改善を取り込む）。**補うフォルダは PATH の末尾に足す。** すでに PATH にあるものを優先し、既存の要素より前には置かない（D20）。
+- 絶対パスを書かない。`mcp-repo-relay` は PATH から解決する（`brew install` での導入は、M5 の配布の後。いまは、`scripts/build-darwin.sh` が作る `bin/mcp-repo-relay` を、host の PATH から見つかる場所に置く必要がある）。
+- GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（asahimaru の改善を取り込む。**M3 で入れる。いまの relay と hub は、PATH から空の要素と相対の要素を除くだけで、補わない**）。**補うフォルダは PATH の末尾に足す。** すでに PATH にあるものを優先し、既存の要素より前には置かない（D20）。
   - 足す順番は `/opt/homebrew/bin`、`/usr/local/bin`。すでに PATH にあるフォルダは足さない（重複させない）。
   - 補うのは、relay と hub 自身のプロセスの PATH（と、そこから起動する `op`、`docker`、`git`、`exec` 方式の upstream に引き継がれる PATH）。利用者のシェルや host の環境は変えない。実装の形（自身の環境を書き換えるか、子プロセスに渡す環境だけを組み立てるか。relay と hub のどちらが補うか）は M3 で決める。
   - 補うフォルダは、テストで差し替えられる形で実装する（M3 への要件）。op のモックを置かないテスト（`op` が見つからない場合の確認など）が、Mac で本物の `op` に届かないようにするため（§14.1）。
@@ -226,14 +226,14 @@ args = ["github"]
 
 **host ごとの注意**（2026-12-06 の host の確認の結果。手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の §6 と、設計メモ [docs/design/m2-relay.md](docs/design/m2-relay.md) の §10.4。確かめた版は Claude Code 2.1.337、Codex 0.174.0、Cursor（IDE）3.33.23、cursor-agent 2026.12.04-3564be9）
 
-- **起動の待ち:** relay は、hub が ready になるまで、既定で最大 140 秒（docker）か 131 秒（exec）待つ（1Password の承認待ちを含む。§6.2）。host がそれより短く打ち切ると、relay は終わるが、hub は起動を続け、次に起動された relay がそれを使う（承認は二重に出ない。D62）。
+- **起動の待ち:** relay は、hub が ready になるまで、既定で 140 秒（docker）か 131 秒（exec）を予算に待つ（1Password の承認待ちを含む。1回の起動の待ちごとの予算で、この relay が自分で hub を起動するときに取り直す。§6.2）。host がそれより短く打ち切ると、relay は終わるが、hub は起動を続け、次に起動された relay がそれを使う（hub は二重に起動されない。D62）。
   - Codex は、server の起動を既定で 10 秒しか待たない（`startup_timeout_sec`。Codex のドキュメント）。`.codex/config.toml` の `startup_timeout_sec` を 150 以上にする。キーを書く位置（server ごとの `[mcp_servers.<name>]` の中か）は、ドキュメントで確かめていない（[Codex MCP 設定](https://developers.openai.com/codex/mcp)）。
   - Claude Code と Cursor が、どこで打ち切るかは、まだ測っていない（手順書のフラグの回）。
 - **cwd:** relay は cwd から repo root を求める。repo root で開いたときは、4つの host とも、relay の cwd がそのフォルダだった。サブフォルダや worktree から開いたときは、まだ確かめていない（§11-2。M4）。
-- **運転中に relay が終わったとき**（hub の起動し直しの上限に当たった、session を失った、など。§6.3）。host か利用者が server を起動し直すと、hub がいなければ、新しい relay が hub を起動し、そのたびに 1Password の承認が出うる（新しい relay の最初の起動は、起動し直しの上限に数えない。§6.3）。
-  - Claude Code は、終わった server を自動では起動し直さない。`/mcp` に failed か disconnected と出るので、`/mcp` でその server を選んで reconnect する。
-  - Cursor（IDE）は、終わった server を、300 秒後に自動で起動し直した（利用者の操作は要らなかった。その間は「Needs Attention」と出る）。繰り返すかは、まだ確かめていない。
-  - Codex は、server を、tool の一覧を取るためだけに短く起動して閉じることがある（relay も短く起動され、すぐ stdin の終わりを受けうる）。終わった server の戻し方は、起動のしかたで分かれ、まだ確かめていない点が残る。
+- **運転中に relay が終わったとき**（hub の起動し直しの上限に当たった、session を失った、など。§6.3）。host か利用者が server を起動し直すと、hub がいなければ、新しい relay が hub を起動し、そのたびに secret を解決し直す（`op://` の参照があれば、1Password の承認が出うる。新しい relay の最初の起動は、起動し直しの上限に数えない。§6.3）。
+  - Claude Code 2.1.337 は、SIGTERM でも SIGKILL でも、終わった server を自動では起動し直さなかった（見ていた間: SIGTERM の後の約 10 分、SIGKILL の後の約 4 分）。`/mcp` に failed（SIGTERM）か disconnected（SIGKILL）と出るので、`/mcp` でその server を選んで reconnect する。
+  - Cursor（IDE）3.33.23 は、SIGTERM でも SIGKILL でも、終わった server を、300 秒後に自動で起動し直した（利用者の操作は要らなかった。その間は「Needs Attention」と出る）。繰り返すかは、まだ確かめていない。
+  - Codex 0.174.0 は、server を、tool の一覧を取るためだけに短く起動して閉じることがある（relay も短く起動され、すぐ stdin の終わりを受けうる）。終わった server の戻し方は、起動のしかたで分かれた。server を動かし続ける形では、SIGTERM の 4.8 秒後に、その server だけを起動し、握手と `tools/list` の後、約 2 秒で閉じた（動き続ける形には戻らなかった）。tool を呼んで起動した形では、SIGTERM の後 60 秒の間は起動せず、`/mcp` は failed だった。tool を呼ぶと起動し直すか、SIGKILL の後は、まだ確かめていない。
   - 上は、手で server を止めた回の結果。relay が自分で終わる形での確認は、まだ行っていない。
 - **環境:** state dir の置き場所は、relay が host から受け取った環境の `XDG_STATE_HOME`（なければ `HOME`）で決まる（§6.1）。host によっては、決まった少数の環境変数しか渡さない（Codex と cursor-agent）ので、シェルで設定した `XDG_STATE_HOME` が relay に届かないことがある（§6.1 の注意）。
 
@@ -347,66 +347,66 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 ### 6.1 key と state dir
 
 - `key = sha256(realpath(repo root) + "\0" + server 名 + "\0" + config ファイルの内容)` の先頭 16 桁の16進。
-  - config の内容（読んだバイト列そのもの）を key に含めるので、`.toml` を編集すると（空白やコメントだけでも）、次の relay は別の hub を起動する。古い hub は idle timeout で消える（M3。いまは、upstream を失うか signal を受けるまで動き続ける）。
+  - config の内容（読んだバイト列そのもの）を key に含めるので、`.toml` を編集すると（空白やコメントだけでも）、次の relay は別の hub を起動する。古い hub は idle timeout で消える（M3。いまの hub は idle では終わらない）。
+  - 同じ key でも、state dir の置き場所（下の `XDG_STATE_HOME` か `HOME`）が違えば、lock も socket も別になり、hub を共有しない（下の「注意（host が渡す環境）」）。
 - state dir は `${XDG_STATE_HOME:-~/.local/state}/mcp-repo-relay/<key>/`（`XDG_STATE_HOME` は絶対パスのときだけ使う）。relay が 0700 で作る。すでにあれば、自分の所有で、group と other のビットが 0 であることを確かめ、違えばエラーで止まる（chmod で直さない）。M2 で置くもの:
-  - `hub.lock`: flock。relay が作って取り、hub に引き渡す（hub が終わるまで持つ）。lock が取れれば、この key の hub は生きていない（D62）。**誰も消さない**（消すと、動いている hub がいるのに、次の relay が lock を取れてしまう）
+  - `hub.lock`: flock。relay が作って取り、hub に引き渡す（hub が終わるまで持つ）。lock が取れれば、この lock を引き継いだ hub は生きていない（D62）。取れなければ、ほかの relay か hub が持っている（§6.2 の 2）。**誰も消さない**（消すと、動いている hub がいるのに、次の relay が lock を取れてしまう）
   - `hub.log`: hub の stdout と stderr（relay が追記、0600 で開いて渡す）。大きさの上限と回転は、まだない（M3）
   - `hub.sock`: unix socket（0600）。hub が作る。stale なら relay が消す
   - `socket-path`: socket を下の代わりの置き場所に置くときだけ、そのパスの記録
   - `start-failed`: hub の起動の失敗の記録（D63。§6.2）
   - `respawns`: 運転中の hub の起動し直しの時刻の記録（D64。§6.3）
-  - `hub.pid` と `meta.json`（repo root、server 名、起動時刻、upstream の port など。`ps` の表示用）は、M2 では作らない。M3 の `ps` と `stop` で要るなら足す（M2 の relay は、生きているかを lock で、hub の pid を health の `pid` で知る）。
+  - `hub.pid` と `meta.json`（repo root、server 名、起動時刻、upstream の port など。`ps` の表示用）は、M2 では作らない。M3 の `ps` と `stop` で要るなら足す（hub の pid は health の `pid` で読める。M2 の relay が使える hub かを決めるのに使うのは、health の HTTP の status と `status` と `key` だけ）。
 - unix socket のパス長制限（macOS は 103 バイト、Linux は 107 バイト）に注意する。`<state dir>/hub.sock` が収まらないとき（`HOME` か `XDG_STATE_HOME` が深い）は、socket だけを `<TMPDIR か /tmp>/mcp-repo-relay-<uid>/<hash>.sock` に置く（`<hash>` は state dir のパスの hash の先頭 16 桁の16進。D72、D75）。フォルダは relay が 0700 で作り、symlink でなく、自分の所有で、ほかのユーザーから見えないことを確かめる（ほかのユーザーが先に作っていれば、エラーで止まる）。選んだパスは state dir の `socket-path` に記録し、ほかの relay は自分の `TMPDIR` から計算せずに、この記録を読む（host ごとに `TMPDIR` が違っても、同じ socket を使う）。それでも収まらなければ、`XDG_STATE_HOME` か `TMPDIR` を短くするよう案内して、終了コード 1。hub は socket の親フォルダが自分の所有で、ほかのユーザーから見えないことを求める（§7 の「socket の親フォルダ」、D33）。macOS の `$TMPDIR` は利用者ごとの 0700 のフォルダだが、Linux で `TMPDIR` が未設定なら一時フォルダは `/tmp`（1777）になり、その直下には置かない（`/tmp/mcp-repo-relay-<uid>/` の中に置く）。
-- **注意（host が渡す環境）:** state dir の置き場所は、relay が host から受け取った環境の `XDG_STATE_HOME`（なければ `HOME`）で決まる。Codex と cursor-agent は、決まった少数の環境変数（`HOME`、`PATH`、`TMPDIR` など）しか server に渡さない（2026-12-06 の host の確認。§5.1）。そのため、利用者がシェルで `XDG_STATE_HOME` を設定していると、その host から起動した relay には届かず、state dir が host ごとに分かれうる（渡した変数の一覧からの読みで、`XDG_STATE_HOME` を設定した環境では測っていない）。分かれると、同じリポジトリと server 名でも hub が2つ起動され、1Password の承認が二重に出る（壊れはしない）。`HOME` と `TMPDIR` は、確かめた4つの host で、ターミナルと同じだった。state dir の決め方は変えない（2026-12-06 のオーケストレーターの判断。設計メモ §10.4、§16）。
+- **注意（host が渡す環境）:** state dir の置き場所は、relay が host から受け取った環境の `XDG_STATE_HOME`（なければ `HOME`）で決まる。Codex と cursor-agent は、決まった少数の環境変数（`HOME`、`PATH`、`TMPDIR` など）しか server に渡さない（2026-12-06 の host の確認。§5.1）。そのため、利用者がシェルで `XDG_STATE_HOME` を設定していると、その host から起動した relay には届かず、state dir が host ごとに分かれうる（渡した変数の一覧からの読みで、`XDG_STATE_HOME` を設定した環境では測っていない）。分かれると、同じリポジトリと server 名でも hub が2つ起動され、secret もそれぞれが解決する（`op://` の参照があれば、1Password の承認が二重に出うる。壊れはしない）。`HOME` と `TMPDIR` は、確かめた4つの host で、ターミナルと同じだった。state dir の決め方は変えない（2026-12-06 のオーケストレーターの判断。設計メモ §10.4、§16）。
 
 ### 6.2 起動と再利用
 
 relay は、hub を使えるようになるまで、次を 100ms おきに繰り返す（設計メモ [docs/design/m2-relay.md](docs/design/m2-relay.md) の §5）。
 
-1. 既知の socket（`hub.sock` か、`socket-path` の記録の先）に health check（`GET /_relay/health`）を試す。hub は、200 と `"status":"ok"` を含む JSON を返す。停止の途中なら 503 と `"stopping"`、upstream が終わった後なら 503 と `"upstream_exited"` を返す。hub が socket で listen しているなら、secret は解決済みで、upstream は ready。
+1. 既知の socket（`hub.sock` か、`socket-path` の記録の先）に health check（`GET /_relay/health`）を試す。hub は、200 と `"status":"ok"` を含む JSON を返す。停止の途中なら 503 と `"stopping"`、upstream が終わった後なら 503 と `"upstream_exited"` を返す（止まる途中では `stopping` が先）。hub は、secret を解決し、upstream の ready を一度確かめてから、socket で listen を始める。listen している間も、止まる途中や upstream が終わった後は 503 を返す。
    - 200、`ok`、自分の key（health の `key`）なら、その hub を使う（再利用）。
    - 別の key の hub（か、key のない hub）が答えたら、何も消さずに終了コード 1 で止まる。
-2. `hub.lock` を `LOCK_NB` で取る。**取れなければ、この key の hub が生きている**（起動中か、動いているか、止まる途中）。起動せずに 1 に戻って待つ（stderr に `waiting for the hub for "<name>" that another session is starting` を1回出す）。
-3. 取れたら、この key の hub は生きていない。lock を持ったまま:
-   - `start-failed` の記録が、自分が待ち始めた後のものなら、別のセッションが起動した hub が失敗したので、起動せずに失敗で終わる（記録の hub の終了コードが 1 なら終了コード 1、ほかは 2。D63）。
+2. `hub.lock` を `LOCK_NB` で取る。**取り合いになったら、ほかの relay か hub が持っている**（起動中か、動いているか、止まる途中の hub、hub を起動しようとしている relay、起動の失敗を記録している relay）。起動せずに 1 に戻って待つ（stderr に `waiting for the hub for "<name>" that another session is starting` を1回出す）。lock を取ること自体のエラー（ファイルを開けない、など）は、待たずに終了コード 1。
+3. 取れたら、この lock を引き継いだ hub は生きていない。lock を持ったまま:
+   - `start-failed` の記録が、自分が待ち始めた時刻か、それより後のものなら、別のセッションが起動した hub が失敗したので、起動せずに失敗で終わる（記録の hub の終了コードが 1 なら終了コード 1、ほかは 2。D63）。記録を読めない、または relay が書く形でなければ、起動せずに終了コード 1。
    - health をもう一度見て、使える hub がいれば、lock を放してそれを使う。
    - 運転中の起動し直しなら、起動してよいかを確かめる（§6.3）。
    - stale な socket を消す（socket の種類のファイルだけを消す。何かが答えれば、消さずに止まる）。
-4. hub を spawn する（`<relay 自身の実行ファイル> hub --config <path> --config-stdin --config-sha256 <hex> --name <name> --key <key> --socket <path> --lock-fd 3`。§8）。
+4. stderr に `starting the hub for "<name>"; 1Password may ask for approval (waiting up to <N>s)` を出し（relay は hub がどの段にいるかを知らず、secret に `op://` があるかも見ないので、「出うる」と書く）、hub を spawn する（`<relay 自身の実行ファイル> hub --config <path> --config-stdin --config-sha256 <hex> --name <name> --key <key> --socket <path> --lock-fd 3`。§8）。spawn できなければ（実行ファイルが分からない、`hub.log` を開けない、起動の失敗など）、終了コード 1。
    - `setsid` で detach する（新しい session の leader で、制御端末を持たない。relay が終わっても動き続ける）。cwd は repo root、環境は relay が受け取った環境のまま。
    - `hub.lock` の lock を fd 3 で hub に引き渡す。hub は、子を起動する前に fd 3 に close-on-exec を立て、終わるまで持つ（D62）。relay の stdin と stdout（host との pipe）は、hub に継がれない。
    - hub の stdin は pipe で、relay は、key の計算に使った config の内容を書いて閉じる。hub は、`--config-sha256` と照らし合わせ、違えば何も起動せずに終了コード 1 で終わる（D68）。
    - hub の stdout と stderr は `hub.log`（追記）。relay が先に終わっても、hub のログは失われず、読まれずに詰まることもない。
-   - stderr に `starting the hub for "<name>"; 1Password may ask for approval (waiting up to <N>s)` を出す（relay は hub がどの段にいるかを知らないので、「出うる」と書く）。
 5. hub が ready になるまで待つ。ready になったら、`start-failed` を消し、自分の lock の fd を閉じる（lock は hub が持ち続ける）。
-   - **待つ時間は、docker の `image inspect`（最大 10 秒）+ secret の解決の上限（90 秒。D31）+ 2×`KillGrace` + 1 秒（期限切れの後、`op` を止めて戻るまでの最悪。`KillGrace` は `op` に SIGTERM を送ってから SIGKILL までの猶予で 2 秒なので、約 5 秒）+ `ready_timeout` より長くする。** hub の側の見積もり（`hub.StartBudget`）は、既定値の docker で 10 + 90 + 5 + 30 = 135 秒、exec で `image inspect` の代わりに持ち主の確認の 1 秒を足して 126 秒。relay は、これに hub のプロセスの起動、config の読み込み、socket の listen の分の 5 秒を足して、既定で docker は 140 秒、exec は 131 秒待つ（以前の例の 120 秒では足りない）。
+   - **待つ時間は、docker の `image inspect`（最大 10 秒）+ secret の解決の上限（90 秒。D31）+ 2×`KillGrace` + 1 秒（期限切れの後、`op` を止めて戻るまでの最悪。`KillGrace` は `op` に SIGTERM を送ってから SIGKILL までの猶予で 2 秒なので、約 5 秒）+ `ready_timeout` より長くする。** hub の側の見積もり（`hub.StartBudget`）は、既定値の docker で 10 + 90 + 5 + 30 = 135 秒、exec で `image inspect` の代わりに持ち主の確認の 1 秒を足して 126 秒。relay は、これに hub のプロセスの起動、config の読み込み、socket の listen の分の 5 秒を足して、既定で docker は 140 秒、exec は 131 秒を予算にする（以前の例の 120 秒では足りない）。予算は1回の起動の待ちごとのもので、待ち始めた時刻から数え、この relay が自分で hub を spawn したときに、その時刻から取り直す。
    - docker の upstream では、hub は image が手元にあるかを、secret の解決より前に確かめる（D25）。image がなければ、1Password の承認を求めずに失敗し、`docker pull <image>` を案内する（Docker が動いていないときも、同じ失敗になる。案内は「image が手元にないか、Docker が動いていない」）。
-   - 待っている間も stdin を読む。`server/discover` にはすぐ答え、ほかの行は、hub につながってから順に送る。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う）。
+   - 待っている間も stdin を読む。自分で答える行（`server/discover` など）はすぐ扱い、hub に送る行は、上限（1,024 行か 64 MiB）の中で貯めて、hub につながってから順に送る（§4.2）。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う）。
 6. 起動に失敗したとき:
-   - **hub が ready の前に終わった:** relay は、lock を持ったまま `start-failed` に hub の終了コードを書き、stale な socket を消し、自分の fd を閉じる。`hub.log` のその回の分から、hub が自分で書いた WARN と ERROR の行と `mcp-repo-relay: ` で始まる行を、最大 50 行、16 KiB まで stderr に写し、`hub.log` のパスを出す（upstream の出力の行は写さない）。host が送った要求（ふつうは `initialize`）には JSON-RPC の error を返してから終わる。hub の終了コードが 1（config や前提の誤り。何も起動していない）なら relay も終了コード 1、ほかは 2（upstream かコンテナが残っているかもしれないことを案内する。コンテナは `docker ps --filter label=mcp-repo-relay.key=<key>`）。
+   - **hub が ready の前に終わった:** relay は、lock を持ったまま `start-failed` に hub の終わり方（終了コードか signal）を書き（書けなければ stderr に警告を出すだけ）、stale な socket を消し（何かが答えれば残す）、自分の fd を閉じる。`hub.log` のその回の分から、hub が自分で書いた WARN と ERROR の行と `mcp-repo-relay: ` で始まる行を、最大 50 行、16 KiB まで stderr に写し、`hub.log` のパスを出す（upstream の出力の行は写さない）。host が送った要求（ふつうは `initialize`）には JSON-RPC の error を返してから終わる。hub の終了コードが 1（config や前提の誤り。ふつうは何も起動していない。§8）なら relay も終了コード 1、ほかは 2（signal で終わった場合を含む。upstream かコンテナが残っているかもしれないことを案内するだけで、消さない。コンテナは `docker ps --filter label=mcp-repo-relay.key=<key>`）。
    - **待つ時間を超えた:** 自分が起動した hub に SIGTERM を1回送り、hub が止まるまでの上限（`hub.StopBudget`。§8、D37）+ 2 秒まで終わりを待ち、`start-failed` に `timeout` を書いて、終了コード 2。SIGKILL は送らない。別のセッションが起動した hub を待っていたなら、signal を送らずに終了コード 2。
-   - **同じ hub を待っていたほかの relay** は、lock を取ったときに `start-failed` を見て、起動し直さずに、同じ対応（1 か 2）で終わる（D63）。1Password の承認は、1回の失敗につき最大 1 回（hub を起動した relay が先に死んだ場合は 2 回）。利用者は、直してから host で server を起動し直す。
+   - **同じ hub を待っていたほかの relay** は、lock を取ったときに `start-failed` を見て、その失敗の記録（待ち始めた時刻か、それより後のもの）をエラーなく読めれば、起動し直さずに、同じ対応（1 か 2）で終わる（D63）。そのため、hub の起動の試みは、1回の失敗につき、ふつうは1回で済む。ただし、次の場合は、待っていた relay がもう一度 hub を起動しうる: hub を起動した relay が、記録を書く前に死んだ。記録を書けなかった。記録の時刻を取ってから書き終えるまでの間に、ほかの relay が待ち始めた（設計メモ §5.8）。起動のたびに secret を解決するので、`op://` の参照があれば、そのたびに 1Password の承認が出うる（承認の出かたは M4 で確かめる）。利用者は、直してから host で server を起動し直す。
 
-hub が kill -9 されたときは、lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。次の relay は lock を取り、stale な socket を消して、新しい hub を起動する。残った upstream（exec のプロセスとコンテナ）は残る（M3 の掃除）。
+hub が kill -9 されたときは、lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。新しい relay の最初の起動か、§6.3 の起動し直しの条件を通った relay が、lock を取り、stale な socket を消して、新しい hub を起動する（すでにつないでいた relay は、§6.3 の条件に当たれば、起動し直さずに終了コード 3 で終わる）。残った upstream（exec のプロセスとコンテナ）は残る（M3 の掃除）。
 
 ### 6.3 終了
 
-- （M3 で入れる。いまの hub は idle で終わらない）hub は、最後にリクエストを受けた時刻と、応答中のリクエスト（開いている SSE ストリーム）の数を追跡する。応答中のリクエストがなく、最後のリクエストから `idle_timeout` を超えたら、upstream を止めてから自分も終了する。`Mcp-Session-Id` は数えない（github-mcp-server は stateless で、発行しない。§4.4）。本文を受け取っている途中のリクエストも、応答中として数える（D51）。
+- hub は、最後にリクエストを受けた時刻と、応答中のリクエスト（開いている SSE ストリーム）の数を追跡する（いまの hub も記録している）。（ここから下の idle の終了は M3 で入れる。いまの hub は idle では終わらない）応答中のリクエストがなく、最後のリクエストから `idle_timeout` を超えたら、upstream を止めてから自分も終了する。`Mcp-Session-Id` は数えない（github-mcp-server は stateless で、発行しない。§4.4）。本文を受け取っている途中のリクエストも、応答中として数える（D51）。
 - SIGTERM、SIGINT、SIGHUP を受けたら upstream を確実に止める（Docker なら `docker stop`、exec なら process group ごと kill。D43）。2回目以降の signal は、後始末が済むまで無視する（D44。§8）。
-- **運転中に upstream が終わったら、hub は upstream を起動し直さずに、自分も終わる**（D26。終了コード 3。§8）。exec の upstream の port の確認が運転中に失敗したときも、hub は upstream を止めて、同じく終わる（D56。§7 の「exec 方式の port」）。引き換えに、upstream が落ちるたびに、次の hub の起動で 1Password の承認がもう一度出る。M2 で、D26 を変えずに、relay が hub を起動し直す形にした（D64。下の箇条）。
-- **運転中に hub がいなくなったら、relay は、次の要求で hub を起動し直す**（D64）。きっかけは、要求を送ろうとして hub につながらないか、hub が 503 `upstream_exited` を返したときだけ（relay は hub を見張らない）。起動の手順は §6.2 と同じで、同じ key の relay のうち1つだけが起動し、ほかはそれを待つ。送れなかった要求は、新しい hub に1回だけ送り直す（upstream に何も届いていないと分かる要求だけ。D66）。
-  - hub が secret を捨てたので、**起動し直すと 1Password の承認がもう一度出る**。承認は、利用者が tool を使おうとしたときに出る。
+- **運転中に upstream が終わったら、hub は upstream を起動し直さずに、自分も終わる**（D26。終了コード 3。§8）。exec の upstream の port の確認が運転中に失敗したときも、hub は upstream を止めて、同じく終わる（D56。§7 の「exec 方式の port」）。引き換えに、upstream が落ちるたびに、次の hub の起動で secret を解決し直す（`op://` の参照があれば、1Password の承認がもう一度出うる）。M2 で、D26 を変えずに、relay が hub を起動し直す形にした（D64。下の箇条）。
+- **運転中に hub がいなくなったら、relay は、次の要求で hub を起動し直す**（D64）。きっかけは、要求を hub に書き切れなかったとき（hub につながらない場合を含む）か、hub の応答に `X-Relay-Error: upstream_exited` の印があったときだけ（relay は HTTP の status を比べず、hub を見張らない）。そのとき relay は hub を確かめ直し、使える hub がいなければ起動する。起動の手順は §6.2 と同じで、同じ key の relay のうち1つだけが起動し、ほかはそれを待つ。その要求は、新しい hub に1回だけ送り直す（upstream に何も届いていないと分かる、この2つの場合だけ。D66）。書き切った後に応答が切れた要求は、upstream に届いたかもしれないので、送り直さずに error を返す。
+  - hub が secret を捨てたので、**起動し直すと secret を解決し直す**（`op://` の参照があれば、1Password の承認がもう一度出うる。承認の出かたは M4 で確かめる）。承認は、利用者が tool を使おうとしたときに出る。
   - 起動し直す前に、lock を持ったまま、次の順に確かめ、どれかに当たれば起動し直さずに、その要求に error を返して終了コード 3 で終わる（stderr に理由の1行）。
     1. **session を持つ relay**（`Mcp-Session-Id` を受け取った relay）は、起動し直さない（新しい upstream はその session を知らない。stderr は「host で server を起動し直す」）。github-mcp-server は session を持たないので、当たらない。
-    2. **前の hub が、upstream の port の確認の失敗で止まった**ことが `hub.log` で分かれば（hub が `level=ERROR` で出す固定の行 `the upstream was stopped because its port could not be verified`。直近の `hub is ready` の行より後を見る）、起動し直さない。起動し直しても同じになりうるため。
-    3. **起動し直しの上限:** key ごとに、直近 10 分に 3 回起動し直していれば、起動し直さない。数えるのは、つないだことのある relay が、hub を失った後に行う起動し直しだけで、host が server を起動した直後の、relay の最初の起動は数えない。記録は state dir の `respawns`（1行に1つの時刻。lock を持った relay だけが書く）。上限に当たったときの stderr の1行は、`hub.log` と `respawns` のパスと、数え直す方法を示す（`... reached the limit of 3 starts within 10m0s after it ended while running; the relay does not start it again; see "<hub.log>"; to count again, remove "<state dir>/respawns"`）。数え直すには `respawns` を消す（hub が動いていても消してよい。数え直しになるだけ）。`hub.lock` と state dir は消さない。
+    2. **前の hub が、upstream の port の確認の失敗で止まった**ことが `hub.log` で分かれば（hub が `level=ERROR` で出す固定の行 `the upstream was stopped because its port could not be verified`。`hub.log` の末尾 64 KiB の、途中で切れていない行だけを見て、その中の直近の `hub is ready` の行より後を探す。範囲に ready の行がなければ範囲の全部を探す。`hub.log` がなければ印はない）、起動し直さない。起動し直しても同じになりうるため。
+    3. **起動し直しの上限:** key ごとに、直近 10 分に 3 回起動し直していれば、起動し直さない。数えるのは、つないだことのある relay が、hub を失った後に行う起動し直しだけで、host が server を起動した直後の、relay の最初の起動は数えない。記録は state dir の `respawns`（1行に1つの時刻。lock を持った relay だけが書く。書くときに窓の外の行は落とす。ファイルがなければ 0 件）。上限に当たったときの stderr の1行は、`hub.log` と `respawns` のパスと、数え直す方法を示す（既定の値での全文: `mcp-repo-relay: the hub for "<name>" reached the limit of 3 starts within 10m0s after it ended while running; the relay does not start it again; see "<hub.log>"; to count again, remove "<state dir>/respawns"`）。数え直すには `respawns` を消す（hub が動いていても消してよい。数え直しになるだけ）。`hub.lock` と state dir は消さない。
   - 上の判断に要る記録（`hub.log`、`respawns`）を読めない、または書けないときは、起動せずに終了コード 1（前提の誤り）で終わる。
   - 起動し直した hub が ready の前に失敗したら、最初の起動の失敗（§6.2 の 6）と同じ扱いで、relay は終わる（終了コード 1 か 2）。
-  - **上限が効かない場合（D64 の限定）:** 上限が止めるのは、約 3.3 分より短い間隔で落ち続ける速い連鎖まで。それより長い間隔で落ち続ける upstream では、落ちるたびに承認が出る。上限に当たって relay が終わった後に、host か利用者が server を起動し直すと（Cursor（IDE）は 300 秒後に自動で起動し直した。§5.1）、それは最初の起動なので数えず、そのたびに承認が1回出うる。窓の長さと回数は目安で、M4 で本物の upstream の落ち方を見て直す。
+  - **上限が効かない場合（D64 の限定）:** 上限が止めるのは、約 3.3 分より短い間隔で落ち続ける速い連鎖まで。それより長い間隔で落ち続ける upstream では、落ちるたびに起動し直す（そのたびに承認が出うる）。上限に当たって relay が終わった後に、host か利用者が server を起動し直すと（Cursor（IDE）は 300 秒後に自動で起動し直した。§5.1）、それは最初の起動なので数えず、そのたびに承認が出うる。窓の長さと回数は目安で、M4 で本物の upstream の落ち方を見て直す。
   - 既知の限界: 起動し直しの許可の後に、起動が行われない場合がある（代わりの置き場所の socket に何かが答えた、など）ので、`respawns` が実際の起動より1行多くなることがある（上限は厳しくなる向き）。
-  - 起動し直しの間、その要求は、古い hub が止まり終わるまで（lock が空くまで。docker で最大約 48 秒。D37）と、新しい hub の起動（§6.2）を待つ。host の要求の期限がそれより短ければ、host の側で失敗に見える。
+  - 起動し直しの間、その要求は、古い hub が止まり終わるのと（lock が空くまで。古い hub の停止の予算は、docker で約 48 秒。D37）、新しい hub の起動（§6.2）を待つ。relay は lock の待ちに別のタイマーを持たず、どちらも §6.2 の起動の待ちの予算（140 / 131 秒）の中で待つ。host の要求の期限がそれより短ければ、host の側で失敗に見える。
 - **upstream の後始末（`docker rm -f`、プロセスの終了待ちなど）に失敗したら、hub は終了コード 4 で終わり、残っているかもしれないもの（docker はコンテナ名、exec は pid）をログに出す**（D30）。
-- hub が異常終了しても、次の relay が stale を検知して起動し直す。
+- hub が異常終了しても、新しい relay の最初の起動か、上の起動し直しの条件を通った relay が、stale を検知して起動し直す。
 
 ### 6.4 worktree
 
@@ -469,24 +469,24 @@ mcp-repo-relay version
 | 終了コード | 意味 |
 |---|---|
 | 0 | stdin が閉じた、host が stdout を閉じた、signal で止まった（signal を扱った後に届いた失敗も 0）。`--help` も 0 |
-| 1 | コマンドラインの誤り、予約名、repo root が分からない、config がない・読めない・誤り、state dir が自分だけのものでない、socket のパスが収まらない、socket に別の key の hub がいる、起動し直しの記録（`hub.log`、`respawns`）を読み書きできない。**hub が ready の前に終了コード 1 で終わった**場合も 1（自分が起動した hub か、`start-failed` の記録で知った別のセッションの hub。運転中の起動し直しのときも） |
+| 1 | コマンドラインの誤り、予約名、repo root が分からない、config がない・読めない・誤り、state dir が自分だけのものでない、socket のパスが収まらない、socket に別の key の hub がいる、lock を取れない（取り合いでなく、エラー）、`start-failed` や起動し直しの記録（`hub.log`、`respawns`）を読み書きできない、relay が hub を spawn できなかった（実行ファイル、`hub.log`、プロセスの起動の失敗など。「ready にできなかった」の 2 とは別）。**hub が ready の前に終了コード 1 で終わった**場合も 1（自分が起動した hub か、`start-failed` の記録で知った別のセッションの hub。運転中の起動し直しのときも） |
 | 2 | hub を ready にできなかった（hub が ready の前に 1 以外で終わった、待つ時間を超えた、別のセッションの起動が 1 以外で失敗した。運転中の起動し直しのときも） |
 | 3 | 運転中に hub か session を失い、続けられない（session を持つ upstream の hub を失った、hub が upstream の port の確認の失敗で止まった、起動し直しの上限に当たった。§6.3） |
 
 - **relay の signal:** SIGINT、SIGTERM、SIGHUP の1回目で、穏やかに止まる（stdin を読むのをやめ、待っている要求を取り消し、session があれば `DELETE` を試みる。それを最大 1.5 秒待つ）。**2回目は、すぐに終わる**（relay には、最後まで済ませる後始末がない）。どちらも終了コード 0。relay は hub を止めない（hub の起動を待っている間も同じ）。
 - **relay の stderr:** relay が書く行は、どれも `mcp-repo-relay: ` で始まる（usage を除く）。例外は、hub の起動の失敗のときに `hub.log` から写す hub の行（§6.2）。標準の `log` の出力は、中身を出さず、固定の1行に替える（D34 と同じ理由）。
-- `hub` の内部用のフラグ（relay が hub を起動するときに渡す。M2 で入った。PR #49）: `--key` は key（小文字の16進、64 桁まで）、`--lock-fd` は relay から引き継ぐ `hub.lock` の fd（3 以上。D62）、`--config-stdin` は config を stdin から読む（D68）。`--config-stdin` には `--config-sha256` が要り、読んだ内容の SHA-256 が合わなければ、`the server definition from the relay is incomplete` を出して終了コード 1。`--config-stdin` のときも `--config` は要り、その server 定義のファイルを名指す（`--name` の既定もそこから決まる）。
+- `hub` の内部用のフラグ（relay が hub を起動するときに渡す。M2 で入った。PR #49）: `--key` は key（小文字の16進、64 桁まで）、`--lock-fd` は relay から引き継ぐ `hub.lock` の fd（3〜2,147,483,647。D62）、`--config-stdin` は config を stdin から読む（D68）。`--config-stdin` と `--config-sha256`（64 桁の16進）は組で使い、片方だけは誤り（終了コード 1）。読んだ内容の SHA-256 が合わなければ、`the server definition from the relay is incomplete` を出して終了コード 1。`--config-stdin` のときも `--config` は要り、その server 定義のファイルを名指す（`--name` の既定もそこから決まる）。
 - `hub` サブコマンドの終了コードは次のとおり（D30）。
 
 | 終了コード | 意味 |
 |---|---|
 | 0 | 取り消し（SIGINT、SIGTERM、SIGHUP）で止まり、後始末も済んだ。`--help` も 0 |
-| 1 | 設定や前提の誤り、コマンドラインの誤り。exec で、upstream の port の持ち主の確認が働かない環境（自己試験の失敗。MCP host の sandbox など。D57）。何も起動していない（docker では `docker image inspect` だけ実行している）。例外がごくまれに1つある: `net/http` の内部の矛盾で `log.Fatalf` が呼ばれると、後始末なしに 1 で終わる（下の注） |
+| 1 | 設定や前提の誤り、コマンドラインの誤り。exec で、upstream の port の持ち主の確認が働かない環境（自己試験の失敗。MCP host の sandbox など。D57）。ふつうは何も起動していない（docker では `docker image inspect` だけ実行している）。例外がごくまれに1つある: `net/http` の内部の矛盾で `log.Fatalf` が呼ばれると、後始末なしに 1 で終わる（下の注） |
 | 2 | 起動の失敗（secret の解決、upstream の起動（ready のときの upstream の port の確認の失敗を含む。D56）、socket の listen）。Go の runtime による終了（panic、fatal error、SIGQUIT）も 2 になり、このときは後始末がされない（下の注、D48） |
 | 3 | 運転中に upstream を失った（終わった、または upstream の port の確認が失敗して hub が止めた。D56）。後始末は済んだ |
 | 4 | upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない（元の原因が何であっても 4 を優先し、元の原因はログに残す）。hub が分類できないエラーで終わった場合も 4（D47） |
 
-- **1 以外の 0 でない終了では、upstream や socket が残っていることがある**（D48）。終了コード 2 は、起動の失敗（後始末は済んでいる）のほかに、Go の runtime による終了（後始末がされない）でも出る。番号は変えない（D30）。hub の終了を待つ側（relay、`stop`）は、1 以外の 0 でない終了では、残りを探す。1 にも、ごくまれな穴がある: Go の `net/http` は、内部の矛盾（同じ接続を2回 idle の一覧に入れる）のときだけ `log.Fatalf` を呼び、`log.Fatalf` は出力先によらず終了コード 1 でプロセスを終わらせる。hub では、標準の `log` の固定の warn が1件出た直後に、後始末なしに 1 で終わる（Go のソースで確かめた。実行はしていない。1 も残りを探すかは M2 で決める。§12）。M2 で決まった（PR #52）: relay は 1 も除かず、hub が ready の前にどの 0 でない終了コードで終わっても、stale な socket を片づける（違うのは案内の文と relay の終了コードだけ。上の relay の表）。コンテナとプロセスを消すのは M3。
+- **1 以外の 0 でない終了では、upstream や socket が残っていることがある**（D48）。終了コード 2 は、起動の失敗（後始末は済んでいる）のほかに、Go の runtime による終了（後始末がされない）でも出る。番号は変えない（D30）。hub の終了を待つ側は、1 以外の 0 でない終了では、残りがありうるとして扱う（relay の扱いは、この箇条の最後。`stop` は M3）。1 にも、ごくまれな穴がある: Go の `net/http` は、内部の矛盾（同じ接続を2回 idle の一覧に入れる）のときだけ `log.Fatalf` を呼び、`log.Fatalf` は出力先によらず終了コード 1 でプロセスを終わらせる。hub では、標準の `log` の固定の warn が1件出た直後に、後始末なしに 1 で終わる（Go のソースで確かめた。実行はしていない。1 も残りを探すかは M2 で決める。§12）。M2 で決まった（PR #52）: relay は 1 も除かず、自分が起動した hub が ready の前に終われば、終了の値（signal を含む）によらず、stale な socket の片づけを試みる（何かが答えれば残す。違うのは案内の文と relay の終了コードだけ。上の relay の表）。プロセスとコンテナには案内を出すだけで、消さない（消すのは M3）。
 - 引数: `--config` と `--socket` は必須（空も不足として扱う）。`--name` を省くと、`--config` のファイル名から `.toml` を除いたものになる（`[A-Za-z0-9][A-Za-z0-9_.-]{0,62}`）。位置引数は断る。誤りは、`mcp-repo-relay: hub: <問題>` と usage を stderr に出して、終了コード 1。
 - `hub` は stdout に何も書かない（§15）。hub が動いている間に自分で stderr に書く行は2種類: ログの行（slog の text の形。`time=… level=… msg=…`）と、`mcp-repo-relay: ` で始まるエラーの行。例外は、usage（`--help` とコマンドラインの誤りのとき）と、Go の runtime による終了のときの panic や stack の dump。エラーが複数行になる（config の誤りは1件に1行）ときは、行ごとに `mcp-repo-relay: ` を付ける。`hub.Run` が返したエラーそのものが、hub の組み立てが返すはずの型（Phase つきのエラー）でないときは、文言を出さず、固定の文言と型の名前だけを出す（D47）。
 - `hub` のログは stderr に出し、既定のレベルは Info（D40）。
@@ -539,7 +539,7 @@ mcp-repo-relay version
 | D11 | E2E は専用リポジトリ `kiyohara/mcp-repo-relay-e2e` を対象にする（fork ではない独立したリポジトリ） | E2E が作る issue / PR で本体の履歴を汚さないため（issue は削除できず、公開時に見える）。token が漏れた場合の影響もテスト用リポジトリに限られる |
 | D12 | 開発は全面的にローカル環境で行う（2026-11-27）。取りまとめ役も実装役も、ユーザーの Mac 上の Claude Code セッションで動かす。Claude Code の cloud セッションは使わない。これに合わせて、M4a（cloud）と M4b（ローカル）を1つの M4 にまとめる（§12） | cloud では制約が多すぎた（§11-8）。GitHub proxy が `Authorization` を差し替えるので、PAT の権限を検証できない。GraphQL が常に 403 で、allowlist の 16 tool のうち 8 tool しか検証できない。log 系 API の redirect を proxy がたどる。Docker の bridge network から外へ出られない。ローカルなら、本物の GitHub API、1Password、Docker、MCP host を同じ環境で確かめられる |
 | D13 | upstream の github-mcp-server は **v2.3.0** に固定し、digest 指定の Docker image（§5.2）だけを使う。バイナリ（release、`go install`）はホストに入れない（2026-11-27） | M0 の調査はすべて v2.3.0 で行った。tool 名が1つでも変わると全リクエストが 400 になるので、tag ではなく digest で固定する。`exec` 方式は偽 upstream で検証する。E2E（M4）の前に patch（v2.3.x）が出ていないかを確かめ、上げる場合は調査メモ §3 と §5 の実測をやり直す |
-| D14 | MCP プロトコル 2026-07-28 への対応は、host の実際の挙動を確かめてから決める（2026-11-27）。当面は、v1 を 2025-11-25 までに限る形で実装する（relay は `server/discover` を upstream に送らず、「未対応」の JSON-RPC error を自分で返して、host を `initialize` に戻らせる）。各 MCP host が stdio で実際に使うバージョンを **M2 の前に**確かめ、relay か hub が本文から `Mcp-Method` などのヘッダを作るかどうかを決める。「M2 の前に確かめる」は、D54 で「`server/discover` を扱う PR（stdio の中継）の前に確かめる」に改めた。**確かめた結果（2026-12-06。ユーザーが本物の host で、手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の最小限の回と続きの回を行った。結果は手順書の §6）:** 最初に `server/discover`（`_meta` の版は 2026-07-28）を送るのは、Claude Code（2.1.332 と 2.1.337。環境変数を設定しなくても）と Codex（0.174.0）。どちらも、`-32601` と `-32603` の error の後、同じプロセスで `initialize` に戻る（Claude Code は 2025-11-25、Codex は 2025-06-18。Claude Code の 2.1.332 で試したのは `-32601` だけで、3つの code を比べたのは 2.1.337）。`-32022` の後は、Claude Code は同じプロセスで戻るが、Codex は stdin を閉じて server を起動し直し、`initialize` から始める。Cursor（IDE 3.33.23）と cursor-agent（2026.12.04-3564be9）は、`initialize`（2025-11-25）から始め、`server/discover` を送らない。手順書 §6.3 の2行目（設計メモ `docs/design/m2-relay.md` §10.3 の場合 2）に当たる。relay が `server/discover` に返す code は `-32601`（`Method not found`）にした（オーケストレーターの判断。`-32022` は、Codex が起動し直すので採らない）。どの host も 2025-11-25 か 2025-06-18 で握手するので、relay と hub は 2026-07-28 のヘッダを作らない（同）。この確認で、「`server/discover` を扱う PR の前に確かめる」は済んだ。Claude Code の「新しい版を尋ねるのを 7 日間省く」は、2.1.337 では、error を返した後にも、運転中に server が終わった後にも起きなかった（§5.1 などに注記するかは、まだ決めていない）。README には書かない（オーケストレーターの判断。起きなかったことの注記は要らない） | 2026-07-28 では、HTTP 側に本文と一致するヘッダが必須で、「中継は中身を解釈しない」原則と両立しない（§11-3。調査メモ §4.3 の案3）。小さく作り、必要が確認できてから広げる。ローカルなら host の挙動をすぐ確かめられる。host がどの error code で `initialize` に戻るかは、実装時に確かめる（2026-12-06 に確かめた。判断の欄の結果） |
+| D14 | MCP プロトコル 2026-07-28 への対応は、host の実際の挙動を確かめてから決める（2026-11-27）。当面は、v1 を 2025-11-25 までに限る形で実装する（relay は `server/discover` を upstream に送らず、「未対応」の JSON-RPC error を自分で返して、host を `initialize` に戻らせる）。各 MCP host が stdio で実際に使うバージョンを **M2 の前に**確かめ、relay か hub が本文から `Mcp-Method` などのヘッダを作るかどうかを決める。「M2 の前に確かめる」は、D54 で「`server/discover` を扱う PR（stdio の中継）の前に確かめる」に改めた。**確かめた結果（2026-12-06。ユーザーが本物の host で、手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の最小限の回と続きの回を行った。結果は手順書の §6）:** 最初に `server/discover`（`_meta` の版は 2026-07-28）を送るのは、Claude Code（2.1.332 と 2.1.337。環境変数を設定しなくても）と Codex（0.174.0）。どちらも、`-32601` と `-32603` の error の後、同じプロセスで `initialize` に戻る（Claude Code は 2025-11-25、Codex は 2025-06-18。Claude Code の 2.1.332 で試したのは `-32601` だけで、3つの code を比べたのは 2.1.337）。`-32022` の後は、Claude Code は同じプロセスで戻るが、Codex は stdin を閉じて server を起動し直し、`initialize` から始める。Cursor（IDE 3.33.23）と cursor-agent（2026.12.04-3564be9）は、`initialize`（2025-11-25）から始め、`server/discover` を送らない。手順書 §6.3 の2行目（設計メモ `docs/design/m2-relay.md` §10.3 の場合 2）に当たる。relay が `server/discover` に返す code は `-32601`（`Method not found`）にした（オーケストレーターの判断。`-32022` は、Codex が起動し直すので採らない）。どの host も 2025-11-25 か 2025-06-18 で握手するので、relay と hub は 2026-07-28 のヘッダを作らない（同）。この確認で、「`server/discover` を扱う PR の前に確かめる」は済んだ。Claude Code の「新しい版を尋ねるのを 7 日間省く」は、2.1.337 では、error を返した後にも、運転中に server が終わった後にも起きなかった（この結果は D14 に記録し、§5.1 には注記しない。オーケストレーターの判断: 起きなかったことの注記は要らない） | 2026-07-28 では、HTTP 側に本文と一致するヘッダが必須で、「中継は中身を解釈しない」原則と両立しない（§11-3。調査メモ §4.3 の案3）。小さく作り、必要が確認できてから広げる。ローカルなら host の挙動をすぐ確かめられる。host がどの error code で `initialize` に戻るかは、実装時に確かめる（2026-12-06 に確かめた。判断の欄の結果） |
 | D15 | Go と golangci-lint はホストに入れず、Docker の `dev` コンテナで動かす（§14.2）。compose の project 名は `mcp-repo-relay` に固定する。Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` と同じものに固定し、`scripts/dev-doctor.sh` でずれを検査する。Docker の socket はコンテナに渡さない | slapex と同じやり方で、ホストに入れるものを増やさない。project 名を固定すると、git worktree が違っても image と cache を共有できる。版を固定するのは、手元と CI で結果を揃えるため（`golang:1.26` の tag は手元では 1.26.4 を指していて、CI の 1.26.11 とずれていた）。socket を渡さないのは、コンテナからホストの Docker を操作させないため |
 | D16 | macOS 固有の挙動（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`）は、コンテナで `GOOS=darwin` 向けにクロスビルドしたテスト用バイナリを Mac で実行して確かめる（`scripts/test-darwin.sh`）。CI は Linux だけ。macOS のランナーを足すかは M2 で検討する。M2 では足さないことにした（§11-10） | ホストに Go を入れずに、配布先の OS で同じテストを走らせられる。その代わり、テストは実行時に `go` を呼べない（§14.1 の制約） |
 | D17 | gitignore 対象の local 設定（`.claude/settings.local.json` など）は、`.worktreeinclude` に列挙し、`scripts/worktree-setup.sh` で main worktree から worktree へコピーする | 作業ごとに git worktree を切るので、local 設定（追加フォルダ、ほかのリポジトリへの書き込み禁止）が worktree に引き継がれない。slapex の decision log 0051 と同じ方式で、コピーする対象を allowlist で明示する。raw secret を含むファイルは載せない |
@@ -587,9 +587,9 @@ mcp-repo-relay version
 | D59 | exec の upstream は、`127.0.0.1` ちょうどで listen し、port の共有（`SO_REUSEPORT`）を許さない（ready の後に立てることも含む）。確かめは、接続のたびに行う（2026-12-05。ユーザーの決定）。hub が起動した process group の中で listen すること（D53）。守らない upstream は、起動のときか運転中に断られる。github-mcp-server は `--listen-host 127.0.0.1` が必須 | OS で規則を揃える（macOS では wildcard の子の隣に、同じユーザーが `127.0.0.1` で並べる）。接続ごとの確かめの費用は小さい（Linux の試しの bind は約 2µs）。採らなかった案: Linux では wildcard を許す。Linux の試しの bind を ready のときだけにする |
 | D60 | exec で secret のヘッダ注入を、利用者の了承つきにする手（調査メモの A7）は、入れない（2026-12-05。ユーザーの決定） | 持ち主の確認が入れば、A7 が足す守りは、守りの外に残る upstream の子孫だけで、了承を書く手間に見合わない。採らなかった案: 入れる（D28 の変更） |
 | D61 | macOS 向けのコードの静的な検査（darwin の arm64 と amd64 の `go vet`、darwin の `golangci-lint`）を、Linux の CI と `scripts/dev.sh check` に足す（実行はしない）。macOS のランナーは、M2 では足さない（§11-10。閉じずに、M5 の前にもう一度考える）（2026-12-05。ユーザーの決定は「macOS 向けのコードの静的な検査を、Linux の CI に足す」と、relay の側の「CI に macOS のランナーを足すか: 足さない」の2つ。具体のコマンド（arm64 と amd64 の vet、lint）と `check` に足すことは設計メモ `docs/design/m2-owner-check.md` が決めた。ランナーの時期の範囲は、オーケストレーターの扱い） | 持ち主の確認の半分は macOS の libproc のコードで、`scripts/test-darwin.sh` を回さない PR でも、壊れたことに気づける。費用は Linux のランナーの数十秒。引き換え: macOS での実行は見ない（`scripts/test-darwin.sh` で担保する。D16）。採らなかった案: 足さずに `scripts/test-darwin.sh` に頼る |
-| D62 | relay は `hub.lock` の flock を hub に引き渡し（fd 3。`--lock-fd`）、hub は close-on-exec を立てて、終わるまで持つ。lock が取れれば、この key の hub は生きていない（socket が残っていれば stale）。`hub.lock` は誰も消さない（2026-12-05。ユーザーの決定は「hub に引き渡して、hub が終わるまで持たせる」。引き渡しの形（fd 3、`--lock-fd`、close-on-exec）、lock が取れれば hub は生きていないと読むこと、`hub.lock` を誰も消さないことは、設計メモ `docs/design/m2-relay.md` が決めた） | host が relay を起動の途中で打ち切っても、hub が二重に起動されない（承認が二重に出ない）。stale の判定と、M3 の `stop` と `ps` の「生きているか」が lock で済む。引き換え: hub の引数が1つ増え、close-on-exec を忘れると hub が死んでも lock が残る（テストで防ぐ）。採らなかった案: README §4.3、§6.2 のとおり、ready で relay が放す |
+| D62 | relay は `hub.lock` の flock を hub に引き渡し（fd 3。`--lock-fd`）、hub は close-on-exec を立てて、終わるまで持つ。lock が取れれば、この key の hub は生きていない（socket が残っていれば stale）。`hub.lock` は誰も消さない（2026-12-05。ユーザーの決定は「hub に引き渡して、hub が終わるまで持たせる」。引き渡しの形（fd 3、`--lock-fd`、close-on-exec）、lock が取れれば hub は生きていないと読むこと、`hub.lock` を誰も消さないことは、設計メモ `docs/design/m2-relay.md` が決めた） | host が relay を起動の途中で打ち切っても、hub が二重に起動されない（承認が二重に出ない）。stale の判定と、M3 の `stop` と `ps` の「生きているか」が lock で済む。引き換え: hub の引数が1つ増え、close-on-exec を忘れると hub が死んでも lock が残る（テストで防ぐ）。採らなかった案: 変える前の README §4.3、§6.2 のとおり、ready で relay が放す |
 | D63 | hub の起動が失敗したら、それを起動した relay は state dir の `start-failed` に記録し、同じ hub を待っていたほかの relay は、起動し直さずに失敗で終わる（2026-12-05。ユーザーの決定は「全部が失敗で終わる（承認は最大1回。まれに2回）」。`start-failed` の記録は、設計メモ `docs/design/m2-relay.md` が決めた） | 承認は1回の失敗につき最大 1 回（hub を起動した relay が先に死んだ場合は 2 回）。起動の失敗の多くは利用者の操作が要り、繰り返しても同じになる。引き換え: 一時的な失敗でも、待っていた全部のセッションが失敗する。採らなかった案: 1つだけが1回起動し直す。それぞれが起動を試す |
-| D64 | D26 は変えない（hub は upstream を起動し直さずに終わる）。relay は、運転中に hub がいなくなったら、次の要求で hub を起動し直す（承認がもう一度出る）。session を持つ upstream では起動し直さずに終わる。運転中の起動し直しは、key ごとに state dir の記録（`respawns`）で数え、10 分に 3 回まで。前の hub が持ち主の確認の失敗で止まったことが `hub.log` の固定の行（`level=ERROR` の `the upstream was stopped because its port could not be verified`）で分かれば、起動し直さない（2026-12-05。ユーザーの決定は「D26 は変えない。relay が、次のリクエストで hub を起動し直す。回数の上限は server ごとに数える（10分に3回まで）」と、それに添えた限定。「server ごと」を key ごとと言い直したことと、固定の行を印にすること（口 (iii)）は、オーケストレーターの決め（設計メモ `docs/design/m2-relay.md` §14.2）。ほかの細部（記録（`respawns`）の形、session を持つ upstream の扱いなど）は設計メモが決めた） | idle の終了（M3）の後は、どの形でも hub を起動し直すしかない。上限が効く場合、承認の回数が開いているセッションの数に比例しない。引き換え（限定）: 上限は、数分より長い間隔で落ち続ける upstream と、host の自動の起動し直し（そのたびに承認が1回足される）には効かない。窓の長さと回数は目安で、M4 で本物の upstream の落ち方を見て直す。採らなかった案: relay ごとに数える。hub が secret を持ったまま upstream を起動し直す（D26 の変更）。relay も終わる |
+| D64 | D26 は変えない（hub は upstream を起動し直さずに終わる）。relay は、運転中に hub がいなくなったら、次の要求で hub を起動し直す（承認がもう一度出る）。session を持つ upstream では起動し直さずに終わる。運転中の起動し直しは、key ごとに state dir の記録（`respawns`）で数え、10 分に 3 回まで。前の hub が持ち主の確認の失敗で止まったことが `hub.log` の固定の行（`level=ERROR` の `the upstream was stopped because its port could not be verified`）で分かれば、起動し直さない（2026-12-05。ユーザーの決定は「D26 は変えない。relay が、次のリクエストで hub を起動し直す。回数の上限は server ごとに数える（10分に3回まで）」と、それに添えた限定。「server ごと」を key ごとと言い直したことと、固定の行を印にすること（口 (iii)）は、オーケストレーターの決め（設計メモ `docs/design/m2-relay.md` §14.2）。ほかの細部（記録（`respawns`）の形、session を持つ upstream の扱いなど）は設計メモが決めた）。M2 で入った（PR #64）。確かめる順と、記録を読み書きできないときの終了コード 1 は §6.3 | idle の終了（M3）の後は、どの形でも hub を起動し直すしかない。上限が効く場合、承認の回数が開いているセッションの数に比例しない。引き換え（限定）: 上限は、数分より長い間隔で落ち続ける upstream と、host の自動の起動し直し（そのたびに承認が1回足される）には効かない。窓の長さと回数は目安で、M4 で本物の upstream の落ち方を見て直す。採らなかった案: relay ごとに数える。hub が secret を持ったまま upstream を起動し直す（D26 の変更）。relay も終わる |
 | D65 | サブコマンドの名前（`ps`、`stop`、`logs`、`doctor`、`init`、`hub`、`version`、`help`）と、将来の候補（`run`、`relay`、`status`）は予約名で、server 名にできない。CLI の形（`mcp-repo-relay <name>`）は変えない（2026-12-05。ユーザーの決定（設計メモ `docs/design/m2-relay.md` の B3 = N1）。一覧は設計メモが決めた） | host の設定が短いまま。予約名は少なく、利用者が付ける名前とぶつかりにくい。採らなかった案: relay を明示のサブコマンドにする（host の設定と移行の手順が変わる）。`--` の逃げ道 |
 | D66 | relay が送り直すのは、upstream に何も届いていないと分かるとき（hub に書き切れなかった、`upstream_exited`）だけ、1回。`upstream_not_verified` は、何も届いていなくても、自動では送り直さない（起動し直しに承認が要り、同じ失敗になりうるため）。upstream が idle の接続を閉じた瞬間に重なった 502（`upstream_unreachable`）は、M2 では送り直さない。M4 で、実際に起きるかを見る（2026-12-05。設計メモ `docs/design/m2-relay.md` が決めた。502 は、ユーザーの決定（同 B4 = P1）） | `tools/call` を二重に実行しない。502 の頻度が分からないまま D51 の細部（`GetBody` を設定しない）を変えない。採らなかった案（502 について）: hub が `GetBody` を設定する。hub の `idleConnTimeout` を短くする |
 | D67 | hub は、本文を読む前に断る応答（404、405、415、503）のうち、本文のある要求への応答にだけ `Connection: close` を付ける。本文のない断りは keep-alive のまま（2026-12-05。ユーザーの決定（設計メモ `docs/design/m2-relay.md` の B8 = H1）。入れる PR は Q2（オーケストレーターの決め）） | 413 の close と一貫し、本文の途中で止まったクライアントにも印つきの応答が届く。relay には、付けても付けなくても実害がない（relay は本文を送り切る）。急がない。採らなかった案: 入れない |
@@ -703,7 +703,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
   - relay が key を計算した config の内容を hub に渡す口を足す（hub が config のファイルを自分で読むと、間に編集が入ったときに、relay が key を計算した内容とずれる）。→ 設計メモ `docs/design/m2-relay.md` の §5.2
   - コンテナに key の label を足す（別のリポジトリの同じ名前の server のコンテナと区別するため。M3 の掃除の手がかり）。→ 設計メモ `docs/design/m2-relay.md` の §3.4
   - hub の stderr は、pipe ではなくファイル（`hub.log`）に向ける。pipe だと、relay が先に終わった後のログは失われ、読まれないまま詰まると hub の停止が進まない（§8）。→ 設計メモ `docs/design/m2-relay.md` の §5.3、§5.7
-  - hub の終了を待つときは、1 以外の 0 でない終了で、upstream や socket の残りを探す（D48。終了コード 2 は、後始末のされない runtime の終了でも出る）。1 を除くかも、ここで決める: ごくまれに、`net/http` の内部の矛盾による `log.Fatalf` で、後始末なしに 1 で終わりうる（§8。設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) の §11.2）。→ 設計メモ `docs/design/m2-relay.md` の §5.7
+  - hub の終了を待つときは、1 以外の 0 でない終了で、upstream や socket の残りを探す（D48。終了コード 2 は、後始末のされない runtime の終了でも出る）。1 を除くかも、ここで決める: ごくまれに、`net/http` の内部の矛盾による `log.Fatalf` で、後始末なしに 1 で終わりうる（§8。設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) の §11.2）。→ 設計メモ `docs/design/m2-relay.md` の §5.7。→ 決まった: relay は 1 も除かず、自分の hub が ready の前に終われば socket の片づけを試み、プロセスとコンテナには案内を出すだけ（§8。PR #52）
   - 切り離した hub の終了コードを受け取れるのは、hub を起動した relay が生きている間だけ。`stop` は hub の親ではないので終了コードを知らず、「1 以外の 0 でない終了で残りを探す」（D48）は使えない。`stop` と掃除（M3）は、終了コードに頼らない方法で残りを探す（または、終了の状態を知る口を設計する）。→ 設計メモ `docs/design/m2-relay.md` の §5.1、§16
   - hub を止める側は、hub が止まるまでの全体の上限（既定で exec 約 28 秒、docker 約 48 秒。§8、D37）を待ってから SIGKILL を送る。hub は2回目以降の signal を無視する（D44）。SIGKILL では後始末がされず、upstream が残りうる。→ 設計メモ `docs/design/m2-relay.md` の §5.5
   - relay（製品のコード）を子として起動するテストの harness は、子の出力を `raceexit.RequireNoReport` に渡す。relay の役には `GORACE` を渡さない（D42。§14.1）。→ 設計メモ `docs/design/m2-relay.md` の §12.2
@@ -730,7 +730,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
 
 ### M3: ライフサイクルと運用コマンド
 
-- idle timeout、シグナル処理、upstream の確実な停止。
+- idle での終了と、異常な終了の後の掃除。signal で止まること、止まるときに upstream を止めること、idle の判定に使う活動の記録（最後のリクエストが来た時刻と、処理中の数）は、M1 で入っている。M3 は、その記録を使って idle で終わることと、hub が kill -9 などで終わった後に残った upstream を掃除すること。
   - idle の判定を設計する前に、最後のリクエストの時刻を「来た時刻」のままにするか、終わった時刻でも動かすかを決める（来た時刻のままだと、長い SSE が閉じた直後に idle と見なしうる）。
   - hub の本文の読みに期限を付けるかを決める。いまは期限がなく、本文の途中で止まったクライアント（少しずつ送り続けるクライアントも）は、`Drain` まで応答中として残り、そのあいだ hub は idle で終わらない（D51 の前も同じ）。D51 で本文を handler の中で読むようになったので、本文の読みにだけ期限を付けるのは簡単になった（設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) の §11.2）。
   - hub が kill -9 されたときに残る upstream（exec のプロセスとコンテナ）を掃除する（コンテナ名と label が手がかり。D50）。kill -9 の後に次の relay が hub を起動し直すこと（stale な socket を消して起動する）は M2 で入った（PR #52）。M3 は、残った upstream（コンテナは key の label `mcp-repo-relay.key=<key>`）を消す。
@@ -809,7 +809,7 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 - package 専用の代役（op のモックや偽 upstream にない動きのためのもの）は、その package の `testdata/` か `main_test.go` に置いてよい。`internal/secret/testdata/bin/fake-op` は、名前が `op` ではなく、絶対パスでだけ実行する（名前で実行される `op` と取り違えないため）。
 - 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（§14.3）を使う。本物の `op` は承認ダイアログが出るので、手動の確認と、明示的に有効にした E2E に限る。
 - **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（D20）。開発機の Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届く。確かめ方は、テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath`（または `Resolve`）に渡す（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする（[docs/test-doubles.md](docs/test-doubles.md) の §1.1）。
-- **op のモックを置かないテスト**（`op` が見つからない場合の確認など）は、relay と hub が補うフォルダ（§5.1）をテスト用のものに差し替え、実行の前に、テスト対象が使う PATH で `op` の解決先が**何もない**こと（`opmock.Resolve` の `ok` が false）を確かめる。差し替えないと、Mac では補った `/opt/homebrew/bin` の本物の `op` に届く。
+- **op のモックを置かないテスト**（`op` が見つからない場合の確認など）は、実行の前に、テスト対象が使う PATH で `op` の解決先が**何もない**こと（`opmock.Resolve` の `ok` が false）を確かめる。いまの relay と hub は PATH を補わない（§5.1）ので、テストが渡す PATH だけを見ればよい。PATH の補完が入ったら（M3）、relay と hub が補うフォルダ（§5.1）をテスト用のものに差し替える。差し替えないと、Mac では補った `/opt/homebrew/bin` の本物の `op` に届く。
 - テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする（§11-1、[docs/test-doubles.md](docs/test-doubles.md) の §3）。
 - `internal/testutil` を import するのは `_test.go` だけ（`.golangci.yml` の depguard で検査する）。
 - `_darwin.go` のテスト（macOS の libproc を読む持ち主の確認など）は、`scripts/test-darwin.sh` でしか走らない（CI と `dev` コンテナでは、darwin 向けの vet と lint だけ。D61）。
@@ -921,7 +921,7 @@ E2E の運用ルール:
 - **守ること:**
   - secret を log、引数、ファイルに出さない（§7）。
   - relay の stdout は MCP の JSON-RPC 専用。診断メッセージはすべて stderr へ出す。
-  - 中継は JSON-RPC の中身を解釈せず、バイト列またはメッセージ単位で素通しする（v1。`server/discover` の扱いは D14）。これは本文についての原則で、hub は受けるパスとクライアントのヘッダを制限する（D21）。
+  - 中継は JSON-RPC の本文を書き換えずに、バイト列またはメッセージ単位で素通しする（v1。relay が読む欄は D69。`server/discover` の扱いは D14）。これは本文についての原則で、hub は受けるパスとクライアントのヘッダを制限する（D21）。
   - fail-loud。暗黙の別手段への切り替えはしない。
   - テストの書き方の制約（§14.1）。
 - **参考にするもの:**
