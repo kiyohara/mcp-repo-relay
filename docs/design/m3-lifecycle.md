@@ -3,16 +3,17 @@
 M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/design/m2-relay.md` と同じく、レビューとユーザーの判断を経て、M3 の実装の仕様になる。実装のワーカーとレビュー役は、§3 の宣言と規則を package 間の契約として扱う。契約を変える必要が出たら、実装の前に報告する。
 
 - 作成: 2026-12-07（PR #70）。直し: 2026-12-07（Codex のレビューの1回目への対応）。
-- **書き直し: 2026-12-07（Codex のレビューの2回目の後）。** 2回目も「実装の前に直す」だった。原因は、範囲が開いたまま仕組みを足したこと。ユーザーが範囲を狭め（U1〜U4。§2.1）、オーケストレーターが土台と、そこから決まることを決めた（O-1〜O-3 と Y1、Y6、Y7、Y10。§2.2、§13.2）。残す仕組みを、1つずつ要求と対にして選び直し、要求のないものを消した（§0.6）。6件の判断点（Y2、Y3、Y4、Y5、Y8、Y9）は、いまユーザーに聞いている（§13.3）。
+- **書き直し: 2026-12-07（Codex のレビューの2回目の後）。** 2回目も「実装の前に直す」だった。原因は、範囲が開いたまま仕組みを足したこと。ユーザーが範囲を狭め（U1〜U4。§2.1）、オーケストレーターが土台と、そこから決まることを決めた（O-1〜O-3 と Y1、Y6、Y7、Y10。§2.2、§13.2）。残す仕組みを、1つずつ要求と対にして選び直し、要求のないものを消した（§0.6）。6件の判断点（Y2、Y3、Y4、Y5、Y8、Y9）は、ユーザーが決めた（2026-12-08。§13.1）。
 - **直し: 2026-12-07（Codex のレビューの3回目への対応）。** 仕組みは戻さず、主張を観察したことに限り、順番と優先を決めた。扱いは §0.7。4回目と5回目への対応も同じ方針で、扱いは同じ表。
+- **判断点の答え: 2026-12-08。** 6件とも、推奨の案をユーザーが選んだ（§13.1）。設計の中身は変えず、印を答えの印に替えた。未決の判断点はない。
 - 前提: README（§4、§5.1、§5.2、§6、§7、§8、§10 の D1〜D75、§11、§12 の M3 と M4、§14.1）。`docs/design/m1-hub.md`、`docs/design/m2-relay.md`、`docs/design/m2-owner-check.md` の §11.3、`docs/test-doubles.md`、`docs/manual-test.md`。コードは `d536507`（このブランチの分かれ目。いまの main とは、`internal/` と README に差がない）。
-- 印: **【読】** はコードか文書を読んで確かめたこと（出どころを添える）。**【推】** は読んでも試してもいないこと。**【実測】** はこのメモの作業で試したこと（ない。§17）。**〔Y4 未決〕** のような印は、ユーザーに聞いている判断点の推奨で書いた所で、答えが違えば、その印の所を直す。印のない細部は、合意済みの方針の範囲内でこのメモが決めたもの（§14）。
+- 印: **【読】** はコードか文書を読んで確かめたこと（出どころを添える）。**【推】** は読んでも試してもいないこと。**【実測】** はこのメモの作業で試したこと（ない。§17）。**〔Y4 = (a)〕** のような印は、ユーザーが決めた判断点（2026-12-08）と、その答えに依る所。印のない細部は、合意済みの方針の範囲内でこのメモが決めたもの（§14）。
 - 名前: U1〜U4 はユーザーの決定、O-1〜O-3 はオーケストレーターの決定、Y1〜Y10 は判断点（§13）、N1〜N6 は README §11 の項目（前の版の U1〜U6）、P1 などは実装の PR（§12）。
 - 本物の Docker、本物の `op`、MCP host を使う確かめは、手順だけを書く（§11.6）。README と、このメモ以外の文書は、この PR では変えない。README に入れる変更は §16。
 
 ## 0. 対応表
 
-もとの資料の項目を1行ずつ並べる。扱い: **(A)** このメモが決めた。**(U)** ユーザーの決定。**(O)** オーケストレーターの決定。**(Y)** 判断点（未決なら 〔未決〕）。**(D)** M3 では扱わない。U と O で前の版から変わった行だけ、変わった点を書く。
+もとの資料の項目を1行ずつ並べる。扱い: **(A)** このメモが決めた。**(U)** ユーザーの決定。**(O)** オーケストレーターの決定。**(Y)** 判断点（どれもユーザーが決めた。2026-12-08）。**(D)** M3 では扱わない。U と O で前の版から変わった行だけ、変わった点を書く。
 
 ### 0.1 README §12 の M3 の箇条
 
@@ -20,12 +21,12 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 |---|---|---|---|
 | R1 | idle での終了 | (A)、(O) Y1 = 0 | §4 |
 | R2 | 最後のリクエストの時刻（来た時刻か、終わった時刻でも動かすか） | (A) 遅いほう | §4.2 |
-| R3 | 本文の読みの期限 | (Y) Y2 〔未決〕 | §4.7 |
+| R3 | 本文の読みの期限 | (Y) Y2 = (a) | §4.7 |
 | R4 | kill -9 の後に残った upstream の掃除 | **(U) U1 で「知らせるだけ」に変わった。** 消さず、signal も送らない。記録と知らせ方は (A)、起動のときに調べないのは (O) O-2 | §5 |
 | R5 | `hub.lock` を消さない。state dir ごと消すのは lock が取れたときだけ。`respawns` は消してよい | (A) 消すコマンドを作らない。lock は作らずに見る | §7.1、§7.7 |
-| R6 | 後始末が固まったときの強制終了の口（watchdog） | (Y) Y5 〔未決〕 | §6.3 |
+| R6 | 後始末が固まったときの強制終了の口（watchdog） | (Y) Y5 = (c) | §6.3 |
 | R7 | 切り離した hub の SIGHUP | (O) O-3 の S5。D43 のまま止まる | §6.2 |
-| R8 | `ps` / `stop` / `logs` / `doctor` | (A)。終了コードは (O) Y6、`logs` の相手は (O) Y7、既定で出すものは (Y) Y8 〔未決〕。**(U) U4 で、`doctor` の起動試験は M4 に移った** | §7 |
+| R8 | `ps` / `stop` / `logs` / `doctor` | (A)。終了コードは (O) Y6、`logs` の相手は (O) Y7、既定で出すものは (Y) Y8 = (b)。**(U) U4 で、`doctor` の起動試験は M4 に移った** | §7 |
 | R9 | `stop` の待ちは `StopBudget` より長く | (A) `StopBudget(kind)` + 10 秒 | §7.3 |
 | R10 | `stop` と `ps` は lock で生死を見る。`stop` は health の `pid` に SIGTERM | **(U) U2 で、`stop` は socket に `POST /_relay/stop` を送る形に変わった。** pid に signal を送らない。lock で見るのは (A) | §6.1、§7.3 |
 | R11 | `hub.pid` と `meta.json` | (A) `meta.json` と `leftovers` を置く。`hub.pid` は作らない | §5.2、§5.3 |
@@ -53,11 +54,11 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 | M1-3 | PATH の補完の形と、テストの差し替えの口 | (O) H1 →§8 |
 | M1-4 | `hub.log`、`meta.json` | (A) `meta.json` →§5.2。**(U) U3 で、`hub.log` は回転せず、大きさを出すだけ** →§7.2、§7.5 |
 | M1-5 | key の label で孤児を探す | (A) `doctor` が、記録の名前と label が合うものを「記録のコンテナ」、記録にないものを「記録にない」と知らせるだけ →§5.4 |
-| M1-6 | watchdog | (Y) Y5 〔未決〕 →§6.3 |
-| M1-7 | 詰まった stderr で停止が進まない | (Y) Y5 〔未決〕。relay が起動した hub はファイルに書くので詰まらない →§6.3 |
+| M1-6 | watchdog | (Y) Y5 = (c) →§6.3 |
+| M1-7 | 詰まった stderr で停止が進まない | (Y) Y5 = (c)。relay が起動した hub はファイルに書くので詰まらない →§6.3 |
 | M1-8 | `stop` は全体の上限より長く待つ | (A) R9 と同じ →§7.3 |
 | M1-9 | 1 以外の 0 でない終了で、待つ側が残りを探す | (A) `stop` は終了コードを受け取れないので、記録で知らせる →§5.4、§7.3 |
-| M1-10 | 本文の読みの期限 | (Y) Y2 〔未決〕 →§4.7 |
+| M1-10 | 本文の読みの期限 | (Y) Y2 = (a) →§4.7 |
 | M1-11 | PATH の要素がすべて除かれたとき | (A) 補完の後は、子に渡す PATH が空でなくなる。`[inject.env]` の `PATH` は補わない →§8.2 |
 | M1-12 | 補完を入れるときの差し替えの口 | (A) `internal/cli` の `completeDirs` →§8.3 |
 | M1-13 | 切り離した hub の SIGHUP | (O) R7 と同じ →§6.2 |
@@ -73,7 +74,7 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 | M2-5 | 切り離した hub の SIGHUP | (O) R7 と同じ →§6.2 |
 | M2-6 | kill -9 の後の掃除 | (U) U1 →§5 |
 | M2-7 | relay の `git` の解決にも PATH の補完 | (A) 補った PATH で探す →§8.2 |
-| M2-8 | watchdog、`hub.log` の大きさ | (Y) Y5 〔未決〕、(U) U3 →§6.3、§7.2 |
+| M2-8 | watchdog、`hub.log` の大きさ | (Y) Y5 = (c)、(U) U3 →§6.3、§7.2 |
 | M2-9 | 起動の失敗のとき、読みの goroutine が持つ1行に error が返らない | (D) →§9.1 |
 | M2-10 | 4xx の batch に別の POST の `id` が混ざる | (D) →§9.1 |
 | M2-11 | 大きな config の引き渡しの途中の signal | (D) →§9.1 |
@@ -100,20 +101,20 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 
 ### 0.6 消した仕組みと、Codex の2回目の指摘
 
-前の版にあって消した仕組み（理由）: 世代（`generation`。`stop` の対象は、止まれの要求を受けて 202 を返した hub そのもので足りる。§6.1、§7.3）、`start_budget`（Y4 の上限は今の config から出せる。§13.3）、`meta.json` の `state_dir` と `config`（key と、state dir の中に置くことで足りる）、開始時刻の印、`ProcessStart`、`BootTime`、pidfd、`--cidfile` と daemon の記録（U1 で、壊す動作がなくなった）、`hub.log` の回転と `logs -f` の開き直し、失敗の写しを起動のときの fd から読むこと（U3）、`doctor --start`（U4）、`OnStopping` と watchdog（Y5 の推奨。〔Y5 未決〕）、`hub.log` の追記の open の確かめ（M2-16 は読み取りの項目なので、読む所だけにした）。
+前の版にあって消した仕組み（理由）: 世代（`generation`。`stop` の対象は、止まれの要求を受けて 202 を返した hub そのもので足りる。§6.1、§7.3）、`start_budget`（Y4 の上限は今の config から出せる。§13.1）、`meta.json` の `state_dir` と `config`（key と、state dir の中に置くことで足りる）、開始時刻の印、`ProcessStart`、`BootTime`、pidfd、`--cidfile` と daemon の記録（U1 で、壊す動作がなくなった）、`hub.log` の回転と `logs -f` の開き直し、失敗の写しを起動のときの fd から読むこと（U3）、`doctor --start`（U4）、`OnStopping` と watchdog（〔Y5 = (c)〕）、`hub.log` の追記の open の確かめ（M2-16 は読み取りの項目なので、読む所だけにした）。
 
 | 指摘 | 扱い |
 |---|---|
 | B1 止まれの口の呼び手と契約 | 呼び手は U2 で決まった。世代の照合は消えた。残る契約は §6.1 |
 | B2 壊す動作の持ち主の確かめ | 消えた（U1）。R13 と D50 は O-1 の範囲の外（§2.2） |
 | B3 回転と2つの読み手 | 消えた（U3） |
-| B4 持ち越しで残りを忘れる | `leftovers` を別のファイルにし（§5.3）、外し方は Y9 〔未決〕。消し方を添えるのは、記録の名前と label が合うコンテナだけ（§5.4）。書くのは lock を持つ hub だけで、hub の中の書き込みは並ばない（§5.2） |
+| B4 持ち越しで残りを忘れる | `leftovers` を別のファイルにし（§5.3）、外し方は 〔Y9 = (a)〕。消し方を添えるのは、記録の名前と label が合うコンテナだけ（§5.4）。書くのは lock を持つ hub だけで、hub の中の書き込みは並ばない（§5.2） |
 | B5 「手がかりがない」と「片づいた」が混ざる | upstream の状態を none / pending / running に分けた（§5.2）。読めない記録は Y10（§5.3）。最後の書き込みの失敗は §5.6。開いた fd で確かめる（§3.1） |
 | B6 `ProbeLock` と `stop` が1つの観察でない | 世代を使わず、答えた hub と、その後の観察で言う（§7.3）。`stop` は lock を取らない。lock は作らずに見て、5つに分ける（§3.1）。`List` は誤りの行にも key とパスを残す |
 | B7 予算 | 起動の予算は変わらない（O-2。§2.3）。`start_budget` は消えた。`doctor` の Docker の問い合わせは key ごとに1回（§7.5） |
-| B8 watchdog の掛け始め | Y5 による。推奨は作らない（〔Y5 未決〕。§6.3） |
-| B9 idle の決まりの食い違い | 失敗の結果を条件つきに（§4.5）、3 分 20 秒を限った（§4.8）、2つの比べ方を式で（§4.3。〔Y3 未決〕）、`last_request` を1つの定義に（§4.2）、確認の失敗の latch を最後に見る（§4.4） |
-| B10 `logs` の絞り込み | Y8 による。推奨は欄の単位の決まり（§7.4。〔Y8 未決〕） |
+| B8 watchdog の掛け始め | Y5 による。作らない（〔Y5 = (c)〕。§6.3） |
+| B9 idle の決まりの食い違い | 失敗の結果を条件つきに（§4.5）、3 分 20 秒を限った（§4.8）、2つの比べ方を式で（§4.3。〔Y3 = (c)〕）、`last_request` を1つの定義に（§4.2）、確認の失敗の latch を最後に見る（§4.4） |
+| B10 `logs` の絞り込み | Y8 による。欄の単位の決まり（§7.4。〔Y8 = (b)〕） |
 | B11 `doctor --start` | ほぼ消えた（U4）。既定の `doctor` の自己試験の注だけ残す（§7.5） |
 | B12 対象の選び方と終了コードのまとめ方 | 記録で選ぶものと今の config の key の和（§7.1）。終了コードは Y6（§7.6） |
 | D1 T-idle が実時間に頼る | 子の hub の時計と tick を関門で進める（§11.1） |
@@ -156,10 +157,10 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 
 | 領域 | M3 で入れる | 入れない（行き先） |
 |---|---|---|
-| idle | 見張り、判定の所と優先、止め方、`last` の定義、固定の行、health の `activity` | 本文の読みの期限（〔Y2 未決〕）、`idle_timeout` の下限 |
+| idle | 見張り、判定の所と優先、止め方、`last` の定義、固定の行、health の `activity` | 本文の読みの期限（〔Y2 = (a)〕）、`idle_timeout` の下限 |
 | 記録 | `meta.json`、`leftovers`、upstream の状態、起動の直後の `OnSpawn` | `hub.pid`、開始時刻の印、daemon の記録 |
 | 残り | 記録から知らせる（次の hub の WARN、`ps`、`doctor`） | signal、削除（U1） |
-| 停止 | `POST /_relay/stop`（U2）。SIGHUP は D43 のまま | watchdog（〔Y5 未決〕）、N 回目の signal |
+| 停止 | `POST /_relay/stop`（U2）。SIGHUP は D43 のまま | watchdog（〔Y5 = (c)〕）、N 回目の signal |
 | コマンド | `ps`、`stop`、`logs`、`doctor`（起動を伴わない確かめ） | `doctor` の起動試験（U4。M4）、`init`（M4） |
 | ログ | `ps` と `doctor` が `hub.log` の大きさを出す | 回転（U3。M4 で量を測ってから） |
 | PATH | `procenv.CompletePath` と、cli の入口での適用 | GUI 経由の host での確かめ（M4） |
@@ -180,12 +181,13 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 
 選択肢と引き換えと理由は §13。ここには、本文が前提にする形だけを書く。
 
-### 2.1 ユーザーが決めたこと（2026-12-07）
+### 2.1 ユーザーが決めたこと（2026-12-07、2026-12-08）
 
 - **U1 残った upstream: 知らせるだけ。** hub が kill -9 などで終わった後に残った upstream（exec のプロセス、docker のコンテナ）は、起動のときに手がかりを記録しておき、次の hub、`ps`、`doctor` が「残っているかもしれない」と、消し方の案内つきで知らせる（次の hub は数だけ。§5.4）。自動では signal を送らず、消さない。M3 の完了条件は「見分けて知らせる」に狭まる（§5.5）。
 - **U2 `stop`: hub の socket に「止まれ」の口を1つ足す**（`POST /_relay/stop`。§6.1）。hub が、自分で、いつもの手順で止まる。`stop` は pid に signal を送らない。D21 が変わる（§16）。socket に届く同じユーザーのプロセスなら誰でも hub を止められることは、受け入れた（いまも kill できる範囲と同じ）。別の管理用の経路や credential は作らない。
 - **U3 `hub.log` の回転: M3 では入れない。** `ps` と `doctor` が大きさを出す。回転は、M4 で本物の upstream のログの量を測ってから決める。
 - **U4 `doctor` の起動試験: M4 に回す。** M3 の `doctor` は、hub、upstream、コンテナ、`op` を起動せず、記録にある相手に signal を送らず、何も消さない（O の言い方。§13.2）。診断のための `git` と `docker` の子（と、その時間切れの後始末）は、これに反しない（§7.5）。
+- **Y2、Y3、Y4、Y5、Y8、Y9（2026-12-08）:** 6件とも作者が推奨した案。Y2 = (a) 本文の読みの期限を付けない、Y3 = (c) 壁時計と monotonic の両方で数える、Y4 = (a) 起動の途中の hub は ready まで待って止める、Y5 = (c) watchdog を作らない、Y8 = (b) `logs` は既定で hub の行だけ（`--raw` で全部）、Y9 = (a) 利用者が `leftovers` を手で消す（§13.1）。
 
 ### 2.2 オーケストレーターが決めたこと（2026-12-07）
 
@@ -439,7 +441,7 @@ func CompletePath(env []string, dirs []string) []string
 
 ### 3.5 `internal/cli` と `internal/ops`
 
-- 引数（README §8 の形）: `ps`（引数なし。repo を決めず、`git` を実行しない）、`stop [<name>] [--root <dir>] [--all]`、`logs <name> [--root <dir>] [-f]`（Y8 の推奨なら `--raw` が増える。〔Y8 未決〕）、`doctor [<name>]`。`stop --all` は `<name>` とも `--root` とも組まない（組めば使い方の誤り）。`stop --all` も `git` を実行しない。repo を決めるもの（`stop`、`stop <name>`、`logs`、`doctor`）は `--root` か `git rev-parse`。`<name>` は `state.ValidName` を通るものだけ（予約名は D65 のとおり完全一致で断る）。
+- 引数（README §8 の形）: `ps`（引数なし。repo を決めず、`git` を実行しない）、`stop [<name>] [--root <dir>] [--all]`、`logs <name> [--root <dir>] [-f]`（`--raw` が増える。〔Y8 = (b)〕）、`doctor [<name>]`。`stop --all` は `<name>` とも `--root` とも組まない（組めば使い方の誤り）。`stop --all` も `git` を実行しない。repo を決めるもの（`stop`、`stop <name>`、`logs`、`doctor`）は `--root` か `git rev-parse`。`<name>` は `state.ValidName` を通るものだけ（予約名は D65 のとおり完全一致で断る）。
 - hub の内部用のフラグに、任意の `--state-dir <dir>` を足す（§5.2）。
 - `internal/ops`: `PS`、`Stop`、`Logs`、`Doctor`。終了コードは §7.6。
 - `completeDirs`（unexported。既定は `/opt/homebrew/bin`、`/usr/local/bin`。§8.3）。
@@ -459,9 +461,9 @@ func CompletePath(env []string, dirs []string) []string
 - **idle の基準:** `base = max(readyAt, last)`。`readyAt` は、`Run` が ready の行を出す直前の時刻。要求のない hub が最初の tick で終わらない。
 - health の `activity`: `last_request` は上の `last`（RFC 3339、UTC。なければ空）、`in_flight` は応答中の数。`readyAt` は出さない。
 
-### 4.3 時計 〔Y3 未決〕
+### 4.3 時計 〔Y3 = (c)〕
 
-- 推奨 (c): 時刻はどれも、壁時計の値と monotonic の値を同時に取った組にする（既定は `time.Now()` から取る。テストは `RunOptions.Clock` で替える）。**次のどちらかが成り立てば idle:** `now.mono - base.mono >= idle_timeout`（monotonic の差）、`now.wall.Sub(base.wall) >= idle_timeout`（壁時計の差）。`wall` は monotonic の読みを外した `time.Time`（`Round(0)`）で持つ。外さないと `Sub` が monotonic で比べ、壁時計の差にならない。`last` と `base` の `max` は、どちらも monotonic で比べて組ごと選ぶ（壁時計が戻っても、古い時刻の組が選ばれない）。(a) か (b) なら、比べるのは1つだけになり、`Clock` の片方は使わない。
+- 決め (c): 時刻はどれも、壁時計の値と monotonic の値を同時に取った組にする（既定は `time.Now()` から取る。テストは `RunOptions.Clock` で替える）。**次のどちらかが成り立てば idle:** `now.mono - base.mono >= idle_timeout`（monotonic の差）、`now.wall.Sub(base.wall) >= idle_timeout`（壁時計の差）。`wall` は monotonic の読みを外した `time.Time`（`Round(0)`）で持つ。外さないと `Sub` が monotonic で比べ、壁時計の差にならない。`last` と `base` の `max` は、どちらも monotonic で比べて組ごと選ぶ（壁時計が戻っても、古い時刻の組が選ばれない）。
 - 効き目: 眠りの間は、壁時計の差が進む（monotonic は眠りの間に進まない【推】）。壁時計が後ろに戻っても、monotonic の差が進む。前に飛ぶと早く止まる（安全な側）。**限り:** 眠りと後ろへの飛びが重なると、どちらの差も進まず、延びうる。
 - 見張りの間隔は `min(idle_timeout / 4, 30 秒)`、下限 10ms（§14）。遅れは、ふつう間隔の分まで（`idle_timeout` が 40ms より短いと下限が効いて 25% を超え、スケジューラの遅れも足される）。
 
@@ -488,9 +490,9 @@ func CompletePath(env []string, dirs []string) []string
 - **終了コードは 0**（O の Y1。§13.2）: idle で止まり、後始末も済んだ。確かめられなければ 4、確認の失敗が勝てば 3。
 - idle で止めるとき、`level=INFO` の固定の行 `msg="stopping the hub because it was idle"` を1行出す。値は別の欄（`idle_timeout=30m0s`）。この行は「止めるつもり」の印で、「きれいに終わった」の証拠ではない。relay はこの行を使わない。
 
-### 4.7 本文の読みの期限 〔Y2 未決〕
+### 4.7 本文の読みの期限 〔Y2 = (a)〕
 
-- 推奨 (a): 付けない。本文の途中で止まったクライアントがいると、hub は idle で終わらない。relay は本文をメモリから一度に書き切るので、当たらない【読: `m2-relay.md` §6.3】。開いた SSE も hub を生かすので、`idle_timeout` は、どのみち token の寿命の絶対の上限ではない。README §7 にそう書く（§16）。
+- 決め (a): 付けない。本文の途中で止まったクライアントがいると、hub は idle で終わらない。relay は本文をメモリから一度に書き切るので、当たらない【読: `m2-relay.md` §6.3】。開いた SSE も hub を生かすので、`idle_timeout` は、どのみち token の寿命の絶対の上限ではない。README §7 にそう書く（§16）。
 
 ### 4.8 relay から見た idle の後
 
@@ -532,12 +534,12 @@ func CompletePath(env []string, dirs []string) []string
 - 前の hub の upstream の手がかりを、`meta.json` の置き換えで失わないための、別のファイル（O の決め。§13.2）。持ち越すのは lock を持つ hub だけで、`ps`、`doctor`、`stop` は読むだけ。
 - **持ち越し:** §5.2 の 1 で、前の `meta.json` の upstream が none でなければ1件足し、その後で `meta.json` を置き換える。hub が `CarryOver` と `WriteMeta` の間に終わると、次の hub が同じ `meta.json` をもう一度読むので、hub の pid と `started` が同じ項目は足さない。
 - **上限:** 8 件。あふれたら古いものから落とし、落とした数を同じファイルの `dropped` に足す（`ps`、`doctor`、§5.4 の行が数を出す）。
-- **外し方 〔Y9 未決〕:** 推奨 (a): 利用者が手で消すのは `leftovers` だけ。`meta.json` は消させない（消す間に relay が hub を起動すると、新しい hub の pending や running の記録を消しうる）。`leftovers` を消すと、`dropped` の数も含めて、全部の項目を片づけたことになる。案内の行は「その server を使う session がないときに消す」と書く。引き換え: その注意を守っても、消す間に起動した hub が足したばかりの項目を失うことが、まれにある。kill -9 の後にまだ次の hub が起動していなければ、手がかりは終わった hub の `meta.json` にあり、次の hub が持ち越すまで `ps` と `doctor` が出し続ける。
+- **外し方 〔Y9 = (a)〕:** 利用者が手で消すのは `leftovers` だけ。`meta.json` は消させない（消す間に relay が hub を起動すると、新しい hub の pending や running の記録を消しうる）。`leftovers` を消すと、`dropped` の数も含めて、全部の項目を片づけたことになる。案内の行は「その server を使う session がないときに消す」と書く。引き換え: その注意を守っても、消す間に起動した hub が足したばかりの項目を失うことが、まれにある。kill -9 の後にまだ次の hub が起動していなければ、手がかりは終わった hub の `meta.json` にあり、次の hub が持ち越すまで `ps` と `doctor` が出し続ける。
 - **読めない記録（O の Y10。§13.2）:** 起動のときに、前の `meta.json` か `leftovers` が読めない、形が違う（`ReadMeta` か `ReadLeftovers` が断った）ときは、`SetAside` で `<name>.rejected` に名前を変えて脇に置き、WARN の固定の行を出して、起動を続ける。`ps` と `doctor` が `.rejected` があることを出す。**限り:** 残るのは直近の1つだけ（前の `.rejected` は置き換えて失う）。置き換える前に、行き先を lock を持ったまま `Lstat` で確かめ、自分の通常のファイルでなければ（link、フォルダなど）、置き換えずに 1（O-1）。名前の変更に失敗したときも、起動を続けず 1（§5.6）。
 
 ### 5.4 知らせ
 
-- **次の hub:** §5.2 の 1 の後、`leftovers` に項目があるか `dropped` が 0 でなければ、WARN の固定の行を1つ出す（O の決め。§13.2）: `msg="an earlier hub may have left its upstream running; see doctor"`、欄は `entries=<n>`、`dropped=<n>` だけ。pid、コンテナ名、消し方はこの行に出さず、`ps` と `doctor` が出す。〔Y9 未決〕 の推奨 (a) では、利用者が消すまで、起動のたびに出る。
+- **次の hub:** §5.2 の 1 の後、`leftovers` に項目があるか `dropped` が 0 でなければ、WARN の固定の行を1つ出す（O の決め。§13.2）: `msg="an earlier hub may have left its upstream running; see doctor"`、欄は `entries=<n>`、`dropped=<n>` だけ。pid、コンテナ名、消し方はこの行に出さず、`ps` と `doctor` が出す。〔Y9 = (a)〕 なので、利用者が消すまで、起動のたびに出る。
 - **読む順:** `ps`、`doctor`、`stop` は、`meta.json` を読んでから `leftovers` を読み、hub の pid と `started` が同じ項目は1つにする。hub は `leftovers` に足してから `meta.json` を置き換える（§5.2 の 1）ので、この順なら、間に hub が何回起動しても、読んだ `meta.json` の手がかりは、どちらかのファイルに見える（上限で落ちた分は `dropped` に数が出る）。逆の順では、間の置き換えで失いうる。
 - **`meta.json` の upstream を「残り」とする条件:** 記録を読む前と後の2回 `ProbeLock` を見て、2回とも空くか見えず、かつ読んだ記録の upstream が none でないとき（lock がない場合も詳しいことを出す）。2回の結果が違う、後で持たれていた → 「分からない（入れ替わりの途中かもしれない）」と出し、消し方を添えない。`leftovers` の項目は、前の hub が lock を放した後に持ち越されたものなので、この見直しは要らない。
 - **`ps`:** state dir の行の下に、`leftovers` の項目と、上の条件の `meta.json` の upstream を字下げして出す。exec の子と docker の CLI の pid は「ある（使い回された別のプロセスかもしれない）」「ない」「分からない」のどれか（§2.2 の確かめ方。ローカルの読みだけ）。コンテナは「確かめていない（`doctor` で確かめる）」。exec の pending は「pid の分からない upstream があるかもしれない」。
@@ -588,12 +590,12 @@ func CompletePath(env []string, dirs []string) []string
 
 - D43 のまま、切り離した hub も SIGHUP で止まる【読: `internal/cli/hub.go` の `stopOnSignals` は SIGHUP を含む】。relay が起動した hub は `Setsid` で制御端末を持たないので、端末からは来ない。来るのは、ほかのプロセスが送ったときだけ。
 
-### 6.3 watchdog 〔Y5 未決〕
+### 6.3 watchdog 〔Y5 = (c)〕
 
-- 推奨 (c): 作らない。`OnStopping` も作らない。
+- 決め (c): 作らない。`OnStopping` も作らない。
 - 理由: 上限のある段は、upstream の停止（D37）、shutdown（2 秒）、`Serve` の戻り（5 秒）。固まりやすいのは前景の hub の stderr で、relay が起動した hub はログをファイルに書くので詰まらない（README §8）。前景には人がいる（SIGKILL。D44 の引き換えのまま）。
 - **引き換え（残るもの）:** `Drain` の最後の待ちには期限がない【読: §4.1】。記録の書き込み（fsync）にも期限がない【推】。切り離した hub がそこで固まることも含む。固まった hub は `/_relay/stop` に答えることも（後始末で固まっても HTTP には答えうる）答えないこともあり、`stop` は時間切れを知らせるだけ（§7.3）。
-- README §12 の M3 の「検討する」の結論として、D44 に一文を足す（§16）。Y5 が (a) なら、P5c を足し、§13.3 の始める所の決まりで書き直す。
+- README §12 の M3 の「検討する」の結論として、D44 に一文を足す（§16）。
 
 ## 7. 運用コマンド
 
@@ -628,7 +630,7 @@ func CompletePath(env []string, dirs []string) []string
      - `ok` で答えた → 3 へ。
      - 503 の `stopping` か `upstream_exited` → 送らない。その 503 を確かめた時から、別の1つの期限（`StopBudget(kind)` + 10 秒）で、その 503 の `pid` の存在を見る（§2.2 の確かめ方）。なくなれば「pid <pid> の hub は終わった」で、5 へ（残りの記録を読む）。503 を返した hub は lock を持つとは限らない（前景の hub も答えうる）ので、lock の空きを根拠にしない。時間切れは 4 と同じ。
      - 確かめに通らない（別の key、形が違う）→ 「分からない」。何もしない。
-     - 答えない（起動か停止の途中）→ 〔Y4 未決〕 推奨 (a): その state dir の key が今の config の key と同じなら、relay と同じ予算（`hub.StartBudget(cfg)` + 5 秒。既定で exec 131 秒、docker 140 秒。`ready_timeout` が上限の 5 分なら 401/410 秒【読: `internal/config/validate.go`、`internal/cli/relay.go`】）まで、200ms ごとに lock と health を見ながら待つ（待つことを stderr に1行出す）。この待ちの間に `ok` の答えがあれば、2 の初めに戻って 3 で送る（相手は、POST を受けた hub）。確かめた 503（`stopping` か `upstream_exited`）を得たら、待ちを終え、すぐ上の 503 の枝に移る（lock の空きで「終わった」と言わない）。lock が空けば「起動か停止の途中で終わった」。時間切れなら「起動の途中か、答えない」。key が今の config のものでない（古い key、`--all`）なら、待たずに「起動か停止の途中。止めていない」。
+     - 答えない（起動か停止の途中）→ 〔Y4 = (a)〕: その state dir の key が今の config の key と同じなら、relay と同じ予算（`hub.StartBudget(cfg)` + 5 秒。既定で exec 131 秒、docker 140 秒。`ready_timeout` が上限の 5 分なら 401/410 秒【読: `internal/config/validate.go`、`internal/cli/relay.go`】）まで、200ms ごとに lock と health を見ながら待つ（待つことを stderr に1行出す）。この待ちの間に `ok` の答えがあれば、2 の初めに戻って 3 で送る（相手は、POST を受けた hub）。確かめた 503（`stopping` か `upstream_exited`）を得たら、待ちを終え、すぐ上の 503 の枝に移る（lock の空きで「終わった」と言わない）。lock が空けば「起動か停止の途中で終わった」。時間切れなら「起動の途中か、答えない」。key が今の config のものでない（古い key、`--all`）なら、待たずに「起動か停止の途中。止めていない」。
   3. **送る（1回だけ。O の決め。§13.2）:** `POST /_relay/stop`（本文はその key）を、§7.1 の socket に、redirect に従わず、答えの本文の上限つきで送る。この時点から、**もう一度 POST しない**（2 に戻らない）。**止める相手は、POST を受けた時点でこの state dir の socket を持っている hub で、その pid は 202 の答えの pid**（O の決め。§13.2）。
      - 202 で、本文の形と `pid`（2 以上）を確かめられた → 4 へ。2 の health の pid と違っても誤りにせず、1行で知らせる: 「前に見た hub（pid <pid>）は入れ替わり、いまの hub（pid <pid>）を止めた」。
      - 404 → 「止められない: この socket では、止まれの要求を受け付けない（古い hub、結びつけのない hub、socket が合わない hub。直前の health で見た pid <pid>）」。409 → 「確かめられない（答えた hub が、この state dir の key のものでない）」。404 と 409 の答えに pid はない【読: `server.go` の `refuse`】ので、pid を出すときは「直前の health で見た pid」と書く。kill の手順は出さない（O-3 の C5）。
@@ -643,10 +645,10 @@ func CompletePath(env []string, dirs []string) []string
 
 ### 7.4 `logs`
 
-- 入力: `logs <name> [--root <dir>] [-f]`（〔Y8 未決〕 推奨 (b) なら `--raw` が増える）。
+- 入力: `logs <name> [--root <dir>] [-f]`（`--raw` が増える。〔Y8 = (b)〕）。
 - **相手（O の Y7。§13.2）:** 今の config の key の state dir に `hub.log` があれば、それ。なければ、記録の `root` と `name` が合うもののうち、`started` が新しいもの（同じなら key の順）。選んだ key と、ほかの候補の key を、stderr に1行ずつ出す。フラグは足さない。
 - 読み: `state.OpenPrivate`。`-f` は、開いた fd から、200ms ごとに増えた分を書く（M3 は回転しないので、開き直さない）。SIGINT、SIGTERM で終わる。
-- **既定で出すもの 〔Y8 未決〕:** 推奨 (b): hub が自分で書いた行だけ。slog の text の行（`time=` で始まる）のうち、msg が `upstream output` の行を除き、msg が `reading a secret failed` の行からは `detail` の欄を落とす【読: `internal/hub/run.go` の `msgUpstreamOutput`、`msgSecretFailed` の行の `detail`】。`mcp-repo-relay: ` で始まる行は残す。ほかの形のない行（runtime の出力など）と、欄を読めない行は除く。欄は、引用された値も含めて1行を全部読んでから分ける。`-f` は、終わりの改行のない行を、分けられるまで持つ。`--raw` で全部。この絞り込みは、出る量を減らすもので、出したものに secret がないことは保証しない（§10.2）。
+- **既定で出すもの 〔Y8 = (b)〕:** hub が自分で書いた行だけ。slog の text の行（`time=` で始まる）のうち、msg が `upstream output` の行を除き、msg が `reading a secret failed` の行からは `detail` の欄を落とす【読: `internal/hub/run.go` の `msgUpstreamOutput`、`msgSecretFailed` の行の `detail`】。`mcp-repo-relay: ` で始まる行は残す。ほかの形のない行（runtime の出力など）と、欄を読めない行は除く。欄は、引用された値も含めて1行を全部読んでから分ける。`-f` は、終わりの改行のない行を、分けられるまで持つ。`--raw` で全部。この絞り込みは、出る量を減らすもので、出したものに secret がないことは保証しない（§10.2）。
 
 ### 7.5 `doctor`
 
@@ -727,10 +729,10 @@ func CompletePath(env []string, dirs []string) []string
 ### 10.2 出してよいもの、いけないもの
 
 - いまの決まりは変えない: hub は、upstream が決められる HTTP のバイト列とそれを引用するエラーの文言を、自分が書くものに出さない（D34）。upstream の子の stdout と stderr は別の扱いで、解決した secret を伏せてから `hub.log` に入る（D34 の後半）。relay が作る JSON-RPC の error は D71。
-- 運用コマンドが自分で書くもの（表、行、error）は、relay と同じ形の決まりに従う: `[inject.*]` の値、`args`、`env:` の名前、hub か upstream が決められるバイト列（health の文字列のうち決まった値でないもの、`docker` の生の出力、`.rejected` の中身）、外の package の error の文言を出さない（固定の分類と型の名前だけ）。`logs` だけは `hub.log` の行そのものを出すもので、既定と `--raw` の決まりは §7.4（〔Y8 未決〕）。
+- 運用コマンドが自分で書くもの（表、行、error）は、relay と同じ形の決まりに従う: `[inject.*]` の値、`args`、`env:` の名前、hub か upstream が決められるバイト列（health の文字列のうち決まった値でないもの、`docker` の生の出力、`.rejected` の中身）、外の package の error の文言を出さない（固定の分類と型の名前だけ）。`logs` だけは `hub.log` の行そのものを出すもので、既定と `--raw` の決まりは §7.4（〔Y8 = (b)〕）。
 - **表示する欄の形:** パス、server 名、記録の値、`config.Error` の行（キーの名前を含みうる）は、1行の固定の形の中に置き、制御文字と改行を逃がす（Go の `%q` の形）。`%q` は行の形を守るだけで、値を隠さない。出してよい値を選ぶのは、上の決まり。キーの名前と image 名は出してよい（README §7）。
 - `docker ps` の出力は、§3.1 の形に合う名前と ID だけを使い、出力そのものは出さない（合わない行は数だけ）。
-- **`hub.log` は、secret が出ないことを保証しない:** upstream の出力を伏せる仕組みは、解決した secret と同じバイト列だけを伏せ、8 バイトより短い値は伏せない【読: `internal/secret/redactor.go`】。形を変えた値、config に直に書いた token、Go の runtime の出力、`op` の診断（`reading a secret failed` の行の `detail` の欄）も入りうる。`logs` が既定で何を出すかは Y8（〔Y8 未決〕。§7.4）。
+- **`hub.log` は、secret が出ないことを保証しない:** upstream の出力を伏せる仕組みは、解決した secret と同じバイト列だけを伏せ、8 バイトより短い値は伏せない【読: `internal/secret/redactor.go`】。形を変えた値、config に直に書いた token、Go の runtime の出力、`op` の診断（`reading a secret failed` の行の `detail` の欄）も入りうる。`logs` が既定で何を出すかは Y8（〔Y8 = (b)〕。§7.4）。
 - `doctor` が出す値は、見つけた実行ファイルのパス、config のパス、server 名、image 名、キーの名前と、§5.4 と §7.5 が出すもの（決まった状態の語、数、pid、記録のコンテナ名、`hub.log` の大きさ）。
 
 ## 11. テスト
@@ -749,7 +751,7 @@ func CompletePath(env []string, dirs []string) []string
 ### 11.2 単体のテスト（時間に頼らない形）
 
 - P2 `internal/state`: 記録の形（link（先がある、ない）、FIFO、group か other のビットが立つ mode（書きのビットを含む）、他人のもの、壊れた JSON、版 2、key の食い違い、上限を超える大きさ、書くときに断る形）。どれも使わず、ファイルを残す。`leftovers` の項目の形（`name` がない、pid のある pending、0 の `started`、負の `dropped`）と、`meta.json` なしで読めること。`CarryOver` の重なりの除外、上限と `dropped`。`SetAside` の置き換えと、行き先が link かフォルダのときに何も変えずに失敗すること。`BoundSocketPath` が名前の違う記録のパスを断ること。`ProbeLock` の5つの結果と、ファイルを作らないこと。`List` の誤りの行が key とパスを持つこと。
-- P3 `internal/hub`: `Clock` と `IdleTick` を替えて、`claimIdle` の直前と直後の要求、`last` が終わった時刻で動くこと、要求のない hub が最初の tick で終わらないこと、ready の前の要求が数えられること、health の `activity` の JSON（欄があり、要求がなければ空）。〔Y3 未決〕 (c) なら、壁時計と monotonic を別々に進め、戻す。
+- P3 `internal/hub`: `Clock` と `IdleTick` を替えて、`claimIdle` の直前と直後の要求、`last` が終わった時刻で動くこと、要求のない hub が最初の tick で終わらないこと、ready の前の要求が数えられること、health の `activity` の JSON（欄があり、要求がなければ空）。〔Y3 = (c)〕 なので、壁時計と monotonic を別々に進め、戻す。
 - P4 `internal/upstream`: `OnSpawn` が ready の前に呼ばれること、error で子が止まり、確かめられなければ `ErrLeftBehind` を包むこと。
 - P10: `/_relay/stop` のメソッド、大きさ、壊れた本文、key の食い違い、本文のある断りの `Connection: close`、答えとログに要求のバイト列が出ないこと、結びつけのない hub の 404、`RequestStop` が1回だけ呼ばれること、前の要求の受け付け・`draining`・確認の失敗・upstream の終了が立った後の要求が `RequestStop` を呼ばずに 202 になること（`Run` が `draining` を立てる前の2つ目の要求と、確認の失敗の後も health が `ok` の間を含む）、受け付けの後に `claimIdle` が true を返さないこと、signal が先のときの要求と、要求が先のときの signal が何もしないこと、202 の後も後始末の失敗が 4 になること。
 - P7b: `internal/ops` の時計と見回りの間隔を替える。
@@ -769,7 +771,7 @@ func CompletePath(env []string, dirs []string) []string
 - CLI が終わり、コンテナが生きている（偽の Docker の CLI とコンテナを分けた形。§11.4）。
 - `stop`（P7b）: 偽の Docker の `Calls` が空であること（`stop` は Docker に問い合わせない）。
 - 重ねた `stop`（P7b）: 2つの `stop` が同時に来る。関門で2つの 202 を両方届けた場合は、`RequestStop` は1回で、どちらも「止まった」を見る。別に、答えを失わせた場合（hub は受けて止まり、`stop` には 202 が届かない）に、関門で別の hub を起動させ、`stop` が2回目の POST を送らず、「停止の要求の結果は分からない」と 2 を返し、別の hub が動き続けること。
-- 入れ替わり（P7b）: health で hub A を見た後、POST の前に関門で A を終わらせ、hub B を起動する。B が 202 を返し、`stop` は B の pid を報告し（入れ替わりの1行）、B の終わりを見ること。`busy` を待つ間に hub が `ok` になったら送ること（〔Y4 未決〕 (a) の経路）。止めた後に、別の relay が新しい hub を起動する（止めた hub の pid がなければ「別の hub が答えている」と出し、止めない）。503 の `upstream_exited` に送らず、その pid がなくなってから「終わった」と言うこと（lock の空きを使わない）。
+- 入れ替わり（P7b）: health で hub A を見た後、POST の前に関門で A を終わらせ、hub B を起動する。B が 202 を返し、`stop` は B の pid を報告し（入れ替わりの1行）、B の終わりを見ること。`busy` を待つ間に hub が `ok` になったら送ること（〔Y4 = (a)〕 の経路）。止めた後に、別の relay が新しい hub を起動する（止めた hub の pid がなければ「別の hub が答えている」と出し、止めない）。503 の `upstream_exited` に送らず、その pid がなくなってから「終わった」と言うこと（lock の空きを使わない）。503 の枝: その pid がなくなった後、残りの記録が出ること。
 - 古い hub: health に `activity` がない（`ps` の `?`）、`/_relay/stop` が 404（`stop` の「止められない」と、終了コード 2）。
 
 ### 11.4 テスト用の代役に足すもの（P4 が持つ）
@@ -789,8 +791,8 @@ func CompletePath(env []string, dirs []string) []string
 どれもユーザーの確認の後に、ユーザーの Mac で行う。github-mcp-server のバイナリはホストに入れない（D13）。exec は、テスト用バイナリの子とダミーの token（`github_pat_dummy` で始まる値）で行い、本物の `op` を使わない。
 
 1. **kill -9 の後に何が残るか:** exec: 一時の repo で hub を起動し、`ps` で `running` を見て、`meta.json` の hub と子の pid を控える。hub に `kill -9`。子が残ることを、子の役の観測のファイル（§11.1 と同じ形）で見る（開始時刻の比べは使わない）。もう一度要求を送り、新しい hub の `hub.log` の WARN、`ps`、`doctor` を見る。最後に、子の役の `stop` のファイルで子を止める（pid に signal を送らない）。docker: 本物の image を動かすので、外向きの通信の止め方が M4 で決まるまで行わない（`docs/manual-test.md` の M4 の前提のまま）。決まった後: kill の後、`docker ps --filter label=mcp-repo-relay.key=<key> --format '{{.Names}}'` でコンテナが残るかを見る（名前だけ。既定の `COMMAND` の欄は config の引数を出しうる）。`docker ps` は host の CLI のプロセスを見ないので、CLI は `ps` の行の pid の「ある / ない」で見る。`doctor` の「記録のコンテナ」の行の名前を、README の節の手順（その hub が使った Docker の上で `docker rm -f <name>`）で消す。
-2. **`stop` の時間（本物の Docker）:** 動いている hub に対する `stop` の、始めから結果の行までの時間を、利用者の側で測って記録する（合否の基準にしない）。58 秒（`StopBudget` + 10 秒）は POST を送る時からの期限で、コマンドの始めからの時間ではない。結果の行と終了コードを見る。起動の途中の hub を待つ時間（〔Y4 未決〕 (a) では既定で 140 秒まで。`ready_timeout` が上限なら 410 秒）は別に記録する。前提は 1 の docker と同じ（M4）。
-3. **眠りと idle（macOS。〔Y3 未決〕）:** `idle_timeout = "2m"` で hub を起動し、Mac を 10 分ほど眠らせる。起きた後、idle の行の時刻が、起きた時刻の直後（見張りの間隔、30 秒以内）であること。時刻を手で戻す確かめは、システムの設定の変更なので行わない。
+2. **`stop` の時間（本物の Docker）:** 動いている hub に対する `stop` の、始めから結果の行までの時間を、利用者の側で測って記録する（合否の基準にしない）。58 秒（`StopBudget` + 10 秒）は POST を送る時からの期限で、コマンドの始めからの時間ではない。結果の行と終了コードを見る。起動の途中の hub を待つ時間（〔Y4 = (a)〕 で、既定で 140 秒まで。`ready_timeout` が上限なら 410 秒）は別に記録する。前提は 1 の docker と同じ（M4）。
+3. **眠りと idle（macOS。〔Y3 = (c)〕）:** `idle_timeout = "2m"` で hub を起動し、Mac を 10 分ほど眠らせる。起きた後、idle の行の時刻が、起きた時刻の直後（見張りの間隔、30 秒以内）であること。時刻を手で戻す確かめは、システムの設定の変更なので行わない。
 4. **GUI の host での PATH の補完:** M4（README §12 の M4）。host が起動した relay と hub で、補ったフォルダの `docker` が使われることを見る。`op://` を使う確かめは本物の `op` を呼ぶので、ユーザーの確認が要る（D18）。端末から実行した `doctor` は、host の環境を見ない。
 5. **`hub.log` の量:** M4（U3）。本物の host で使った後の大きさを記録し、回転を決める材料にする。
 
@@ -805,8 +807,8 @@ func CompletePath(env []string, dirs []string) []string
 | PR | ブランチ | 触るファイル | 依存 | 波 | 完了条件 |
 |---|---|---|---|---|---|
 | P1 | `m3-path` | `internal/procenv`（`CompletePath`）、`internal/cli/relay.go` と `hub.go`（入口で補う）、`internal/cli/main_test.go`（`completeDirs` を空に。このファイルの持ち主は P1） | なし | 1 | 表のテスト。cli のテストの全部が、補うフォルダなしで通る。§11.5 の relay と hub の分 |
-| P2 | `m3-state` | `internal/state`（§3.1 の全部。`BoundSocketPath` を含む）、`internal/relay/relay.go` と `start.go`（読む所を `OpenPrivate` に、`RespawnsPath`） | なし（〔Y9 未決〕 (b) か (c) なら、項目を外す関数が増える） | 1 | §11.2 の state。`test-darwin.sh` の state と relay |
-| P3 | `m3-hub-idle` | `internal/hub`（見張り、`claimIdle`、`last` と基準、時計、判定と優先、止め方、固定の行、health の `activity`、`Clock` と `IdleTick`） | なし（〔Y2 未決〕、〔Y3 未決〕で中身が変わる） | 1 | §11.2 の hub、§11.3 の確認の失敗と idle。`--race` |
+| P2 | `m3-state` | `internal/state`（§3.1 の全部。`BoundSocketPath` を含む）、`internal/relay/relay.go` と `start.go`（読む所を `OpenPrivate` に、`RespawnsPath`） | なし（〔Y9 = (a)〕。項目を外す関数は作らない） | 1 | §11.2 の state。`test-darwin.sh` の state と relay |
+| P3 | `m3-hub-idle` | `internal/hub`（見張り、`claimIdle`、`last` と基準、時計、判定と優先、止め方、固定の行、health の `activity`、`Clock` と `IdleTick`） | なし（〔Y2 = (a)〕、〔Y3 = (c)〕で中身が変わる） | 1 | §11.2 の hub、§11.3 の確認の失敗と idle。`--race` |
 | P4 | `m3-upstream-spawn` | `internal/upstream`（`OnSpawn`、`StageRecord`）、`internal/testutil/fakedocker` と `fakeupstream`（§11.4）、`docs/test-doubles.md` | なし | 1 | §11.2 の upstream。偽の Docker の CLI とコンテナが別に終わること。Linux と macOS。`--race` |
 | P5a | `m3-hub-records` | `internal/cli/hub.go`（`--state-dir`、root と結びつけ、kind、§5.2 の書く時、Y10）、`internal/hub/run.go`（`OnUpstream`、none に戻す条件、§5.6 の取り消しとの順）、`internal/relay/start.go`（`--state-dir` を渡す）、`internal/relay/hubrole_test.go`、`internal/cli/hub_relay_test.go`、`internal/cli/main_test.go`（終了の観測の口と時計の関門） | P1（同じ `internal/cli/hub.go` と `main_test.go`）、P2、P3、P4 | 2 | 記録のテスト（lock だけ、両方、食い違い、作業フォルダから計算し直した key の食い違い）。§11.3 のうち P5a の印のもの（`ps` を使わない）。`--race` |
 | P10 | `m3-hub-stop` | `internal/hub/server.go`（`/_relay/stop`）、`internal/hub/run.go`（`RequestStop` の受け渡し）、`internal/cli/hub.go`（cancel を渡す。stop の後の signal） | P3、P5a（同じ `internal/cli/hub.go` と `run.go`） | 2（P5a の後） | §11.2 の P10。`--race` |
@@ -815,7 +817,7 @@ func CompletePath(env []string, dirs []string) []string
 | P9 | `m3-acceptance` | `internal/cli` の新しいテストのファイル（T-idle、T-kill9） | P5a、P10、P7a、P7b | 4 | §11.1 |
 | P8 | `m3-readme` | README（§16）、`docs/manual-test.md`（§11.6）、このメモ（確定の印） | P1〜P4、P5a、P10、P7a、P7b、P9 | 5 | 文書だけ |
 
-- 10 本（前の版は 13 本）。消えた PR: P5b（起動の前後の見分けと壊す動作）、P6（回転）、P7c（`doctor --start`）、P5c（watchdog。〔Y5 未決〕。(a) なら `m3-watchdog` を、`internal/cli/hub.go` を触るので P10 の後、P9 の前に足し、11 本）。新しい PR: P10（stop の口。U2）。縮んだ PR: P2（fd からの写しがない）、P4（`ProcessStart`、`BootTime`、見分けがなく、`OnSpawn` と偽物だけ）。
+- 10 本（前の版は 13 本）。消えた PR: P5b（起動の前後の見分けと壊す動作）、P6（回転）、P7c（`doctor --start`）、P5c（watchdog。〔Y5 = (c)〕）。新しい PR: P10（stop の口。U2）。縮んだ PR: P2（fd からの写しがない）、P4（`ProcessStart`、`BootTime`、見分けがなく、`OnSpawn` と偽物だけ）。
 
 ### 12.2 波と並び
 
@@ -837,9 +839,9 @@ func CompletePath(env []string, dirs []string) []string
 
 ## 13. 判断点
 
-誰が決めたかで分ける。どれも、選択肢、引き換え、決め（か推奨）と理由を残す。番号は、前の版の判断点（C2、S1 など）を括弧に添えた。
+誰が決めたかで分ける。どれも、選択肢、引き換え、決めと理由を残す。番号は、前の版の判断点（C2、S1 など）を括弧に添えた。
 
-### 13.1 ユーザーが決めたこと（2026-12-07）
+### 13.1 ユーザーが決めたこと（U1〜U4 は 2026-12-07、Y2〜Y9 の6件は 2026-12-08）
 
 **U1 残った upstream（前の版の C2 と K1）**
 - 選択肢: C2 (a) 何もせずに知らせる。(b) 確かめる仕組みを入れて消す（Linux の exec は pidfd で頭の子に signal、macOS の exec は知らせるだけ、docker は `--cidfile` の ID と daemon の確かめで消す）。(c) docker だけ (b)。K1 (a) 完了条件を「見分けて知らせる」に狭める。(b) 狭めない（C2 (b) が要り、それでも macOS の exec、記録の前の kill -9、前景の hub では成り立たない）。(c) docker だけ消す。
@@ -860,6 +862,53 @@ func CompletePath(env []string, dirs []string) []string
 - 選択肢: (a) 静的な確かめだけ。(b) secret なしで起動してみる。(c) 毎回、承認つきで起動する。(d) 既定は (a)、`doctor --start` で (c)。
 - 引き換え: (a) は起動して初めて分かる問題を見つけない。(d) は起動と後始末の契約（Codex の B11）が要る。
 - **決め: M4 に回す。** M3 の `doctor` は、起動を伴わない確かめだけ。言い方は §13.2（3回目のレビューの後）。README §8 の「起動試験」を M4 に直す（§16）。本文は §7.5。
+
+次の6件は、2026-12-08 にユーザーが決めた（どれも、作者が推奨した案）。
+
+**Y2 本文の読みの期限**（依る所: §1.1、§4.7、§10.2、§12.1 の P3、§16）
+- 問い: 本文を送りかけて止まったクライアントがいると、hub は idle で終わらない。期限を付けるか。
+- (a) 付けない。relay は本文を一度に書き切る。開いた SSE も hub を生かすので、`idle_timeout` はどのみち token の寿命の絶対の上限ではない（README に書く）。
+- (b) 本文だけに 60 秒。穴を1つふさぐ。`Drain` との順番を守る実装が要る。60 秒は測っていない。
+- (c) (b) の期限を config で変えられるようにする（既定は付けないか 60 秒）。
+- (d) idle の判定でだけ、本文の途中の要求を、一定の時間の後に数えない。
+- **決め (a)（2026-12-08）。** 理由: 足しても、守りは絶対にならない。触れる: D51、README §6.3、§7。
+
+**Y3 idle の時計**（依る所: §3.2 の `Clock`、§4.3、§11.2、§11.6 の 3、§12.1 の P3、§16）
+- 問い: Mac が眠っている間と、時計が飛んだときに、idle の時間をどう数えるか。
+- (a) 壁時計。眠りも数える。時計が戻ると、その分だけ長く token を持つ。
+- (b) monotonic。時計の飛びには強い。眠りの間に進まないなら【推】、起きてから、さらに `idle_timeout` だけ持つ。
+- (c) 両方で数え、どちらかが超えたら idle。基準は同時に取った2つの時刻。眠りと後ろへの飛びが重なると延びうる、と限って書く。
+- **決め (c)（2026-12-08）。** 理由: token の寿命が延びる向きの誤りを、重なりのとき以外は防ぎ、誤りは早く止まる側に寄る。触れる: README §6.3、§7。
+
+**Y4 起動の途中の hub への `stop`**（依る所: §7.3 の「答えない」、§11.3、§11.6 の 2、§16）
+- 前提: 承認を待つ間、hub は socket を持たない。idle で止まる間も、同じに見える（§4.5）。
+- (a) 今の config から relay と同じ予算（既定 131/140 秒。`ready_timeout` の上限 5 分では 401/410 秒）まで待ち、待つ間に `ok` の答えがあれば止まれの要求を送る（止めるのは、POST を受けた hub。§7.3）。config がない古い key と `--all` では (b)。
+- (b) すぐ「起動か停止の途中」と知らせる。黙って lock を持つ hub は、起動の途中なら後で token を持ちうるが、止まる途中のこともあり、どちらかは分からない。
+- (c) 短く待つ（10 秒など）。承認待ちには足りない。
+- **決め (a)（2026-12-08）。** 理由: `stop` の目的は、いまの token を捨てること。引き換え: `stop` が2分以上戻らないことがある（待つことを1行出す）。触れる: README §8。
+
+**Y5 watchdog**（依る所: §0.1 の R6、§1.1、§6.3、§12.1 の P5c と本数、§16）
+- 問い: 止める途中で固まった hub を、期限で強制的に終わらせる口を作るか。
+- (a) 作る。始めるのは、取り消し（signal と stop の要求）、`Run` が自分で止めると決めたとき、listen の失敗のとき。`StopBudget` + 5 秒で、何も書かずに 4。`Start*` の中と、運転中の確認の latch の中で始まる後始末は範囲の外、と書く。
+- (b) (a) に加えて、upstream の package に「止め始めた」を知らせる口。
+- (d) 3回目の signal で 4（D44 の変更）。
+- (c) 作らない。relay が起動した hub はログをファイルに書くので、stderr では詰まらない。upstream の停止（D37）、shutdown（2 秒）、`Serve` の戻り（5 秒）には上限がある。ただし `Drain` の最後の待ちには期限がない【読】。固まりやすいのは前景の hub の stderr で、そこには人がいる（SIGKILL。D44 の引き換えのまま）。
+- **決め (c)（2026-12-08）。** 理由: 要求に当たる場面がほぼ前景だけ。P5c と `OnStopping` の契約が消える。引き換え: `Drain` の最後の待ちと、記録の書き込みが戻らない場合は残る（切り離した hub が state の I/O で固まる場合を含む）。固まった hub は、stop の要求に答えることも答えないこともあり、`stop` は時間切れを知らせるだけ。時間切れから、hub が生きているとも、答えられないとも言えない。触れる: D44、README §12 の M3 の「検討する」の結論。
+
+**Y8 `logs` が既定で出すもの**（依る所: §3.5、§7.4、§10.2、§16）
+- 問い: `hub.log` には、upstream の出力と、伏せきれない値（短い値、形を変えた値、config に直に書いた token）が入りうる。既定で全部を出すか。
+- (a) 全部を出す。ファイルの中身を見せることだ、と README に書く。
+- (b) 既定は、hub が書いた行だけ。slog の行から msg が `upstream output` の行を除き、`reading a secret failed` の `detail` 欄を落とす。`mcp-repo-relay: ` で始まる行は残し、形のない行は除く。`--raw` で全部。
+- (c) (b) だけで、`--raw` は作らない（全部を見るなら `cat`）。
+- **決め (b)（2026-12-08）。** 理由: `logs` は案内される経路で、エージェントも使う。ファイルは利用者のもので `cat` でも読めるので、守りの壁ではなく、既定で外に出る量を減らすもの。触れる: D34、README §7、§8。
+
+**Y9 持ち越しの記録の項目を、いつ外すか**（依る所: §5.3、§5.4、§12.1 の P2、§16）
+- 問い: 残りを手で片づけた後、その知らせを止めるのは誰か。
+- (a) 利用者が手で消すのは `leftovers` だけ（`respawns` と同じ。知らせの行に消し方を書く）。`meta.json` は消させない（消す間に relay が hub を起動すると、新しい記録を消しうる）。消すと `dropped` も含めて全部を片づけたことになる。注意として「その server を使う session がないときに」と書く。引き換え: まれな入れ違いで、足されたばかりの項目を失いうる。自動では外さない。
+- (b) lock を持ち、記録を読み直してから項目を消す、小さなコマンド。作らずに lock を取る口が要り、`ps` と `doctor` の「読むだけ」の外に、書くコマンドが1つ増える。
+- (c) 自動（exec だけ）: lock を持つ者が、pid がないと確かめた exec の項目を外す。頭の子がなくても子孫が残りうる（§5.1）ので、「ない」は子孫の不確かさを消さない。docker は (a) のまま（いまの daemon は、別の daemon の手がかりを消せない）。
+- 次の hub が起動のときに調べて外す形は O-2 の外なので、選択肢に入れない。
+- **決め (a)（2026-12-08）。** 理由: `ps` と `doctor` を読むだけに保てる。daemon を見分けられない問題も起きない。引き換え: 片づけた後も、消すまで、起動のたびに WARN が1行出る。消す前に、その server を使う session がなくなるのを待つ必要がある。触れる: README §6.1、§12 の完了条件。
 
 ### 13.2 オーケストレーターが決めたこと（2026-12-07）
 
@@ -908,7 +957,7 @@ func CompletePath(env []string, dirs []string) []string
 - hub の WARN は、数と「`doctor` を見よ」だけの固定の行。詳しいことは `ps` と `doctor`（§5.4）。
 - 消し方の案内に、`docker inspect` の生の出力や `ps -o command` を使わない（token が出うる。README §7）。見分けられなければ、案内は「分からない」で終える（§5.4）。
 - Y10 の限り（`.rejected` は直近の1つだけ。名前の変更に失敗したら 1）を書き、約束を弱める（§5.3）。
-- Y9 の選択肢を、手で消すときの入れ違いが分かる形に直す（§13.3）。
+- Y9 の選択肢を、手で消すときの入れ違いが分かる形に直す（いまは §13.1）。
 
 **4回目のレビュー（Codex）の後の決め（2026-12-07）**
 - **`stop <name>` の相手は、POST を受けた時点で、この state dir の socket を持っている hub。その pid は 202 の答えの pid。** POST の前の health は相手を選ばない（表示と Y4 の待ちだけ）。前に見た health の pid と 202 の pid が違っても誤りにせず、1行で知らせる。理由: 利用者が頼んだのは「この repo の、この server の hub を止める（いまの token を捨てる）」で、入れ替わった後の hub を止めても頼まれたことに合う。「同じ接続で health と POST」は要らない（§7.3）。
@@ -923,54 +972,9 @@ func CompletePath(env []string, dirs []string) []string
 **5回目のレビュー（Codex）の後の決め（2026-12-07）**
 - **プログラムの出力（`ps`、`doctor`、`stop`、hub の WARN）には、`docker rm -f` を出さない。** 出すのは、記録のコンテナ名と、「確かめ方と消し方は README の該当の節」という案内まで。確かめ方と `docker rm -f <name>` は、README と手順書に「その hub が使った Docker の上で」の条件つきで書く。理由: プログラムは、その hub が使った Docker の daemon を確かめられない（記録も label も daemon を示さない）（§5.4、§16）。
 
-### 13.3 未決（ユーザーに聞いている）
+### 13.3 未決
 
-答えが届いたら、印を「ユーザーが決めた（日付）」に替え、推奨と違えば、〔Y? 未決〕の印の所を直す。
-
-**Y2 本文の読みの期限**（依る所: §1.1、§4.7、§10.2、§12.1 の P3、§16）
-- 問い: 本文を送りかけて止まったクライアントがいると、hub は idle で終わらない。期限を付けるか。
-- (a) 付けない。relay は本文を一度に書き切る。開いた SSE も hub を生かすので、`idle_timeout` はどのみち token の寿命の絶対の上限ではない（README に書く）。
-- (b) 本文だけに 60 秒。穴を1つふさぐ。`Drain` との順番を守る実装が要る。60 秒は測っていない。
-- (c) (b) の期限を config で変えられるようにする（既定は付けないか 60 秒）。
-- (d) idle の判定でだけ、本文の途中の要求を、一定の時間の後に数えない。
-- **推奨 (a)。** 理由: 足しても、守りは絶対にならない。触れる: D51、README §6.3、§7。
-
-**Y3 idle の時計**（依る所: §3.2 の `Clock`、§4.3、§11.2、§11.6 の 3、§12.1 の P3、§16）
-- 問い: Mac が眠っている間と、時計が飛んだときに、idle の時間をどう数えるか。
-- (a) 壁時計。眠りも数える。時計が戻ると、その分だけ長く token を持つ。
-- (b) monotonic。時計の飛びには強い。眠りの間に進まないなら【推】、起きてから、さらに `idle_timeout` だけ持つ。
-- (c) 両方で数え、どちらかが超えたら idle。基準は同時に取った2つの時刻。眠りと後ろへの飛びが重なると延びうる、と限って書く。
-- **推奨 (c)。** 理由: token の寿命が延びる向きの誤りを、重なりのとき以外は防ぎ、誤りは早く止まる側に寄る。触れる: README §6.3、§7。
-
-**Y4 起動の途中の hub への `stop`**（依る所: §7.3 の「答えない」、§11.3、§11.6 の 2、§16）
-- 前提: 承認を待つ間、hub は socket を持たない。idle で止まる間も、同じに見える（§4.5）。
-- (a) 今の config から relay と同じ予算（既定 131/140 秒。`ready_timeout` の上限 5 分では 401/410 秒）まで待ち、待つ間に `ok` の答えがあれば止まれの要求を送る（止めるのは、POST を受けた hub。§7.3）。config がない古い key と `--all` では (b)。
-- (b) すぐ「起動か停止の途中」と知らせる。黙って lock を持つ hub は、起動の途中なら後で token を持ちうるが、止まる途中のこともあり、どちらかは分からない。
-- (c) 短く待つ（10 秒など）。承認待ちには足りない。
-- **推奨 (a)。** 理由: `stop` の目的は、いまの token を捨てること。引き換え: `stop` が2分以上戻らないことがある（待つことを1行出す）。触れる: README §8。
-
-**Y5 watchdog**（依る所: §0.1 の R6、§1.1、§6.3、§12.1 の P5c と本数、§16）
-- 問い: 止める途中で固まった hub を、期限で強制的に終わらせる口を作るか。
-- (a) 作る。始めるのは、取り消し（signal と stop の要求）、`Run` が自分で止めると決めたとき、listen の失敗のとき。`StopBudget` + 5 秒で、何も書かずに 4。`Start*` の中と、運転中の確認の latch の中で始まる後始末は範囲の外、と書く。
-- (b) (a) に加えて、upstream の package に「止め始めた」を知らせる口。
-- (d) 3回目の signal で 4（D44 の変更）。
-- (c) 作らない。relay が起動した hub はログをファイルに書くので、stderr では詰まらない。upstream の停止（D37）、shutdown（2 秒）、`Serve` の戻り（5 秒）には上限がある。ただし `Drain` の最後の待ちには期限がない【読】。固まりやすいのは前景の hub の stderr で、そこには人がいる（SIGKILL。D44 の引き換えのまま）。
-- **推奨 (c)。** 理由: 要求に当たる場面がほぼ前景だけ。P5c と `OnStopping` の契約が消える。引き換え: `Drain` の最後の待ちと、記録の書き込みが戻らない場合は残る（切り離した hub が state の I/O で固まる場合を含む）。固まった hub は、stop の要求に答えることも答えないこともあり、`stop` は時間切れを知らせるだけ。時間切れから、hub が生きているとも、答えられないとも言えない。触れる: D44、README §12 の M3 の「検討する」の結論。
-
-**Y8 `logs` が既定で出すもの**（依る所: §3.5、§7.4、§10.2、§16）
-- 問い: `hub.log` には、upstream の出力と、伏せきれない値（短い値、形を変えた値、config に直に書いた token）が入りうる。既定で全部を出すか。
-- (a) 全部を出す。ファイルの中身を見せることだ、と README に書く。
-- (b) 既定は、hub が書いた行だけ。slog の行から msg が `upstream output` の行を除き、`reading a secret failed` の `detail` 欄を落とす。`mcp-repo-relay: ` で始まる行は残し、形のない行は除く。`--raw` で全部。
-- (c) (b) だけで、`--raw` は作らない（全部を見るなら `cat`）。
-- **推奨 (b)。** 理由: `logs` は案内される経路で、エージェントも使う。ファイルは利用者のもので `cat` でも読めるので、守りの壁ではなく、既定で外に出る量を減らすもの。触れる: D34、README §7、§8。
-
-**Y9 持ち越しの記録の項目を、いつ外すか**（依る所: §5.3、§5.4、§12.1 の P2、§16）
-- 問い: 残りを手で片づけた後、その知らせを止めるのは誰か。
-- (a) 利用者が手で消すのは `leftovers` だけ（`respawns` と同じ。知らせの行に消し方を書く）。`meta.json` は消させない（消す間に relay が hub を起動すると、新しい記録を消しうる）。消すと `dropped` も含めて全部を片づけたことになる。注意として「その server を使う session がないときに」と書く。引き換え: まれな入れ違いで、足されたばかりの項目を失いうる。自動では外さない。
-- (b) lock を持ち、記録を読み直してから項目を消す、小さなコマンド。作らずに lock を取る口が要り、`ps` と `doctor` の「読むだけ」の外に、書くコマンドが1つ増える。
-- (c) 自動（exec だけ）: lock を持つ者が、pid がないと確かめた exec の項目を外す。頭の子がなくても子孫が残りうる（§5.1）ので、「ない」は子孫の不確かさを消さない。docker は (a) のまま（いまの daemon は、別の daemon の手がかりを消せない）。
-- 次の hub が起動のときに調べて外す形は O-2 の外なので、選択肢に入れない。
-- **推奨 (a)。** 理由: `ps` と `doctor` を読むだけに保てる。daemon を見分けられない問題も起きない。引き換え: 片づけた後も、消すまで、起動のたびに WARN が1行出る。消す前に、その server を使う session がなくなるのを待つ必要がある。触れる: README §6.1、§12 の完了条件。
+未決の判断点はない（2026-12-08）。
 
 ## 14. 作者が決めた細部
 
@@ -1018,21 +1022,21 @@ func CompletePath(env []string, dirs []string) []string
 
 ### 15.1 未決のこと
 
-- §13.3 の6件（Y2、Y3、Y4、Y5、Y8、Y9）。
+- 判断点の未決はない（Y2、Y3、Y4、Y5、Y8、Y9 は 2026-12-08 にユーザーが決めた。§13.1）。
 - `hub.log` を追記で開く所（relay の `spawn`）にも、待たない open と通常のファイルの確かめを当てるか。FIFO なら open で止まりうる【推】。M2-16 は読み取りの項目で、骨子にないので入れていない。
 - CLAUDE.md のレイアウトの行に `internal/ops` を足すことは、実装の PR のときにユーザーに聞く。
 - §4.4 の優先の重なりは、P3 のテストで確かめる。
 
 ### 15.2 危険
 
-- 記録の書き込み（`writeFileAtomic` の fsync）に期限がない。ファイルシステムが固まると、起動も停止も固まる【推】。〔Y5 未決〕 (c) では、強制で終わらせる口もない。
+- 記録の書き込み（`writeFileAtomic` の fsync）に期限がない。ファイルシステムが固まると、起動も停止も固まる【推】。〔Y5 = (c)〕 なので、強制で終わらせる口もない。
 - 記録の読み書きが relay の `startBudgetMargin` 5 秒に収まるのは【推】（§2.3）。
-- 〔Y3 未決〕 (c) でも、眠りと後ろへの飛びが重なると、idle が延びる。
+- 〔Y3 = (c)〕 でも、眠りと後ろへの飛びが重なると、idle が延びる。
 - 起動のたびに `meta.json` を書くので、state dir が書けない環境では M2 より早く失敗する。M2 も `respawns` と `start-failed` を書くので、新しい要件ではない。
-- 残りの片づけは利用者の手（U1）。気づくのは、WARN の行、`ps`、`doctor` から。〔Y9 未決〕 (a) では、消すまで WARN が出続ける。
+- 残りの片づけは利用者の手（U1）。気づくのは、WARN の行、`ps`、`doctor` から。〔Y9 = (a)〕 なので、消すまで WARN が出続ける。
 - `stop` の +10 秒と、`/_relay/stop` の本文の上限 1 KiB は、測っていない。
 - 止まれの要求か signal と、確認の失敗が重なると、取り消しが勝ち、口 (iii) が出ないことがある（M2 の決まりのまま。§6.1）。そのとき relay は hub を起動し直しうる。新しい hub は新しい upstream を起動し、その port の持ち主を確かめる【推】。
-- `leftovers` を手で消す間に hub が起動すると、足されたばかりの項目を失いうる（〔Y9 未決〕 (a) の引き換え。§5.3）。
+- `leftovers` を手で消す間に hub が起動すると、足されたばかりの項目を失いうる（〔Y9 = (a)〕 の引き換え。§5.3）。
 
 ### 15.3 M4 と M5 への申し送り
 
@@ -1041,7 +1045,7 @@ func CompletePath(env []string, dirs []string) []string
 
 ## 16. README に入れる変更（P8 で入れる）
 
-〔未決〕の印の行は、答えに合わせて直す。D の番号は、P8 のときに D76 から振る。
+〔Y? = (x)〕の印の行は、ユーザーが決めた答え（2026-12-08）で書いた。D の番号は、P8 のときに D76 から振る。
 
 | 節 | いまの文（要旨） | 変える形 | 依る決め |
 |---|---|---|---|
@@ -1054,35 +1058,35 @@ func CompletePath(env []string, dirs []string) []string
 | §5.2 `lifecycle.idle_timeout` | 正の値 | 「正の値。数分より短い値は勧めない（起動し直しの上限に当たりうる）」 | O-3 の I3 |
 | §6.1 key の箇条 | 古い hub は idle timeout で消える（M3。いまは終わらない） | 括弧を外す | — |
 | §6.1 `hub.log` | 大きさの上限と回転は、まだない（M3） | 回転はない。大きさは `ps` と `doctor` が出す。回転は M4 で量を測ってから決める | U3 |
-| §6.1 `hub.pid` と `meta.json` | M3 の `ps` と `stop` で要るなら足す | `meta.json`（いまの hub の記録。secret なし）、`leftovers`（持ち越しの記録）、`*.rejected`（読めなかった記録）を並べに足す。書くのは lock を持つ hub だけ、プログラムは消さない、手で消してよいのは `leftovers` だけ（〔Y9 未決〕）。`.rejected` は直近の1つだけ。`hub.pid` は作らない | U1、Y10、〔Y9 未決〕 |
+| §6.1 `hub.pid` と `meta.json` | M3 の `ps` と `stop` で要るなら足す | `meta.json`（いまの hub の記録。secret なし）、`leftovers`（持ち越しの記録）、`*.rejected`（読めなかった記録）を並べに足す。書くのは lock を持つ hub だけ、プログラムは消さない、手で消してよいのは `leftovers` だけ（〔Y9 = (a)〕）。`.rejected` は直近の1つだけ。`hub.pid` は作らない | U1、Y10、〔Y9 = (a)〕 |
 | §6.2 の 4 の spawn の引数 | `--lock-fd 3` まで | `--state-dir <dir>` を足す | O-3 の C1 |
 | §6.2 の kill -9 の段落 | 残った upstream は残る（M3 の掃除） | 「残る。手がかりは記録され、次の hub が `hub.log` に数で、`ps` と `doctor` が中身と消し方の案内つきで知らせる（見分けられないものは「分からない」）。自動では消さない。記録されない場合がある（設計メモ §5.5）」 | U1 |
-| §6.3 idle の箇条 | ここから下は M3 で入れる | `last_request` の定義と基準、時計（〔Y3 未決〕）、判定の所と優先、止め方（listener を先に閉じる）と、その後の要求の扱い（条件つき）、終了コード 0、固定の行、本文の期限（〔Y2 未決〕） | Y1、O-3 の I1、〔Y2 未決〕、〔Y3 未決〕 |
+| §6.3 idle の箇条 | ここから下は M3 で入れる | `last_request` の定義と基準、時計（〔Y3 = (c)〕）、判定の所と優先、止め方（listener を先に閉じる）と、その後の要求の扱い（条件つき）、終了コード 0、固定の行、本文の期限（〔Y2 = (a)〕） | Y1、O-3 の I1、〔Y2 = (a)〕、〔Y3 = (c)〕 |
 | §6.3 起動し直しの上限 | — | idle の後の起動し直しも数えることを一文 | O-3 の I3 |
 | §7 hub が受けるリクエスト | `/mcp` と `/_relay/health` に限る | `/_relay/stop` を足し、socket に届く同じユーザーのプロセスなら誰でも hub を止められること（kill できる範囲と同じ） | U2 |
-| §7 長寿命の token | `idle_timeout` と `stop` は、どちらも M3 | 入った。`idle_timeout` は絶対の上限でない（開いた応答と、〔Y2 未決〕 の本文）。`stop` は `/_relay/stop` で止める | U2、〔Y2 未決〕 |
+| §7 長寿命の token | `idle_timeout` と `stop` は、どちらも M3 | 入った。`idle_timeout` は絶対の上限でない（開いた応答と、〔Y2 = (a)〕 の本文）。`stop` は `/_relay/stop` で止める | U2、〔Y2 = (a)〕 |
 | §7 新しい行「残った upstream」 | — | kill -9 の後の upstream は自動では消さず知らせる。確かめられない相手に signal を送らない決まり（O-1）と、その範囲。docker の確かめ方（`docker ps --filter label=... --format '{{.Names}}'`）と消し方（`docker rm -f <name>`）を、「その hub が使った Docker の上で」の条件つきで書く。プログラムはこのコマンドを出さず、この節を指す（`docs/manual-test.md` にも同じ条件で） | U1、§13.2 の5回目 |
 | §8 `ps` | 稼働中の hub を一覧表示（欄） | 動いている hub、残りがありうるもの、読めないものの一覧。欄に状態と `hub.log` の大きさ | O-3 の O2、U3 |
-| §8 `stop` | hub を停止する | `/_relay/stop` で止まってもらい（送るのは1回）、lock が空くまで見る。起動の途中の hub の扱い（〔Y4 未決〕）。残りは消さない | U2、〔Y4 未決〕 |
-| §8 `logs` | hub の log を表示する | 相手の選び方。既定で出すものと `--raw`（〔Y8 未決〕） | Y7、〔Y8 未決〕 |
+| §8 `stop` | hub を停止する | `/_relay/stop` で止まってもらい（送るのは1回）、lock が空くまで見る。起動の途中の hub の扱い（〔Y4 = (a)〕）。残りは消さない | U2、〔Y4 = (a)〕 |
+| §8 `logs` | hub の log を表示する | 相手の選び方。既定で出すものと `--raw`（〔Y8 = (b)〕） | Y7、〔Y8 = (b)〕 |
 | §8 `doctor` | upstream の起動試験を含む | 起動試験を外して「（M4）」と書く。起動を伴わない確かめの一覧 | U4 |
 | §8 `hub` の引数と内部用のフラグ | `--lock-fd` など | `[--state-dir <dir>]`（任意。`--lock-fd` と同じ `hub.lock` であること、作業フォルダの root から計算し直した key が合うことを確かめる。結びつけた hub だけが記録を書き、socket も合えば `/_relay/stop` を受ける） | O-3 の C1 |
 | §8 いま動くもの | `ps`、`stop`、`logs`、`doctor`、`init` は not implemented で 1 | 4つは動く。`init` は M4 | — |
 | §8 新しい表 | — | 運用コマンドの終了コード（§7.6） | Y6 |
 | §8 hub の終了コード 0 | 取り消しで止まり、後始末も済んだ | 「取り消し（signal、`/_relay/stop`）か idle で止まり、後始末も済んだ」 | Y1、U2 |
 | §8 D48 の箇条の末尾 | `stop` は M3。消すのは M3 | `stop` は hub の親でなく終了コードを受け取れないので、記録で知らせる。プロセスとコンテナは自動では消さない | U1 |
-| §8 signal の箇条 | — | `/_relay/stop` の受け付けは最初の signal と同じに扱い、その後の signal は2回目以降（D44）。強制終了の口の結論（〔Y5 未決〕） | U2、〔Y5 未決〕 |
+| §8 signal の箇条 | — | `/_relay/stop` の受け付けは最初の signal と同じに扱い、その後の signal は2回目以降（D44）。強制終了の口の結論（〔Y5 = (c)〕） | U2、〔Y5 = (c)〕 |
 | §10 の D の行（全部） | — | **文面は変えず、末尾に注を添える**。中身は下の行と、新しい D | ユーザーの決定（2026-12-07） |
 | §10 D21 | 受けるパスは `/mcp` と `/_relay/health` | 注: 「M3 で `/_relay/stop` を足した（POST だけ。state dir と socket の結びついた hub だけが受け、本文の key が合えば signal と同じ手順で止まり始める。upstream に渡さず、ヘッダを注入しない。socket に届く同じユーザーのプロセスなら誰でも止められる）。新しい D」。ヘッダの決まりは変えない | U2 |
 | §10 D37 | hub が止まるまでの全体の上限（exec 約 28 秒、docker 約 48 秒） | 注: 「28 / 48 秒は段ごとの待ちの予算の和で、全体の上限ではない。期限のない待ち（`Drain` の最後、記録の fsync）がある（設計メモ §4.5、§6.3）」 | §13.2 の4回目 |
 | §8 hub の停止の上限の箇条 | 全体の上限は、既定で exec 約 28 秒、docker 約 48 秒 | 「全体の上限」を「待ちの予算の和（期限のない待ちを除く）」に。数字は変えない。§12 の M2、M3 の同じ言い方もそろえる | §13.2 の4回目 |
-| §10 D44 | 強制終了の口は M3 で検討する | 注: 結論の一文（〔Y5 未決〕。(c) なら「作らない」と理由と残るもの） | 〔Y5 未決〕 |
+| §10 D44 | 強制終了の口は M3 で検討する | 注: 結論の一文（〔Y5 = (c)〕: 「作らない」と理由と残るもの） | 〔Y5 = (c)〕 |
 | §10 D48 | 待つ側（relay、`stop`）は残りを探す | 注: `stop` は終了コードでなく記録で知らせる | U1 |
 | §10 D50 | 掃除（M3）の手がかり | 注: 「M3 では知らせるだけの手がかり。記録の名前（乱数を含む）と label が合えば、その hub が使った Docker の上でだけ、その記録のコンテナ」 | U1 |
 | §10 D20、D29 | 実装の形は M3 で決める | 注: 決まった形（§8.1）を指す一文 | O-3 の H1 |
 | §10 D30 | — | 変えない（0 の意味は §8 の表に足すだけ） | Y1 |
 | §10 新しい D | — | U1〜U4、Y1、Y6、Y7、Y10、O-1 の範囲と signal 0、§13.2 のそのほかの決め、Y2〜Y5、Y8、Y9 の答え | 全部 |
-| §12 の M3 | 着手の前の箇条と完了条件 | 「完了」にし、このメモを指す。掃除の箇条を「知らせる」に、`stop` の案を U2 の形に、watchdog の「検討する」に結論（〔Y5 未決〕）。完了条件を §5.5 の文面に | U1、U2、〔Y5 未決〕 |
+| §12 の M3 | 着手の前の箇条と完了条件 | 「完了」にし、このメモを指す。掃除の箇条を「知らせる」に、`stop` の案を U2 の形に、watchdog の「検討する」に結論（〔Y5 = (c)〕）。完了条件を §5.5 の文面に | U1、U2、〔Y5 = (c)〕 |
 | §12 の M4 | — | 足す: `hub.log` の量を測って回転を決める、`doctor` の起動試験、§11.6 の手順 | U3、U4 |
 | §14.1 | PATH の補完が入ったら、補うフォルダを差し替える | 差し替えの口の名前（`completeDirs`）と、`TestMain` が空にすること | O-3 の H1 |
 
