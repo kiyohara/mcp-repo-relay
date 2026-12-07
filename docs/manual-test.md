@@ -52,6 +52,8 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 15 | `op` が成功したとき（終了コード 0）、自分の process group に補助のプロセスを残すか | hub（または 13 の代用の形）から `op read "$REF"` を承認し、`op` が終わった直後に、その process group の残りを、pgid の列で絞って見る（`ps -axo pid,pgid,stat,command \| awk -v g=<pgid> '$2 == g'`）。hub は、成功の経路では group を kill しない（README §12 の M4）。残る場合は、hub が出力の読み取りを待つ時間（`KillGrace` + 1 秒）で戻るか、その時間を縮められるかも記録する | |
 | 16 | TTY のない hub から呼んだ `op` が、`/dev/tty` を開こうとして SIGTTIN で止まらないか | 13 と同じ形で起動する。hub は `op` を背景の process group で、stdin を `/dev/null` にして起動する。承認を待つ間に `op` の状態（`ps -o stat`。`T` なら止まっている）を見る。止まると、hub には secret の解決の時間切れに見える | |
 
+M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動する（新しい session の leader で、制御端末を持たない。README §6.2）ようになったので、13 と 16 は、relay が起動した hub で行う（下の §5 の #45 の形で relay を起動すると、hub はこの形で起動される。README §11-4）。`nohup` の代用の形は、hub がなかったときのためのもの。
+
 ## 2. 偽の `docker` コマンドが想定した挙動を、本物の Docker と照合する
 
 偽の `docker` コマンド（[test-doubles.md](test-doubles.md) の §6）は、設計メモ（[design/m1-hub.md](design/m1-hub.md) の §5.3）とそのレビューで測った Docker の挙動に合わせてあり、測っていない点は推測で作ってある。本物の Docker を hub 経由で動かすのは M4。違っていたら、偽物、テスト、test-doubles.md の §6.5 を直す。
@@ -501,3 +503,28 @@ rm /Users/Shared/mrr-other.pl
 | 42 | 2 の plain / rp: 3 の any（bind、接続の数）: 4 の v6only（bind、接続の数）: |
 | 43 | |
 | 44 | |
+
+## 5. relay と、本物の MCP host、本物の `git`、本物の upstream（M4）
+
+M2 の relay のうち、自動テストで見られないもの（設計メモ [design/m2-relay.md](design/m2-relay.md) の §16 の「M4 への申し送り」）。自動テストは、偽の `git`、op のモック、偽 upstream、偽の `docker` で確かめている（README §12 の M2）。ここに挙げるのは項目と要点で、手順の細部（config、使う host の版、本物の `op` を呼ぶ順）は M4 で決めて、この節に書き足す。
+
+**いつ行うか:** M4。relay を起動すると hub が起動され、config に `op://` の参照があれば、本物の `op` が呼ばれる。本物の `op` を呼ぶ項目（#45、#46、#50〜#52 と、上の #13、#16 を relay の形で行うとき）は、ユーザーの確認を得て、ユーザーが在席しているときに行う。#47〜#49 は key と `git` の振る舞いを見るだけなので、`[secrets]` のない config（§4 と同じく、ダミーの token を直接書く）で行う。`op://` のある config で行うなら、同じくユーザーの確認が要る。
+
+### 決まり
+
+- **本物の `op` は、ユーザーの確認を得てから呼ぶ**（CLAUDE.md）。token の値を、画面、ログ、記録に出さない。
+- E2E リポジトリへの write を伴う手順は、ここには置かない（README §12 の M4 の E2E で扱う）。
+- 終わったら、起動した hub を止める（`stop` は M3）。止め方は、health の `pid` に SIGTERM を送る: `curl -s --unix-socket "<state dir>/hub.sock" http://hub/_relay/health` の `pid`（socket が代わりの置き場所にあるときは、state dir の `socket-path` に書かれたパス）。state dir は README §6.1。`hub.lock` は消さない。
+
+### 確かめる項目
+
+| # | 確かめること | 手順の要点 | 期待する結果 | 実測（版、日付） |
+|---|---|---|---|---|
+| 45 | 本物の MCP host から relay を起動して使う（Claude Code、Codex、Cursor（IDE）、cursor-agent のそれぞれ） | リポジトリの host の設定（README §5.1 の例）に relay を書き、host から tool を一覧して1つ呼ぶ。続けて、同じリポジトリで2つ目のセッション（別の host でもよい）を開き、同じことをする | どの host でも tool が使える。1Password の承認は最初のセッションだけ（2つ目は動いている hub を使う）。host が渡す環境で state dir が分かれれば（README §6.1 の注意）、承認は2回になる。そのときは、どの host とどの host が分かれたかを記録する | |
+| 46 | host が起動の途中で relay を打ち切っても、hub は起動を続け、次の relay がそれを使う（設計メモの C3。README §10 の D62） | 承認ダイアログを出したまま、host の起動の待ちを超えるまで放置する（Codex は `startup_timeout_sec` を既定の 10 秒のままにすると当たる見込み）。host が relay を打ち切ったら承認し、host で server を起動し直す。各 host が何秒で打ち切るか、打ち切った後に自分で起動し直すかも記録する | 承認は1回。起動し直した relay は、動いている hub を使う（起動中なら `waiting for the hub for "<name>" that another session is starting` を出して待つ）。hub は1つ | |
+| 47 | 本物の `git` で、key が期待どおりか（worktree、サブフォルダ、submodule、symlink の root） | それぞれのフォルダを cwd にして、`--root` なしで relay を起動する（host から、または端末から）。できた state dir の key と、hub の数を見る | key は `git rev-parse --show-toplevel` が返すフォルダ（symlink を解いた realpath）で決まる。サブフォルダは repo root と同じ key、worktree は別の key（README §6.4）。submodule と symlink の root は、結果を記録する | |
+| 48 | macOS の大文字と小文字を区別しないファイルシステムで、`--root` の書き方で key が分かれるか | 同じフォルダを、大文字と小文字だけが違う2つの `--root` で指定して、relay を起動する | 結果を記録する。別の key になれば hub が2つになる（承認が二重。壊れはしない。設計メモの §16 の「key のゆれ」）。直すかは、結果を見て決める | |
+| 49 | Command Line Tools のない Mac で、relay が `/usr/bin/git` を呼んだときに何が起きるか | GUI から起動した host（狭い PATH）から、`--root` なしで relay を起動する | 結果を記録する（Command Line Tools の案内のダイアログが出うる。推測。設計メモの §16）。`--root` を書けば、relay は `git` を呼ばない | |
+| 50 | 運転中に upstream が終わった後、tool を使ったときに承認が出て、成功する（D64） | hub が動いている間に upstream を終わらせる（docker ならコンテナを止める。手順の細部は M4 で決める）。その後、host から tool を呼ぶ | tool を呼んだときに承認が出て、承認すると成功する。state dir の `respawns` に1行増える | |
+| 51 | 起動し直しの上限（key ごとに 10 分に 3 回）の窓の長さと回数が、本物の upstream（github-mcp-server）の落ち方に合うか | M4 の E2E と日々の利用で、`hub.log`（hub が終わった理由）と `respawns` を集める | 窓の長さと回数を直すかを決める（D64 の限定。README §6.3） | |
+| 52 | github-mcp-server が idle の接続を閉じる瞬間に要求が重なって、502（`upstream_unreachable`）が実際に起きるか（D66） | 間を空けて（数分おきなど）tool を呼ぶ。github-mcp-server の HTTP server の idle の接続の期限を調べ、その前後の間隔で呼ぶ。手順の細部は M4 で決める | 結果を記録する。起きるなら、送り直すか、hub の設定を見直すかを決める（D66 で採らなかった案） | |
