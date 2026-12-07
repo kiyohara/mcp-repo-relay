@@ -123,16 +123,22 @@ func startResolve(ctx context.Context, t *testing.T, m *opmock.Mock, resolve fun
 }
 
 // waitHeld waits until op read is held at the gate of m. Resolve must not
-// return before.
+// return before. Each round reads GateWaits first and looks for a result
+// after, so a result that came between the start of the wait at the gate
+// and the round that sees it is not missed.
 func (r *resolving) waitHeld(t *testing.T, m *opmock.Mock) {
 	t.Helper()
 	deadline := time.Now().Add(soon)
-	for m.GateWaits() == 0 {
+	for {
+		held := m.GateWaits() > 0
 		select {
 		case res := <-r.done:
 			r.returned = true
-			t.Fatalf("Resolve returned before op read was held at the gate: %v", res.err)
+			t.Fatalf("Resolve returned before the test saw op read held at the gate (held: %v): %v", held, res.err)
 		default:
+		}
+		if held {
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("op read was not held at the gate within %v", soon)

@@ -1139,12 +1139,44 @@ func TestRunOpFail(t *testing.T) {
 // SecretTimeout is a timer inside Run, started before op is: it cannot be
 // made to pass at the moment op read is held at the gate. TestRunOpTimeout
 // therefore starts with firstSecretTimeout. When the test did not see op
-// read held at the gate before Run returned, the case was not shown, and the
-// test runs again with twice the time, at most timeoutAttempts times in all.
+// read held at the gate while the context of SecretTimeout was still alive,
+// the case was not shown, and the test runs again with twice the time, at
+// most timeoutAttempts times in all.
 const (
 	firstSecretTimeout = 300 * time.Millisecond
 	timeoutAttempts    = 6
 )
+
+// ctxRecorder is the real op provider, and it also hands the context of
+// each Resolve to the test (only the first one; ctx is buffered). In Run,
+// that is the context resolveSecrets made with SecretTimeout.
+type ctxRecorder struct {
+	secret.Provider
+	ctx chan context.Context
+}
+
+func (p *ctxRecorder) Resolve(ctx context.Context, refs []string) ([]secret.Value, error) {
+	select {
+	case p.ctx <- ctx:
+	default:
+	}
+	return p.Provider.Resolve(ctx, refs)
+}
+
+// recordResolveCtx makes Run use, through the newResolver hook, the
+// resolver that newResolver returns, with the op provider wrapped in a
+// ctxRecorder. It returns the channel of the recorded context.
+func (h *runEnv) recordResolveCtx() <-chan context.Context {
+	ctxs := make(chan context.Context, 1)
+	h.hooks.newResolver = func(env []string, opPath string) *secret.Resolver {
+		// As newResolver: env: first, then op.
+		return secret.NewResolver(
+			&secret.EnvProvider{Env: env},
+			&ctxRecorder{Provider: &secret.OpProvider{Path: opPath, Env: env}, ctx: ctxs},
+		)
+	}
+	return ctxs
+}
 
 // expiringCtx is a context whose deadline the test makes pass, at a moment
 // it chooses (expire): from then on, Done is closed and Err is
@@ -1219,17 +1251,23 @@ func (h *runEnv) startHeld(ctx context.Context) *heldRun {
 }
 
 // waitHeld waits until op read is held at the gate. Run must not return
-// before.
+// before. Each round reads GateWaits first and looks for a result after, so
+// a result that came between the start of the wait at the gate and the round
+// that sees it is not missed.
 func (r *heldRun) waitHeld() {
 	t := r.h.t
 	t.Helper()
 	deadline := time.Now().Add(testTimeout)
-	for r.h.op.GateWaits() == 0 {
+	for {
+		held := r.h.op.GateWaits() > 0
 		select {
 		case err := <-r.done:
 			r.returned = true
-			t.Fatalf("Run returned %s before op read was held at the gate; the log of the attempt: %s", runResult(err), r.h.logTrace(r.h.logBase))
+			t.Fatalf("Run returned %s before the test saw op read held at the gate (held: %v); the log of the attempt: %s", runResult(err), held, r.h.logTrace(r.h.logBase))
 		default:
+		}
+		if held {
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("op read was not held at the gate within %v", testTimeout)
@@ -1255,15 +1293,27 @@ func (r *heldRun) wait() error {
 }
 
 // waitSeeingHeld is wait, and also reports whether the test saw op read held
-// at the gate while Run had not returned yet. Each round reads GateWaits
-// first and looks for the result of Run after: a count read in a round that
-// found no result was read before Run returned.
-func (r *heldRun) waitSeeingHeld() (seen bool, err error) {
+// at the gate while the context of the resolver (from ctxs, see
+// recordResolveCtx) was still alive: before SecretTimeout passed, and before
+// resolveSecrets ended it. Each round reads GateWaits first and the Err of
+// that context after: a count read in a round that found Err nil was read
+// while the context was alive.
+func (r *heldRun) waitSeeingHeld(ctxs <-chan context.Context) (seen bool, err error) {
 	t := r.h.t
 	t.Helper()
 	deadline := time.Now().Add(testTimeout)
+	var resolveCtx context.Context
 	for {
 		held := r.h.op.GateWaits() > 0
+		if resolveCtx == nil {
+			select {
+			case resolveCtx = <-ctxs:
+			default:
+			}
+		}
+		if held && resolveCtx != nil && resolveCtx.Err() == nil {
+			seen = true
+		}
 		select {
 		case err := <-r.done:
 			r.returned = true
@@ -1271,7 +1321,6 @@ func (r *heldRun) waitSeeingHeld() (seen bool, err error) {
 			return seen, err
 		default:
 		}
-		seen = seen || held
 		if time.Now().After(deadline) {
 			t.Fatalf("Run did not return within %v; op was not stopped (the log of the attempt: %s)", testTimeout, r.h.logTrace(r.h.logBase))
 		}
@@ -1288,12 +1337,19 @@ func TestRunOpTimeout(t *testing.T) {
 		h := newRunEnv(t, flowConfig)
 		h.op.SetGate()
 		h.opts.SecretTimeout = timeout
-		seen, err := h.startHeld(context.Background()).waitSeeingHeld()
+		ctxs := h.recordResolveCtx()
+		seen, err := h.startHeld(context.Background()).waitSeeingHeld(ctxs)
 		// The result must be right in every attempt; only whether op read
 		// was held in time may differ.
 		requirePhase(t, err, PhaseSecrets)
 		if problems := secretErrors(err); len(problems) != 1 || problems[0].Kind != secret.KindTimeout {
 			t.Fatalf("secret problems %v, want one timeout", problems)
+		}
+		// Run returned after op had ended, so the counts are final. An
+		// attempt in which op read was not seen held may have none.
+		calls, held := len(h.opCalls()), h.op.GateWaits()
+		if calls > 1 || held > 1 {
+			t.Fatalf("op was called %d times and held at the gate %d times, want at most 1", calls, held)
 		}
 		if !seen && attempt < timeoutAttempts {
 			t.Logf("SecretTimeout of %v passed before op read was seen held at the gate; trying again with %v", timeout, 2*timeout)
@@ -1302,13 +1358,13 @@ func TestRunOpTimeout(t *testing.T) {
 		}
 
 		if !seen {
-			t.Errorf("op read was not seen held at the gate before Run returned (SecretTimeout passed before op read was held in all %d attempts)", attempt)
+			t.Errorf("op read was not seen held at the gate while the context of SecretTimeout was alive (SecretTimeout passed before op read was held in all %d attempts)", attempt)
 		}
-		if n := h.op.GateWaits(); n != 1 {
-			t.Errorf("op read was held at the gate %d times, want 1", n)
+		if held != 1 {
+			t.Errorf("op read was held at the gate %d times, want 1", held)
 		}
-		if calls := h.opCalls(); len(calls) != 1 {
-			t.Errorf("op was called %d times, want 1", len(calls))
+		if calls != 1 {
+			t.Errorf("op was called %d times, want 1", calls)
 		}
 		return
 	}
