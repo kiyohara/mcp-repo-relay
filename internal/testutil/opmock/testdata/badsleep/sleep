@@ -1,0 +1,3 @@
+#!/bin/sh
+# A `sleep` that fails at once, for TestSleepFails in ../../opmock_test.go.
+exit 3
