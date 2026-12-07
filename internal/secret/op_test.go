@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,13 +38,125 @@ const (
 	// slow is longer than any test waits; a test that kills `op` in time never
 	// sees it pass.
 	slow = time.Minute
-	// soon bounds how long an operation that should return "at once" may take
-	// on a busy machine.
+	// soon bounds how long a test waits for something that should happen at
+	// once. Only a hang meets it. It is shorter than slow and than
+	// opmock.GateLimit: an op held at a closed gate ends within soon only
+	// when something stops it, not by the end of a kill grace of slow or by
+	// giving up at the gate.
 	soon = 15 * time.Second
 )
 
+// expiringCtx is a context whose deadline the test makes pass, at a moment
+// it chooses (expire): from then on, Done is closed and Err is
+// context.DeadlineExceeded, as for a context.WithDeadline whose deadline has
+// passed. A real deadline cannot be started at the moment op read is held at
+// the gate. The provider looks only at Err and Done (op.go), never at
+// Deadline, which reports none, or at Value.
+type expiringCtx struct {
+	done chan struct{}
+	once sync.Once
+	mu   sync.Mutex
+	err  error
+}
+
+func newExpiringCtx() *expiringCtx { return &expiringCtx{done: make(chan struct{})} }
+
+func (c *expiringCtx) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *expiringCtx) Done() <-chan struct{}       { return c.done }
+func (c *expiringCtx) Value(any) any               { return nil }
+
+func (c *expiringCtx) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+// expire makes the deadline pass. Err is set before Done is closed.
+func (c *expiringCtx) expire() {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.err = context.DeadlineExceeded
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
+// resolving is a Resolve that runs in the background while the op mock holds
+// op read at its gate.
+type resolving struct {
+	done     chan resolveResult
+	returned bool // the test goroutine has received from done
+}
+
+type resolveResult struct {
+	values []secret.Value
+	err    error
+}
+
+// startResolve runs resolve in the background with a context that ends when
+// ctx ends or at the cleanup. Call SetGate on m before mockProvider. The
+// cleanup ends that context and opens the gate of m (the one SetGate
+// registers runs after it), so that a Resolve that waits for either goes
+// on, and then waits at most soon until resolve has returned: a test that
+// failed leaves no op mock and no Resolve behind.
+func startResolve(ctx context.Context, t *testing.T, m *opmock.Mock, resolve func(context.Context) ([]secret.Value, error)) *resolving {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	r := &resolving{done: make(chan resolveResult, 1)}
+	go func() {
+		values, err := resolve(ctx)
+		r.done <- resolveResult{values: values, err: err}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if r.returned {
+			return
+		}
+		m.OpenGate()
+		select {
+		case <-r.done:
+		case <-time.After(soon):
+			t.Errorf("Resolve did not return within %v of the opening of the gate", soon)
+		}
+	})
+	return r
+}
+
+// waitHeld waits until op read is held at the gate of m. Resolve must not
+// return before.
+func (r *resolving) waitHeld(t *testing.T, m *opmock.Mock) {
+	t.Helper()
+	deadline := time.Now().Add(soon)
+	for m.GateWaits() == 0 {
+		select {
+		case res := <-r.done:
+			r.returned = true
+			t.Fatalf("Resolve returned before op read was held at the gate: %v", res.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("op read was not held at the gate within %v", soon)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// wait returns what Resolve returned. The gate stays closed: when Resolve
+// returns, something stopped op.
+func (r *resolving) wait(t *testing.T) resolveResult {
+	t.Helper()
+	select {
+	case res := <-r.done:
+		r.returned = true
+		return res
+	case <-time.After(soon):
+		t.Fatalf("Resolve did not return within %v; op was not stopped", soon)
+		return resolveResult{}
+	}
+}
+
 // mockProvider returns an OpProvider that runs the op mock by its absolute
-// path. Call SetDelay and SetFail on m before it.
+// path. Call SetDelay, SetGate and SetFail on m before it.
 func mockProvider(t *testing.T, m *opmock.Mock) *secret.OpProvider {
 	t.Helper()
 	env := m.Env([]string{"PATH=" + narrowPath})
@@ -358,36 +471,40 @@ func TestOpResolveChecksAllReferencesFirst(t *testing.T) {
 	}
 }
 
+// TestOpResolveDeadline: the deadline passes once op read is held at the
+// gate of the op mock, which stays closed. Resolve stops op and returns.
 func TestOpResolveDeadline(t *testing.T) {
 	t.Parallel()
 	m := opmock.New(t)
 	m.SetSecret(refToken, dummyToken)
 	m.SetSecret(refOther, dummyToken2)
-	m.SetDelay(slow)
+	m.SetGate()
 	p := mockProvider(t, m)
-	// Long, so that only SIGTERM can explain a quick return.
+	// Long, so that only SIGTERM can explain a return within soon.
 	p.KillGrace = slow
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	values, err := p.Resolve(ctx, []string{refToken, refOther})
-	elapsed := time.Since(start)
+	ctx := newExpiringCtx()
+	r := startResolve(ctx, t, m, func(ctx context.Context) ([]secret.Value, error) {
+		return p.Resolve(ctx, []string{refToken, refOther})
+	})
+	r.waitHeld(t, m)
+	ctx.expire()
+	res := r.wait(t)
 
-	if values != nil {
-		t.Errorf("got %d values with an error", len(values))
+	if res.values != nil {
+		t.Errorf("got %d values with an error", len(res.values))
 	}
-	e := requireKind(t, err, secret.KindTimeout)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("errors.Is(err, context.DeadlineExceeded) is false: %v", err)
+	got := requireKind(t, res.err, secret.KindTimeout)
+	if !errors.Is(res.err, context.DeadlineExceeded) {
+		t.Errorf("errors.Is(err, context.DeadlineExceeded) is false: %v", res.err)
 	}
-	if e.Ref != refToken {
-		t.Errorf("Ref = %q, want the reference that was being read", e.Ref)
+	if got.Ref != refToken {
+		t.Errorf("Ref = %q, want the reference that was being read", got.Ref)
 	}
-	if elapsed >= soon {
-		t.Errorf("Resolve returned after %v; op was not stopped at the deadline", elapsed)
+	requireErrorNoLeak(t, res.err, dummyToken, dummyToken2)
+	if n := m.GateWaits(); n != 1 {
+		t.Errorf("op read was held at the gate %d times, want 1", n)
 	}
-	requireErrorNoLeak(t, err, dummyToken, dummyToken2)
 	if calls := m.ReadCalls(); !slices.Equal(calls, []string{refToken}) {
 		t.Errorf("op read was called for %q, want only the first reference", calls)
 	}
@@ -417,50 +534,36 @@ func TestOpResolveDiscardsLateAnswer(t *testing.T) {
 	requireErrorNoLeak(t, err, dummyToken)
 }
 
+// TestOpResolveCancel: the context is canceled once op read is held at the
+// gate of the op mock, which stays closed. Resolve stops op and returns.
 func TestOpResolveCancel(t *testing.T) {
 	t.Parallel()
 	m := opmock.New(t)
 	m.SetSecret(refToken, dummyToken)
-	m.SetDelay(slow)
+	m.SetGate()
 	p := mockProvider(t, m)
+	// Long, so that only SIGTERM can explain a return within soon.
 	p.KillGrace = slow
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := p.Resolve(ctx, []string{refToken, refOther})
-		done <- err
-	}()
-
-	// The mock records the call before it waits.
-	deadline := time.Now().Add(soon)
-	for len(m.ReadCalls()) == 0 {
-		select {
-		case err := <-done:
-			t.Fatalf("Resolve returned before op was called: %v", err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("op was not called")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	start := time.Now()
+	r := startResolve(ctx, t, m, func(ctx context.Context) ([]secret.Value, error) {
+		return p.Resolve(ctx, []string{refToken, refOther})
+	})
+	r.waitHeld(t, m)
 	cancel()
+	res := r.wait(t)
 
-	select {
-	case err := <-done:
-		requireKind(t, err, secret.KindCanceled)
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("errors.Is(err, context.Canceled) is false: %v", err)
-		}
-		requireErrorNoLeak(t, err, dummyToken)
-	case <-time.After(soon):
-		t.Fatalf("Resolve did not return within %v of the cancellation", soon)
+	if res.values != nil {
+		t.Errorf("got %d values with an error", len(res.values))
 	}
-	if elapsed := time.Since(start); elapsed >= soon {
-		t.Errorf("Resolve returned %v after the cancellation", elapsed)
+	requireKind(t, res.err, secret.KindCanceled)
+	if !errors.Is(res.err, context.Canceled) {
+		t.Errorf("errors.Is(err, context.Canceled) is false: %v", res.err)
+	}
+	requireErrorNoLeak(t, res.err, dummyToken)
+	if n := m.GateWaits(); n != 1 {
+		t.Errorf("op read was held at the gate %d times, want 1", n)
 	}
 	if calls := m.ReadCalls(); !slices.Equal(calls, []string{refToken}) {
 		t.Errorf("op read was called for %q, want only the first reference", calls)

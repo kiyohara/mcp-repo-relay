@@ -1130,67 +1130,231 @@ func TestRunOpFail(t *testing.T) {
 	}
 }
 
-func TestRunOpTimeout(t *testing.T) {
-	// SecretTimeout passes while op waits: PhaseSecrets. Run's own ctx is
-	// still alive.
-	t.Parallel()
-	h := newRunEnv(t, flowConfig)
-	h.op.SetDelay(20 * time.Second)
-	h.opts.SecretTimeout = 300 * time.Millisecond
-	start := time.Now()
-	err := h.runOnce(context.Background())
-	requirePhase(t, err, PhaseSecrets)
-	if problems := secretErrors(err); len(problems) != 1 || problems[0].Kind != secret.KindTimeout {
-		t.Errorf("secret problems %v, want one timeout", problems)
+// The tests below hold op read at the gate of the op mock (SetGate) and
+// never open it: when Run returns, Run stopped op. The reference of
+// flowConfig has no value in the mock, so an op that answers (after the
+// gate was opened at the end of a test that failed, or a mock that did not
+// wait) fails, and Run starts no upstream.
+
+// SecretTimeout is a timer inside Run, started before op is: it cannot be
+// made to pass at the moment op read is held at the gate. TestRunOpTimeout
+// therefore starts with firstSecretTimeout. When the test did not see op
+// read held at the gate before Run returned, the case was not shown, and the
+// test runs again with twice the time, at most timeoutAttempts times in all.
+const (
+	firstSecretTimeout = 300 * time.Millisecond
+	timeoutAttempts    = 6
+)
+
+// expiringCtx is a context whose deadline the test makes pass, at a moment
+// it chooses (expire): from then on, Done is closed and Err is
+// context.DeadlineExceeded, as for a context.WithDeadline whose deadline has
+// passed. Run, up to the end of the secrets, looks only at Err and Done (and
+// resolveSecrets puts its own timeout below it), never at Deadline, which
+// reports none, or at Value.
+type expiringCtx struct {
+	done chan struct{}
+	once sync.Once
+	mu   sync.Mutex
+	err  error
+}
+
+func newExpiringCtx() *expiringCtx { return &expiringCtx{done: make(chan struct{})} }
+
+func (c *expiringCtx) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *expiringCtx) Done() <-chan struct{}       { return c.done }
+func (c *expiringCtx) Value(any) any               { return nil }
+
+func (c *expiringCtx) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+// expire makes the deadline pass. Err is set before Done is closed.
+func (c *expiringCtx) expire() {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.err = context.DeadlineExceeded
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
+// heldRun is a Run whose op the op mock holds at its gate.
+type heldRun struct {
+	h        *runEnv
+	done     chan error
+	returned bool // the test goroutine has received from done
+}
+
+// startHeld starts Run in the background with a context that ends when ctx
+// ends or at the cleanup. Call SetGate on h.op before. The cleanup ends that
+// context and opens the gate (the one SetGate registers runs after it), so
+// that a Run that waits for either goes on, and then waits until Run has
+// returned: a test that failed leaves no op mock and no Run behind.
+func (h *runEnv) startHeld(ctx context.Context) *heldRun {
+	h.t.Helper()
+	h.logBase = len(h.logs.String())
+	h.opBase = len(h.op.ReadCalls())
+	o := h.options()
+	ctx, cancel := context.WithCancel(ctx)
+	r := &heldRun{h: h, done: make(chan error, 1)}
+	go func() { r.done <- run(ctx, o, h.hooks) }()
+	h.t.Cleanup(func() {
+		cancel()
+		if r.returned {
+			return
+		}
+		h.op.OpenGate()
+		select {
+		case err := <-r.done:
+			// Only a test that gave up on Run gets here.
+			h.t.Logf("after the gate was opened, Run returned %s", runResult(err))
+		case <-time.After(testTimeout):
+			h.t.Errorf("Run did not return within %v of the opening of the gate", testTimeout)
+		}
+	})
+	return r
+}
+
+// waitHeld waits until op read is held at the gate. Run must not return
+// before.
+func (r *heldRun) waitHeld() {
+	t := r.h.t
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for r.h.op.GateWaits() == 0 {
+		select {
+		case err := <-r.done:
+			r.returned = true
+			t.Fatalf("Run returned %s before op read was held at the gate; the log of the attempt: %s", runResult(err), r.h.logTrace(r.h.logBase))
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("op read was not held at the gate within %v", testTimeout)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	// SIGTERM, and SIGKILL after the kill grace (2s) at the latest.
-	if elapsed := time.Since(start); elapsed > 8*time.Second {
-		t.Errorf("Run took %v", elapsed)
+}
+
+// wait returns what Run returned. The gate stays closed: when Run returns,
+// it stopped op.
+func (r *heldRun) wait() error {
+	t := r.h.t
+	t.Helper()
+	select {
+	case err := <-r.done:
+		r.returned = true
+		requireNoSocket(t, r.h.opts.SocketPath)
+		return err
+	case <-time.After(testTimeout):
+		t.Fatalf("Run did not return within %v; op was not stopped (the log of the attempt: %s)", testTimeout, r.h.logTrace(r.h.logBase))
+		return nil
+	}
+}
+
+// waitSeeingHeld is wait, and also reports whether the test saw op read held
+// at the gate while Run had not returned yet. Each round reads GateWaits
+// first and looks for the result of Run after: a count read in a round that
+// found no result was read before Run returned.
+func (r *heldRun) waitSeeingHeld() (seen bool, err error) {
+	t := r.h.t
+	t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for {
+		held := r.h.op.GateWaits() > 0
+		select {
+		case err := <-r.done:
+			r.returned = true
+			requireNoSocket(t, r.h.opts.SocketPath)
+			return seen, err
+		default:
+		}
+		seen = seen || held
+		if time.Now().After(deadline) {
+			t.Fatalf("Run did not return within %v; op was not stopped (the log of the attempt: %s)", testTimeout, r.h.logTrace(r.h.logBase))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRunOpTimeout(t *testing.T) {
+	// SecretTimeout passes while op read is held at the gate: PhaseSecrets.
+	// Run's own ctx is still alive.
+	t.Parallel()
+	timeout := firstSecretTimeout
+	for attempt := 1; ; attempt++ {
+		h := newRunEnv(t, flowConfig)
+		h.op.SetGate()
+		h.opts.SecretTimeout = timeout
+		seen, err := h.startHeld(context.Background()).waitSeeingHeld()
+		// The result must be right in every attempt; only whether op read
+		// was held in time may differ.
+		requirePhase(t, err, PhaseSecrets)
+		if problems := secretErrors(err); len(problems) != 1 || problems[0].Kind != secret.KindTimeout {
+			t.Fatalf("secret problems %v, want one timeout", problems)
+		}
+		if !seen && attempt < timeoutAttempts {
+			t.Logf("SecretTimeout of %v passed before op read was seen held at the gate; trying again with %v", timeout, 2*timeout)
+			timeout *= 2
+			continue
+		}
+
+		if !seen {
+			t.Errorf("op read was not seen held at the gate before Run returned (SecretTimeout passed before op read was held in all %d attempts)", attempt)
+		}
+		if n := h.op.GateWaits(); n != 1 {
+			t.Errorf("op read was held at the gate %d times, want 1", n)
+		}
+		if calls := h.opCalls(); len(calls) != 1 {
+			t.Errorf("op was called %d times, want 1", len(calls))
+		}
+		return
 	}
 }
 
 func TestRunOpStop(t *testing.T) {
-	// Run's ctx ends while op waits: that is a stop, not a failure of the
-	// secrets, whether it is a cancellation or a deadline.
+	// Run's ctx ends while op read is held at the gate: that is a stop, not
+	// a failure of the secrets, whether it is a cancellation or a deadline.
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		ctx  func(h *runEnv) (context.Context, context.CancelFunc)
-	}{
-		{name: "cancel", ctx: func(h *runEnv) (context.Context, context.CancelFunc) {
-			ctx, cancel := context.WithCancel(context.Background())
-			go func() {
-				deadline := time.Now().Add(testTimeout)
-				for len(h.op.ReadCalls()) == 0 && time.Now().Before(deadline) {
-					time.Sleep(10 * time.Millisecond)
-				}
-				cancel()
-			}()
-			return ctx, cancel
-		}},
-		{name: "deadline", ctx: func(*runEnv) (context.Context, context.CancelFunc) {
-			return context.WithTimeout(context.Background(), 2*time.Second)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := newRunEnv(t, flowConfig)
-			h.op.SetDelay(20 * time.Second)
-			ctx, cancel := tc.ctx(h)
-			defer cancel()
-			start := time.Now()
-			if err := h.runOnce(ctx); err != nil {
-				t.Errorf("Run returned %v, want nil", err)
-			}
-			if calls := h.opCalls(); len(calls) != 1 {
-				t.Errorf("op was called %d times, want 1", len(calls))
-			}
-			if elapsed := time.Since(start); elapsed > 8*time.Second {
-				t.Errorf("Run took %v", elapsed)
-			}
-			requireNoSocket(t, h.opts.SocketPath)
-		})
-	}
+	t.Run("cancel", func(t *testing.T) {
+		t.Parallel()
+		h := newRunEnv(t, flowConfig)
+		h.op.SetGate()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r := h.startHeld(ctx)
+		r.waitHeld()
+		cancel()
+		if err := r.wait(); err != nil {
+			t.Errorf("Run returned %s, want nil", runResult(err))
+		}
+		if n := h.op.GateWaits(); n != 1 {
+			t.Errorf("op read was held at the gate %d times, want 1", n)
+		}
+		if calls := h.opCalls(); len(calls) != 1 {
+			t.Errorf("op was called %d times, want 1", len(calls))
+		}
+	})
+	t.Run("deadline", func(t *testing.T) {
+		t.Parallel()
+		h := newRunEnv(t, flowConfig)
+		h.op.SetGate()
+		ctx := newExpiringCtx()
+		r := h.startHeld(ctx)
+		r.waitHeld()
+		ctx.expire()
+		if err := r.wait(); err != nil {
+			t.Errorf("Run returned %s, want nil", runResult(err))
+		}
+		if n := h.op.GateWaits(); n != 1 {
+			t.Errorf("op read was held at the gate %d times, want 1", n)
+		}
+		if calls := h.opCalls(); len(calls) != 1 {
+			t.Errorf("op was called %d times, want 1", len(calls))
+		}
+	})
 }
 
 func TestRunOpBroken(t *testing.T) {
