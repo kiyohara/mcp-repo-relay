@@ -18,6 +18,9 @@ const (
 	maxRespawnsRecord = 64 << 10
 )
 
+// RespawnsPath returns <dir>/respawns (M2-17).
+func (d *Dir) RespawnsPath() string { return filepath.Join(d.Path, respawnsName) }
+
 // respawnLine is one line of the record, as read.
 type respawnLine struct {
 	text string
@@ -85,7 +88,7 @@ func (d *Dir) RecordRespawn(now time.Time, window time.Duration) error {
 	out.WriteString(stamp + "\n")
 	if out.Len() > maxRespawnsRecord {
 		return fmt.Errorf("the respawn record would be larger than %d bytes; it was left as it is (remove %q to count again)",
-			maxRespawnsRecord, filepath.Join(d.Path, respawnsName))
+			maxRespawnsRecord, d.RespawnsPath())
 	}
 	return d.writeFileAtomic(respawnsName, []byte(out.String()), time.Time{})
 }

@@ -865,9 +865,11 @@ func hubLogEnd(path string) (int64, error) {
 }
 
 // hubLogLines returns the lines that copyHubLog copies, from the range of
-// hub.log between offset and end.
+// hub.log between offset and end. hub.log is opened with state.OpenPrivate
+// (docs/design/m3-lifecycle.md §9.2): a symbolic link, a FIFO or a file that
+// is not private is an error.
 func hubLogLines(path string, offset, end int64) ([]string, error) {
-	f, err := os.Open(path)
+	f, err := state.OpenPrivate(path)
 	if err != nil {
 		return nil, err
 	}

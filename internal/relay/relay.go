@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
 // Run relays between the host (o.Stdin, o.Stdout) and the hub of the key
@@ -84,10 +84,6 @@ const (
 	// (docs/design/m2-relay.md §8, K1b).
 	defaultRespawnWindow = 10 * time.Minute
 	defaultMaxRespawns   = 3
-	// respawnsName is the name of the record of the respawns in the state
-	// directory, which internal/state reads and writes (Dir.RespawnsWithin,
-	// Dir.RecordRespawn). The relay names it only in the hint of §8.
-	respawnsName = "respawns"
 	// markReadLimit bounds what is read from the end of hub.log for the mark
 	// of §8 (iii): at least 64 KiB (§8).
 	markReadLimit = 64 << 10
@@ -169,7 +165,7 @@ func (g *respawnGate) allow(respawn bool) *Error {
 		return &Error{Kind: KindPrecondition, Err: fmt.Errorf("cannot tell whether the hub for %q may be started again: %w", o.Name, err)}
 	}
 	if n >= limit {
-		return &Error{Kind: KindLost, Err: fmt.Errorf("the hub for %q reached the limit of %d starts within %s after it ended while running; the relay does not start it again; see %q; to count again, remove %q", o.Name, limit, window, logPath, filepath.Join(o.Dir.Path, respawnsName))}
+		return &Error{Kind: KindLost, Err: fmt.Errorf("the hub for %q reached the limit of %d starts within %s after it ended while running; the relay does not start it again; see %q; to count again, remove %q", o.Name, limit, window, logPath, o.Dir.RespawnsPath())}
 	}
 	if err := o.Dir.RecordRespawn(now, window); err != nil {
 		return &Error{Kind: KindPrecondition, Err: fmt.Errorf("cannot record the new start of the hub for %q: %w", o.Name, err)}
@@ -182,10 +178,12 @@ func (g *respawnGate) allow(respawn bool) *Error {
 // the end; when that starts within a line, the cut line is dropped. Of what
 // it read, it looks at the part after the last ready line (all of it when
 // there is none): the mark is there when one line of that part is the fixed
-// line (fixedLine). A missing hub.log has no mark. Nothing that is read goes
-// anywhere else.
+// line (fixedLine). A missing hub.log has no mark. hub.log is opened with
+// state.OpenPrivate (docs/design/m3-lifecycle.md §9.2): a symbolic link, a
+// FIFO or a file that is not private is an error, which the gate takes as
+// "cannot tell". Nothing that is read goes anywhere else.
 func stoppedNotVerified(path string) (bool, error) {
-	f, err := os.Open(path)
+	f, err := state.OpenPrivate(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}

@@ -121,6 +121,37 @@ func TestStoppedNotVerified(t *testing.T) {
 			t.Error("stoppedNotVerified of a directory: nil error")
 		}
 	})
+	t.Run("not private", func(t *testing.T) {
+		// hub.log is read with state.OpenPrivate (docs/design/m3-lifecycle.md
+		// §9.2): a link (even to a log with the mark), a log that the group
+		// or others may read, and a FIFO are errors, never "no mark".
+		t.Parallel()
+		dir := t.TempDir()
+		marked := filepath.Join(dir, "marked.log")
+		writeLog(t, marked, testReady, testFixed)
+		link := filepath.Join(dir, "link.log")
+		if err := os.Symlink(marked, link); err != nil {
+			t.Fatal(err)
+		}
+		open := filepath.Join(dir, "open.log")
+		writeLog(t, open, testReady, testFixed)
+		if err := os.Chmod(open, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		fifo := filepath.Join(dir, "fifo.log")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{link, open, fifo} {
+			err := returnsWithoutWriter(t, fifo, func() error {
+				_, err := stoppedNotVerified(path)
+				return err
+			})
+			if err == nil {
+				t.Errorf("stoppedNotVerified(%s): nil error", filepath.Base(path))
+			}
+		}
+	})
 
 	// The range is at least 64 KiB (§8), whatever markReadLimit says: a mark
 	// 32 KiB before the end is read.
@@ -187,7 +218,7 @@ func TestStoppedNotVerified(t *testing.T) {
 }
 
 // respawnsPath returns the record of respawns of the fixture.
-func (f *fixture) respawnsPath() string { return filepath.Join(f.dir.Path, respawnsName) }
+func (f *fixture) respawnsPath() string { return f.dir.RespawnsPath() }
 
 // respawnRecord returns the record of respawns, nil without one.
 func (f *fixture) respawnRecord() []byte {

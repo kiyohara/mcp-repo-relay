@@ -169,8 +169,8 @@ func (d *Dir) ClearStartFailed() error {
 // ([Open] checks that it is owned by the current user and that the group
 // and others have no bits), and that only [Dir.MarkStartFailed] puts
 // start-failed there, as a regular file with a rename. So a missing file is
-// taken as "no record", and the file is opened without checking for a
-// symbolic link or a FIFO.
+// taken as "no record". The file is opened with [OpenPrivate]: a symbolic
+// link, a FIFO, or a file that is not private is an error.
 //
 // The time in the line is taken before the rename, and the clock may be
 // set back: a relay that starts to wait in between can take a fresh record
