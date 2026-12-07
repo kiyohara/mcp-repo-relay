@@ -97,6 +97,9 @@ func hubRoleMain(args []string) int {
 	key := flags.String("key", "", "")
 	socket := flags.String("socket", "", "")
 	lockFD := flags.Int("lock-fd", -1, "")
+	// The state directory of an M3 hub (docs/design/m3-lifecycle.md §5.2).
+	// The role writes no records; the tests read the flag in Args.
+	_ = flags.String("state-dir", "", "")
 	if err := flags.Parse(args); err != nil || *roleDir == "" {
 		fmt.Fprintln(os.Stderr, "relay-test-hub: invalid flags")
 		return 2

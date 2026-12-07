@@ -121,7 +121,8 @@ type RunOptions struct {
 	WorkDir string
 	// Env is the environment used to look up and start every child process
 	// (op, docker, an exec upstream). Nil means empty: the environment of
-	// this process is never read. The CLI passes os.Environ().
+	// this process is never read. The CLI passes os.Environ() with PATH
+	// completed (D20).
 	Env []string
 	// Logger receives the log of the hub, of the Server and of the upstream
 	// package, and the output of the upstream (one record per line, with the
@@ -146,7 +147,60 @@ type RunOptions struct {
 	// used.
 	Clock    func() (wall time.Time, mono time.Duration)
 	IdleTick <-chan time.Time
+
+	// OnUpstream is called, when not nil, as the state of the upstream
+	// changes (§5.2): pending right before the start (with the container
+	// name for docker), running right after the process started (from
+	// upstream.Options.OnSpawn), and none after a start that returned an
+	// error not wrapping upstream.ErrLeftBehind, or a Stop that returned nil.
+	// Run calls it from its own goroutine only, and waits for it. Its error:
+	// §5.6.
+	//
+	// (Sections of docs/design/m3-lifecycle.md.) An error of pending ends Run
+	// in PhasePrecondition, whether or not ctx has ended, and nothing is
+	// started. An error of running fails the start (upstream.StageRecord):
+	// PhaseUpstream, also when ctx has ended at the same time, or
+	// PhaseCleanup when the stop after it could not confirm the end. An
+	// error of none is logged as a warning, without its text, and changes
+	// nothing else. Run never writes the text of an error of OnUpstream: the
+	// errors it returns name only the state that could not be recorded
+	// (errors.Is and errors.As still reach the error of OnUpstream).
+	OnUpstream func(UpstreamRecord) error
 }
+
+// UpstreamRecord is a state of the upstream for [RunOptions.OnUpstream].
+type UpstreamRecord struct {
+	State     string // "none", "pending" or "running"
+	PID       int    // running only
+	Container string // docker, pending and running
+}
+
+// The states of UpstreamRecord, as the records name them
+// (state.UpstreamState).
+const (
+	upstreamNone    = "none"
+	upstreamPending = "pending"
+	upstreamRunning = "running"
+)
+
+// msgUpstreamNotRecorded is the warning when OnUpstream could not record
+// that nothing of the upstream is left (none). The next hub then reports the
+// upstream as one that may be left running: the safe side.
+const msgUpstreamNotRecorded = "the end of the upstream could not be recorded; the next hub will report it as possibly left running"
+
+// recordError is the error of Run for an error of OnUpstream. Its text is
+// fixed: the error of OnUpstream comes from the caller, and Run does not
+// write its text (it may name paths of the caller's records).
+type recordError struct {
+	state string
+	err   error
+}
+
+func (e *recordError) Error() string {
+	return "the state of the upstream could not be recorded (" + e.state + ")"
+}
+
+func (e *recordError) Unwrap() error { return e.err }
 
 // Run starts a hub and serves it until ctx is done.
 //
@@ -427,12 +481,50 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 			return hooks.startExec(ctx, spec, o)
 		}
 	}
+	// The record of the upstream (OnUpstream, docs/design/m3-lifecycle.md
+	// §5.2): every call is made here, in Run's goroutine (OnSpawn runs in the
+	// goroutine of the start, which is this one).
+	record := func(r UpstreamRecord) error {
+		if o.OnUpstream == nil {
+			return nil
+		}
+		if err := o.OnUpstream(r); err != nil {
+			return &recordError{state: r.State, err: err}
+		}
+		return nil
+	}
+	// recordNone records that nothing of the upstream is left. A failure
+	// changes no result (§5.6): the next hub reports the upstream as one
+	// that may be left, the safe side.
+	recordNone := func() {
+		if err := record(UpstreamRecord{State: upstreamNone}); err != nil {
+			log.Warn(msgUpstreamNotRecorded)
+		}
+	}
 	stop := func(up upstream.Upstream, output interface{ Close() error }) error {
-		return stopUpstream(up, output, p.stopTimeout())
+		err := stopUpstream(up, output, p.stopTimeout())
+		if err == nil {
+			// Stop confirmed that nothing is left: the same condition that
+			// finish uses.
+			recordNone()
+		}
+		return err
 	}
 
-	// 7. The upstream. Its output goes through the Redactor to the log; the
-	// writer is closed only after the upstream has stopped writing to it.
+	// 7. The upstream. First the record that it is about to start (with the
+	// container's name for docker): when that fails, nothing is started, and
+	// the result does not depend on ctx (§5.6).
+	if err := record(UpstreamRecord{State: upstreamPending, Container: p.container}); err != nil {
+		return &Error{Phase: PhasePrecondition, Err: err}
+	}
+	var onSpawn func(upstream.SpawnInfo) error
+	if o.OnUpstream != nil {
+		onSpawn = func(info upstream.SpawnInfo) error {
+			return record(UpstreamRecord{State: upstreamRunning, PID: info.PID, Container: p.container})
+		}
+	}
+	// Its output goes through the Redactor to the log; the writer is closed
+	// only after the upstream has stopped writing to it.
 	redacted := make([]secret.Value, 0, len(values))
 	for _, v := range values {
 		redacted = append(redacted, v)
@@ -448,12 +540,23 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		ReadyTimeout:   p.cfg.Upstream.ReadyTimeout,
 		Output:         output,
 		Logger:         log,
+		OnSpawn:        onSpawn,
 	})
 	if err != nil {
 		// A failed start has stopped what it started; nothing writes to
 		// output any more.
 		_ = output.Close()
-		return finish(log, ctx.Err() != nil, PhaseUpstream, err, nil)
+		if !errors.Is(err, upstream.ErrLeftBehind) {
+			// Nothing was started, or what was started has been stopped and
+			// its end confirmed.
+			recordNone()
+		}
+		// A failure to record the started upstream is one of the hub, also
+		// when ctx ended at the same time: a 0 would hide a state directory
+		// that cannot be written (§5.6). Only a cleanup that cannot confirm
+		// the end (finish) comes before it.
+		canceled := ctx.Err() != nil && !isRecordStage(err)
+		return finish(log, canceled, PhaseUpstream, err, nil)
 	}
 
 	// 8. The socket.
@@ -775,7 +878,9 @@ func idleInterval(timeout time.Duration) time.Duration {
 //  1. The upstream may be left running (the cause or the cleanup wraps
 //     upstream.ErrLeftBehind, or the cleanup failed): PhaseCleanup.
 //  2. ctx was done when the path was decided (canceled): nil. A failure
-//     during a stop by the caller is not one of the hub.
+//     during a stop by the caller is not one of the hub. A start that failed
+//     because OnUpstream could not record it is passed with canceled false
+//     (docs/design/m3-lifecycle.md §5.6).
 //  3. Otherwise the phase of the path with its cause, or nil without one.
 func finish(log *slog.Logger, canceled bool, phase Phase, cause, cleanup error) error {
 	leftCause := errors.Is(cause, upstream.ErrLeftBehind)
@@ -793,6 +898,13 @@ func finish(log *slog.Logger, canceled bool, phase Phase, cause, cleanup error) 
 		return nil
 	}
 	return &Error{Phase: phase, Err: cause}
+}
+
+// isRecordStage reports whether err is a failed start of the upstream because
+// OnUpstream could not record it (upstream.StageRecord).
+func isRecordStage(err error) bool {
+	var startErr *upstream.StartError
+	return errors.As(err, &startErr) && startErr.Stage == upstream.StageRecord
 }
 
 // upstreamDial is the Dial that Run gives the Server: Upstream.Dial, which

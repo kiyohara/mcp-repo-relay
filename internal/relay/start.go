@@ -426,6 +426,9 @@ func (s *starter) spawn(ctx context.Context, deadline time.Time, lock *state.Loc
 		"--key", o.Dir.Key,
 		"--socket", socket,
 		"--lock-fd", strconv.Itoa(lockFD),
+		// The hub binds itself to the state directory and writes its records
+		// there (docs/design/m3-lifecycle.md §5.2).
+		"--state-dir", o.Dir.Path,
 	)
 	cmd := exec.Command(command[0], args...)
 	cmd.Dir = o.Root
