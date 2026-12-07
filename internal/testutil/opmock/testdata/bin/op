@@ -29,15 +29,32 @@
 #                             precedence over the fixtures file.
 #   OP_MOCK_DELAY=<seconds>   Wait before answering `op read` (fractions are
 #                             allowed). Stands in for the approval dialog.
+#   OP_MOCK_GATE=<file>       After the delay, if any, wait until <file> exists
+#                             before answering `op read`: the approval dialog
+#                             stays open until the test opens the gate. If the
+#                             directory of <file> is removed (the test's
+#                             temporary directory at its end), `op read` ends
+#                             as a misuse of the mock (exit status 64).
+#   OP_MOCK_GATE_LOG=<file>   Append the line `held` when `op read` finds the
+#                             gate closed and begins to wait there (once per
+#                             call), so that a test knows that the call is
+#                             held, not only that it was made.
+#   OP_MOCK_GATE_LIMIT=<seconds>
+#                             Whole seconds to wait at the gate (default 120;
+#                             1 to 999999, no leading zero). A gate that does
+#                             not open in time ends `op read` as a misuse of
+#                             the mock (exit status 64), so that a test that
+#                             failed leaves no waiting mock behind.
 #   OP_MOCK_FAIL=denied|timeout|not_found|locked
 #                             Make `op read` fail like the real CLI (after the
-#                             delay, if any).
+#                             delay and the gate, if any).
 #   OP_MOCK_CALL_LOG=<file>   Append one line per invocation: `op` and the
 #                             arguments, separated by tabs. Inside an argument
 #                             `%`, tab, newline and carriage return are
 #                             written as %25, %09, %0A and %0D. Written before
-#                             the delay. Never contains a resolved value.
-# OP_MOCK_DELAY and OP_MOCK_FAIL affect `op read` only.
+#                             the delay and the gate. Never contains a
+#                             resolved value.
+# OP_MOCK_DELAY, OP_MOCK_GATE and OP_MOCK_FAIL affect `op read` only.
 #
 # ASSUMED behaviour of the real CLI. None of this has been compared with a
 # real `op` yet; docs/manual-test.md lists what to check (README §12, M4).
@@ -96,7 +113,7 @@ if [ -n "${OP_MOCK_CALL_LOG:-}" ]; then
     arg="${arg//${cr}/%0D}"
     log_line="${log_line}${tab}${arg}"
   done
-  printf '%s\n' "${log_line}" >>"${OP_MOCK_CALL_LOG}" ||
+  { printf '%s\n' "${log_line}" >>"${OP_MOCK_CALL_LOG}"; } 2>/dev/null ||
     mock_die "cannot append to OP_MOCK_CALL_LOG: ${OP_MOCK_CALL_LOG}"
 fi
 
@@ -130,9 +147,17 @@ lookup() {
 # runs in the background with its standard streams detached: when the caller
 # kills this script (SIGKILL included), no leftover process keeps the caller's
 # stdout/stderr pipes open. SIGTERM and SIGINT stop the sleep and then end this
-# script with the same signal, as an unmocked process would.
+# script with the same signal, as an unmocked process would. A signal that
+# comes after `sleep` was started but before its pid is known is held back
+# until the pid is known, so that the sleep is stopped too.
 sleep_pid=""
+starting=0
+pending=""
 on_signal() {
+  if [ "${starting}" -eq 1 ] && [ -z "${sleep_pid}" ]; then
+    pending="$1"
+    return
+  fi
   if [ -n "${sleep_pid}" ]; then
     kill "${sleep_pid}" 2>/dev/null
   fi
@@ -140,18 +165,65 @@ on_signal() {
   kill -s "$1" "$$"
 }
 
+pause() {
+  local status
+  starting=1
+  sleep "$1" </dev/null >/dev/null 2>&1 &
+  sleep_pid=$!
+  starting=0
+  if [ -n "${pending}" ]; then
+    on_signal "${pending}"
+  fi
+  wait "${sleep_pid}"
+  status=$?
+  sleep_pid=""
+  if [ "${status}" -ne 0 ]; then
+    mock_die "sleep $1 failed with exit status ${status}"
+  fi
+}
+
+# The delay, then the gate: the gate is looked at every 0.05 seconds, each
+# time with a pause like the delay's, until the file exists or the limit has
+# passed. The first look that finds it closed writes the record of
+# OP_MOCK_GATE_LOG. SECONDS is the shell's own clock in whole seconds, and its
+# first tick can come at once: one second more makes the wait at least the
+# limit.
 wait_for_approval() {
-  local delay="${OP_MOCK_DELAY:-}"
-  if [ -z "${delay}" ]; then
+  local delay="${OP_MOCK_DELAY:-}" gate="${OP_MOCK_GATE:-}" gate_dir deadline held
+  if [ -z "${delay}" ] && [ -z "${gate}" ]; then
     return 0
   fi
-  sleep "${delay}" </dev/null >/dev/null 2>&1 &
-  sleep_pid=$!
   trap 'on_signal TERM' TERM
   trap 'on_signal INT' INT
-  wait "${sleep_pid}"
+  if [ -n "${delay}" ]; then
+    pause "${delay}"
+  fi
+  if [ -n "${gate}" ]; then
+    gate_dir="${gate%/*}"
+    if [ "${gate_dir}" = "${gate}" ]; then
+      gate_dir=.
+    fi
+    gate_dir="${gate_dir:-/}"
+    deadline=$((SECONDS + ${OP_MOCK_GATE_LIMIT:-120} + 1))
+    held=0
+    while [ ! -e "${gate}" ]; do
+      if [ "${held}" -eq 0 ]; then
+        held=1
+        if [ -n "${OP_MOCK_GATE_LOG:-}" ]; then
+          { printf 'held\n' >>"${OP_MOCK_GATE_LOG}"; } 2>/dev/null ||
+            mock_die "cannot append to OP_MOCK_GATE_LOG: ${OP_MOCK_GATE_LOG}"
+        fi
+      fi
+      if [ ! -d "${gate_dir}" ]; then
+        mock_die "the directory of the gate is gone: ${gate}"
+      fi
+      if [ "${SECONDS}" -ge "${deadline}" ]; then
+        mock_die "the gate did not open within ${OP_MOCK_GATE_LIMIT:-120} seconds: ${gate}"
+      fi
+      pause 0.05
+    done
+  fi
   trap - TERM INT
-  sleep_pid=""
 }
 
 cmd_read() {
@@ -172,6 +244,11 @@ cmd_read() {
   # Reject a broken test setup before waiting.
   case "${OP_MOCK_DELAY:-}" in
     *[!0-9.]* | *.*.* | .) mock_die "invalid OP_MOCK_DELAY: ${OP_MOCK_DELAY}" ;;
+  esac
+  # No leading zero: $(( )) would read 010 as octal. At most six digits, so
+  # that the deadline cannot overflow.
+  case "${OP_MOCK_GATE_LIMIT:-120}" in
+    *[!0-9]* | 0* | ???????*) mock_die "invalid OP_MOCK_GATE_LIMIT: ${OP_MOCK_GATE_LIMIT} (want whole seconds from 1 to 999999, no leading zero)" ;;
   esac
   case "${OP_MOCK_FAIL:-}" in
     '' | denied | timeout | not_found | locked) ;;

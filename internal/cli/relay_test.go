@@ -79,10 +79,6 @@ const (
 	// other things a test waits for. Under the race detector every process
 	// that exits with 0 sleeps about one second (D42).
 	relayWait = 90 * time.Second
-	// approvalDelay is the delay of the op mock in the tests where a relay
-	// does something while the hub waits for the approval. The test does not
-	// rely on it for its result, only for the case it means to show.
-	approvalDelay = 5 * time.Second
 	// parallelRelays is N of the completion criterion.
 	parallelRelays = 8
 )
@@ -872,10 +868,14 @@ func echoError(res any) error {
 		return fmt.Errorf("the result of the echo tool: %w", err)
 	}
 	var raw struct {
+		IsError           bool                    `json:"isError"`
 		StructuredContent fakeupstream.EchoResult `json:"structuredContent"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("the result of the echo tool: %w", err)
+	}
+	if raw.IsError {
+		return fmt.Errorf("the echo tool returned an error result (result %s)", data)
 	}
 	if !raw.StructuredContent.Authorization.MatchesExpected {
 		return fmt.Errorf("the upstream did not get the injected Authorization (result %s)", data)
@@ -1401,34 +1401,58 @@ func TestRelayConfigChange(t *testing.T) {
 	}
 }
 
-// TestRelayApprovalWait: while the hub waits for the approval (the delay of
-// the op mock), a second relay does not start a hub; it waits, and both
-// succeed. The second relay must start within the delay (see approvalDelay).
+// gatedTokenRef is the reference of the token in the tests that hold `op
+// read` at the gate of the op mock. It has no value until the test sets one
+// right before it opens the gate: a mock that read it earlier, without
+// waiting, cannot succeed.
+const gatedTokenRef = "op://Vault/Gated/token"
+
+// TestRelayApprovalWait: while the hub waits for the approval (the op mock
+// holds `op read` at its gate), a second relay does not start a hub; it
+// waits, and both succeed. The test opens the gate only after it saw the
+// second relay wait.
 func TestRelayApprovalWait(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
-			f := newRelayFixture(t, kind, fixtureOptions{})
-			f.op.SetDelay(approvalDelay)
+			f := newRelayFixture(t, kind, fixtureOptions{ref: gatedTokenRef})
+			f.op.SetGate()
 			env := f.env()
-			first := make(chan error, 1)
-			go func() {
-				_, err := f.sdkSession(env)
-				first <- err
-			}()
-			waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
-			stderr, err := f.sdkSession(env)
-			if err != nil {
-				t.Errorf("the second relay: %v", err)
+			first := f.start(relayStart{env: env})
+			first.request(1, "initialize", initializeParams("2025-11-25"))
+			waitFor(t, "op read held at the gate", func() bool { return f.op.GateWaits() == 1 })
+			second := f.start(relayStart{env: env})
+			second.request(1, "initialize", initializeParams("2025-11-25"))
+			second.waitStderr("waiting for the hub for")
+			if n := readyLines(f.dir(f.root)); n != 0 {
+				t.Fatalf("the hub was ready before the gate was opened (%d ready lines); the case is not shown", n)
 			}
-			if err := <-first; err != nil {
-				t.Errorf("the first relay: %v", err)
+			select {
+			case <-first.done:
+				t.Fatal("the first relay ended before the gate was opened")
+			default:
+			}
+			f.op.SetSecret(gatedTokenRef, testToken)
+			f.op.OpenGate()
+
+			for _, p := range []*relayProc{first, second} {
+				result(t, p.answer(1))
+				p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+				tools, _ := result(t, p.call(2, "tools/list", map[string]any{}))["tools"].([]any)
+				var name any
+				if len(tools) == 1 {
+					tool, _ := tools[0].(map[string]any)
+					name = tool["name"]
+				}
+				if name != fakeupstream.ToolName {
+					t.Errorf("tools/list: %v, want only %s", tools, fakeupstream.ToolName)
+				}
+				requireEcho(t, result(t, p.call(3, "tools/call", map[string]any{"name": fakeupstream.ToolName, "arguments": map[string]any{}})))
+				p.closeStdin()
+				p.requireExit(ExitOK)
 			}
 
-			if !strings.Contains(stderr, "waiting for the hub for") {
-				t.Errorf("the second relay did not wait for the hub; stderr:\n%s", stderr)
-			}
 			if n := len(f.op.ReadCalls()); n != 1 {
 				t.Errorf("op read was called %d times, want 1", n)
 			}
@@ -1441,24 +1465,29 @@ func TestRelayApprovalWait(t *testing.T) {
 
 // TestRelayEndWhileWaiting: a relay whose stdin closes while its hub waits
 // for the approval ends with 0 and leaves the hub starting (B1 = L1); the
-// next relay uses that hub. The relay must end within the delay (see
-// approvalDelay).
+// next relay uses that hub. The op mock holds `op read` at its gate until
+// the relay has ended.
 func TestRelayEndWhileWaiting(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
 		t.Run(string(kind), func(t *testing.T) {
 			t.Parallel()
-			f := newRelayFixture(t, kind, fixtureOptions{})
-			f.op.SetDelay(approvalDelay)
+			f := newRelayFixture(t, kind, fixtureOptions{ref: gatedTokenRef})
+			f.op.SetGate()
 			dir := f.dir(f.root)
 			p := f.start(relayStart{})
 			p.request(1, "initialize", initializeParams("2025-11-25"))
-			waitFor(t, "op read", func() bool { return len(f.op.ReadCalls()) == 1 })
+			waitFor(t, "op read held at the gate", func() bool { return f.op.GateWaits() == 1 })
 			p.closeStdin()
 			p.requireExit(ExitOK)
 			if n := readyLines(dir); n != 0 {
 				t.Fatalf("the hub was ready before the relay ended (%d ready lines); the case is not shown", n)
 			}
+			if f.lockFree(dir) {
+				t.Fatal("the hub that the relay started did not outlive it")
+			}
+			f.op.SetSecret(gatedTokenRef, testToken)
+			f.op.OpenGate()
 
 			f.requireSDKSession()
 			if n := len(f.op.ReadCalls()); n != 1 {

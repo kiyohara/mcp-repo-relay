@@ -25,6 +25,7 @@ op のモック、偽 upstream、偽の `docker` コマンド、偽の `git` は
 m := opmock.New(t)                                       // fixture と呼び出しの記録を t.TempDir() に作る
 m.SetSecret("op://Vault/Item/token", "github_pat_dummy") // 参照と値を登録する（値の決まりは §3）
 m.SetDelay(300 * time.Millisecond)                       // 承認待ちの遅延（任意）
+m.SetGate()                                              // テストが開けるまで承認を待たせる（任意。下の「関門」）
 m.SetFail(opmock.FailDenied)                             // 失敗の再現（任意）
 
 // 土台の環境変数は、必要なものだけにする。os.Environ() をそのまま渡さない
@@ -49,7 +50,13 @@ if n := len(m.ReadCalls()); n != 1 { ... }               // op read が何回呼
 
 そのほか
 
-- `SetDelay` と `SetFail` は、その後に作った `Env` に効く。`SetSecret` はすぐに効く（スクリプトが呼び出しのたびに fixture を読むため）。
+- `SetDelay`、`SetGate`、`SetFail` は、その後に作った `Env` に効く。`SetSecret` と `OpenGate` はすぐに効く（スクリプトが呼び出しのたびにファイルを見るため）。
+- **関門（`SetGate` と `OpenGate`）:** 承認待ちの間に何かが起きることを確かめるテストは、遅延（`SetDelay`）の秒数に頼らず、関門を使う（メモ §12.4）。
+  - `SetGate()` の後に作った環境では、`op read` は、呼び出しを記録してから（遅延があれば、その後に）、テストが `OpenGate()` を呼ぶまで答えない。答えた後の動き（値を出す、`SetFail` の失敗）は、関門がないときと同じ。ただし、参照の形が正しくない呼び出しは、関門に着く前に失敗する（本物の CLI が、承認を求める前に失敗すると想定しているため）。
+  - 関門のテストでは、参照の値を、関門を開ける直前に `SetSecret` で入れるとよい。関門で待たずに先に値を読んだモックは、成功できない（例: `internal/cli/relay_test.go` の `gatedTokenRef`）。
+  - テストは、`m.GateWaits()` で `op read` が関門で止まっていることを見て、確かめたい状態（ほかの relay が待っている、relay が終わった、など）を見てから `OpenGate()` を呼ぶ。`GateWaits()` は、閉じた関門に着いて待ち始めた `op read` の数（モックが待ちの中で記録する）。`len(m.ReadCalls())` は呼ばれたことしか示さず、関門を無視するモックでも同じ値になるので、待ちの合図には使わない。一度開けた関門は開いたまま。
+  - 関門は、テストの終わりにも開く（`t.Cleanup`）。その直後にテストの一時フォルダが消えて、モックが開いた関門を見落としても、関門のフォルダが消えたことを見て、終了コード 64 で終わる。待ちには上限 `opmock.GateLimit`（2 分）もあり、それまでに開かなければ、`op read` は終了コード 64 で終わる。テストが失敗しても、待っているモックが残り続けない。
+  - 使用例: `internal/cli/relay_test.go` の `TestRelayApprovalWait`、`TestRelayEndWhileWaiting`。
 - `op` provider をテストのプロセスの中で動かす場合は、`m.Setenv(t)` を使う（`t.Setenv` と同じく、並列のテストでは使えない）。この場合も、実行の前に `m.RequireFirstInPath(t, os.Getenv("PATH"))` で確かめる。
 - `opmock.New` は、cwd から上にたどってリポジトリの中のスクリプトを探す。cwd を変える前に呼ぶ。
 - fixture と `OP_MOCK_VALUE__*` に入れるのは、テスト用の偽の値だけ（§3）。
@@ -67,10 +74,13 @@ if n := len(m.ReadCalls()); n != 1 { ... }               // op read が何回呼
 | `OP_MOCK_FIXTURES=<file>` | `op://VAULT/ITEM/FIELD=value` の行を並べたファイル。`<参照>=` で始まる最初の行を使い、行の残りが値になる。ほかの行（コメントや空行）は無視する。値に改行は入れられない |
 | `OP_MOCK_VALUE__VAULT__ITEM__FIELD=<value>` | 参照1つ分の値。名前は、参照から `op://` を除き、`/` を `__` に、それ以外の `[A-Za-z0-9_]` でないバイトを `_` に置き換えたもの（ASCII でない1文字は、複数の `_` になる）。fixture より優先する |
 | `OP_MOCK_DELAY=<秒>` | `op read` が答える前に待つ（小数も可）。承認ダイアログの代わり |
-| `OP_MOCK_FAIL=denied\|timeout\|not_found\|locked` | `op read` を、本物に近いメッセージで失敗させる（遅延の後） |
-| `OP_MOCK_CALL_LOG=<file>` | 呼び出しごとに1行を追記する。行は、`op` と引数をタブで区切ったもの。引数の中の `%`、タブ、改行、復帰は `%25`、`%09`、`%0A`、`%0D` と書く（`m.Calls()` が元に戻す）。遅延の前に書く。解決した値は書かない |
+| `OP_MOCK_GATE=<file>` | 遅延の後（あれば）、`<file>` ができるまで `op read` が答えない（関門。`SetGate`、`OpenGate`）。参照の形が正しくないときは、関門の前に失敗する。0.05 秒ごとに見る。`<file>` のフォルダが消えたら、`op mock:` の行を出して終了コード 64 で終わる |
+| `OP_MOCK_GATE_LOG=<file>` | `op read` が閉じた関門に着いて待ち始めたとき、`held` の1行を追記する（1回の呼び出しにつき1行。`m.GateWaits()` が数える） |
+| `OP_MOCK_GATE_LIMIT=<秒>` | 関門で待つ上限（1 から 999999 の整数。先頭に 0 を付けない。既定は 120）。過ぎたら `op mock:` の行を出して終了コード 64 で終わる。シェルの秒の数え方（`SECONDS` は整数の秒で、最初の繰り上がりがすぐ来うる）のため、1 秒を足して数える。待ちが上限より短くなることはない。終わるのは上限の後で、どれだけ遅れるかは決めていない（`SECONDS` の分の最大 1 秒に、0.05 秒ごとの確認と、プロセスのスケジュールの分が加わる） |
+| `OP_MOCK_FAIL=denied\|timeout\|not_found\|locked` | `op read` を、本物に近いメッセージで失敗させる（遅延と関門の後） |
+| `OP_MOCK_CALL_LOG=<file>` | 呼び出しごとに1行を追記する。行は、`op` と引数をタブで区切ったもの。引数の中の `%`、タブ、改行、復帰は `%25`、`%09`、`%0A`、`%0D` と書く（`m.Calls()` が元に戻す）。遅延と関門の前に書く。解決した値は書かない |
 
-`OP_MOCK_DELAY` と `OP_MOCK_FAIL` が効くのは `op read` だけ（`op --version` は、遅延も失敗もしない）。
+`OP_MOCK_DELAY`、`OP_MOCK_GATE`、`OP_MOCK_FAIL` が効くのは `op read` だけ（`op --version` は、遅延も関門も失敗もしない）。関門で待つ間も、遅延と同じく、SIGTERM と SIGINT ではすぐに終わり、出力の pipe を持ったままの子プロセスを残さない（`sleep` を起動してから pid を控えるまでに届いた signal は、控えた後で扱い、その `sleep` も止める）。待ちに使う `sleep` が失敗したら、`op mock:` の行を出して終了コード 64 で終わる。記録（`OP_MOCK_CALL_LOG`、`OP_MOCK_GATE_LOG`）を書けないときも、終了コード 64 で、stderr は `op mock:` の1行だけ。
 
 ### 1.3 出力形式と終了コード（想定）
 
