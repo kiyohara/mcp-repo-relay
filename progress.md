@@ -16,10 +16,10 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | M0（調査と雛形） | **完了。** PR #1〜#4 |
 | M1（hub 単体） | **完了（2026-11-30）。** 設計メモ（PR #6。`docs/design/m1-hub.md`）、実装の PR #7〜#23、後片付けと直しの PR #24〜#26、#28〜#34。exec と docker の両方で、完了条件の自動テストが通る。実物（Docker、`op`、MCP host）での確認は M4 |
 | M2（relay） | **完了（2026-12-07）。** 設計メモ2本（PR #36 = `docs/design/m2-owner-check.md`、PR #37 = `docs/design/m2-relay.md`）、実装（下の表）、README（PR #67）。完了条件の自動テストが、Linux と macOS（`--race`）で通る。本物の host と upstream での確認は M4 |
-| M3（ライフサイクルと運用コマンド） | **設計の段階。** 設計メモ（PR #70。`docs/design/m3-lifecycle.md`）は、Codex のレビュー5回の直しと、ユーザーの判断10件（U1〜U4、Y2〜Y9 の6件）が入った。実装は未着手（10 本の PR の見込み。メモ §12） |
+| M3（ライフサイクルと運用コマンド） | **実装中。** 設計メモ（PR #70。`docs/design/m3-lifecycle.md`。Codex のレビュー5回の直しと、ユーザーの判断10件）は main に入った（2026-12-08）。実装は 10 本の PR（メモ §12）。最初の波（P1〜P4）が進行中 |
 | M4、M5（配布） | 未着手 |
 
-- **main には、M2 の完了（PR #67。`ceba61a`）の後、PR #68（`CLAUDE.md`。`efa34e4`）、PR #69（メモに Q6 の印。`5f184ec`）、PR #71（テスト4本を関門に。`422f3ad`）が入った（2026-12-08）。その後は `progress.md` だけのコミット。** main の CI（`422f3ad`。run 47852955282）は成功。開いている PR は #70 だけ。
+- **main には、M2 の完了（PR #67。`ceba61a`）の後、PR #68（`CLAUDE.md`。`efa34e4`）、PR #69（メモに Q6 の印。`5f184ec`）、PR #71（テスト4本を関門に。`422f3ad`）が入った（2026-12-08）。続いて、PR #70（M3 の設計メモ。`134656a`）が入った。その後は `progress.md` だけのコミット。** 開いている PR は #72（`CLAUDE.md` に `ops`）と、M3 の実装の PR（§2 の表）。
 - **M2 の PR（全部 merge 済み。経過は、PR の本文とコメント、古い版の `progress.md`）:**
 
 | 役 | PR | 中身 |
@@ -43,13 +43,25 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
-**いまここ（2026-12-08 の 00:25。JST。`date` で確かめた）: M2 は完了し、M2 の残りの PR（#69、#71）も main に入った。M3 の設計メモ（PR #70）は、レビュー5回の直しと、ユーザーの判断10件（U1〜U4、Y2〜Y9 の6件）が全部入り、ユーザーの merge の確認を待っている。動いているワーカーはいない。**
+**いまここ（2026-12-08 の 00:46。JST。`date` で確かめた）: M3 の設計メモは main に入った（PR #70。`134656a`）。実装の最初の波（P1〜P4）を、4つのワーカーが、別々の worktree で進めている。`CLAUDE.md` に `ops` を足す PR #72 は、merge の確認を待っている。**
 
-- **署名:** 2026-12-08 の 00:16 に、ユーザーが承認した（このセッションのプロセスと、メモの作者のプロセス）。
+- **署名:** 2026-12-08 の 00:16 に、ユーザーが承認した。ワーカーのコミットは、ユーザーが席を外すと失敗しうる（その場合は、staged のまま報告して止まる、と依頼文に書いた）。
 - **判断点の第2群（2026-12-08。AskUserQuestion。6件とも推奨のとおり）:** Y2 = (a) 本文の読みの期限を付けない。Y3 = (c) idle を壁時計と monotonic の両方で数える。Y4 = (a) 起動の途中の hub への `stop` は、ready まで待って止める（既定で 131/140 秒まで）。Y5 = (c) watchdog を作らない。Y8 = (b) `logs` は既定で hub の行だけ、`--raw` で全部。Y9 = (a) 利用者が `leftovers` を手で消す。選択肢と理由は、メモの §13.1。
-- **PR #70（`m3-design-memo`）:** head `9e6ce40`（tree `3c901be`。1,101 行。3 コミットとも署名あり）。`56d3ccc`（書き直しと、レビュー3〜5回目の直し。tree `b439207`）の上に、`8709b32`（6件の答え。印の付け替えと、§13.3 から §13.1 への移動、§11.3 の P7b に 503 の枝のテストを1行）と、`9e6ce40`（言い回しを2行: §0.6 の B4 の行を5回目の決めに合わせた、§12.1 の P3 の行）。**後の2つは、オーケストレーターが、差分を1文字単位で読んで確かめた（設計の中身は変わっていない）。Codex には出していない。** コミットの末尾の行は、作者のモデルに合わせて `Co-Authored-By: Claude Opus 5.5`（依頼文の行と違うが、amend していない）。 レビューの記録を PR のコメントに書いた（伏せた要約。issuecomment-7486801275）。本文の先頭は「all decisions made — awaiting the user's merge confirmation」。draft のまま。**CI は、`9e6ce40`（run 47854229398）で成功（2026-12-08 の 00:33）。ユーザーに merge を聞いた（答えを待つ）。merge は `--match-head-commit 9e6ce40ec37fb889481721a534b34fd83514b639` で。**
-- **PR #69 と PR #71:** ユーザーの確認（2026-12-08）を得て、merge commit で merge した（`5f184ec`、`422f3ad`。どちらも `--match-head-commit` つき。merge の後の main と PR の head の中身が同じことを確かめた）。リモートのブランチは消した。main の CI は、`422f3ad`（run 47852955282）で成功（test、lint。2026-12-08 の 00:27）。`5f184ec` の実行は、続けて merge したので取り消された（`422f3ad` が両方を含む）。
-- **次（PR #70 の merge の後）:** メモの §12 のとおり、実装を 10 本の PR に分ける（波: P1、P2、P3、P4 / P5a、P10 / P7a、P7b / P9 / P8）。最初の波の依頼文を書く前に、`internal/ops` を `CLAUDE.md` のレイアウトに足すことを、ユーザーに聞く。片づけ: worktree `agent-afbcbb93068f93e9f`（PR #69）と `agent-a7716843ab9ebb7a2`（PR #71）は、続きがなければ消す。M3 のメモの作者（`a21a277007884835b`。文脈は 24 万ほど）の worktree は、PR #70 の merge まで残す。
+- **PR #70（M3 の設計メモ）: merge 済み**（`134656a`。2026-12-08。ユーザーの確認あり。`--match-head-commit 9e6ce40`）。3 コミット: `56d3ccc`（書き直しと、レビュー3〜5回目の直し）、`8709b32`（6件の答え）、`9e6ce40`（言い回し2行）。後の2つは Codex に出さず、オーケストレーターが差分を1文字単位で読んで確かめた（PR のコメント issuecomment-7486801275 に、レビューの記録）。main の CI は、`134656a`（run 47857482392）で成功（2026-12-08 の 00:48）。
+- **PR #69 と PR #71: merge 済み**（`5f184ec`、`422f3ad`。2026-12-08。ユーザーの確認あり）。main の CI（`422f3ad`。run 47852955282）は成功。
+- **PR #72（`m3-claude-md-ops`。head `7149848`。`CLAUDE.md` のレイアウトの行に `ops` を足す1語）:** 文面は、ユーザーが承認した（2026-12-08。AskUserQuestion）。オーケストレーターが作った（worktree `.claude/worktrees/orch-claude-md-ops`）。draft。**merge を聞く。**
+- **実装の最初の波（00:45 ごろに起動。どれも Opus／高、`relay-worker`、worktree）:**
+
+| PR | ブランチ | 担当 | 依頼文（`.git/orch-notes/briefs/`） |
+|---|---|---|---|
+| P1 PATH の補完 | `m3-path` | `a9931a4ee3f8aea4b` | `M3-impl-common.md` と `M3-P1.md` |
+| P2 state の記録の口 | `m3-state` | `a0677ea99eb328aed` | `M3-impl-common.md` と `M3-P2.md` |
+| P3 hub の idle | `m3-hub-idle` | `ab4b2d283732d3160` | `M3-impl-common.md` と `M3-P3.md` |
+| P4 upstream の口と代役 | `m3-upstream-spawn` | `a6515a5103a3abcbd` | `M3-impl-common.md` と `M3-P4.md` |
+
+  - **報告が届いたら（PR ごと）:** 報告を読む → Codex のレビュー（`codex:codex-rescue`。読むだけ）→ 直しは同じ作者 → オーケストレーターが確かめる → ユーザーに merge を聞く。P1〜P4 は、触るファイルが重ならない（メモ §12.2）。
+  - **次の波:** P5a（P1〜P4 の全部の後）、P10（P5a の後。書き始めは並べてよい）→ P7a、P7b → P9 → P8。
+- **片づけ（00:46）:** 役目を終えた worktree 4つ（PR #69、M3 のメモの作者3人）と、その手元のブランチを消した（どれも、変更がなく、head が main に入っていることを確かめた）。残る worktree: `agent-a06ae2f334eb18575`（host の確認のスクリプト）、`agent-a7716843ab9ebb7a2`（PR #71 の作者。op のモックの口の続きを頼むなら再開する）、`orch-claude-md-ops`（PR #72）、最初の波の4つ。
 
 **ここから下は、2026-12-07 の経過の記録（上の状態が新しい）。**
 
@@ -112,7 +124,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | 作業 | ブランチ／PR | 担当 | 依頼文（`.git/orch-notes/briefs/`） | 次 |
 |---|---|---|---|---|
 | `CLAUDE.md` の直し | **PR #68。merge 済み**（`efa34e4`。ユーザーが承認した4点の文面どおり。`CLAUDE.md` だけ） | オーケストレーター | — | 済み。worktree と手元のブランチ、remote のブランチは消した |
-| M3 の設計メモ | `m3-design-memo`、**PR #70**（draft。`docs/design/m3-lifecycle.md` だけ） | 1回目と2回目は `a9be88d8894457ec3`、骨子は `a74668f5f4326ae31`、書き直しからは `a21a277007884835b`（どれも Opus／高） | `M3-memo.md`、`M3-memo-r3.md`、`M3-memo-r3-stage2.md` | 上の「いまここ」。merge の後、実装の PR に分ける |
+| M3 の設計メモ | **PR #70。merge 済み**（`134656a`。2026-12-08） | 1回目と2回目は `a9be88d8894457ec3`、骨子は `a74668f5f4326ae31`、書き直しからは `a21a277007884835b`（worktree は消した） | `M3-memo.md`、`M3-memo-r3.md`、`M3-memo-r3-stage2.md` | 済み。実装は、上の「いまここ」の表 |
 | テスト4本を関門に | **PR #71。merge 済み**（`422f3ad`。2026-12-08） | `a7716843ab9ebb7a2`（Opus／高） | `gate-tests.md` | 済み。残る限界（`op` を待たずに戻る製品を、テストが見つけられない。モックに口が要る）は、§4 の候補 |
 | メモに Q6 の印 | **PR #69。merge 済み**（`5f184ec`。2026-12-08。`docs/design/m2-relay.md` だけ） | ワーカー（worktree `agent-afbcbb93068f93e9f`） | — | 済み |
 
@@ -157,7 +169,7 @@ M2 のワーカーは、全部、仕事を終えた。**役目を終えた workt
 
 - 予約名（D65）、`.golangci.yml`（足さない。B5）、macOS のランナー（足さない。darwin の vet と lint を Linux の CI に足した。D61）、socket のパス（D72、D75）、2026-07-28 のヘッダ（作らない。`server/discover` には `-32601`。D14）。
 
-**M3 で決める（2026-12-08: 下の3項目は、設計メモ `docs/design/m3-lifecycle.md` で決まった。PR #70 の merge の後、この見出しを「M3 で決めたこと」に替える）**
+**M3 で決めたこと（済み。設計メモ `docs/design/m3-lifecycle.md`。PR #70。下の3項目は、メモの §8、§4〜§7、§9.3）**
 
 - PATH の補完の実装の形（自身の環境を書き換えるか、子プロセスに渡す環境だけを組み立てるか。relay と hub のどちらが補うか）。補うフォルダはテストで差し替えられる形にする（D20）。いまの relay と hub は、PATH の空の要素と相対の要素を除くだけ。
 - idle での hub の終了、`ps`、`stop`、`logs`、`doctor`、異常な終了の後に残った upstream（key の label）の掃除（README §12 の M3）。`stop`、掃除、`doctor` は `hub.lock` を消さない。`hub.pid`、`meta.json` を作るか。
