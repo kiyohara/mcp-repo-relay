@@ -154,14 +154,23 @@ func hubRole(args []string) int {
 //     an unbuffered channel to the idle watch, then waits until the clock has
 //     been read after the move, and only then writes gate/tick-<n>.taken and
 //     looks for the next tick file.
-//   - The watch reads the clock for a tick (claimIdle) only when no request is
-//     in flight and the hub is not stopping; the end of a request reads it
-//     too, and so does Run once, when the hub becomes ready. So the test
-//     writes the first tick file only after the hub is ready, sends a tick
-//     only when health says that nothing is in flight, and sends no request
-//     until tick-<n>.taken is there. Then
-//     tick-<n>.taken says that the watch has decided on tick n at the clock
-//     of tick n: no later move can reach that decision.
+//   - The clock is read in three places: by the watch for a tick (claimIdle),
+//     only when no request is in flight and the hub is not stopping; at the
+//     end of each request; and by Run once, for the base of the watch, right
+//     before it logs `msg="hub is ready"`. Run serves health before that
+//     read, so a health answer does not say that the read is done.
+//   - So tick-<n>.taken says that the watch has decided on tick n at the
+//     clock of tick n (no later move can reach that decision) only when the
+//     test keeps to all of these:
+//     1. It writes the first tick file only after the line
+//     `msg="hub is ready"` is in the hub's log.
+//     2. It writes the tick files one at a time: tick-<n+1> only after
+//     tick-<n>.taken.
+//     3. It writes a tick only when health says that nothing is in flight,
+//     and sends no request, nor has one under way, until tick-<n>.taken is
+//     there.
+//     4. The watch is healthy: the hub is not stopping, and its watch has not
+//     ended.
 //   - A tick that ends the hub may get no tick-<n>.taken (the process may end
 //     first). The test sees that end by <pid>.exit (hubExitDirEnv) and the
 //     lock, not by the gate.

@@ -350,18 +350,30 @@ func (b *boundHub) startUnreaped() *unreapedHub {
 		hubProcess: &hubProcess{t: b.t, cmd: cmd, sock: b.sock, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})},
 		reaping:    make(chan struct{}),
 	}
+	// Registered first, so it runs once the hub has been reaped and its
+	// stderr is complete (as in hubSetup.start).
+	b.t.Cleanup(func() { raceexit.RequireNoReport(b.t, "stderr of the hub process", p.stderr.String()) })
 	cmd.Stdout, cmd.Stderr = p.stdout, p.stderr
 	if err := cmd.Start(); err != nil {
 		b.t.Fatal(err)
 	}
 	b.t.Cleanup(func() {
+		select {
+		case <-p.done:
+			return
+		default:
+		}
 		_ = cmd.Process.Kill()
 		select {
 		case <-p.reaping:
 		default:
 			p.reap()
 		}
-		<-p.done
+		select {
+		case <-p.done:
+		case <-time.After(hubWait):
+			b.t.Errorf("the hub %d was not reaped in %s after SIGKILL", cmd.Process.Pid, hubWait)
+		}
 	})
 	return p
 }
@@ -661,6 +673,22 @@ func TestHubBindingMismatch(t *testing.T) {
 			want: errLockInvalid,
 		},
 		{
+			// hub.lock itself, a regular file, but of another user (the
+			// same form as ProbeLock's test in internal/state).
+			name: "other owner",
+			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
+				if os.Geteuid() != 0 {
+					t.Skip("needs root to give a file to another user (the dev container runs the tests as root; the Mac and CI do not)")
+				}
+				lock := lockOf(t, b.dir)
+				if err := os.Chown(b.dir.LockPath(), 12345, -1); err != nil {
+					t.Fatal(err)
+				}
+				return lock.File(), b.dir.Path, b.key
+			},
+			want: errLockInvalid,
+		},
+		{
 			// The directory of another key, with its own lock.
 			name: "directory name",
 			setup: func(t *testing.T, b *boundHub) (*os.File, string, string) {
@@ -803,23 +831,70 @@ ready_timeout = "20s"
 `
 }
 
-// waitHoldsLock waits within hubWait until the fake upstream pid of holdDir
-// holds its lock (runs) or not, as want says.
-func waitHoldsLock(t *testing.T, holdDir string, pid int, want bool) {
-	t.Helper()
+// holdsLockWithin waits within hubWait until the fake upstream pid of
+// holdDir holds its lock (runs) or not, as want says. Not holding it is seen
+// only by taking the lock: a lock file that is not there yet is neither.
+func holdsLockWithin(holdDir string, pid int, want bool) error {
 	deadline := time.Now().Add(hubWait)
 	for {
 		holds, err := fakeupstream.HoldsLock(holdDir, pid)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
-		}
-		if holds == want {
-			return
+		switch {
+		case err == nil && holds == want:
+			return nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return err
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the upstream %d holds its lock: %v after %s, want %v", pid, holds, hubWait, want)
+			seen := "holds its lock: " + strconv.FormatBool(holds)
+			if err != nil {
+				seen = "has no lock file"
+			}
+			return fmt.Errorf("the upstream %d %s after %s; want it to hold its lock: %v", pid, seen, hubWait, want)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// waitHoldsLock is holdsLockWithin, and fails the test when it fails.
+func waitHoldsLock(t *testing.T, holdDir string, pid int, want bool) {
+	t.Helper()
+	if err := holdsLockWithin(holdDir, pid, want); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stopHoldLock ends the fake upstreams of holdDir, for a cleanup that runs
+// after the hubs have been killed: it makes the stop file, and waits until
+// the lock of every one of them (those of the lock files there, and the pids
+// of known) can be taken. Every failure is reported.
+func stopHoldLock(t *testing.T, holdDir string, known ...int) {
+	t.Helper()
+	if err := fakeupstream.RequestStop(holdDir); err != nil {
+		t.Errorf("the stop file of the fake upstreams could not be made: %v", err)
+		return
+	}
+	pids := slices.Clone(known)
+	locks, err := filepath.Glob(filepath.Join(holdDir, "*.lock"))
+	if err != nil {
+		t.Errorf("looking for the locks of the fake upstreams: %v", err)
+	}
+	for _, name := range locks {
+		pid, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(name), ".lock"))
+		if err != nil {
+			t.Errorf("%s is not the lock of a fake upstream", filepath.Base(name))
+			continue
+		}
+		if !slices.Contains(pids, pid) {
+			pids = append(pids, pid)
+		}
+	}
+	for _, pid := range pids {
+		if pid <= 0 {
+			continue
+		}
+		if err := holdsLockWithin(holdDir, pid, false); err != nil {
+			t.Errorf("a fake upstream did not stop on the stop file: %v", err)
+		}
 	}
 }
 
@@ -838,7 +913,11 @@ var pidInLine = regexp.MustCompile(` pid=([0-9]+)( |$)`)
 // on that position. Nothing of the product code changes for the hold.
 func TestHubHeldPending(t *testing.T) {
 	holdDir, heldDir := t.TempDir(), t.TempDir()
-	t.Cleanup(func() { _ = fakeupstream.RequestStop(holdDir) })
+	// Registered before the hubs are started: it runs after their cleanups
+	// have killed them, and before holdDir is removed, also when a check
+	// below fails, before or after the pid of the upstream is known.
+	var upstreamPID int
+	t.Cleanup(func() { stopHoldLock(t, holdDir, upstreamPID) })
 	b := newBoundHub(t, "", t.TempDir())
 	b.setConfig(heldConfig(holdDir))
 	b.environ = append(b.env(), hubHoldDirEnv+"="+heldDir)
@@ -860,7 +939,9 @@ func TestHubHeldPending(t *testing.T) {
 	if match == nil {
 		t.Fatalf("the held line %q has no pid", line)
 	}
-	upstreamPID, _ := strconv.Atoi(match[1])
+	if upstreamPID, err = strconv.Atoi(match[1]); err != nil || upstreamPID <= 1 {
+		t.Fatalf("the held line %q has no valid pid", line)
+	}
 
 	// What the hub has written by now: pending, with no pid.
 	m := readMeta(t, b.dir)

@@ -114,6 +114,11 @@ func TestHubRoleClockGate(t *testing.T) {
 	s.environ = append(s.env(), hubClockDirEnv+"="+clockDir, hubExitDirEnv+"="+exitDir)
 	p := s.startReady()
 	gate := filepath.Join(clockDir, strconv.Itoa(p.cmd.Process.Pid))
+	// Health answers before Run reads the clock for the base of the watch;
+	// the ready line comes after that read (see gateClock).
+	if !p.waitStderrFunc(hubWait, func(stderr string) bool { return readyLine(stderr) != "" }) {
+		t.Fatalf("the hub did not log that it is ready; stderr:\n%s", p.stderr.String())
+	}
 
 	requireNotStopping(t, s.sock, "before the ticks")
 	sendTick(t, gate, 1, "0s")
