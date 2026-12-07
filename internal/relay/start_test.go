@@ -889,6 +889,73 @@ func TestHubLogLines(t *testing.T) {
 	}
 }
 
+// returnsWithoutWriter runs f, which may open fifo, and returns its error.
+// When f has not returned within 10 seconds, it lets a blocked open finish
+// (it opens fifo for writing) and fails the test. The time is a guard
+// against a hang only.
+func returnsWithoutWriter(t *testing.T, fifo string, f func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("blocked on a FIFO without a writer (it returned %v after the writer came)", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("blocked on a FIFO without a writer, and still blocked after a writer came")
+		}
+		return nil
+	}
+}
+
+// TestHubLogLinesPrivate: hub.log is read with state.OpenPrivate
+// (docs/design/m3-lifecycle.md §9.2): a link, a log that the group or others
+// may read, and a FIFO are errors, and nothing of them is copied.
+func TestHubLogLinesPrivate(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	line := "time=t level=ERROR msg=private"
+	plain := filepath.Join(dir, "plain.log")
+	if err := os.WriteFile(plain, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := hubLogLines(plain, 0, int64(len(line)+1)); err != nil || !slices.Equal(got, []string{line}) {
+		t.Fatalf("hubLogLines = %q, %v; want the line", got, err)
+	}
+	link := filepath.Join(dir, "link.log")
+	if err := os.Symlink(plain, link); err != nil {
+		t.Fatal(err)
+	}
+	open := filepath.Join(dir, "open.log")
+	if err := os.WriteFile(open, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o604); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "fifo.log")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{link, open, fifo} {
+		var got []string
+		err := returnsWithoutWriter(t, fifo, func() error {
+			var err error
+			got, err = hubLogLines(path, 0, int64(len(line)+1))
+			return err
+		})
+		if err == nil || len(got) != 0 {
+			t.Errorf("hubLogLines(%s) = %q, %v; want no lines and an error", filepath.Base(path), got, err)
+		}
+	}
+}
+
 // TestStartTimeout: the hub of the relay does not become ready in time: one
 // SIGTERM, the record "timeout", KindStart, and the hub's end on stderr.
 func TestStartTimeout(t *testing.T) {

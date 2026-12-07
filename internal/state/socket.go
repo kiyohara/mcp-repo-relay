@@ -55,6 +55,24 @@ const (
 // The caller calls it again on every round of its wait for the hub, because
 // another relay may write the record meanwhile (§4.4, §5.5).
 func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
+	return d.socketPath(limit, false)
+}
+
+// BoundSocketPath is SocketPath (M2) for the operation commands, with one
+// more check: a recorded path counts only when its file name is this
+// directory's fallback name (D75), which depends on Path. A recorded path
+// with another name is an error. It creates nothing and does not read TMPDIR.
+//
+// The name is checked before the directory of the recorded path, so a
+// record with another name is an error even when that directory is gone.
+// The other rules, the exception for a directory that is gone included, are
+// those of [Dir.SocketPath]. The errors do not quote the record.
+func (d *Dir) BoundSocketPath(limit int) (path string, ok bool, err error) {
+	return d.socketPath(limit, true)
+}
+
+// socketPath is SocketPath, and BoundSocketPath when bound is true.
+func (d *Dir) socketPath(limit int, bound bool) (path string, ok bool, err error) {
 	if own := filepath.Join(d.Path, socketName); len(own) <= limit {
 		return own, true, nil
 	}
@@ -71,6 +89,9 @@ func (d *Dir) SocketPath(limit int) (path string, ok bool, err error) {
 	recorded := string(bytes.TrimSuffix(data, []byte("\n")))
 	if err := checkRecordedSocket(recorded, limit); err != nil {
 		return "", false, fmt.Errorf("the socket path recorded in %q: %w", record, err)
+	}
+	if bound && filepath.Base(recorded) != fallbackSocketName(d.Path) {
+		return "", false, fmt.Errorf("the socket path recorded in %q does not have the name of this state directory's fallback socket", record)
 	}
 	dir := filepath.Dir(recorded)
 	info, err := os.Lstat(dir)

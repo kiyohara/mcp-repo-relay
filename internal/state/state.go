@@ -300,8 +300,8 @@ func Open(home, key string) (*Dir, error) {
 	if !filepath.IsAbs(home) {
 		return nil, fmt.Errorf("the state home %q is not an absolute path", home)
 	}
-	if key == "" || key == "." || key == ".." || strings.ContainsAny(key, "/\x00") {
-		return nil, fmt.Errorf("invalid key %q", key)
+	if err := checkKey(key); err != nil {
+		return nil, err
 	}
 	app := filepath.Join(home, appName)
 	// Before anything is created, and again after (another user may have
@@ -342,6 +342,15 @@ func Open(home, key string) (*Dir, error) {
 		return nil, err
 	}
 	return &Dir{Path: path, Key: key}, nil
+}
+
+// checkKey refuses a key that cannot be the name of one directory below
+// <home>/mcp-repo-relay.
+func checkKey(key string) error {
+	if key == "" || key == "." || key == ".." || strings.ContainsAny(key, "/\x00") {
+		return fmt.Errorf("invalid key %q", key)
+	}
+	return nil
 }
 
 // openHook is nil except in tests: a seam to change the tree while Open
@@ -577,13 +586,16 @@ func (d *Dir) writeFileAtomic(name string, data []byte, mtime time.Time) error {
 	return nil
 }
 
-// readSmallFile reads the file name in d, up to limit bytes. A larger file
-// is an error. A missing file gives an error that is fs.ErrNotExist.
+// readSmallFile reads the file name in d, up to limit bytes, opened with
+// [OpenPrivate]. A larger file is an error. A missing file gives an error
+// that is fs.ErrNotExist; anything that OpenPrivate refuses (a symbolic link,
+// a FIFO, a file of another user or one with bits for the group or others)
+// is an error too, and the file is left as it is.
 func (d *Dir) readSmallFile(name string, limit int) ([]byte, error) {
 	path := filepath.Join(d.Path, name)
-	f, err := os.Open(path)
+	f, err := OpenPrivate(path)
 	if err != nil {
-		return nil, pathError("read", path, err)
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
