@@ -42,23 +42,26 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
-**いまここ（2026-12-07 の 16 時 50 分ごろ。JST）: M2 の最後の PR #67 を merge し、main の CI が成功した。ユーザーに、M2 の区切りの報告と、下の「ユーザーに聞くこと」を出した（答えは、まだ）。**
+**いまここ（2026-12-07 の 17 時 20 分ごろ。JST）: M2 は完了。ユーザーが、M2 の区切りの3つの問いに答えた（下）。`CLAUDE.md` の直しは PR #68（draft）で、ユーザーに merge を聞いた。M3 の設計メモと、小さな作業2つを、新しいワーカーが進めている。**
 
-### 2.1 ユーザーに聞くこと（M2 の区切り）
+### 2.1 ユーザーの答え（2026-12-07。AskUserQuestion）
 
-1. **`CLAUDE.md` の3点の直し**（Q6 の担当と Codex が見つけた食い違い。文案を添えて聞いた。承認されたら、オーケストレーターが自分で入れる。小さな PR にするか、main に直接入れるかも、そのときに聞く）:
-   - テストの決まりに、偽の `git`（`internal/testutil/fakegit`）の解決先を確かめる決まりを足す（`op`、`docker` と同じ形。`docs/test-doubles.md` の §7）。
-   - secret の節の、hub についての決まり（外の package のエラー、`slog.SetDefault`、標準の `log`）が、relay にも当たることを書く（README §10 の D71、D73）。
-   - 「中継は JSON-RPC の中身を解釈せず素通しする」を、「本文を書き換えずに素通しする（relay が読む欄は README §10 の D69）」に。
-2. **M3 の進め方:** M1、M2 と同じに、設計メモ（`docs/design/m3-*.md`）を先に作り、判断点をユーザーに聞いてから、実装の PR に分ける（マイルストーンの順番と範囲は、README §12 のまま）。
-3. **後回しにした小さな作業を、M3 の前に入れるか、M3 のレビューで扱うか**（§4 の「M3 の前後で扱う候補」）。
+1. **`CLAUDE.md` の直しは、4つとも入れる:** 偽の `git` の決まり、relay にも hub の決まりを当てる、「素通し」の言い方、MCP host を起動しない決まり（と、レイアウトに `scripts/manual/`）。文面は、聞いたときに見せたもの。
+2. **M3 は、設計メモから始める**（M1、M2 と同じ進め方）。
+3. **後回しにした小さな作業は、① と ② を並行で進める**（① 秒数で合否が決まるテスト4本を関門に替える。② 設計メモに「Q6 で README に入れた」の印を添える）。③（host の確認のスクリプトの案内の改善）は、M4 の前に回す。
 
-### 2.2 答えの後にすること
+### 2.2 動いているもの
 
-- `CLAUDE.md` の直し（承認された文面で）。
-- M3 の設計メモのワーカーを起動する（新しい `relay-worker`、Opus／高、worktree）。依頼文に入れること: README §12 の M3、§6.3、§8、§4 の「M3 で決める」「M3 のレビューの候補」、メモ `docs/design/m2-relay.md` の §16 の「M3 への申し送り」、`docs/design/m1-hub.md` と `m2-owner-check.md` の M3 への申し送り。
+| 作業 | ブランチ／PR | 担当 | 依頼文（`.git/orch-notes/briefs/`） | 次 |
+|---|---|---|---|---|
+| `CLAUDE.md` の直し | `m2-claude-md`、**PR #68**（draft。head `26b375b`。署名あり。`CLAUDE.md` だけ） | オーケストレーター（worktree `.claude/worktrees/claude-md-m2`） | — | CI を読んで、ユーザーの merge の確認 → merge → worktree とブランチを消す |
+| M3 の設計メモ | `m3-design-memo`（`docs/design/m3-lifecycle.md` を新しく） | `a9be88d8894457ec3`（Opus／高） | `M3-memo.md` | 報告 → Codex のレビュー（1回目は全体、2回目は must-fix）→ **判断点をまとめて、ユーザーに聞く** → merge → 実装の PR に分ける |
+| テスト4本を関門に | `m2-gate-tests`（`internal/secret/op_test.go`、`internal/hub/run_test.go`） | `a7716843ab9ebb7a2`（Opus／高） | `gate-tests.md` | 報告 → Codex のレビュー → オーケストレーターの確かめ → merge を聞く |
+| メモに Q6 の印 | `m2-relay-memo-q6`（`docs/design/m2-relay.md`） | `afbcbb93068f93e9f`（Opus／高） | `Q6-marks.md` | 報告 → Codex の照らし合わせ → merge を聞く |
 
-### 2.3 ワーカーと worktree（2026-12-07 の 17 時ごろ）
+- M3 の設計メモの依頼文に入れたもの: README §12 の M3 の全部、§4 の「M3 で決める」「M3 のレビューの候補」、M1 と M2 のメモの M3 への申し送り。**判断点は、選択肢、引き換え、推奨と理由の形で、1つの節にまとめさせる。** 本物の Docker、`op`、host を使う実測は、手順を書かせるだけ（実行させない）。
+
+### 2.3 M2 のワーカーと worktree（2026-12-07 の 17 時ごろ）
 
 M2 のワーカーは、全部、仕事を終えた。**役目を終えた worktree 6つ（Q3、Q5a と関門、Q5b、文書の作者、メモ（Q5b）、Q6）と、その手元のブランチは、消した**（どれも、commit していない変更がなく、head が main に入っていることを確かめてから）。remote に残っているブランチは `main` だけ。M3 は、新しいワーカーで始める。
 
