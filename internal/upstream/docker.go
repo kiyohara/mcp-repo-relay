@@ -289,7 +289,10 @@ func CheckDockerImage(ctx context.Context, s DockerSpec) error {
 // `docker run` that exits otherwise before the upstream is ready is
 // StageExited. In both cases Err is the *ExitError. `docker port` reporting
 // anything but one address on 127.0.0.1 is StagePort, and so is no port
-// within ReadyTimeout; no ready response is StageReady. Whenever StartDocker
+// within ReadyTimeout; no ready response is StageReady. An error of
+// Options.OnSpawn, which is called with the pid of the `docker run` CLI right
+// after its start and before the wait for the port, is StageRecord, and the
+// cleanup removes the container all the same. Whenever StartDocker
 // returns an error, it has removed the container first (the same cleanup as
 // Stop); if it could not confirm that, the error also wraps ErrLeftBehind and
 // names the container.
@@ -347,8 +350,15 @@ func startDocker(ctx context.Context, s DockerSpec, o Options, hooks dockerHooks
 	log.Info("docker run started", "docker", s.DockerPath, "container", s.Name, "pid", u.pid,
 		"container_port", s.ContainerPort, "env", containerEnvNames(s.ContainerEnv))
 
+	// Before the wait for the port and for ready, and whatever ctx says: a
+	// caller that cannot record the CLI must not have the container running
+	// unrecorded (StageRecord).
+	startErr := o.spawned(SpawnInfo{PID: u.pid}, log)
 	deadline := started.Add(o.ReadyTimeout)
-	port, startErr := u.waitPort(ctx, deadline)
+	var port int
+	if startErr == nil {
+		port, startErr = u.waitPort(ctx, deadline)
+	}
 	if startErr == nil {
 		u.url = *loopbackURL(port)
 		target := readyTarget(&u.url, o.ReadyPath)

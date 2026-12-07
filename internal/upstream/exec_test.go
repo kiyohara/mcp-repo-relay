@@ -146,7 +146,9 @@ func (h *harness) procs() []proc {
 	return procs
 }
 
-// proc waits until the process with the role has announced itself.
+// proc waits until the process with the role has announced itself. It fails
+// the test with t.Fatal, so it is not for callbacks that run inside the start
+// (OnSpawn): there, use waitProc and return an error (childInCallback).
 func (h *harness) proc(role string) proc {
 	h.t.Helper()
 	p, ok := h.waitProc(role, 10*time.Second)

@@ -169,6 +169,10 @@ func witnessPath(dir, role string) string {
 //	GET /cwd         its working directory
 //	GET /exit?code=N answers, then exits with code N
 //	anything else    404
+//
+// With -stop-file it ends with status 0 once that file exists: a test ends
+// the child that way, without a signal to a pid that another waiter may
+// already have reaped.
 func testChildMain(args []string) int {
 	flags := flag.NewFlagSet(testChildArg, flag.ContinueOnError)
 	port := flags.Int("port", 0, "loopback port to serve on; 0 does not listen at all")
@@ -178,6 +182,7 @@ func testChildMain(args []string) int {
 	lingerIgnoreTerm := flags.Bool("linger-ignore-term", false, "the grandchild ignores SIGTERM")
 	lingerSetsid := flags.Bool("linger-setsid", false, "the grandchild runs in a session of its own, outside the process group")
 	witnessDir := flags.String("witness", "", "directory of the witness lock files")
+	stopFile := flags.String("stop-file", "", "end with status 0 once this file exists (looked at every 20ms)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -267,8 +272,23 @@ func testChildMain(args []string) int {
 		}()
 	}
 
-	time.Sleep(testChildLifetime)
-	return exitTestChildLifetime
+	lifetime := time.After(testChildLifetime)
+	var look <-chan time.Time
+	if *stopFile != "" {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		look = ticker.C
+	}
+	for {
+		select {
+		case <-lifetime:
+			return exitTestChildLifetime
+		case <-look:
+			if _, err := os.Stat(*stopFile); err == nil {
+				return 0
+			}
+		}
+	}
 }
 
 // testLingerMain is the upstream-test-linger role: a process that outlives

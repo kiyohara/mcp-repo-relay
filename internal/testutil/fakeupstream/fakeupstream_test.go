@@ -1,17 +1,22 @@
 package fakeupstream_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -656,6 +661,11 @@ func TestProcessRejectsUnsafeCommandLines(t *testing.T) {
 		{name: "filtering flag", args: append(fakeupstream.ChildArgs("127.0.0.1", 0), "--read-only")},
 		{name: "extra argument", args: append(fakeupstream.ChildArgs("127.0.0.1", 0), "extra")},
 		{name: "invalid lifetime", args: fakeupstream.ChildArgs("127.0.0.1", 0), env: []string{fakeupstream.EnvMaxLifetime + "=soon"}},
+		{name: "relative lock directory", args: fakeupstream.HoldLockArgs("127.0.0.1", 0, "locks")},
+		{name: "missing lock directory", args: fakeupstream.HoldLockArgs("127.0.0.1", 0, filepath.Join(t.TempDir(), "missing"))},
+		{name: "lock directory flag without a value", args: append(fakeupstream.ChildArgs("127.0.0.1", 0), fakeupstream.HoldLockFlag)},
+		{name: "explicit empty lock directory", args: append(fakeupstream.ChildArgs("127.0.0.1", 0), fakeupstream.HoldLockFlag+"=")},
+		{name: "empty lock directory from the helper", args: fakeupstream.HoldLockArgs("127.0.0.1", 0, "")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -664,7 +674,11 @@ func TestProcessRejectsUnsafeCommandLines(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, exe, tt.args...)
-			cmd.Env = append(os.Environ(), tt.env...)
+			// Only what the row sets, and the race setting: a setting
+			// inherited from the test's environment (an invalid lifetime,
+			// say) would also end with status 2, before the check the row
+			// is about.
+			cmd.Env = raceexit.Env(tt.env)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			_ = cmd.Run()
@@ -690,7 +704,9 @@ func TestProcessMaxLifetime(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, fakeupstream.Executable(t), fakeupstream.ChildArgs("127.0.0.1", 0)...)
-	cmd.Env = append(os.Environ(), fakeupstream.EnvMaxLifetime+"=200ms")
+	// Only the lifetime and the race setting, nothing of the test's
+	// environment.
+	cmd.Env = raceexit.Env([]string{fakeupstream.EnvMaxLifetime + "=200ms"})
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	_ = cmd.Run()
@@ -702,4 +718,149 @@ func TestProcessMaxLifetime(t *testing.T) {
 	}
 	// Not 0, so a race would not change the exit code (raceexit).
 	raceexit.RequireNoReport(t, "stderr of the fake upstream", stderr.String())
+}
+
+// lockedProcess is the fake upstream started with -hold-lock, its stderr on
+// a pipe that the test can close.
+type lockedProcess struct {
+	cmd    *exec.Cmd
+	url    string
+	stderr *os.File // the read end; nil once closed
+	done   chan struct{}
+}
+
+func startLocked(t *testing.T, dir string) *lockedProcess {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(fakeupstream.Executable(t), fakeupstream.HoldLockArgs("127.0.0.1", 0, dir)...)
+	// Nothing of the test's environment; only the race setting for an exit
+	// with status 0 (raceexit).
+	cmd.Env = raceexit.Env(nil)
+	cmd.Stderr = w
+	err = cmd.Start()
+	_ = w.Close()
+	if err != nil {
+		_ = r.Close()
+		t.Fatal(err)
+	}
+	p := &lockedProcess{cmd: cmd, stderr: r, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(p.done)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-p.done
+		if p.stderr != nil {
+			_ = p.stderr.Close()
+		}
+	})
+	// The "listening on" line; reading stops there, the rest of the output
+	// stays in the pipe.
+	lines := bufio.NewReader(r)
+	for {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatalf("the process ended before it was listening: %v", err)
+		}
+		if _, rest, ok := strings.Cut(strings.TrimSpace(line), "listening on "); ok {
+			p.url = "http://" + rest
+			return p
+		}
+	}
+}
+
+func (p *lockedProcess) wait(t *testing.T) int {
+	t.Helper()
+	select {
+	case <-p.done:
+		return p.cmd.ProcessState.ExitCode()
+	case <-time.After(30 * time.Second):
+		t.Fatal("the process did not exit")
+		return 0
+	}
+}
+
+func holdsLock(t *testing.T, dir string, pid int) bool {
+	t.Helper()
+	held, err := fakeupstream.HoldsLock(dir, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+// With -hold-lock the process holds DIR/<pid>.lock from before it listens
+// until it ends, survives a closed stderr, and stops when DIR/stop appears.
+func TestProcessHoldLock(t *testing.T) {
+	dir := t.TempDir()
+	p := startLocked(t, dir)
+	pid := p.cmd.Process.Pid
+	if !holdsLock(t, dir, pid) {
+		t.Fatal("the lock is free while the process listens")
+	}
+
+	// Nobody reads its output any more, as after a kill of the hub. Every
+	// request writes a line of log to stderr.
+	_ = p.stderr.Close()
+	p.stderr = nil
+	for range 3 {
+		if r := do(t, http.MethodPost, p.url+"/mcp", initializeMsg, "Authorization", dummyAuth); r.status != http.StatusOK {
+			t.Fatalf("initialize after stderr was closed: status = %d", r.status)
+		}
+	}
+	select {
+	case <-p.done:
+		t.Fatalf("the process ended after its stderr was closed: %v", p.cmd.ProcessState)
+	default:
+	}
+	if !holdsLock(t, dir, pid) {
+		t.Fatal("the lock is free while the process serves")
+	}
+
+	if err := fakeupstream.RequestStop(dir); err != nil {
+		t.Fatal(err)
+	}
+	if code := p.wait(t); code != 0 {
+		t.Errorf("exit code after the stop file = %d, want 0", code)
+	}
+	if holdsLock(t, dir, pid) {
+		t.Error("the lock is still held after the process ended")
+	}
+	if _, err := os.Stat(fakeupstream.LockPath(dir, pid)); err != nil {
+		t.Errorf("the lock file: %v, want it kept", err)
+	}
+}
+
+// SIGTERM still stops a process with -hold-lock, and frees its lock; two
+// processes in one directory hold separate locks.
+func TestProcessHoldLockSIGTERM(t *testing.T) {
+	dir := t.TempDir()
+	a, b := startLocked(t, dir), startLocked(t, dir)
+	if err := a.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if code := a.wait(t); code != 0 {
+		t.Errorf("exit code after SIGTERM = %d, want 0", code)
+	}
+	if holdsLock(t, dir, a.cmd.Process.Pid) {
+		t.Error("the lock of the stopped process is still held")
+	}
+	if !holdsLock(t, dir, b.cmd.Process.Pid) {
+		t.Error("the lock of the other process is free")
+	}
+	// A pid without a lock file is a mistake of the test, not an ended
+	// process.
+	if _, err := fakeupstream.HoldsLock(dir, 1); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("HoldsLock of a pid without a file: %v, want fs.ErrNotExist", err)
+	}
+	if err := fakeupstream.RequestStop(dir); err != nil {
+		t.Fatal(err)
+	}
+	if code := b.wait(t); code != 0 {
+		t.Errorf("exit code after the stop file = %d, want 0", code)
+	}
 }

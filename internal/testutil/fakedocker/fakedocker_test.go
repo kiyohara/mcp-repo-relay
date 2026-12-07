@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -62,6 +64,9 @@ const (
 // runner; the tests do not depend on its absence, because the directory of
 // the fake always comes first and nothing else is run by name.
 var baseEnv = []string{"PATH=/usr/bin:/bin"}
+
+// containerID is the shape of the id of a container: 64 hexadecimal digits.
+var containerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type result struct {
 	stdout, stderr string
@@ -346,9 +351,11 @@ func TestRunServesTheFakeUpstream(t *testing.T) {
 	c := start(t, f, env, runArgs("c1", []string{authEnvName})...)
 
 	info := waitContainer(t, f, "c1")
-	want := fakedocker.Container{Name: "c1", PID: c.cmd.Process.Pid, HostPort: info.HostPort, ContainerPort: containerPort, Image: image}
-	if info != want || info.HostPort <= 0 {
-		t.Errorf("container = %+v, want %+v with a host port", info, want)
+	// The container is a process of its own, apart from the CLI (`docker
+	// run`), with an id of 64 hexadecimal digits.
+	want := fakedocker.Container{Name: "c1", ID: info.ID, PID: info.PID, CLIPID: c.cmd.Process.Pid, HostPort: info.HostPort, ContainerPort: containerPort, Image: image}
+	if info != want || info.HostPort <= 0 || info.PID <= 1 || info.PID == info.CLIPID || !containerID.MatchString(info.ID) {
+		t.Errorf("container = %+v, want %+v with a host port, a pid of its own and an id", info, want)
 	}
 
 	waitReady(t, info)
@@ -708,16 +715,15 @@ func TestStopOfMissingContainer(t *testing.T) {
 }
 
 // A container that does not react to SIGTERM is killed after -t seconds. The
-// test freezes the process with SIGSTOP, so the SIGTERM stays pending.
+// container ignores SIGTERM (ignore_term); it is never frozen, so it keeps
+// its lifetime limit even if the test dies.
 func TestStopKillsAfterTheTimeout(t *testing.T) {
 	t.Parallel()
 	f := fakedocker.New(t)
+	f.SetFail(fakedocker.FailIgnoreTerm)
 	env := f.Env(baseEnv)
 	c := start(t, f, env, runArgs("c1", nil)...)
-	info := waitContainer(t, f, "c1")
-	if err := syscall.Kill(info.PID, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
+	waitReady(t, waitContainer(t, f, "c1"))
 
 	began := time.Now()
 	got := docker(t, f, env, "stop", "-t", "1", "c1")
@@ -1124,16 +1130,36 @@ func TestMaxLifetime(t *testing.T) {
 	}
 	wantNoContainers(t, f)
 
-	// "0" disables the limit.
+	// The limit cannot be turned off: "0" is a misuse, and nothing starts.
 	env = append(f.Env(baseEnv), fakedocker.EnvMaxLifetime+"=0")
-	c = start(t, f, env, runArgs("c2", nil)...)
-	waitReady(t, waitContainer(t, f, "c2"))
-	if got := docker(t, f, env, "stop", "c2"); got.code != 0 {
-		t.Errorf("stop: %+v", got)
+	wantMisuse(t, docker(t, f, env, runArgs("c2", nil)...))
+	wantNoContainers(t, f)
+}
+
+// The lifetime also ends a container whose CLI never sends the go-ahead (it
+// counts from before the handshake).
+func TestMaxLifetimeBeforeTheGoAhead(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	gate := t.TempDir()
+	env := append(f.Env(baseEnv), fakedocker.EnvMaxLifetime+"=300ms", fakedocker.EnvPauseBeforeGoAhead+"="+gate)
+	c := start(t, f, env, runArgs("c1", nil)...)
+	// The CLI stays at the gate; the container ends on its lifetime.
+	waitGate(t, gate, c.cmd.Process.Pid)
+	if code := c.wait(t); code != fakedocker.ExitLifetime {
+		t.Errorf("exit code = %d, want %d; stderr: %s", code, fakedocker.ExitLifetime, c.stderr.String())
 	}
-	if code := c.wait(t); code != 0 {
-		t.Errorf("exit code = %d, want 0; stderr: %s", code, c.stderr.String())
+	// The limit ran out during the handshake, not after it: a limit counted
+	// from the go-ahead would also end with ExitLifetime, but only after the
+	// container served.
+	stderr := c.stderr.String()
+	if !strings.Contains(stderr, "elapsed before the docker run CLI saw container c1") {
+		t.Errorf("stderr does not say that the limit ran out before the go-ahead: %s", stderr)
 	}
+	if strings.Contains(stderr, "accepts connections") {
+		t.Errorf("the container served before its limit ran out: %s", stderr)
+	}
+	wantNoContainers(t, f)
 }
 
 // The helper kills what a test leaves running, also when the test made
@@ -1172,9 +1198,10 @@ func TestContainerNameInUse(t *testing.T) {
 	}
 }
 
-// A `docker run` process that was killed leaves its state file behind. That
-// is not a container: whether one is running is decided by the process, not
-// by the file.
+// A container process that was killed leaves its state file behind. That is
+// not a container: whether one is running is decided by the process, not by
+// the file. (The test kills the container process; killing the `docker run`
+// CLI would leave the container running, TestCLIAndContainerEndApart.)
 func TestKilledContainerIsGone(t *testing.T) {
 	t.Parallel()
 	// Each case is the first thing that looks at the leftover file: whoever
@@ -1201,8 +1228,8 @@ func TestKilledContainerIsGone(t *testing.T) {
 		{"run with the same name", func(t *testing.T, f *fakedocker.Fake, env []string) {
 			c := start(t, f, env, runArgs("c1", nil)...)
 			info := waitContainer(t, f, "c1")
-			if info.PID != c.cmd.Process.Pid {
-				t.Errorf("container = %+v, want the new process %d", info, c.cmd.Process.Pid)
+			if info.CLIPID != c.cmd.Process.Pid {
+				t.Errorf("container = %+v, want the one of the new process %d", info, c.cmd.Process.Pid)
 			}
 			waitReady(t, info)
 			if got := docker(t, f, env, "stop", "c1"); got != (result{stdout: "c1\n"}) {
@@ -1219,10 +1246,11 @@ func TestKilledContainerIsGone(t *testing.T) {
 			f := fakedocker.New(t)
 			env := f.Env(baseEnv)
 			c := start(t, f, env, runArgs("c1", nil)...)
-			waitContainer(t, f, "c1")
-			if err := c.cmd.Process.Kill(); err != nil {
+			info := waitContainer(t, f, "c1")
+			if err := syscall.Kill(info.PID, syscall.SIGKILL); err != nil {
 				t.Fatal(err)
 			}
+			// The CLI ends the way its container ended.
 			c.wantKilled(t)
 			// The file is still there; nothing has looked at it yet.
 			leftover := filepath.Join(f.StatePath(), "c1.json")
@@ -1238,6 +1266,363 @@ func TestKilledContainerIsGone(t *testing.T) {
 				t.Errorf("rm -f afterwards: got %+v, want status 0 and no output", got)
 			}
 		})
+	}
+}
+
+// The CLI (`docker run`) and the container are separate processes: a SIGKILL
+// to the process group of the CLI, which is what the hub sends to an
+// upstream that does not stop, ends the CLI only. The container keeps its
+// state, its port and its lock, and goes on serving, also with nobody left
+// to read its output; `docker rm -f` ends it.
+func TestCLIAndContainerEndApart(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	env := f.Env(baseEnv)
+	c := &container{cmd: exec.Command(f.Path(), runArgs("c1", nil)...), done: make(chan struct{})}
+	c.cmd.Env = env
+	c.cmd.Stdout, c.cmd.Stderr = &c.stdout, &c.stderr
+	// A process group of its own, as the hub starts the CLI.
+	c.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := c.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// This test is the only waiter of the CLI, and it starts to wait only
+	// after the signal to the group: until then the CLI is not reaped, so its
+	// pid and its group id are its own. (The container answering is no proof
+	// of that: it is another process.)
+	waiting := false
+	t.Cleanup(func() {
+		if waiting {
+			<-c.done
+			return
+		}
+		// Not reaped yet: the pid is still the CLI's.
+		_ = c.cmd.Process.Kill()
+		_ = c.cmd.Wait()
+	})
+
+	info := waitContainer(t, f, "c1")
+	waitReady(t, info)
+	if err := syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waiting = true
+	go func() {
+		_ = c.cmd.Wait()
+		close(c.done)
+	}()
+	c.wantKilled(t)
+
+	// The container is still there, the same one, and still serves. Each
+	// request makes it write a line of log to the pipe that nobody reads
+	// any more.
+	if got := f.Containers(); len(got) != 1 || got[0] != info {
+		t.Fatalf("containers = %+v, want %+v still running", got, info)
+	}
+	for range 3 {
+		if status, err := get(baseURL(info), waitLimit); err != nil || status != http.StatusOK {
+			t.Fatalf("after the end of the CLI: status %d, %v", status, err)
+		}
+	}
+	if got := docker(t, f, env, "port", "c1", portArg); got.code != 0 {
+		t.Errorf("port after the end of the CLI: %+v", got)
+	}
+	if got := docker(t, f, env, "ps", "--format", "{{.Names}}"); got != (result{stdout: "c1\n"}) {
+		t.Errorf("ps after the end of the CLI: %+v", got)
+	}
+
+	if got := docker(t, f, env, "rm", "-f", "c1"); got != (result{stdout: "c1\n"}) {
+		t.Errorf("rm -f: got %+v, want status 0 and the name", got)
+	}
+	wantNoContainers(t, f)
+	if status, err := get(baseURL(info), 2*time.Second); err == nil {
+		t.Errorf("the port still answers (status %d) after rm -f", status)
+	}
+}
+
+// A CLI that cannot mark the gate does not wait there for a test that cannot
+// see it: its container goes without the go-ahead, and the CLI reports a
+// misuse once it has reaped the container.
+func TestGateThatCannotBeMarked(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	gate := filepath.Join(t.TempDir(), "missing")
+	env := append(f.Env(baseEnv), fakedocker.EnvPauseBeforeGoAhead+"="+gate)
+	c := start(t, f, env, runArgs("c1", nil)...)
+	if code := c.wait(t); code != fakedocker.ExitMockMisuse {
+		t.Errorf("exit code = %d, want %d; stderr: %s", code, fakedocker.ExitMockMisuse, c.stderr.String())
+	}
+	stderr := c.stderr.String()
+	if !strings.Contains(stderr, "cannot write the gate file") {
+		t.Errorf("stderr does not say that the gate could not be marked: %s", stderr)
+	}
+	if strings.Contains(stderr, "accepts connections") {
+		t.Errorf("the container went ahead: %s", stderr)
+	}
+	wantNoContainers(t, f)
+}
+
+// lockFree reports whether a shared lock on f can be taken without waiting,
+// that is, whether no process holds the exclusive lock of a container on it.
+// The lock is let go at once.
+func lockFree(f *os.File) (bool, error) {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		switch {
+		case err == nil:
+			return true, syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		case errors.Is(err, syscall.EWOULDBLOCK):
+			return false, nil
+		case !errors.Is(err, syscall.EINTR):
+			return false, err
+		}
+	}
+}
+
+// waitGate waits until the CLI pid stops at the gate of
+// EnvPauseBeforeGoAhead in dir.
+func waitGate(t *testing.T, dir string, pid int) {
+	t.Helper()
+	path := filepath.Join(dir, strconv.Itoa(pid))
+	deadline := time.Now().Add(waitLimit)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the docker run CLI (pid %d) did not reach the gate", pid)
+		}
+		time.Sleep(pollEvery)
+	}
+}
+
+// A `docker run` CLI that ends after its container has published itself but
+// before the go-ahead leaves no container behind: the container, which was
+// already visible, removes its state and ends by itself, and its lock is
+// released. The gate stops the CLI exactly there.
+func TestCLIGoneBeforeTheGoAheadLeavesNothing(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	gate := t.TempDir()
+	env := append(f.Env(baseEnv), fakedocker.EnvPauseBeforeGoAhead+"="+gate)
+	c := start(t, f, env, runArgs("c1", nil)...)
+	waitGate(t, gate, c.cmd.Process.Pid)
+
+	// The state is published: the container is visible and holds its lock.
+	info := waitContainer(t, f, "c1")
+	if info.CLIPID != c.cmd.Process.Pid {
+		t.Fatalf("container = %+v, want the one of the CLI %d", info, c.cmd.Process.Pid)
+	}
+	// The state file is opened before the kill, so that the checks below
+	// look at this file, and not at whatever the name points to later:
+	// Containers() removes a file whose lock is free by itself, and does not
+	// list a file that was unlinked while its lock is still held.
+	statePath := filepath.Join(f.StatePath(), "c1.json")
+	state, err := os.Open(statePath)
+	if err != nil {
+		t.Fatalf("the state file: %v", err)
+	}
+	defer func() { _ = state.Close() }()
+	if free, err := lockFree(state); err != nil || free {
+		t.Fatalf("the lock of the state file: free %v, %v; want held by the container", free, err)
+	}
+
+	// Kill the CLI itself (not its group, which the container is not in).
+	if err := c.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	c.wantKilled(t)
+
+	// Nothing else touches the container (no docker command, no signal): it
+	// removes its state file itself (--rm)...
+	deadline := time.Now().Add(waitLimit)
+	for {
+		_, err := os.Stat(statePath)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the state file is still there (%v): the container did not remove it", err)
+		}
+		time.Sleep(pollEvery)
+	}
+	// ...and ends, which releases the lock on the file it had.
+	for {
+		free, err := lockFree(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if free {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the lock of the state file is still held: the container outlived a CLI that never saw it")
+		}
+		time.Sleep(pollEvery)
+	}
+	if got := f.Containers(); len(got) != 0 {
+		t.Errorf("containers = %+v, want none", got)
+	}
+	if calls := f.Calls(); len(calls) != 1 || calls[0][0] != "run" {
+		t.Errorf("calls = %q, want only the docker run", calls)
+	}
+}
+
+// ---- docker ps ----
+
+// psRunArgs is `docker run` with labels besides the one of runArgs.
+func psRunArgs(name string, labels ...string) []string {
+	args := runArgs(name, nil)
+	var extra []string
+	for _, l := range labels {
+		extra = append(extra, "--label", l)
+	}
+	// After --name <name> and before -p.
+	at := slices.Index(args, "-p")
+	return slices.Concat(args[:at], extra, args[at:])
+}
+
+func TestPs(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	env := f.Env(baseEnv)
+	start(t, f, env, psRunArgs("b", "mcp-repo-relay.key=k2")...)
+	start(t, f, env, psRunArgs("a", "mcp-repo-relay.key=k1")...)
+	start(t, f, env, psRunArgs("other", "mcp-repo-relay.server=other")...)
+	a, b, other := waitContainer(t, f, "a"), waitContainer(t, f, "b"), waitContainer(t, f, "other")
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"all, sorted by name", []string{"ps", "--format", "{{.Names}}"}, "a\nb\nother\n"},
+		{"a label with a value", []string{"ps", "--filter", "label=mcp-repo-relay.server=test", "--format", "{{.Names}}"}, "a\nb\n"},
+		{"a label without a value", []string{"ps", "--filter", "label=mcp-repo-relay.key", "--format", "{{.Names}}"}, "a\nb\n"},
+		{"filters are ANDed", []string{"ps", "-a", "--filter=label=mcp-repo-relay.server=test", "--filter", "label=mcp-repo-relay.key=k2", "--format={{.Names}}"}, "b\n"},
+		{"nothing matches", []string{"ps", "--filter", "label=mcp-repo-relay.key=k3", "--format", "{{.Names}}"}, ""},
+		{"a short id", []string{"ps", "--filter", "label=mcp-repo-relay.key=k1", "--format", "{{.ID}}"}, a.ID[:12] + "\n"},
+		{"the full id", []string{"ps", "--all", "--no-trunc", "--filter", "label=mcp-repo-relay.key=k1", "--format", "{{.ID}}"}, a.ID + "\n"},
+		{"the other fields", []string{"ps", "--filter", "label=mcp-repo-relay.key=k2", "--format", "{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}"}, "b\t" + image + "\trunning\tUp\n"},
+		{"every label", []string{"ps", "--filter", "label=mcp-repo-relay.key=k1", "--format", "{{.Labels}}"}, "mcp-repo-relay.key=k1,mcp-repo-relay.server=test\n"},
+		// A later --label with the same key wins.
+		{"one label", []string{"ps", "--format", `{{.Names}}={{.Label "mcp-repo-relay.server"}}/{{.Label "mcp-repo-relay.key"}}`}, "a=test/k1\nb=test/k2\nother=other/\n"},
+	}
+	for _, tt := range tests {
+		if got := docker(t, f, env, tt.args...); got != (result{stdout: tt.want}) {
+			t.Errorf("%s: docker %q = %+v, want stdout %q", tt.name, tt.args, got, tt.want)
+		}
+	}
+	if a.ID == b.ID || b.ID == other.ID {
+		t.Errorf("ids are not unique: %s %s %s", a.ID, b.ID, other.ID)
+	}
+}
+
+// ps lists only running containers: -a shows no ended one (--rm), and a
+// killed one is not listed either.
+func TestPsAfterTheEnd(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	env := f.Env(baseEnv)
+	c := start(t, f, env, runArgs("c1", nil)...)
+	waitReady(t, waitContainer(t, f, "c1"))
+	if got := docker(t, f, env, "stop", "c1"); got.code != 0 {
+		t.Fatalf("stop: %+v", got)
+	}
+	c.wait(t)
+	if got := docker(t, f, env, "ps", "-a", "--format", "{{.Names}}"); got != (result{}) {
+		t.Errorf("ps -a after stop = %+v, want nothing", got)
+	}
+	// A container killed without its cleanup is not listed either.
+	c = start(t, f, env, runArgs("c2", nil)...)
+	info := waitContainer(t, f, "c2")
+	if err := syscall.Kill(info.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	c.wantKilled(t)
+	if got := docker(t, f, env, "ps", "--format", "{{.Names}}"); got != (result{}) {
+		t.Errorf("ps after a kill = %+v, want nothing", got)
+	}
+}
+
+func TestPsFailures(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	env := f.Env(baseEnv)
+	start(t, f, env, runArgs("a", nil)...)
+	start(t, f, env, runArgs("b", nil)...)
+	waitContainer(t, f, "a")
+	waitContainer(t, f, "b")
+	format := []string{"ps", "--format", "{{.Names}}:{{.Image}}"}
+	full := "a:" + image + "\nb:" + image + "\n"
+	if got := docker(t, f, env, format...); got != (result{stdout: full}) {
+		t.Fatalf("ps = %+v, want stdout %q", got, full)
+	}
+
+	t.Run("ps_fails", func(t *testing.T) {
+		f.SetFail(fakedocker.FailPsFails)
+		got := docker(t, f, f.Env(baseEnv), format...)
+		wantDockerError(t, got, fakedocker.ExitDockerError)
+		if got.stdout != "" {
+			t.Errorf("stdout = %q, want empty", got.stdout)
+		}
+	})
+	t.Run("daemon_down", func(t *testing.T) {
+		f.SetFail(fakedocker.FailDaemonDown)
+		got := docker(t, f, f.Env(baseEnv), format...)
+		wantDockerError(t, got, fakedocker.ExitDockerError)
+	})
+	t.Run("ps_duplicate", func(t *testing.T) {
+		f.SetFail(fakedocker.FailPsDuplicate)
+		want := "a:" + image + "\na:" + image + "\nb:" + image + "\nb:" + image + "\n"
+		if got := docker(t, f, f.Env(baseEnv), format...); got != (result{stdout: want}) {
+			t.Errorf("ps = %+v, want stdout %q", got, want)
+		}
+	})
+	t.Run("ps_truncated", func(t *testing.T) {
+		f.SetFail(fakedocker.FailPsTruncated)
+		got := docker(t, f, f.Env(baseEnv), format...)
+		// The first line whole, the last one cut in the middle, without its
+		// line break, and status 0.
+		last := "b:" + image
+		want := "a:" + image + "\n" + last[:(len(last)+1)/2]
+		if got != (result{stdout: want}) {
+			t.Errorf("ps = %+v, want stdout %q", got, want)
+		}
+		// Nothing to cut: still nothing.
+		empty := []string{"ps", "--filter", "label=none", "--format", "{{.Names}}"}
+		if got := docker(t, f, f.Env(baseEnv), empty...); got != (result{}) {
+			t.Errorf("ps without a match = %+v, want nothing", got)
+		}
+	})
+	f.SetFail()
+}
+
+func TestPsMisuse(t *testing.T) {
+	t.Parallel()
+	f := fakedocker.New(t)
+	env := f.Env(baseEnv)
+	// An unknown field fails only on a row: give the template one.
+	start(t, f, env, runArgs("p", nil)...)
+	waitContainer(t, f, "p")
+	for _, args := range [][]string{
+		{"ps"},
+		{"ps", "-q"},
+		{"ps", "--format", "table {{.Names}}"},
+		{"ps", "--format", "{{.Names"},
+		{"ps", "--format", "{{.Ports}}"},
+		{"ps", "--format", "{{.Names}}", "--format", "{{.ID}}"},
+		{"ps", "--filter", "name=a", "--format", "{{.Names}}"},
+		{"ps", "--filter", "label=", "--format", "{{.Names}}"},
+		{"ps", "--filter"},
+		{"ps", "--no-trunc=true", "--format", "{{.Names}}"},
+		{"ps", "--format", "{{.Names}}", "extra"},
+	} {
+		got := docker(t, f, env, args...)
+		wantMisuse(t, got)
+		if !strings.Contains(got.stderr, "docker ps") {
+			t.Errorf("docker %q: stderr = %q, want it to name docker ps", args, got.stderr)
+		}
 	}
 }
 
@@ -1288,7 +1673,7 @@ func TestCallLog(t *testing.T) {
 	docker(t, f, env, "stop", "-t", "5", "c1")
 	docker(t, f, env, "rm", "-f", "c1")
 	docker(t, f, env, "image", "inspect", odd)
-	docker(t, f, env, "ps") // unsupported, but recorded
+	docker(t, f, env, "ps") // rejected (no --format), but recorded
 	docker(t, f, env)
 	c.wait(t)
 
@@ -1335,7 +1720,7 @@ func TestMisuse(t *testing.T) {
 		args  []string
 	}{
 		{name: "no command"},
-		{name: "unsupported command", args: []string{"ps"}},
+		{name: "unsupported command", args: []string{"kill", "c1"}},
 		{name: "pull", args: []string{"pull", image}},
 		{name: "inspect without image", args: []string{"inspect", "c1"}},
 		{name: "port without a port", args: []string{"port", "c1"}},
@@ -1366,6 +1751,9 @@ func TestMisuse(t *testing.T) {
 		{name: "invalid ready delay", extra: []string{fakedocker.EnvReadyDelay + "=soon"}, args: []string{"image", "inspect", image}},
 		{name: "negative ready delay", extra: []string{fakedocker.EnvReadyDelay + "=-1s"}, args: []string{"image", "inspect", image}},
 		{name: "invalid lifetime", extra: []string{fakedocker.EnvMaxLifetime + "=soon"}, args: []string{"image", "inspect", image}},
+		{name: "lifetime turned off", extra: []string{fakedocker.EnvMaxLifetime + "=0"}, args: []string{"image", "inspect", image}},
+		{name: "negative lifetime", extra: []string{fakedocker.EnvMaxLifetime + "=-1s"}, args: []string{"image", "inspect", image}},
+		{name: "relative pause directory", extra: []string{fakedocker.EnvPauseBeforeGoAhead + "=gate"}, args: []string{"image", "inspect", image}},
 		{name: "state directory that does not exist", extra: []string{fakedocker.EnvState + "=" + missing}, args: []string{"image", "inspect", image}},
 		{name: "relative state directory", extra: []string{fakedocker.EnvState + "=state"}, args: []string{"image", "inspect", image}},
 		{name: "no state directory", extra: []string{fakedocker.EnvState + "="}, args: []string{"image", "inspect", image}},

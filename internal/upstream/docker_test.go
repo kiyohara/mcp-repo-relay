@@ -554,8 +554,9 @@ func TestDockerExitWhileRunning(t *testing.T) {
 	waitDone(t, up)
 	requireExitError(t, up.Err(), fakedocker.ExitDockerError, "")
 	// Stop after Done confirms that nothing is left with rm -f, and leaves
-	// Err alone. (In the fake the container is the docker run process, so
-	// nothing is left here; with Docker the container could be.)
+	// Err alone. (Here the container ended first and docker run with it, so
+	// nothing is left; a docker run that ends on its own, for example after
+	// a SIGKILL, could leave the container.)
 	if _, err := stopNow(t, up); err != nil {
 		t.Fatalf("Stop after Done: %v", err)
 	}
@@ -834,8 +835,10 @@ func TestDockerLeftBehind(t *testing.T) {
 		if got, want := len(h.commands("rm")), h.hooks.rmAttempts; got < want {
 			t.Errorf("docker rm -f was called %d times, want at least %d (the attempts of the confirmation)", got, want)
 		}
-		// docker stop worked: docker run has exited.
+		// docker stop worked: the container has ended (only rm -f fails),
+		// and docker run with it.
 		waitDone(t, up)
+		h.requireNoContainers()
 		if err := up.Err(); err != nil {
 			t.Errorf("Err() = %v, want nil (Stop came before Done)", err)
 		}
@@ -855,7 +858,9 @@ func TestDockerLeftBehind(t *testing.T) {
 	})
 
 	// Neither docker stop nor rm -f does anything, so docker run does not
-	// exit: the cleanup kills the CLI, and still cannot confirm.
+	// exit: the cleanup kills the CLI, and still cannot confirm. Done tells
+	// only that the CLI has ended; the container is a process of its own and
+	// is still there, which is what ErrLeftBehind says (the fake shows it).
 	t.Run("Stop when docker run does not exit", func(t *testing.T) {
 		t.Parallel()
 		h := newDockerHarness(t)
@@ -864,9 +869,13 @@ func TestDockerLeftBehind(t *testing.T) {
 		h.hooks.runExitWait = 300 * time.Millisecond
 		h.fake.SetFail(fakedocker.FailStopFails, fakedocker.FailRmFails)
 		up := h.mustStart(h.spec(), h.opts())
+		cli := up.(*dockerUpstream).pid
 		requireLeftBehind(t, up.Stop(context.Background()))
 		if !isClosed(up.Done()) {
 			t.Error("Done is not closed: the docker run CLI was not killed")
+		}
+		if containers := h.fake.Containers(); len(containers) != 1 || containers[0].Name != testContainer || containers[0].CLIPID != cli {
+			t.Errorf("containers = %+v, want %s, started by the killed CLI (pid %d), still running", containers, testContainer, cli)
 		}
 		if err := up.Err(); err != nil {
 			t.Errorf("Err() = %v, want nil (Stop came before Done)", err)
@@ -1282,6 +1291,12 @@ func TestDockerCleanupDeadline(t *testing.T) {
 	requireGone(t, "the hanging docker rm", witnessPath(dir, "docker-rm"))
 	if !isClosed(up.Done()) {
 		t.Error("Done is not closed: the docker run CLI was not killed")
+	}
+	// Done says only that the CLI ended. The container is a process of its
+	// own; neither docker stop nor rm finished, so it is still there, as
+	// ErrLeftBehind says.
+	if containers := h.fake.Containers(); len(containers) != 1 || containers[0].Name != testContainer {
+		t.Errorf("containers = %+v, want %s still running", containers, testContainer)
 	}
 }
 
