@@ -52,28 +52,27 @@ func setOwnerSupport(t *testing.T, err error) {
 }
 
 // startContainer starts a container of the fake docker with the labels of a
-// hub (server and key), and waits until docker ps can show it. The `docker
-// run` CLI is killed and waited for at the end of the test; the fake removes
-// the container.
+// hub (server and key), and waits until docker ps can show it. Nobody waits
+// for the `docker run` CLI until the end of the test, when it is killed and
+// only then reaped (its pid stays its own until then: the signal cannot reach
+// another process); the fake removes the container.
 func startContainer(t *testing.T, f *fakedocker.Fake, name, server, key string) {
 	t.Helper()
 	cmd := exec.Command(f.Path(), "run", "--rm", "--pull=never", "--name", name,
-		"--label", serverLabel+"="+server, "--label", keyLabel+"="+key,
+		// The labels of a hub (D50), written out here.
+		"--label", "mcp-repo-relay.server="+server, "--label", "mcp-repo-relay.key="+key,
 		"-p", "127.0.0.1::8082", "ghcr.io/example/fake-mcp-server:test", "http")
 	cmd.Env = f.Env([]string{"PATH=/usr/bin:/bin"})
 	var stderr syncBuffer
 	cmd.Stderr = &stderr
+	// The reap must not hang on a child of the fake that keeps stderr open.
+	cmd.WaitDelay = 10 * time.Second
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		<-done
+		_ = cmd.Wait()
 		raceexit.RequireNoReport(t, "stderr of docker run", stderr.String())
 	})
 	deadline := time.Now().Add(30 * time.Second)
@@ -88,6 +87,18 @@ func startContainer(t *testing.T, f *fakedocker.Fake, name, server, key string) 
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// withOnlyPath returns env with its PATH replaced by dirs: a PATH that holds
+// no directory of the system, for the checks of what is not found.
+func withOnlyPath(env []string, dirs ...string) []string {
+	var out []string
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "PATH=") {
+			out = append(out, kv)
+		}
+	}
+	return append(out, "PATH="+strings.Join(dirs, ":"))
 }
 
 // lines returns the lines of out that contain part.
@@ -162,6 +173,11 @@ func TestDoctorContainers(t *testing.T) {
 	if got := lines(out, "mcp-repo-relay-gh-0000000d"); len(got) != 0 {
 		t.Errorf("a container of another key is told: %q", got)
 	}
+	// The pointer to the README is on the line of the recorded container
+	// that docker shows, and on no other.
+	if got := lines(out, "see the README"); len(got) != 1 || !strings.Contains(got[0], `"`+seen+`"`) {
+		t.Errorf("lines with the README = %q, want the one of %s", got, seen)
+	}
 	noRemoval(t, out, f.docker)
 
 	var ps [][]string
@@ -170,7 +186,8 @@ func TestDoctorContainers(t *testing.T) {
 			ps = append(ps, c)
 		}
 	}
-	want := []string{"ps", "-a", "--filter", "label=mcp-repo-relay.key=" + key, "--format", dockerPSFormat}
+	// The format is written out here, not taken from the code under test.
+	want := []string{"ps", "-a", "--filter", "label=mcp-repo-relay.key=" + key, "--format", `{{.Names}}` + "\t" + `{{.Label "mcp-repo-relay.server"}}` + "\t" + `{{.Label "mcp-repo-relay.key"}}`}
 	if len(ps) != 1 || strings.Join(ps[0], "\x00") != strings.Join(want, "\x00") {
 		t.Errorf("docker ps calls = %q, want one %q", ps, want)
 	}
@@ -255,11 +272,13 @@ func TestDoctorDockerFromEnv(t *testing.T) {
 	requireNoDecoyCalls(t, record)
 
 	// Without docker in the environment: an error line (a server needs it),
-	// and still not the one of the process.
-	f.env = f.git.Env(baseEnv(f.home))
+	// and still not the one of the process. The PATH is fixed: the fake git
+	// and an empty directory, so that no docker of the system is there.
+	f.env = withOnlyPath(f.git.Env(baseEnv(f.home)), f.git.BinDir(), t.TempDir())
+	f.git.RequireFirstInPath(t, pathOf(f.env))
 	if path, found := fakedocker.Resolve(pathOf(f.env)); found {
 		// doctor would run this docker: stop before it does.
-		t.Skipf("a docker is in the PATH of the test's environment: %s", path)
+		t.Fatalf("a docker is in the fixed PATH of the test: %s", path)
 	}
 	out, _, code := f.run(t, "")
 	requireNoDecoyCalls(t, record)
@@ -308,6 +327,11 @@ func TestDoctorChecks(t *testing.T) {
 	})
 	t.Run("errors", func(t *testing.T) {
 		f := newDoctorFixture(t)
+		// A fixed PATH (the fakes and an empty directory): no op of the
+		// system can be found.
+		f.env = withOnlyPath(f.env, f.docker.BinDir(), f.git.BinDir(), t.TempDir())
+		f.git.RequireFirstInPath(t, pathOf(f.env))
+		f.docker.RequireFirstInPath(t, pathOf(f.env))
 		setOwnerSupport(t, errors.New("unsupported "+marker))
 		writeConfig(t, f.root, "bad", "[upstream]\nkind = \"exec\"\n")
 		writeConfig(t, f.root, "gh", "[upstream]\nkind = \"exec\"\ncommand = \"no-such-command-of-the-test\"\nargs = [\"${port}\"]\n\n[secrets]\nTOKEN = \"op://vault/item/field\"\n\n[inject.headers]\n\"Authorization\" = \"Bearer ${secrets.TOKEN}\"\n")
@@ -386,6 +410,7 @@ func TestDoctorRecords(t *testing.T) {
 	// A record of the repo whose definition is gone: selected by its record.
 	old := openDir(t, f.home, keyA)
 	writeMeta(t, old, newMeta(f.root, "gone", "exec", 4300, execPending()))
+	writeDroppedOnly(t, old, 3)
 	// A record of another repo: not selected.
 	elsewhere := openDir(t, f.home, keyB)
 	writeMeta(t, elsewhere, newMeta("/elsewhere", "gh", "exec", 4400, execRunning(5100)))
@@ -402,6 +427,7 @@ func TestDoctorRecords(t *testing.T) {
 	requireLine(t, out, "warn", who+": ", `leftovers.rejected" exists`)
 	requireLine(t, out, "ok", who+": hub.log is 1B")
 	requireLine(t, out, "warn", "hub of key "+keyA+" (server gone): may be left (from meta.json)", "an upstream whose pid is unknown may be running")
+	requireLine(t, out, "warn", "hub of key "+keyA+" (server gone): leftovers: 3 older entries were dropped (at most 8 are kept)")
 	if got := lines(out, keyB); len(got) != 0 {
 		t.Errorf("a hub of another repo is told: %q", got)
 	}

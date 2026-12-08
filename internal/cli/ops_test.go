@@ -15,7 +15,9 @@ import (
 
 	"github.com/kiyohara/mcp-repo-relay/internal/ops"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakegit"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
@@ -187,16 +189,19 @@ func TestCancelWriter(t *testing.T) {
 }
 
 // opsProc is an operation command run as main runs it (the cli-test-hub or
-// cli-test-completing role).
+// cli-test-completing role). Nobody waits for it until wait (or the end of
+// the test): a test may signal it before that, and the signal reaches this
+// process (as startUnreaped and reapKilled of the hub tests).
 type opsProc struct {
 	cmd            *exec.Cmd
 	stdout, stderr syncBuffer
-	done           chan struct{}
+	reapOnce       sync.Once
+	done           chan struct{} // closed once the process has been reaped
 }
 
 // startOps starts the test binary with args (a role and its arguments) in dir
-// with env. The process is killed and waited for at the end of the test, and
-// its stderr is checked for race reports.
+// with env. A process that is still there when the test ends is killed, and
+// only then reaped; its stderr is checked for race reports.
 func startOps(t *testing.T, env []string, dir string, args ...string) *opsProc {
 	t.Helper()
 	exe, err := os.Executable()
@@ -209,15 +214,14 @@ func startOps(t *testing.T, env []string, dir string, args ...string) *opsProc {
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		_ = p.cmd.Wait()
-		close(p.done)
-	}()
 	t.Cleanup(func() {
 		select {
 		case <-p.done:
 		default:
+			// Not reaped: the pid is still this process's (a zombie at
+			// worst), so the signal cannot reach another one.
 			_ = p.cmd.Process.Kill()
+			p.reap()
 			<-p.done
 		}
 		raceexit.RequireNoReport(t, "stderr of the operation command", p.stderr.String())
@@ -225,9 +229,20 @@ func startOps(t *testing.T, env []string, dir string, args ...string) *opsProc {
 	return p
 }
 
-// wait returns the exit code of p.
+// reap starts the one Wait of p.
+func (p *opsProc) reap() {
+	p.reapOnce.Do(func() {
+		go func() {
+			_ = p.cmd.Wait()
+			close(p.done)
+		}()
+	})
+}
+
+// wait reaps p and returns its exit code.
 func (p *opsProc) wait(t *testing.T) int {
 	t.Helper()
+	p.reap()
 	select {
 	case <-p.done:
 		return p.cmd.ProcessState.ExitCode()
@@ -307,6 +322,160 @@ func TestOpsCompletesPath(t *testing.T) {
 	}
 	if len(g.Calls()) != 1 {
 		t.Errorf("git calls = %v, want one", g.Calls())
+	}
+}
+
+// opsDockerOpConfig is a definition of kind docker with an op:// secret:
+// doctor looks up op for it (never runs it), and runs no owner check.
+const opsDockerOpConfig = `[upstream]
+kind = "docker"
+image = "ghcr.io/example/fake-mcp-server:test"
+args = ["http"]
+port = 8082
+
+[secrets]
+TOKEN = "op://vault/item/field"
+
+[inject.headers]
+"Authorization" = "Bearer ${secrets.TOKEN}"
+`
+
+// writeOpsConfig writes the definition gh in root.
+func writeOpsConfig(t *testing.T, root, content string) {
+	t.Helper()
+	path := state.ConfigPath(root, "gh")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOpsCompletesPathCases: doctor completes a PATH that has neither git
+// nor op (an empty directory, no PATH at all, an empty PATH; §11.5 (2)): it
+// finds both in the added directory, runs git once, and only looks op up. A
+// duplicated "PATH=" cannot reach a child through os/exec, which keeps the
+// last one only (TestCompletePath in internal/procenv has it).
+func TestOpsCompletesPathCases(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		paths func(t *testing.T) []string
+	}{
+		{"empty directory", func(t *testing.T) []string { return []string{t.TempDir()} }},
+		{"no PATH", func(*testing.T) []string { return nil }},
+		{"empty PATH", func(*testing.T) []string { return []string{""} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			root, err := state.ResolveRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeOpsConfig(t, root, opsDockerOpConfig)
+			g := fakegit.New(t)
+			g.SetToplevel(root)
+			op := opmock.New(t)
+			added := linkDir(t, map[string]string{"git": g.Path(), "op": op.Path()})
+			dirs := []string{added}
+			env := withPath(op.Env(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t)})), tt.paths(t)...)
+			requireLinkFirst(t, fakegit.Resolve, env, dirs, filepath.Join(added, "git"), g.Path())
+			requireLinkFirst(t, opmock.Resolve, env, dirs, filepath.Join(added, "op"), op.Path())
+			// No docker at all on the completed PATH: doctor must not find
+			// one (it would run docker image inspect).
+			if found, ok := fakedocker.Resolve(completedPath(env, dirs)); ok {
+				t.Fatalf("a docker is on the completed PATH: %s", found)
+			}
+
+			p := startOps(t, env, root, completingRoleArg, strings.Join(dirs, ":"), hubRoleArg, "doctor")
+			// The definition needs docker, which is not there: an error line.
+			if code := p.wait(t); code != ops.ExitIncomplete {
+				t.Errorf("doctor = %d, want %d; stderr %q", code, ops.ExitIncomplete, p.stderr.String())
+			}
+			out := p.stdout.String()
+			for _, want := range []string{
+				"ok    git: \"" + filepath.Join(added, "git") + "\"\n",
+				"ok    op: \"" + filepath.Join(added, "op") + "\"\n",
+				"error docker: not found in PATH, and a server of kind docker needs it\n",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("doctor did not write %q:\n%s", want, out)
+				}
+			}
+			if n := len(g.Calls()); n != 1 {
+				t.Errorf("git was run %d times, want 1", n)
+			}
+			if calls := op.Calls(); len(calls) != 0 {
+				t.Errorf("op was run: %q", calls)
+			}
+		})
+	}
+}
+
+// TestOpsCompletesPathAtTheEnd: the added directory comes after what PATH
+// has (§11.5 (1)): the doubles first in PATH (git, op, docker) are the ones
+// that doctor finds and runs; the decoys of the added directory never run.
+func TestOpsCompletesPathAtTheEnd(t *testing.T) {
+	t.Parallel()
+	root, err := state.ResolveRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpsConfig(t, root, opsDockerOpConfig)
+	g := fakegit.New(t)
+	g.SetToplevel(root)
+	op := opmock.New(t)
+	docker := fakedocker.New(t)
+	decoys, record := decoyDir(t)
+	dirs := []string{decoys}
+	env := withPath(docker.Env(op.Env(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t)}))), g.BinDir()+":"+op.BinDir()+":"+docker.BinDir())
+	path := completedPath(env, dirs)
+	if !strings.HasSuffix(path, ":"+decoys) {
+		t.Fatalf("the completed PATH %q does not end with the added directory", path)
+	}
+	g.RequireFirstInPath(t, path)
+	op.RequireFirstInPath(t, path)
+	docker.RequireFirstInPath(t, path)
+
+	p := startOps(t, env, root, completingRoleArg, strings.Join(dirs, ":"), hubRoleArg, "doctor")
+	p.wait(t)
+	out := p.stdout.String()
+	if !strings.Contains(out, "ok    git: \""+g.Path()+"\"\n") || !strings.Contains(out, "ok    op: \""+op.Path()+"\"\n") {
+		t.Errorf("doctor did not find the doubles first in PATH:\n%s", out)
+	}
+	requireNoDecoyCalls(t, record)
+	if n := len(g.Calls()); n != 1 {
+		t.Errorf("git was run %d times, want 1", n)
+	}
+	if calls := op.Calls(); len(calls) != 0 {
+		t.Errorf("op was run: %q", calls)
+	}
+}
+
+// TestLogsCompletesPath: logs without --root finds git in the added
+// directory (§11.5 (2)), and runs it once.
+func TestLogsCompletesPath(t *testing.T) {
+	t.Parallel()
+	root, err := state.ResolveRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := fakegit.New(t)
+	g.SetToplevel(root)
+	added := linkDir(t, map[string]string{"git": g.Path()})
+	dirs := []string{added}
+	env := withPath(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t)}), t.TempDir())
+	requireLinkFirst(t, fakegit.Resolve, env, dirs, filepath.Join(added, "git"), g.Path())
+
+	p := startOps(t, env, root, completingRoleArg, strings.Join(dirs, ":"), hubRoleArg, "logs", "gh")
+	code := p.wait(t)
+	// No hub of gh ran: no log (ExitIncomplete), but the root was found.
+	if code != ops.ExitIncomplete || strings.Contains(p.stderr.String(), "git is not in PATH") {
+		t.Errorf("logs = %d, stderr %q", code, p.stderr.String())
+	}
+	if n := len(g.Calls()); n != 1 {
+		t.Errorf("git was run %d times, want 1", n)
 	}
 }
 
