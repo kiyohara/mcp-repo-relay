@@ -47,22 +47,44 @@ const readmeLeftUpstream = "to check it and remove it, see the README (section 7
 //  3. exec: the command in PATH, and the self-test of the owner check (once,
 //     after every docker command, never beside one). docker: the image is
 //     present (docker image inspect; never pulled).
-//  4. The state home and the state directories (looked up, not created), and
-//     whether hub.sock fits; the recorded socket path.
+//  4. The state directories that the selection found (those of the current
+//     definitions and those whose record names the repo; looked up, not
+//     created), and whether hub.sock fits; when it does not, the fallback
+//     socket of D72 and D75 (state.(*Dir).CheckFallbackSocket: checked, not
+//     created), and the recorded socket path.
 //  5. The records, as ps tells them (§5.4), and, for the containers, once per
-//     key of a docker server or record: docker ps -a --filter
-//     label=mcp-repo-relay.key=<key>.
+//     key whose definition or record is of kind docker: docker ps -a
+//     --filter label=mcp-repo-relay.key=<key>.
 //
-// It ends with ExitIncomplete when a line is "error", and with ExitError when
-// no repo root is found (it then writes to o.Stderr only).
-func Doctor(ctx context.Context, o Options, r DoctorRequest) int {
+// It ends with ExitIncomplete when a line is "error" or its output cannot be
+// written, and with ExitError, before any check, when no repo root is found
+// or the state home cannot be used (it then writes to o.Stderr only).
+func Doctor(ctx context.Context, o Options, r DoctorRequest) (code int) {
+	o, failed := trackOutput(o)
+	defer func() {
+		if failed() && code == ExitOK {
+			code = ExitIncomplete
+		}
+	}()
 	root, problem := FindRoot(ctx, o, "")
 	if problem != "" {
 		errLine(o.Stderr, "doctor: %s", problem)
 		return ExitError
 	}
+	// The state home before any check: one that cannot be used is a mistake
+	// before anything is done (§7.6).
+	home, err := state.Home(o.Env)
+	if err != nil {
+		errLine(o.Stderr, "doctor: cannot place the state home: neither XDG_STATE_HOME nor HOME is an absolute path")
+		return ExitError
+	}
+	entries, err := state.List(home)
+	if err != nil {
+		errLine(o.Stderr, "doctor: cannot use the state home %q: %s", home, errorClass(err))
+		return ExitError
+	}
 	d := &doctor{o: o}
-	d.run(ctx, root, r.Name)
+	d.run(ctx, root, r.Name, home, entries)
 	if d.errors > 0 {
 		return ExitIncomplete
 	}
@@ -82,9 +104,11 @@ func (d *doctor) line(result, format string, args ...any) {
 	_, _ = fmt.Fprintf(d.o.Stdout, "%-5s %s\n", result, fmt.Sprintf(format, args...))
 }
 
-func (d *doctor) run(ctx context.Context, root, name string) {
+func (d *doctor) run(ctx context.Context, root, name, home string, entries []state.ListEntry) {
 	env := d.o.Env
 	configs, ignored := ReadConfigs(root, name)
+	t := &Targets{Root: root, Home: home, Configs: configs, Ignored: ignored}
+	selectDirs(t, entries, Selection{Name: name})
 	var needDocker, needOp, needOwner bool
 	for _, c := range configs {
 		if c.Config == nil {
@@ -148,7 +172,9 @@ func (d *doctor) run(ctx context.Context, root, name string) {
 			if path, err := procenv.LookPath(u.Command, env); err == nil {
 				d.line(resultOK, "upstream %s: command %q", c.Name, path)
 			} else {
-				d.line(resultError, "upstream %s: upstream.command %q was not found in PATH, or is not an executable file", c.Name, u.Command)
+				// A fixed sentence: the value of upstream.command is not shown
+				// (§10.2; the hub says the same).
+				d.line(resultError, "upstream %s: upstream.command was not found in PATH, or is not an executable file", c.Name)
 			}
 		case config.KindDocker:
 			if dockerPath == "" {
@@ -164,15 +190,17 @@ func (d *doctor) run(ctx context.Context, root, name string) {
 	}
 
 	// 4. The state home and the state directories.
-	home, entries, homeOK := d.stateHome(configs)
+	d.line(resultOK, "state home %q", home)
+	for _, target := range t.List {
+		d.stateDir(target)
+	}
+	for _, u := range t.Unassigned {
+		d.line(resultWarn, "%s", unassignedText(u))
+	}
 
 	// 5. The records.
-	if homeOK {
-		t := &Targets{Root: root, Home: home, Configs: configs, Ignored: ignored}
-		selectDirs(t, entries, Selection{Name: name})
-		for _, target := range t.List {
-			d.records(ctx, readView(ctx, target), dockerPath)
-		}
+	for _, target := range t.List {
+		d.records(ctx, readView(ctx, target), dockerPath)
 	}
 
 	// 3, the self-test of the owner check: last, when no child of doctor
@@ -186,54 +214,56 @@ func (d *doctor) run(ctx context.Context, root, name string) {
 	}
 }
 
-// stateHome checks the state home and the state directory of each current
-// definition, without creating anything (§7.5, 4), and returns the state
-// home and its list.
-func (d *doctor) stateHome(configs []Config) (string, []state.ListEntry, bool) {
-	home, err := state.Home(d.o.Env)
-	if err != nil {
-		d.line(resultError, "state home: neither XDG_STATE_HOME nor HOME is an absolute path")
-		return "", nil, false
+// stateDir checks one state directory that the selection found, without
+// creating anything (§7.5, 4): the directory, whether hub.sock fits, and,
+// when it does not, the fallback socket that a relay would choose (D72, D75)
+// and the recorded socket path. A fallback that cannot be used is an error:
+// no hub of the key could listen.
+func (d *doctor) stateDir(t Target) {
+	label := t.Name
+	if label == "" {
+		label = "of key " + t.Key
 	}
-	entries, err := state.List(home)
-	if err != nil {
-		d.line(resultError, "state home %q: %s", home, errorClass(err))
-		return "", nil, false
+	switch {
+	case t.Err != nil:
+		d.line(resultError, "state directory %s: %q: %s", label, t.Path, errorClass(t.Err))
+		return
+	case t.Dir == nil:
+		d.line(resultOK, "state directory %s: %q (not created yet)", label, t.Path)
+	default:
+		d.line(resultOK, "state directory %s: %q%s", label, t.Path, t.recordNote())
 	}
-	d.line(resultOK, "state home %q", home)
 	limit := hub.SocketPathLimit()
-	for _, c := range configs {
-		if c.Key == "" {
-			continue
-		}
-		dir, err := state.Lookup(home, c.Key)
-		path := filepath.Join(home, "mcp-repo-relay", c.Key)
-		switch {
-		case err != nil:
-			d.line(resultError, "state directory %s: %q: %s", c.Name, path, errorClass(err))
-		case dir == nil:
-			d.line(resultOK, "state directory %s: %q (not created yet)", c.Name, path)
-		default:
-			d.line(resultOK, "state directory %s: %q", c.Name, path)
-		}
-		sock := filepath.Join(path, "hub.sock")
-		if len(sock) <= limit {
-			d.line(resultOK, "socket %s: %q fits (%d of %d bytes)", c.Name, sock, len(sock), limit)
-		} else {
-			d.line(resultWarn, "socket %s: %q is over the limit of %d bytes; a fallback below TMPDIR is used, which doctor does not check", c.Name, sock, limit)
-		}
+	sock := filepath.Join(t.Path, "hub.sock")
+	if len(sock) <= limit {
+		d.line(resultOK, "socket %s: %q fits (%d of %d bytes)", label, sock, len(sock), limit)
+	} else {
+		// A directory that does not exist yet is checked by its path only:
+		// a relay creates it before it chooses a fallback.
+		dir := t.Dir
 		if dir == nil {
-			continue
+			dir = &state.Dir{Path: t.Path, Key: t.Key}
 		}
-		recorded, ok, err := dir.BoundSocketPath(limit)
+		fallback, err := dir.CheckFallbackSocket(d.o.Env, limit)
 		switch {
-		case err != nil:
-			d.line(resultError, "socket %s: the socket path recorded in %q cannot be used: %s", c.Name, filepath.Join(path, "socket-path"), errorClass(err))
-		case ok && recorded != sock:
-			d.line(resultOK, "socket %s: recorded %q", c.Name, recorded)
+		case err == nil:
+			d.line(resultOK, "socket %s: %q is over the limit of %d bytes; the fallback %q can be used", label, sock, limit, fallback)
+		case len(fallback) > limit:
+			d.line(resultError, "socket %s: %q is over the limit of %d bytes, and so is the fallback %q; use a shorter XDG_STATE_HOME or TMPDIR", label, sock, limit, fallback)
+		default:
+			d.line(resultError, "socket %s: %q is over the limit of %d bytes, and the fallback %q cannot be used: %s", label, sock, limit, fallback, errorClass(err))
 		}
 	}
-	return home, entries, true
+	if t.Dir == nil {
+		return
+	}
+	recorded, ok, err := t.Dir.BoundSocketPath(limit)
+	switch {
+	case err != nil:
+		d.line(resultError, "socket %s: the socket path recorded in %q cannot be used: %s", label, filepath.Join(t.Path, "socket-path"), errorClass(err))
+	case ok && recorded != sock:
+		d.line(resultOK, "socket %s: recorded %q", label, recorded)
+	}
 }
 
 // records writes the lines of the records of one state directory (§7.5, 5).
@@ -243,34 +273,43 @@ func (d *doctor) records(ctx context.Context, v *view, dockerPath string) {
 	if t.Name != "" {
 		who += " (server " + t.Name + ")"
 	}
-	if t.Err != nil {
-		d.line(resultError, "%s: the state directory %q cannot be used: %s", who, t.Path, errorClass(t.Err))
-		return
-	}
-	if t.Dir == nil {
-		return
-	}
-	switch st, why := v.rowState(); st {
-	case stateUnknown:
+	switch st, why := v.rowState(); {
+	case t.Err != nil:
+		// Told with the state directory (check 4); its records cannot be
+		// read, but its containers can still be asked for.
+	case t.Dir == nil:
+	case st == stateUnknown:
 		d.line(resultWarn, "%s: unknown: %s", who, why)
 	default:
 		d.line(resultOK, "%s: %s", who, st)
 	}
 
-	// The containers of the key, once (§5.4): when a record or the current
-	// definition is of kind docker.
+	// The containers of the key, once (§5.4): when the current definition or
+	// a record of the key is of kind docker, whether or not the state
+	// directory exists and whatever the records say of a container.
 	recorded := map[string]bool{}
+	askDocker := t.Current != nil && t.Current.Config != nil && t.Current.Config.Upstream.Kind == config.KindDocker
 	for _, e := range v.leftovers() {
 		if e.Kind == "docker" {
-			recorded[e.Upstream.Container] = true
+			askDocker = true
+			if e.Upstream.Container != "" {
+				recorded[e.Upstream.Container] = true
+			}
+		}
+	}
+	for _, m := range []*state.Meta{t.Meta, v.meta} {
+		if m != nil && m.Kind == "docker" {
+			askDocker = true
 		}
 	}
 	if m := v.meta; m != nil && m.Kind == "docker" && m.Upstream.Container != "" {
 		recorded[m.Upstream.Container] = true
 	}
-	askDocker := len(recorded) > 0 || (t.Current != nil && t.Current.Config != nil && t.Current.Config.Upstream.Kind == config.KindDocker)
 	var containers containersResult
-	if askDocker && dockerPath != "" {
+	switch {
+	case askDocker && dockerPath == "":
+		d.line(resultWarn, "%s: the containers of the key cannot be asked for: docker is not in PATH", who)
+	case askDocker:
 		containers = listContainers(ctx, dockerPath, d.o.Env, t.Key)
 	}
 

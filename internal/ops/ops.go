@@ -254,8 +254,11 @@ func ReadConfigs(root, name string) (configs []Config, ignored []string) {
 			return []Config{{Path: filepath.Join(root, configDirName), Problems: []string{"cannot list the server definitions: " + errorClass(err)}}}, nil
 		}
 		for _, e := range entries {
+			// Every entry whose name ends in .toml, whatever its type: one
+			// that is not a regular file (a folder, a link to nothing) is a
+			// definition that cannot be read, not silently skipped (§7.5, 2).
 			base, ok := strings.CutSuffix(e.Name(), ".toml")
-			if !ok || e.IsDir() {
+			if !ok {
 				continue
 			}
 			if state.ValidName(base) {
@@ -274,13 +277,25 @@ func ReadConfigs(root, name string) (configs []Config, ignored []string) {
 }
 
 // readConfig reads and parses the definition of name. found is false when
-// the file does not exist: the server has no current definition (its hubs
-// are still found by their records), which is not a problem.
+// there is no entry <name>.toml (Lstat tells ENOENT): the server has no
+// current definition (its hubs are still found by their records), which is
+// not a problem. An entry that is there but cannot be read (a symbolic link
+// to nothing, a folder, a file that cannot be opened) is a definition with a
+// problem.
 func readConfig(root, name string) (c Config, found bool) {
 	c = Config{Name: name, Path: state.ConfigPath(root, name)}
 	data, err := state.ReadConfig(c.Path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Config{}, false
+		_, lerr := os.Lstat(c.Path)
+		switch {
+		case errors.Is(lerr, fs.ErrNotExist):
+			return Config{}, false
+		case lerr == nil:
+			c.Problems = []string{"cannot read the server definition: it is there, but what it points to does not exist"}
+		default:
+			c.Problems = []string{"cannot read the server definition: " + errorClass(lerr)}
+		}
+		return c, true
 	}
 	if err != nil {
 		c.Problems = []string{"cannot read the server definition: " + errorClass(err)}
@@ -290,11 +305,7 @@ func readConfig(root, name string) (c Config, found bool) {
 	if err != nil {
 		var ce *config.Error
 		if errors.As(err, &ce) {
-			// One line per problem; none holds a value of the file. The path
-			// that starts each line is shown apart.
-			for _, line := range strings.Split(ce.Error(), "\n") {
-				c.Problems = append(c.Problems, strings.TrimPrefix(line, c.Path+": "))
-			}
+			c.Problems = problemLines(ce)
 		} else {
 			c.Problems = []string{fmt.Sprintf("the server definition cannot be used (%T)", err)}
 		}
@@ -303,6 +314,27 @@ func readConfig(root, name string) (c Config, found bool) {
 	c.Config = cfg
 	c.Key = state.Key(root, name, data)
 	return c, true
+}
+
+// problemLines are the lines of the problems of ce, built from its fields
+// (none holds a value of the file; the path is shown apart): "<key>:
+// <message>", "line <n>: <message>" for a syntax error, or the message.
+func problemLines(ce *config.Error) []string {
+	var lines []string
+	for _, p := range ce.Problems {
+		switch {
+		case p.Key != "":
+			lines = append(lines, p.Key+": "+p.Message)
+		case p.Line > 0:
+			lines = append(lines, fmt.Sprintf("line %d: %s", p.Line, p.Message))
+		default:
+			lines = append(lines, p.Message)
+		}
+	}
+	if len(lines) == 0 {
+		lines = []string{"the server definition is not valid"}
+	}
+	return lines
 }
 
 // selectDirs picks the entries of List for t and s: it sets t.List and

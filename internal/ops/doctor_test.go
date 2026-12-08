@@ -268,6 +268,7 @@ func TestDoctorDockerFromEnv(t *testing.T) {
 	}
 	requireLine(t, out, "error", "docker: not found in PATH, and a server of kind docker needs it")
 	requireLine(t, out, "warn", "the container cannot be checked: docker is not in PATH")
+	requireLine(t, out, "warn", "hub of key "+key+" (server gh): the containers of the key cannot be asked for: docker is not in PATH")
 }
 
 // TestDoctorChecks: the lines of the checks 1 to 4 (§7.5), and the exit code:
@@ -315,7 +316,10 @@ func TestDoctorChecks(t *testing.T) {
 			t.Errorf("doctor = %d, want %d", code, ExitIncomplete)
 		}
 		requireLine(t, out, "error", "config bad: ", "upstream.command")
-		requireLine(t, out, "error", `upstream gh: upstream.command "no-such-command-of-the-test" was not found in PATH`)
+		requireLine(t, out, "error", "upstream gh: upstream.command was not found in PATH, or is not an executable file")
+		if strings.Contains(out, "no-such-command-of-the-test") {
+			t.Errorf("doctor wrote the value of upstream.command:\n%s", out)
+		}
 		requireLine(t, out, "error", "op: not found in PATH, and an op:// secret needs it")
 		requireLine(t, out, "error", "owner check: it does not work here")
 		if strings.Contains(out, marker) {
