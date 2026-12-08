@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -89,7 +90,9 @@ const (
 // (only together with --lock-fd, --key and --config-stdin), the hub binds
 // itself to that state directory and writes its records there before and
 // while hub.Run runs (docs/design/m3-lifecycle.md §5.2); without it, it
-// writes no record.
+// writes no record. A bound hub whose --socket is the socket of that state
+// directory also stops on a POST to /_relay/stop with its key, as on the
+// first signal (§6.1); every other hub answers that path with 404.
 func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) int {
 	// Go ends the process with SIGPIPE when a write to stderr (or stdout)
 	// fails with EPIPE, unless SIGPIPE is caught. The hub writes its log to
@@ -196,7 +199,7 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 	// not used, since it would point the standard logger elsewhere again.
 	log.SetOutput(withheldLogWriter{logger: logger})
 
-	ctx, stop := stopOnSignals(ctx, logger)
+	ctx, requestStop, stop := stopOnSignals(ctx, logger)
 	defer stop()
 
 	// The environment that the hub uses and passes to its children, built
@@ -216,7 +219,12 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 	// (docs/design/m3-lifecycle.md §5.2): the binding first, then the
 	// records of the earlier hub and the new meta.json, all before hub.Run.
 	// Any failure ends the hub with ExitError, and nothing is started (§5.6).
-	var onUpstream func(hub.UpstreamRecord) error
+	var (
+		onUpstream func(hub.UpstreamRecord) error
+		// RequestStop of hub.Run: only for a hub bound to its state
+		// directory whose socket is that directory's (§5.2, §6.1).
+		boundStop func()
+	)
 	if stateDirSet {
 		dir, root, err := bindStateDir(*stateDir, *key, *lockFD, hubName(*name, *configPath), configData)
 		if err != nil {
@@ -243,20 +251,24 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 				return ExitError
 			}
 			onUpstream = records.onUpstream
+			if ownSocket(dir, *socketPath) {
+				boundStop = requestStop
+			}
 		}
 	}
 
 	err := hub.Run(ctx, hub.RunOptions{
-		ConfigPath: *configPath,
-		ConfigData: configData,
-		Key:        *key,
-		SocketPath: *socketPath,
-		Name:       *name,
-		Env:        env,
-		Logger:     logger,
-		OnUpstream: onUpstream,
-		Clock:      hubClock,
-		IdleTick:   hubIdleTick,
+		ConfigPath:  *configPath,
+		ConfigData:  configData,
+		Key:         *key,
+		SocketPath:  *socketPath,
+		Name:        *name,
+		Env:         env,
+		Logger:      logger,
+		OnUpstream:  onUpstream,
+		RequestStop: boundStop,
+		Clock:       hubClock,
+		IdleTick:    hubIdleTick,
 	})
 	if err != nil {
 		printError(stderr, err)
@@ -361,6 +373,17 @@ func bindStateDir(stateDir, key string, lockFD int, name string, config []byte) 
 		return nil, "", errKeyMismatch
 	}
 	return dir, root, nil
+}
+
+// ownSocket reports whether socketPath (--socket) is the socket of the state
+// directory dir, as the operation commands find it (state.Dir.BoundSocketPath;
+// docs/design/m3-lifecycle.md §5.2, §6.1): the same string, not normalized.
+// An error, or no socket found, is a no: the hub then answers /_relay/stop
+// with 404, and the error is not shown (its text may name what a record
+// holds; §10.2).
+func ownSocket(dir *state.Dir, socketPath string) bool {
+	bound, ok, err := dir.BoundSocketPath(hub.SocketPathLimit())
+	return err == nil && ok && bound == socketPath
 }
 
 // hubName is the server name of the hub: --name, or the file name of
@@ -587,31 +610,50 @@ func (w withheldLogWriter) Write(p []byte) (int, error) {
 // called): a signal that comes after hub.Run has returned and before the
 // process exits must not replace the exit code with a death by signal. The
 // hub subcommand is the last thing the process does.
-func stopOnSignals(parent context.Context, logger *slog.Logger) (ctx context.Context, stop func()) {
-	ctx, cancel := context.WithCancel(parent)
+//
+// requestStop is hub.RunOptions.RequestStop. It shares the one "stopping"
+// state with the signals (docs/design/m3-lifecycle.md §3.2): whichever comes
+// first cancels ctx, and what comes later does nothing more. A signal after
+// a request is logged as one after a signal; a request after a signal, or
+// after a request, writes nothing (watchStops).
+func stopOnSignals(parent context.Context, logger *slog.Logger) (ctx context.Context, requestStop, stop func()) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	return watchStops(parent, logger, signals)
+}
+
+// watchStops is stopOnSignals with the signals coming on signals, so that a
+// test can send them without signaling its own process.
+func watchStops(parent context.Context, logger *slog.Logger, signals <-chan os.Signal) (ctx context.Context, requestStop, stop func()) {
+	ctx, cancel := context.WithCancel(parent)
+	var stopping atomic.Bool
+	// begin starts the stop if nothing has started it, and reports whether it
+	// did. It cancels first: a write to stderr may block (a reader that does
+	// not read), and the stop must not wait for it.
+	begin := func() bool {
+		if !stopping.CompareAndSwap(false, true) {
+			return false
+		}
+		cancel()
+		return true
+	}
 	done := make(chan struct{})
 	go func() {
-		stopping := false
 		for {
 			select {
 			case s := <-signals:
-				if stopping {
+				if !begin() {
 					logger.Warn(msgAlreadyStopping, "signal", s.String())
 					continue
 				}
-				stopping = true
-				// Cancel first: a write to stderr may block (a reader that
-				// does not read), and the stop must not wait for it.
-				cancel()
 				logger.Info(msgStopping, "signal", s.String())
 			case <-done:
 				return
 			}
 		}
 	}()
-	return ctx, func() {
+	requestStop = func() { begin() }
+	return ctx, requestStop, func() {
 		close(done)
 		cancel()
 	}
