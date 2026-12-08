@@ -43,6 +43,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-08 の 10:08。JST。`date` で確かめた）: PR #78（P10）の Codex の2回目が戻った（**merge as is**。1回目の6件は全部閉じた。新しい must-fix、should-fix はない。NIT が1つ（テストの役の関門が、放されないと1時間で開く）で、直さない）。レビューの記録を PR のコメントに残した（issuecomment-7501521317）。head は `702fe1c`。CI（run 47959337043）は、lint が成功、test が実行中。次: CI を読む → ユーザーに merge を聞く。PR #79（P7a）は、ワーカー `a2cc529dabc23054f` が直しを進めている。**
+
+- PR #78 が先に入る見込み。**PR #79 の merge を聞く前に、#78 を含む main の上で、合わせた状態の `check` と macOS の `--race` を流す**（PR #78 が `internal/cli` のテストに足した名前: `setReadyGate`、`startReadyGated`、`TestHubStopLockOnly`、`hubReadyGateEnv`。1回目のコミットの分は `hub_stop_test.go`）。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-08 の 10:06。JST。`date` で確かめた）: PR #78（P10）の1回目の直しが push された（コミット `702fe1c`、tree `27609fc`。5 ファイル、+294/−51。署名あり。製品のコードは `internal/hub/server.go` だけで、オーケストレーターが差分を読んで、扱いのとおりと確かめた）。Codex の2回目を出した（`ac499ab5edba5b332`）。直しのワーカーは `a0333448fc3635db6`（worktree `.claude/worktrees/agent-a0333448fc3635db6`。文脈は 22 万ほど）。PR #79（P7a）は、ワーカー `a2cc529dabc23054f` が直しを進めている。**
 
 （1つ前の記録。上が新しい）
