@@ -79,6 +79,12 @@ type Targets struct {
 	Home string
 	// List holds one entry per state directory, in the order of the keys.
 	List []Target
+	// Unassigned are the state directories that the selection could not
+	// assign (not with All): their directory cannot be used (Err), or their
+	// meta.json cannot be used (MetaErr), and no current definition has
+	// their key. Nothing is done to them; the commands tell them, with their
+	// key and path, as directories that may be of the selection (§7.1).
+	Unassigned []Target
 	// Configs are the current server definitions of the repo that the
 	// selection read: the one of Name, or every .toml file of
 	// <root>/.config/mcp-repo-relay with a server name. Empty with All.
@@ -131,9 +137,37 @@ type Target struct {
 	// directory was selected by its record only.
 	Current *Config
 	// Meta is the meta.json that the selection read; nil when there is none
-	// or it could not be used. Commands that report the records read them
-	// again (readView), in the order of §5.4.
+	// or it could not be used, and always with All (which does not need the
+	// records to select). Commands that report the records read them again
+	// (readView), in the order of §5.4.
 	Meta *state.Meta
+	// MetaErr is why the meta.json that the selection read cannot be used
+	// (state.ReadMeta); nil when it is missing (no record) or could be used.
+	// Show only recordClass(MetaErr).
+	MetaErr error
+}
+
+// recordNote tells, for a line about a selected directory, that it has no
+// record or one that cannot be used (§7.1); "" otherwise.
+func (t *Target) recordNote() string {
+	switch {
+	case t.Dir == nil:
+		return ""
+	case t.MetaErr != nil:
+		return " (its meta.json cannot be used: " + recordClass(t.MetaErr) + ")"
+	case t.Meta == nil:
+		return " (no record)"
+	}
+	return ""
+}
+
+// unassignedText tells why u (one of Targets.Unassigned) could not be
+// assigned, in fixed words.
+func unassignedText(u Target) string {
+	if u.Err != nil {
+		return fmt.Sprintf("the state directory %q (key %s) cannot be used: %s; it cannot be told whose it is", u.Path, u.Key, errorClass(u.Err))
+	}
+	return fmt.Sprintf("the meta.json of the state directory %q (key %s) cannot be used: %s; it cannot be told whose it is", u.Path, u.Key, recordClass(u.MetaErr))
 }
 
 // Select finds the targets of a command (§7.1): with All, every state
@@ -143,7 +177,8 @@ type Target struct {
 // does not stop the selection: its lines are in Targets.Configs. A directory
 // without a usable meta.json is selected only by the key of a current
 // definition; one of those keys whose directory does not exist is a Target
-// with a nil Dir.
+// with a nil Dir. A directory that cannot be used, or whose meta.json cannot
+// be used, and that no current key selects, is in Targets.Unassigned.
 //
 // A failure is a line for stderr (without the prefix), and the command ends
 // with ExitError: no repo root, or no usable state home.
@@ -166,7 +201,7 @@ func Select(ctx context.Context, o Options, s Selection) (*Targets, string) {
 	if err != nil {
 		return nil, fmt.Sprintf("cannot use the state home %q: %s", home, errorClass(err))
 	}
-	t.List = selectDirs(t, entries, s)
+	selectDirs(t, entries, s)
 	return t, ""
 }
 
@@ -270,8 +305,9 @@ func readConfig(root, name string) (c Config, found bool) {
 	return c, true
 }
 
-// selectDirs picks the entries of List for t and s.
-func selectDirs(t *Targets, entries []state.ListEntry, s Selection) []Target {
+// selectDirs picks the entries of List for t and s: it sets t.List and
+// t.Unassigned.
+func selectDirs(t *Targets, entries []state.ListEntry, s Selection) {
 	current := map[string]*Config{}
 	for i := range t.Configs {
 		if c := &t.Configs[i]; c.Key != "" {
@@ -282,15 +318,21 @@ func selectDirs(t *Targets, entries []state.ListEntry, s Selection) []Target {
 	seen := map[string]bool{}
 	for _, e := range entries {
 		target := Target{Key: e.Key, Path: e.Path, Dir: e.Dir, Err: e.Err, Current: current[e.Key]}
+		if s.All {
+			// Every directory; the records are not needed to select.
+			seen[e.Key] = true
+			list = append(list, target)
+			continue
+		}
 		if e.Dir != nil {
-			if m, err := e.Dir.ReadMeta(); err == nil && m != nil {
-				target.Meta = m
-			}
+			target.Meta, target.MetaErr = e.Dir.ReadMeta()
 		}
 		switch {
-		case s.All:
 		case target.Current != nil:
 		case target.Meta != nil && target.Meta.Root == t.Root && (s.Name == "" || target.Meta.Name == s.Name):
+		case target.Err != nil || target.MetaErr != nil:
+			t.Unassigned = append(t.Unassigned, target)
+			continue
 		default:
 			continue
 		}
@@ -314,5 +356,5 @@ func selectDirs(t *Targets, entries []state.ListEntry, s Selection) []Target {
 		}
 	}
 	slices.SortFunc(list, func(a, b Target) int { return strings.Compare(a.Key, b.Key) })
-	return list
+	t.List = list
 }

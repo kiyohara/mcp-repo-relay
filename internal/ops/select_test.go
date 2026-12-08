@@ -90,6 +90,41 @@ func TestSelect(t *testing.T) {
 			t.Errorf("all read a repo: %+v", got)
 		}
 	})
+	t.Run("all reads no record", func(t *testing.T) {
+		for _, target := range sel(Selection{All: true}).List {
+			if target.Meta != nil || target.MetaErr != nil || target.Name != "" {
+				t.Errorf("all read the record of %s: %+v", target.Key, target)
+			}
+		}
+	})
+	t.Run("unassigned", func(t *testing.T) {
+		// A directory that cannot be used, and one whose meta.json cannot be
+		// used, are told apart from the selection when no current key selects
+		// them; a current key whose meta.json cannot be used is selected, with
+		// MetaErr.
+		home := stateHome(t)
+		root := repoRoot(t)
+		ghKey := writeConfig(t, root, "gh", execConfig)
+		cur := openDir(t, home, ghKey)
+		writeRecordFile(t, cur, "meta.json", []byte("not json"))
+		bad := openDir(t, home, keyA)
+		if err := os.Chmod(bad.Path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		broken := openDir(t, home, keyB)
+		writeRecordFile(t, broken, "meta.json", []byte("not json"))
+		var o output
+		got, problem := Select(context.Background(), o.options(baseEnv(home), ""), Selection{Root: root, Name: "gh"})
+		if problem != "" {
+			t.Fatal(problem)
+		}
+		if len(got.List) != 1 || got.List[0].Key != ghKey || got.List[0].MetaErr == nil || got.List[0].Meta != nil {
+			t.Errorf("list = %+v", got.List)
+		}
+		if len(got.Unassigned) != 2 || got.Unassigned[0].Key != keyA || got.Unassigned[0].Err == nil || got.Unassigned[1].Key != keyB || got.Unassigned[1].MetaErr == nil {
+			t.Errorf("unassigned = %+v", got.Unassigned)
+		}
+	})
 	t.Run("root problems", func(t *testing.T) {
 		var o output
 		_, problem := Select(context.Background(), o.options(baseEnv(home), ""), Selection{Root: filepath.Join(root, "missing")})

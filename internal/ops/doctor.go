@@ -169,7 +169,7 @@ func (d *doctor) run(ctx context.Context, root, name string) {
 	// 5. The records.
 	if homeOK {
 		t := &Targets{Root: root, Home: home, Configs: configs, Ignored: ignored}
-		t.List = selectDirs(t, entries, Selection{Name: name})
+		selectDirs(t, entries, Selection{Name: name})
 		for _, target := range t.List {
 			d.records(ctx, readView(ctx, target), dockerPath)
 		}

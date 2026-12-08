@@ -84,8 +84,42 @@ func runOps(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		var stop context.CancelFunc
 		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		// A stdout that nobody reads must not keep logs -f from ending.
+		stdout = &cancelWriter{ctx: ctx, w: stdout}
 	}
 	return dispatchOps(ctx, req, ops.Options{Env: env, Dir: wd, Stdout: stdout, Stderr: stderr})
+}
+
+// cancelWriter passes each write on to w, and returns when w has taken it or
+// when ctx ends, whichever comes first (logs -f: SIGINT and SIGTERM end it
+// even while its stdout is not read). After the end of ctx a write that w
+// has not taken goes on in its goroutine, with its own copy of the bytes;
+// nothing waits for it, and every later write fails at once.
+type cancelWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c *cancelWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	type result struct {
+		n   int
+		err error
+	}
+	data := slices.Clone(p)
+	done := make(chan result, 1)
+	go func() {
+		n, err := c.w.Write(data)
+		done <- result{n, err}
+	}()
+	select {
+	case r := <-done:
+		return r.n, r.err
+	case <-c.ctx.Done():
+		return 0, c.ctx.Err()
+	}
 }
 
 // dispatchOps runs the command of req with o.

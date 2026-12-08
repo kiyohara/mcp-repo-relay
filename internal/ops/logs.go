@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"strconv"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
@@ -22,9 +25,21 @@ type LogsRequest struct {
 	Raw    bool
 }
 
-// followInterval is how often logs -f looks for more of the log (§7.4). Only
-// the tests change it.
-var followInterval = 200 * time.Millisecond
+// followInterval is how often logs -f looks for more of the log (§7.4).
+const followInterval = 200 * time.Millisecond
+
+// followWait waits, at the end of the log, for followInterval or the end of
+// ctx, and reports whether ctx goes on. The tests replace it with a gate.
+var followWait = func(ctx context.Context) bool {
+	timer := time.NewTimer(followInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
 
 // maxLogLine bounds a line of hub.log that logs reads to tell whether it is
 // one of the hub's own. A longer line is not shown (it cannot be told), but
@@ -49,20 +64,26 @@ const (
 // it shows, and every other key of the server, are written to o.Stderr, one
 // line each.
 //
+// A key is told with "(no record)" when its directory has no meta.json, and
+// the directories that the selection could not assign are told on o.Stderr
+// too (Targets.Unassigned).
+//
 // By default only the lines that the hub wrote itself are shown (Y8 = (b)):
-// the slog lines (they start with "time=") whose fields all parse, without
-// those whose msg is "upstream output", and without the field "detail" of
-// those whose msg is "reading a secret failed"; and the lines that start with
-// "mcp-repo-relay: ". With Raw, all of it. This makes less of the log go out
-// by default; it does not promise that no secret is in what is shown
-// (§10.2). With Follow, it goes on from the open file every followInterval
-// (it is never opened again: M3 does not rotate the log, U3), and a line
-// without its line break is held until it has one; it ends when ctx ends
-// (the cli ends it on SIGINT and SIGTERM).
+// the slog lines (they start with "time=") whose fields all parse in slog's
+// form and that have exactly one msg, without those whose msg is "upstream
+// output", and without the field "detail" of those whose msg is "reading a
+// secret failed"; and the lines that start with "mcp-repo-relay: ". With Raw,
+// all of it. This makes less of the log go out by default; it does not
+// promise that no secret is in what is shown (§10.2). With Follow, it goes on
+// from the open file every followInterval (it is never opened again: M3 does
+// not rotate the log, U3), and a line without its line break is held until
+// it has one; it ends when ctx ends, also in the middle of a long copy (the
+// cli ends it on SIGINT and SIGTERM).
 //
 // The log is opened with state.OpenPrivate. ExitIncomplete: no log was
-// found, it cannot be opened or read, or a current definition could not be
-// read (its lines are on o.Stderr; the records still choose the log).
+// found, it cannot be opened or read, a current definition could not be read,
+// or the directory of a current key cannot be used (its lines are on
+// o.Stderr; the records still choose the log).
 func Logs(ctx context.Context, o Options, r LogsRequest) int {
 	t, problem := Select(ctx, o, r.Selection)
 	if problem != "" {
@@ -76,16 +97,23 @@ func Logs(ctx context.Context, o Options, r LogsRequest) int {
 			code = ExitIncomplete
 		}
 	}
-	chosen := chooseLog(t)
+	for _, u := range t.Unassigned {
+		errLine(o.Stderr, "logs: %s", unassignedText(u))
+	}
+	chosen, problems := chooseLog(t, r.Name)
+	for _, p := range problems {
+		errLine(o.Stderr, "logs: %s", p)
+		code = ExitIncomplete
+	}
 	if chosen == nil {
 		errLine(o.Stderr, "logs: no log of the server %q was found", r.Name)
 		return ExitIncomplete
 	}
 	path := chosen.Dir.LogPath()
-	errLine(o.Stderr, "logs: the log of the hub of key %s: %q", chosen.Key, path)
-	for _, other := range t.List {
-		if other.Key != chosen.Key && other.Dir != nil {
-			errLine(o.Stderr, "logs: another hub of the server has key %s: %q", other.Key, other.Path)
+	errLine(o.Stderr, "logs: the log of the hub of key %s: %q%s", chosen.Key, path, chosen.recordNote())
+	for i := range t.List {
+		if other := &t.List[i]; other.Key != chosen.Key && other.Dir != nil {
+			errLine(o.Stderr, "logs: another hub of the server has key %s: %q%s", other.Key, other.Path, other.recordNote())
 		}
 	}
 	f, err := state.OpenPrivate(path)
@@ -105,20 +133,32 @@ func Logs(ctx context.Context, o Options, r LogsRequest) int {
 	return code
 }
 
-// chooseLog returns the target whose log is shown (Y7), or nil.
-func chooseLog(t *Targets) *Target {
+// chooseLog returns the target of the server name whose log is shown (Y7), or
+// nil, and the lines of what got in the way: a directory of a current key
+// that cannot be used (the records still choose).
+func chooseLog(t *Targets, name string) (*Target, []string) {
+	var problems []string
 	for i := range t.List {
 		c := &t.List[i]
-		if c.Current != nil && c.Dir != nil {
+		if c.Current == nil {
+			continue
+		}
+		switch {
+		case c.Err != nil:
+			problems = append(problems, fmt.Sprintf("the state directory %q of the current definition cannot be used: %s", c.Path, errorClass(c.Err)))
+		case c.Dir != nil:
 			if _, err := os.Lstat(c.Dir.LogPath()); !errors.Is(err, fs.ErrNotExist) {
-				return c
+				return c, problems
 			}
 		}
 	}
+	// The records rank only the directories whose meta.json has the root and
+	// the name: one that the current key selected may hold the record of
+	// another root or server.
 	var chosen *Target
 	for i := range t.List {
 		c := &t.List[i]
-		if c.Dir == nil || c.Meta == nil {
+		if c.Dir == nil || c.Meta == nil || c.Meta.Root != t.Root || c.Meta.Name != name {
 			continue
 		}
 		// The list is in the order of the keys: on a tie, the first stays.
@@ -126,18 +166,34 @@ func chooseLog(t *Targets) *Target {
 			chosen = c
 		}
 	}
-	return chosen
+	return chosen, problems
 }
 
-// copyLog copies f to w: to its end, or, with follow, on and on until ctx
-// ends. A *hubLines w gets told at the end of a log that is not followed, so
-// that it shows a last line without its line break.
+// copyLog copies f to w in chunks: to its end, or, with follow, on and on
+// until ctx ends. ctx is looked at between the chunks, so that a large log or
+// one that keeps growing does not keep logs -f from ending. With follow, the
+// end of ctx is the end of the command (nil), also when it makes a write
+// fail (the cli's writer returns when ctx ends). A *hubLines w gets told at
+// the end of a log that is not followed, so that it shows a last line
+// without its line break.
 func copyLog(ctx context.Context, f *os.File, w io.Writer, follow bool) error {
+	ended := func() error {
+		if follow {
+			return nil
+		}
+		return ctx.Err()
+	}
 	buf := make([]byte, 32<<10)
 	for {
+		if ctx.Err() != nil {
+			return ended()
+		}
 		n, err := f.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
+				if ctx.Err() != nil {
+					return ended()
+				}
 				return werr
 			}
 		}
@@ -152,12 +208,8 @@ func copyLog(ctx context.Context, f *os.File, w io.Writer, follow bool) error {
 			}
 			return nil
 		}
-		timer := time.NewTimer(followInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !followWait(ctx) {
 			return nil
-		case <-timer.C:
 		}
 	}
 }
@@ -239,12 +291,18 @@ func hubLine(line []byte) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	msg := ""
+	// Exactly one msg: a line with none, or with two (the second may say
+	// that it is the output of an upstream), cannot be told; it is dropped
+	// whole.
+	msg, msgs := "", 0
 	for _, f := range fields {
 		if f.key == "msg" {
 			msg = f.value
-			break
+			msgs++
 		}
+	}
+	if msgs != 1 {
+		return nil, false
 	}
 	switch msg {
 	case msgUpstreamOutput:
@@ -305,7 +363,9 @@ func slogFields(line []byte) ([]slogField, bool) {
 }
 
 // slogToken reads a key (up to "=") or a value (up to " ") at the start of s,
-// quoted or not, and returns it unquoted, with the rest of s.
+// quoted or not, and returns it unquoted, with the rest of s. A token that is
+// not quoted must be one that slog's TextHandler writes without quotes
+// (plainToken); otherwise ok is false.
 func slogToken(s string, isKey bool) (token, rest string, ok bool) {
 	if s != "" && s[0] == '"' {
 		quoted, err := strconv.QuotedPrefix(s)
@@ -329,8 +389,33 @@ func slogToken(s string, isKey bool) (token, rest string, ok bool) {
 		}
 		i++
 	}
-	if isKey && i == 0 {
+	if !plainToken(s[:i]) {
 		return "", "", false
 	}
 	return s[:i], s[i:], true
+}
+
+// plainToken reports whether slog's TextHandler writes s without quotes: it
+// is not empty, and holds no space, "=", '"', control character, other
+// character that is not printable, or byte that is not of valid UTF-8 (the
+// reverse of slog's needsQuoting).
+func plainToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if b <= ' ' || b == '=' || b == '"' || b == 0x7f {
+				return false
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError || unicode.IsSpace(r) || !unicode.IsPrint(r) {
+			return false
+		}
+		i += size
+	}
+	return true
 }

@@ -2,10 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -86,6 +89,81 @@ func TestParseOps(t *testing.T) {
 	var stderr bytes.Buffer
 	if _, _, ok := parseOps([]string{"logs", "gh", "--secret=github_pat_dummy_flag"}, &stderr); ok || strings.Contains(stderr.String(), "github_pat_dummy") {
 		t.Errorf("parseOps wrote %q", stderr.String())
+	}
+}
+
+// stuckWriter is a stdout that nobody reads: a write blocks until the test
+// lets it go, and then is kept.
+type stuckWriter struct {
+	entered chan struct{} // gets a value when a write has begun
+	release chan struct{} // closed to let the writes go
+	mu      sync.Mutex
+	got     []byte
+}
+
+func (s *stuckWriter) Write(p []byte) (int, error) {
+	s.entered <- struct{}{}
+	<-s.release
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.got = append(s.got, p...)
+	return len(p), nil
+}
+
+// TestCancelWriter: the stdout of logs -f returns from a write that is not
+// taken when ctx ends (M7 of the first review), and fails every write after.
+func TestCancelWriter(t *testing.T) {
+	t.Parallel()
+	s := &stuckWriter{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &cancelWriter{ctx: ctx, w: s}
+	results := make(chan error, 1)
+	buf := []byte("mcp-repo-relay: line\n")
+	go func() {
+		_, err := w.Write(buf)
+		results <- err
+	}()
+	select {
+	case <-s.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the write did not reach the writer")
+	}
+	cancel()
+	select {
+	case err := <-results:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Write = %v, want context.Canceled", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Write did not return when ctx ended")
+	}
+	// The caller may reuse its buffer: the write that goes on has a copy.
+	copy(buf, "xxxxxxxxxxxxxxxxxxxxx")
+	if n, err := w.Write([]byte("later\n")); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Errorf("Write after the end = %d, %v", n, err)
+	}
+	// The write that went on ends once the writer takes it.
+	close(s.release)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		s.mu.Lock()
+		got := string(s.got)
+		s.mu.Unlock()
+		if got == "mcp-repo-relay: line\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the writer got %q", got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Before the end of ctx, a write is passed on and its result returned.
+	var b bytes.Buffer
+	w = &cancelWriter{ctx: context.Background(), w: &b}
+	if n, err := w.Write([]byte("ok\n")); n != 3 || err != nil || b.String() != "ok\n" {
+		t.Errorf("Write = %d, %v; wrote %q", n, err, b.String())
 	}
 }
 
