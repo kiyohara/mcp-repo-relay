@@ -148,6 +148,56 @@ func TestPSLockFileAppears(t *testing.T) {
 	}
 }
 
+// TestPSLockFileChangesWithNothingElse: the lock file appears (or goes away)
+// between the two looks, in a directory with no record or with an upstream
+// that is none: the change alone makes the row shown, and unknown.
+func TestPSLockFileChangesWithNothingElse(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		appear bool
+		meta   bool
+	}{
+		{"appears, no record", true, false},
+		{"appears, upstream none", true, true},
+		{"goes away, no record", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := stateHome(t)
+			setPIDs(t, nil)
+			d := openDir(t, home, keyA)
+			if c.meta {
+				writeMeta(t, d, newMeta("/r", "gh", "exec", 4242, upstreamNone()))
+			}
+			if !c.appear {
+				holdLock(t, d)()
+			}
+			setBeforeSecondProbe(t, func(got *state.Dir) {
+				if got.Key != keyA {
+					return
+				}
+				if c.appear {
+					holdLock(t, got)()
+					return
+				}
+				if err := os.Remove(filepath.Join(got.Path, "hub.lock")); err != nil {
+					t.Error(err)
+				}
+			})
+			out, _, code := runPS(t, baseEnv(home))
+			if code != ExitIncomplete {
+				t.Errorf("ps = %d, want %d:\n%s", code, ExitIncomplete, out)
+			}
+			p := parsePS(t, out)
+			if r := p.row(t, keyA); r[3] != "unknown" {
+				t.Errorf("row = %q, want unknown", r)
+			}
+			if p.noteWith(keyA, "unknown: hub.lock appeared or went away while the records were read") == "" {
+				t.Errorf("notes = %q", p.notes[keyA])
+			}
+		})
+	}
+}
+
 // TestPSHealthThatCannotBeUsed: answers that a hub of the key never gives
 // (§7.1): each makes the row unknown, nothing of the answer is used or
 // written, and ps ends with ExitIncomplete. The bytes of the answers hold

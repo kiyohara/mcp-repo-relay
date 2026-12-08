@@ -255,15 +255,17 @@ const (
 )
 
 // worthShowing reports whether ps shows v: every row but one of a directory
-// whose lock was free or missing both times, with no upstream of meta.json
-// that is not none, no entry or dropped count in leftovers, no .rejected, no
-// record that cannot be used and no error (§7.2; O-3's O2).
+// whose lock was free both times or missing both times, with no upstream of
+// meta.json that is not none, no entry or dropped count in leftovers, no
+// .rejected, no record that cannot be used and no error (§7.2; O-3's O2). A
+// lock file that appeared or went away between the two looks is a change,
+// and its row (unknown) is shown.
 func (v *view) worthShowing() bool {
 	t := v.target
 	if t.Err != nil || t.Dir == nil {
 		return t.Err != nil
 	}
-	return !v.first.free() || !v.second.free() ||
+	return !v.first.free() || !v.second.free() || v.first.state != v.second.state ||
 		v.metaKind != metaNothing ||
 		len(v.leftovers()) > 0 || v.dropped() > 0 ||
 		len(v.rejected) > 0 || len(v.rejectedErr) > 0 ||
