@@ -43,6 +43,13 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-08 の 09:32。JST。`date` で確かめた）: P10（`m3-hub-stop`）の実装が終わり、draft PR #78 になった（head `deb5e2f`、tree `0198024`、親は `35f384c`。署名あり。5 ファイル、+1,037/−35。作者 `aa58993b5b94a0da1`、worktree `.claude/worktrees/agent-aa58993b5b94a0da1`。作者の文脈は 35 万ほど）。Codex の1回目を出した（`a155403bbacd71adf`。問い A〜J）。P7a（`a66bfdc1d89cc2513`）は実装中。**
+
+- **P10 の作者が決めた点（Codex の答えを見て確定）:** `hub` に公開の名前を5つ足した（`StopPath`、`MaxStopBody`、`CodeKeyMismatch`、`StopStatus`、`StopAnswer`。P7b が使う。メモ §3.2 にはない追加 → P8 への申し送り）。key のない hub は 404。本文は `key` の1欄だけ（厳密）。`BoundSocketPath` が error か `!ok` なら、黙って 404。受け付けのログの行は足していない。upstream の終了は、既存の `s.upstreamExited()` で見る（新しい口はない）。cli のテスト2本（`TestHubStopThenSignal`、`TestHubSignalThenStop`）は、3 秒の窓に頼る（Codex に聞いている）。relay が起動した hub に stop を送って 202 を見るテストはない（P9 が最初）。
+- 作者は `signing-warmup` を1回流した（依頼文にない。害はない）。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-08 の 09:00。JST。`date` で確かめた）: PR #77（P5a）は、CI 成功（run 47948262830）を読み、ユーザーの確認（「merge する」）を得て、main に入った（`35f384c`。main の中身は、PR の head `9f6846d` と、`progress.md` を除いて同じ。リモートのブランチは消した。作者 `a08b97540150d6624` の worktree は、続きに備えて残す）。次の2本を、並行で起動した（触るファイルが重ならない）: **P10（`m3-hub-stop`。ワーカー `aa58993b5b94a0da1`。依頼文 `.git/orch-notes/briefs/M3-P10.md`）** と **P7a（`m3-ops-read`。ワーカー `a66bfdc1d89cc2513`。依頼文 `M3-P7a.md`）**。merge の後の main の CI（`35f384c`。run 47949369162）は成功（09:03 に読んだ）。**
 
 - **署名:** ユーザーが、鍵の切り替え（1Password の ED25519 → `git-secure-enclave-sign` の ECDSA）は意図したもの、と答えた（2026-12-08。AskUserQuestion）。`CLAUDE.md` の「コミットは 1Password 経由の SSH 署名」の文と、承認の出方（プロセスごとか、コミットごとか）は、ユーザーに聞いてから、直す文面を提案する（`CLAUDE.md` の変更は、ユーザーの承認が要る）。ワーカーへの決まり（署名が失敗したら、やり直さず、外さず、staged のまま報告）は、そのまま。
