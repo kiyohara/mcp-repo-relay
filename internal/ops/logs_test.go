@@ -221,6 +221,37 @@ func TestLogsChoice(t *testing.T) {
 	})
 }
 
+// TestLogsProblems: a hub.log that state.OpenPrivate refuses (bits for the
+// group or others) ends logs with ExitIncomplete and the class of the error
+// only; a root that cannot be used ends it with ExitError.
+func TestLogsProblems(t *testing.T) {
+	t.Run("not private", func(t *testing.T) {
+		f := newLogsFixture(t)
+		d := f.hub(t, keyA, started, "mcp-repo-relay: "+marker+"\n")
+		if err := os.Chmod(d.LogPath(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, openErr := state.OpenPrivate(d.LogPath())
+		if openErr == nil {
+			t.Fatal("OpenPrivate opened the log of the test")
+		}
+		out, errOut, code := f.run(t, LogsRequest{Selection: Selection{Root: f.root, Name: "gh"}})
+		if code != ExitIncomplete || out != "" {
+			t.Errorf("logs = %d, %q", code, out)
+		}
+		if !strings.Contains(errOut, "logs: cannot open ") || !strings.Contains(errOut, ": it is not private to the user") || strings.Contains(errOut, openErr.Error()) {
+			t.Errorf("stderr = %q", errOut)
+		}
+	})
+	t.Run("no root", func(t *testing.T) {
+		f := newLogsFixture(t)
+		out, errOut, code := f.run(t, LogsRequest{Selection: Selection{Root: f.root + "/missing", Name: "gh"}})
+		if code != ExitError || out != "" || !strings.HasPrefix(errOut, "mcp-repo-relay: logs: cannot use the root ") {
+			t.Errorf("logs = %d, %q, stderr %q", code, out, errOut)
+		}
+	})
+}
+
 // lockedBuffer is a buffer that logs -f writes while the test reads it.
 type lockedBuffer struct {
 	mu  sync.Mutex

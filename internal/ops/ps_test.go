@@ -360,16 +360,8 @@ func TestPSUnknown(t *testing.T) {
 // path of a state home with them, are written in the %q form: every row and
 // note stays one line, and no control character goes out.
 func TestPSEscapes(t *testing.T) {
-	base := t.TempDir()
-	home := filepath.Join(base, "h\x1b[31m\nx")
-	if len(filepath.Join(home, "mcp-repo-relay", keyA, "hub.sock")) > hub.SocketPathLimit() {
-		short, err := os.MkdirTemp("", "ops")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(short) })
-		home = filepath.Join(short, "h\x1b[31m\nx")
-	}
+	// No lock is held here, so no socket is used: the path may be long.
+	home := filepath.Join(t.TempDir(), "h\x1b[31m\nx")
 	setPIDs(t, nil)
 	d := openDir(t, home, keyA)
 	writeMeta(t, d, newMeta("/r\n\x1b]0;title\x07\tx", "gh", "exec", 4242, execRunning(5000)))

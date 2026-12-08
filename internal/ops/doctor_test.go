@@ -206,24 +206,53 @@ func TestDoctorContainersUnknown(t *testing.T) {
 	}
 }
 
+// decoyDocker returns a new directory with an executable docker that only
+// appends its path to record and exits with 97, and record. Nothing may run
+// it: a test that puts it in the PATH of the test process checks that record
+// was never written.
+func decoyDocker(t *testing.T) (dir, record string) {
+	t.Helper()
+	dir = t.TempDir()
+	record = filepath.Join(t.TempDir(), "decoy-calls.log")
+	if strings.ContainsAny(record, "'\n") {
+		t.Fatalf("the record path %q cannot be quoted in the script", record)
+	}
+	script := "#!/bin/sh\nprintf '%s\\n' \"$0\" >> '" + record + "'\nexit 97\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, record
+}
+
+// requireNoDecoyCalls fails when the decoy of decoyDocker ran.
+func requireNoDecoyCalls(t *testing.T, record string) {
+	t.Helper()
+	data, err := os.ReadFile(record)
+	switch {
+	case err == nil:
+		t.Errorf("the docker of the test process's PATH ran:\n%s", data)
+	case !errors.Is(err, os.ErrNotExist):
+		t.Errorf("reading the record of the decoy: %v", err)
+	}
+}
+
 // TestDoctorDockerFromEnv: doctor finds docker in the PATH of the
 // environment that it is given, never in the one of the test process (§11.5):
-// another fake first in the process's PATH is never run.
+// a decoy first in the process's PATH is never run, with the fake in the
+// environment or with no docker there.
 func TestDoctorDockerFromEnv(t *testing.T) {
 	f := newDoctorFixture(t)
 	key := writeConfig(t, f.root, "gh", dockerConfig)
 	d := openDir(t, f.home, key)
 	carryOver(t, d, newMeta(f.root, "gh", "docker", 4100, dockerRunning(7100, "mcp-repo-relay-gh-0000000a")))
-	decoy := fakedocker.New(t)
-	t.Setenv("PATH", decoy.BinDir()+":/usr/bin:/bin")
+	decoy, record := decoyDocker(t)
+	t.Setenv("PATH", decoy+":/usr/bin:/bin")
 
 	out, _, _ := f.run(t, "")
 	if len(f.docker.Calls()) == 0 {
 		t.Errorf("the docker of the environment was not run:\n%s", out)
 	}
-	if calls := decoy.Calls(); len(calls) != 0 {
-		t.Errorf("the docker of the process's PATH was run: %q", calls)
-	}
+	requireNoDecoyCalls(t, record)
 
 	// Without docker in the environment: an error line (a server needs it),
 	// and still not the one of the process.
@@ -233,9 +262,7 @@ func TestDoctorDockerFromEnv(t *testing.T) {
 		t.Skipf("a docker is in the PATH of the test's environment: %s", path)
 	}
 	out, _, code := f.run(t, "")
-	if decoyCalls := decoy.Calls(); len(decoyCalls) != 0 {
-		t.Errorf("the docker of the process's PATH was run: %q", decoyCalls)
-	}
+	requireNoDecoyCalls(t, record)
 	if code != ExitIncomplete {
 		t.Errorf("doctor = %d, want %d", code, ExitIncomplete)
 	}
@@ -303,6 +330,19 @@ func TestDoctorChecks(t *testing.T) {
 		if code != ExitOK || strings.Contains(out, "config bad") {
 			t.Errorf("doctor gh = %d:\n%s", code, out)
 		}
+	})
+	t.Run("escapes", func(t *testing.T) {
+		f := newDoctorFixture(t)
+		writeConfig(t, f.root, "gh", execConfig)
+		name := "x\x1b[31m\n.toml"
+		if err := os.WriteFile(filepath.Join(f.root, ".config", "mcp-repo-relay", name), []byte(execConfig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, _, _ := f.run(t, "")
+		if strings.ContainsAny(out, "\x1b\r") {
+			t.Errorf("doctor wrote a control character:\n%q", out)
+		}
+		requireLine(t, out, "warn", `config: "x\x1b[31m\n.toml" in `)
 	})
 	t.Run("no definition", func(t *testing.T) {
 		f := newDoctorFixture(t)

@@ -42,20 +42,25 @@ const marker = "MARKER-must-not-show-7f3a"
 // started is the start time of the hubs of the records of the tests.
 var started = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
-// stateHome returns a new state home of the test (it does not exist yet), short
-// enough that <home>/mcp-repo-relay/<key>/hub.sock fits into a socket address
-// (CLAUDE.md: a short directory of os.MkdirTemp only when t.TempDir() is too
-// long).
+// stateHome returns a state home of the test, short enough that
+// <home>/mcp-repo-relay/<key>/hub.sock fits into a socket address (CLAUDE.md:
+// a short directory of os.MkdirTemp only when t.TempDir() is too long; on a
+// Mac, $TMPDIR alone takes about 48 bytes of the 103, so that directory is
+// the state home itself).
 func stateHome(t *testing.T) string {
 	t.Helper()
+	sock := func(home string) string { return filepath.Join(home, "mcp-repo-relay", keyA, "hub.sock") }
 	home := filepath.Join(t.TempDir(), "h")
-	if len(filepath.Join(home, "mcp-repo-relay", keyA, "hub.sock")) > hub.SocketPathLimit() {
-		short, err := os.MkdirTemp("", "ops")
+	if len(sock(home)) > hub.SocketPathLimit() {
+		short, err := os.MkdirTemp("", "o")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(short) })
-		home = filepath.Join(short, "h")
+		home = short
+	}
+	if n := len(sock(home)); n > hub.SocketPathLimit() {
+		t.Fatalf("the socket path of the state home of the test is %d bytes, over the limit of %d", n, hub.SocketPathLimit())
 	}
 	return home
 }
