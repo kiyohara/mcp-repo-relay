@@ -27,18 +27,17 @@ const stopTestKey = "ab12cd34ef567890"
 func stopBody(key string) string { return `{"key":"` + key + `"}` }
 
 // stopHub is a Server with a RequestStop that counts its calls (and does
-// nothing else unless hold is set), and an Inject that counts its calls.
+// nothing else), and an Inject that counts its calls.
 type stopHub struct {
 	*testHub
 	up       *testUpstream
 	calls    atomic.Int32
 	injected atomic.Int32
-	// hold, when set before the first request, runs inside RequestStop.
-	hold func()
 }
 
 // startStopHub starts a stopHub. modify may change the options and prepare
-// the Server (after the test's RequestStop is set; it may take it away).
+// the Server before it serves (after the test's RequestStop is set; it may
+// take it away, or wrap it).
 func startStopHub(t *testing.T, modify func(o *ServerOptions), prepare func(s *Server)) *stopHub {
 	t.Helper()
 	h := &stopHub{up: startUpstream(t, nil)}
@@ -54,9 +53,6 @@ func startStopHub(t *testing.T, modify func(o *ServerOptions), prepare func(s *S
 	}, func(s *Server) {
 		s.requestStop = func() {
 			h.calls.Add(1)
-			if h.hold != nil {
-				h.hold()
-			}
 		}
 		if prepare != nil {
 			prepare(s)
@@ -157,7 +153,7 @@ func TestStopRefused(t *testing.T) {
 		}
 		// Exactly the limit is read and decoded (here: the wrong key); one
 		// byte more is too large, announced or chunked.
-		padded := stopBody(marker) + strings.Repeat(" ", MaxStopBody-len(stopBody(marker)))
+		padded := stopBody(marker) + strings.Repeat(" ", maxStopBody-len(stopBody(marker)))
 		requireRefused(t, "a body of the limit", h.stop(t, padded), http.StatusConflict, CodeKeyMismatch)
 		r = h.stop(t, padded+" ")
 		requireRefused(t, "a body over the limit", r, http.StatusRequestEntityTooLarge, CodeRequestTooLarge)
@@ -166,9 +162,22 @@ func TestStopRefused(t *testing.T) {
 		}
 		r = h.raw(t, rawRequest("POST", StopPath, "", "Transfer-Encoding: chunked")+chunk(padded+" ")+"0\r\n\r\n")
 		requireRefused(t, "a chunked body over the limit", r, http.StatusRequestEntityTooLarge, CodeRequestTooLarge)
+		if !r.Close {
+			t.Error("the 413 of a chunked body keeps the connection")
+		}
 		// The same body of the limit, chunked, is read as a whole.
 		r = h.raw(t, rawRequest("POST", StopPath, "", "Transfer-Encoding: chunked")+chunk(padded)+"0\r\n\r\n")
 		requireRefused(t, "a chunked body of the limit", r, http.StatusConflict, CodeKeyMismatch)
+	})
+
+	t.Run("unreadable", func(t *testing.T) {
+		// A chunked body whose second chunk size is not a number: reading the
+		// body fails (not for its size), which is a 400 of its own message.
+		r := h.raw(t, rawRequest("POST", StopPath, "", "Content-Type: application/json", "Transfer-Encoding: chunked")+chunk(`{"key`)+"zz\r\n")
+		requireRefused(t, "a body that cannot be read", r, http.StatusBadRequest, CodeBadRequest)
+		if !strings.Contains(r.Body, "could not be read") {
+			t.Errorf("the 400 of an unreadable body is %q, want the message of a read error", r.Body)
+		}
 	})
 
 	t.Run("form", func(t *testing.T) {
@@ -189,12 +198,47 @@ func TestStopRefused(t *testing.T) {
 			`{"key":"` + stopTestKey + `"`,
 			"not json " + marker,
 			`{"key":"` + marker,
+			// The member twice, in every order of the right and a wrong key:
+			// refused before the key is compared (no 202, no 409).
+			`{"key":"` + stopTestKey + `","key":"` + stopTestKey + `"}`,
+			`{"key":"` + marker + `","key":"` + stopTestKey + `"}`,
+			`{"key":"` + stopTestKey + `","key":"` + marker + `"}`,
+			// Not UTF-8: refused before decoding (encoding/json would read
+			// the byte as U+FFFD and compare the key).
+			`{"key":"` + stopTestKey + "\xff" + `"}`,
+			"{\"k\xffy\":\"" + stopTestKey + `"}`,
+			`{"key":"` + stopTestKey + `"}` + "\xff",
 		} {
 			r := h.stop(t, body)
-			requireRefused(t, "the body "+strings.ReplaceAll(body, marker, "<marker>"), r, http.StatusBadRequest, CodeBadRequest)
+			requireRefused(t, "the body "+strconv.Quote(strings.ReplaceAll(body, marker, "<marker>")), r, http.StatusBadRequest, CodeBadRequest)
 			if strings.Contains(r.Body, "invalid character") || strings.Contains(r.Body, "unexpected") {
 				t.Errorf("the 400 quotes a JSON error: %q", r.Body)
 			}
+		}
+	})
+
+	t.Run("logmethod", func(t *testing.T) {
+		// Any token is a method that net/http takes. The debug line of a
+		// request to StopPath has a fixed word for it: the method itself if
+		// it is a known one, "other" otherwise; never the sender's bytes.
+		const methodMarker = "XSTOPMETHODMARKER"
+		r := h.raw(t, rawRequest(methodMarker, StopPath, ""))
+		requireRefused(t, "a method of the sender's own", r, http.StatusMethodNotAllowed, CodeMethodNotAllowed)
+		requireRefused(t, "PUT", h.raw(t, rawRequest("PUT", StopPath, "")), http.StatusMethodNotAllowed, CodeMethodNotAllowed)
+		// The line is written after the answer: wait for both lines first.
+		for _, want := range []string{"other", "PUT"} {
+			eventually(t, "the debug line of "+want, func() bool {
+				for _, record := range h.Logs.records(t) {
+					if record["msg"] == "request" && record["path"] == StopPath && record["method"] == want &&
+						record["status"] == float64(http.StatusMethodNotAllowed) {
+						return true
+					}
+				}
+				return false
+			})
+		}
+		if strings.Contains(h.Logs.String(), methodMarker) {
+			t.Error("the log has the method of the sender")
 		}
 	})
 
@@ -233,6 +277,36 @@ func TestStopRefused(t *testing.T) {
 // chunk is body as one chunk of a chunked body.
 func chunk(body string) string {
 	return strconv.FormatInt(int64(len(body)), 16) + "\r\n" + body + "\r\n"
+}
+
+// TestStopWire: what a sender of the stop request relies on, written here as
+// literals and not with the constants of this package, so that a change of a
+// constant fails a test (docs/design/m3-lifecycle.md §6.1, §14): the path,
+// the header and code of a wrong key, the limit of 1,024 bytes, and the
+// answer of 202.
+func TestStopWire(t *testing.T) {
+	t.Parallel()
+	h := startStopHub(t, nil, nil)
+	wrong := `{"key":"0000000000000000"}`
+	limit := wrong + strings.Repeat(" ", 1024-len(wrong))
+
+	r := h.raw(t, rawRequest("POST", "/_relay/stop", limit))
+	if r.Status != 409 || r.Header.Get("X-Relay-Error") != "key_mismatch" {
+		t.Errorf("a wrong key in 1024 bytes: status %d, X-Relay-Error %q; want 409 key_mismatch", r.Status, r.Header.Get("X-Relay-Error"))
+	}
+	r = h.raw(t, rawRequest("POST", "/_relay/stop", limit+" "))
+	if r.Status != 413 || r.Header.Get("X-Relay-Error") != "request_too_large" {
+		t.Errorf("1025 bytes: status %d, X-Relay-Error %q; want 413 request_too_large", r.Status, r.Header.Get("X-Relay-Error"))
+	}
+	r = h.raw(t, rawRequest("POST", "/_relay/stop", `{"key":"`+stopTestKey+`"}`))
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(r.Body), &answer); err != nil || r.Status != 202 ||
+		len(answer) != 2 || answer["status"] != "stopping" || answer["pid"] != float64(testHealth.PID) {
+		t.Errorf("the key: status %d, body %q; want 202 with status stopping and pid %d", r.Status, r.Body, testHealth.PID)
+	}
+	if n := h.calls.Load(); n != 1 {
+		t.Errorf("RequestStop was called %d times, want once", n)
+	}
 }
 
 // TestStopNotServed: a hub without RequestStop, or without a key, answers
@@ -312,11 +386,18 @@ func TestStopSecond(t *testing.T) {
 	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
-	h := startStopHub(t, nil, nil)
-	h.hold = func() {
-		close(entered)
-		<-release
-	}
+	// The hold is set before Serve, through prepare: the handler reads
+	// requestStop on another goroutine.
+	h := startStopHub(t, nil, func(s *Server) {
+		counted := s.requestStop
+		s.requestStop = func() {
+			counted()
+			close(entered)
+			<-release
+		}
+	})
+	// Registered after the hub, so that it runs (LIFO) before the hub's
+	// Shutdown, which waits for the held handler.
 	t.Cleanup(releaseOnce)
 
 	first := h.dial(t)

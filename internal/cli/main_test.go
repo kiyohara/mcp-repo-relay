@@ -127,6 +127,11 @@ func hubRole(args []string) int {
 			return 64
 		}
 	}
+	// The ready gate of hubReadyGateEnv (hub_ready_gate_test.go).
+	if err := setReadyGate(); err != nil {
+		fmt.Fprintln(os.Stderr, "cli test hub: the ready gate could not be set up")
+		return 64
+	}
 	var stderr io.Writer = os.Stderr
 	if dir := os.Getenv(hubHoldDirEnv); dir != "" {
 		stderr = &holdWriter{w: os.Stderr, name: filepath.Join(dir, strconv.Itoa(os.Getpid())+".held")}

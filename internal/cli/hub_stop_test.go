@@ -267,8 +267,14 @@ func TestHubStopFallbackSocket(t *testing.T) {
 // /_relay/stop with 404, as an unknown path, and goes on (§5.2, §6.1).
 func TestHubStopOtherSocket(t *testing.T) {
 	stopped := filepath.Join(t.TempDir(), "stopped")
-	b := newBoundHub(t, `, "-stopped-file", `+strconv.Quote(stopped), t.TempDir())
-	if own, _, _ := b.dir.BoundSocketPath(hub.SocketPathLimit()); own == b.sock {
+	// A short state home: the state directory has a socket of its own
+	// (<dir>/hub.sock), which the hub is not given.
+	b := newBoundHub(t, `, "-stopped-file", `+strconv.Quote(stopped), shortDir(t, "h", stateHomeExtra))
+	own, ok, err := b.dir.BoundSocketPath(hub.SocketPathLimit())
+	if err != nil || !ok {
+		t.Fatalf("BoundSocketPath = %q, %v, %v; want the socket of the state directory", own, ok, err)
+	}
+	if own == b.sock {
 		t.Fatal("the hub's socket is the state directory's; the test needs another")
 	}
 	p := b.startBound()
@@ -303,35 +309,67 @@ func TestHubStopUnbound(t *testing.T) {
 	}
 }
 
+// TestHubStopLockOnly: a hub that has the relay's flags but --state-dir
+// (--config-stdin, --key and --lock-fd with the hub.lock of its state
+// directory), and listens on that directory's socket, is not bound: it
+// answers /_relay/stop with 404, also with its key, and goes on (§6.1). Not
+// parallel: it holds a hub.lock open while the hub starts, as the tests of
+// bound hubs do.
+func TestHubStopLockOnly(t *testing.T) {
+	b, _ := newOwnSocketHub(t, "")
+	lock := lockOf(t, b.dir)
+	b.stdin = b.content
+	b.extraFiles = []*os.File{lock.File()}
+	b.hubArgs = []string{"--config-stdin", "--config-sha256", sha256Hex(b.content), "--key", b.key, "--lock-fd", "3"}
+	p := b.startReady()
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := postStop(t, b.sock, b.key); r.status != http.StatusNotFound || r.code != hub.CodeNotFound {
+		t.Fatalf("POST %s: %+v; want 404 %s", hub.StopPath, r, hub.CodeNotFound)
+	}
+	requireHealthOK(t, b.sock)
+	p.signal(syscall.SIGTERM)
+	if code := p.wait(); code != ExitOK {
+		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
+	}
+	requireNoRecords(t, b.dir)
+}
+
 // TestHubStopThenSignal: a signal after an accepted stop request is warned
-// about as a second signal (D44), and the hub still ends with 0. The
-// upstream takes its time to stop (-slowstop), which keeps the hub alive
-// for the signal; the order itself is tested in TestWatchStops.
+// about as a second signal (D44), and the hub still ends with 0. Both come
+// while the hub holds at the ready gate (startReadyGated): Serve has started,
+// and Run has not begun to stop, so the hub is there for the signal however
+// slow the machine is.
 func TestHubStopThenSignal(t *testing.T) {
-	b, stopped := newOwnSocketHub(t, `, "-slowstop", "3s"`)
-	p := b.startBound()
+	b, stopped := newOwnSocketHub(t, "")
+	p, release := startReadyGated(t, b)
 	requireStopAccepted(t, postStop(t, b.sock, b.key), p)
 	p.signal(syscall.SIGINT)
 	if !p.waitStderr(msgAlreadyStopping, hubWait) {
 		t.Fatalf("the hub did not log %q; stderr:\n%s", msgAlreadyStopping, p.stderr.String())
 	}
+	release()
 	requireStoppedClean(t, b, p, stopped)
 	if strings.Contains(p.stderr.String(), msgStopping) {
 		t.Errorf("the hub logged %q for a signal after the stop request", msgStopping)
 	}
 }
 
-// TestHubSignalThenStop: a stop request while the hub stops on a signal
-// (here, while the upstream takes its time to stop) gets 202 and changes
-// nothing: no more lines, exit code 0.
+// TestHubSignalThenStop: a stop request after a signal gets 202 and changes
+// nothing: no more lines, exit code 0. Both come while the hub holds at the
+// ready gate (startReadyGated): Run has not drained the Server, so the
+// handler does call RequestStop, and it is the shared "stopping" state of the
+// cli that makes it do nothing (§3.2).
 func TestHubSignalThenStop(t *testing.T) {
-	b, stopped := newOwnSocketHub(t, `, "-slowstop", "3s"`)
-	p := b.startBound()
+	b, stopped := newOwnSocketHub(t, "")
+	p, release := startReadyGated(t, b)
 	p.signal(syscall.SIGINT)
 	if !p.waitStderr(msgStopping, hubWait) {
 		t.Fatalf("the hub did not log %q; stderr:\n%s", msgStopping, p.stderr.String())
 	}
 	requireStopAccepted(t, postStop(t, b.sock, b.key), p)
+	release()
 	requireStoppedClean(t, b, p, stopped)
 	if n := strings.Count(p.stderr.String(), msgStopping); n != 1 {
 		t.Errorf("the hub logged %q %d times, want once", msgStopping, n)

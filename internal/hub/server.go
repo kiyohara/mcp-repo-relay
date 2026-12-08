@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
@@ -39,9 +40,10 @@ const (
 	StopPath = "/_relay/stop"
 )
 
-// MaxStopBody is the largest body of a POST to [StopPath] that the hub reads
-// (docs/design/m3-lifecycle.md §6.1, §14).
-const MaxStopBody = 1 << 10
+// maxStopBody is the largest body of a POST to [StopPath] that the hub reads
+// (docs/design/m3-lifecycle.md §6.1, §14). It is the limit of what the hub
+// takes; a sender keeps its own limit on what it reads of the answer.
+const maxStopBody = 1 << 10
 
 // RelayErrorHeader marks a response that the hub produced itself, as opposed
 // to one it passed on from the upstream. Its value is one of the Code*
@@ -738,8 +740,8 @@ const stopBodyForm = `the body must be one JSON object with one string field, "k
 // The request is not forwarded, gets no injected header, and is not counted
 // among the requests in flight.
 //
-// The body is read up to MaxStopBody (413 beyond it) and must be
-// {"key":"<key>"} and nothing else (400). A key other than the hub's is
+// The body is read up to maxStopBody (413 beyond it) and must be
+// {"key":"<key>"} and nothing else (400; stopKey). A key other than the hub's is
 // answered with 409 key_mismatch, and the hub does not stop. Otherwise the
 // answer is 202 with [StopAnswer]. requestStop is called at most once: not
 // when an earlier request was accepted, the Server is stopping (Drain,
@@ -750,14 +752,15 @@ const stopBodyForm = `the body must be one JSON object with one string field, "k
 //
 // Neither the answer nor the log has a byte of the request or the text of an
 // error of encoding/json: the refusals have fixed messages, and only the
-// debug line of the request (logRequest) is logged.
+// debug line of the request (logRequest, with the method as a fixed word) is
+// logged.
 func (s *Server) serveStop(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength > MaxStopBody {
+	if r.ContentLength > maxStopBody {
 		// Refused before a byte of the body is read.
 		refuseTooLarge(w, stopTooLargeMessage)
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxStopBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStopBody))
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
@@ -789,29 +792,44 @@ func (s *Server) serveStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, StopAnswer{Status: StopStatus, PID: s.opts.Health.PID})
 }
 
-var stopTooLargeMessage = fmt.Sprintf("the request body is larger than %d bytes, the most the stop endpoint accepts", MaxStopBody)
+var stopTooLargeMessage = fmt.Sprintf("the request body is larger than %d bytes, the most the stop endpoint accepts", maxStopBody)
 
-// stopKey returns the key of a body of the form {"key":"<key>"}: one JSON
-// object whose only member is "key" (by that exact name), a string, with
-// nothing but white space after it.
+// stopKey returns the key of a body of the form {"key":"<key>"}: valid UTF-8,
+// one JSON object whose one member is "key" (by that exact name, once), a
+// string, with nothing but white space after it.
+//
+// The body is read token by token, in that order: decoding it into a map
+// would merge a member that comes twice into one (the last wins), and
+// encoding/json replaces invalid UTF-8 in a string with U+FFFD, so a broken
+// body could be compared as a key instead of being refused.
 func stopKey(body []byte) (string, bool) {
+	if !utf8.Valid(body) {
+		return "", false
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
-	var fields map[string]json.RawMessage
-	if err := dec.Decode(&fields); err != nil || len(fields) != 1 {
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return "", false
+	}
+	if tok, err := dec.Token(); err != nil || tok != "key" {
+		return "", false
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return "", false
+	}
+	// Not a string: null, a number, a bool, or the start of an object or an
+	// array.
+	key, ok := tok.(string)
+	if !ok {
+		return "", false
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
 		return "", false
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return "", false
 	}
-	raw, ok := fields["key"]
-	if !ok {
-		return "", false
-	}
-	var key *string
-	if err := json.Unmarshal(raw, &key); err != nil || key == nil {
-		return "", false
-	}
-	return *key, true
+	return key, true
 }
 
 // forward reads the body of a /mcp request and hands the request to the
@@ -1154,13 +1172,19 @@ func forwardFailure(ctx context.Context, err error) string {
 
 // logRequest writes one debug line per request: method, path on the hub,
 // status, duration and the X-Relay-Error code. Never header values, the query
-// or the body (README §7).
+// or the body (README §7). For StopPath, the method is a fixed word
+// (stopMethodWord): any token is a method that net/http takes, so its bytes
+// are the sender's (docs/design/m3-lifecycle.md §6.1, §10.2).
 func (s *Server) logRequest(r *http.Request, rec *statusRecorder, start time.Time) {
 	if !s.log.Enabled(r.Context(), slog.LevelDebug) {
 		return
 	}
+	method := r.Method
+	if r.URL.Path == StopPath {
+		method = stopMethodWord(method)
+	}
 	attrs := []slog.Attr{
-		slog.String("method", r.Method),
+		slog.String("method", method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", rec.status),
 		slog.Duration("duration", time.Since(start)),
@@ -1172,6 +1196,18 @@ func (s *Server) logRequest(r *http.Request, rec *statusRecorder, start time.Tim
 		attrs = append(attrs, slog.Bool("aborted", true))
 	}
 	s.log.LogAttrs(r.Context(), slog.LevelDebug, "request", attrs...)
+}
+
+// stopMethodWord is method as logRequest writes it for StopPath: one of the
+// methods of net/http's constants, by its exact name, and "other" for
+// anything else.
+func stopMethodWord(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return "other"
 }
 
 // statusRecorder remembers the status of a response for the log. The
