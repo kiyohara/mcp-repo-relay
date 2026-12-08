@@ -43,6 +43,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-08 の 09:41。JST。`date` で確かめた）: PR #78（P10）の Codex の1回目が戻った（revise first。must-fix 2、should-fix 3、nit 1。`.git/orch-notes/M3-P10-codex-1.md` に、指摘と扱い）。全部を直すと決めた。**直しは、新しいワーカー（`a0333448fc3635db6`）に頼んだ**（作者 `aa58993b5b94a0da1` の文脈が 35 万ほどで、圧縮の境に近いため。作者の worktree は、変更がなく head が push 済みであることを確かめて消した。新しいワーカーは、手元のブランチ `m3-hub-stop`（`deb5e2f`）から始め、新しいコミットを足す）。直しの後、Codex の2回目を出す。P7a（`a66bfdc1d89cc2513`）は実装中。**
+
+- **扱いの要点:** M1（`key` が2つある本文が受け付けられる。不正な UTF-8 が 409 になる）は、本文を順に読む形で直す。M2（stop の口の debug のログが、送り手のメソッド名をそのまま写す）は、stop のパスに限り、固定の語にする（知らないパスと `/mcp` の既存のログは変えない → M3 の後の候補）。cli の順番のテスト2本の 3 秒の窓は、テストの役の関門に替える（`main_test.go` には最小の行だけ。本体は新しいファイル。P7a との衝突を小さくするため）。`MaxStopBody` は unexported に（ほかの4つの公開の名前は認めた → P8 への申し送り）。**Codex の B と E: 202 を返した hub が動き続ける道はない。relay が渡す `--socket` との文字列の比べは、コードの上で成り立つ。**
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-08 の 09:32。JST。`date` で確かめた）: P10（`m3-hub-stop`）の実装が終わり、draft PR #78 になった（head `deb5e2f`、tree `0198024`、親は `35f384c`。署名あり。5 ファイル、+1,037/−35。作者 `aa58993b5b94a0da1`、worktree `.claude/worktrees/agent-aa58993b5b94a0da1`。作者の文脈は 35 万ほど）。Codex の1回目を出した（`a155403bbacd71adf`。問い A〜J）。P7a（`a66bfdc1d89cc2513`）は実装中。**
 
 - **P10 の作者が決めた点（Codex の答えを見て確定）:** `hub` に公開の名前を5つ足した（`StopPath`、`MaxStopBody`、`CodeKeyMismatch`、`StopStatus`、`StopAnswer`。P7b が使う。メモ §3.2 にはない追加 → P8 への申し送り）。key のない hub は 404。本文は `key` の1欄だけ（厳密）。`BoundSocketPath` が error か `!ok` なら、黙って 404。受け付けのログの行は足していない。upstream の終了は、既存の `s.upstreamExited()` で見る（新しい口はない）。cli のテスト2本（`TestHubStopThenSignal`、`TestHubSignalThenStop`）は、3 秒の窓に頼る（Codex に聞いている）。relay が起動した hub に stop を送って 202 を見るテストはない（P9 が最初）。
