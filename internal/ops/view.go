@@ -39,21 +39,24 @@ type metaClass int
 
 const (
 	// metaNothing: no meta.json, one that cannot be used, or an upstream that
-	// is none: nothing to tell of it.
+	// is none (and no answer of another hub): nothing to tell of it.
 	metaNothing metaClass = iota
-	// metaLeft: the lock was free (or missing) both before and after the
-	// records were read, and the upstream is not none: it may be left
-	// (§5.4).
+	// metaLeft: the lock was free both before and after the records were
+	// read, or missing both times, and the upstream is not none: it may be
+	// left (§5.4).
 	metaLeft
-	// metaCurrent: the upstream of the hub that holds the lock (its health
-	// has the pid of the record, or no health answer says otherwise).
+	// metaCurrent: the lock was held both times, and the upstream is of the
+	// hub that holds it (its health has the pid of the record, or no health
+	// answer says otherwise).
 	metaCurrent
-	// metaOther: the lock was held both times, and the hub that answered has
-	// another pid than the record: the record is of another hub (§7.2).
+	// metaOther: a hub of the key answered with another pid than the record
+	// (pidMismatch), whatever the lock did and whatever the upstream of the
+	// record is: the record is of another hub (§7.2).
 	metaOther
-	// metaUnknown: the lock was held at one look and not at the other, or it
-	// could not be looked at: it cannot be told whether the upstream is left
-	// (§5.4). No guidance is given.
+	// metaUnknown: the two looks at the lock did not give the same state
+	// (held and free, missing and free: a hub or a relay came or went), or
+	// it could not be looked at: it cannot be told whether the upstream is
+	// left (§5.4). No guidance is given.
 	metaUnknown
 )
 
@@ -80,8 +83,7 @@ type view struct {
 	logSize  int64
 	logState fileState
 
-	health   healthResult
-	asked    bool // whether health was asked
+	health   healthResult // zero (healthNone) when no look saw the lock held
 	metaKind metaClass
 }
 
@@ -135,7 +137,6 @@ func readView(ctx context.Context, t Target) *view {
 	}
 
 	if v.first.held() || v.second.held() {
-		v.asked = true
 		v.health = lookHealth(ctx, d)
 	}
 	v.metaKind = v.classifyMeta()
@@ -148,26 +149,36 @@ func lookLock(d *state.Dir) probe {
 	return probe{state: s, err: err}
 }
 
-// classifyMeta tells the upstream of meta.json (§5.4).
+// classifyMeta tells the upstream of meta.json (§5.4). A pid mismatch is
+// told first, apart from the rest; then the lock: a look that failed, or two
+// looks that differ, leave it unknown before any answer of a hub is taken
+// for the record's.
 func (v *view) classifyMeta() metaClass {
 	m := v.meta
 	switch {
-	case m == nil || m.Upstream.State == state.UpstreamNone:
+	case m == nil:
 		return metaNothing
-	case v.first.free() && v.second.free():
-		return metaLeft
-	case v.health.answered() && v.health.pid == m.HubPID:
-		return metaCurrent
-	case !v.lockKnown():
-		return metaUnknown
-	case v.first.held() != v.second.held():
-		return metaUnknown
-	case v.health.answered():
-		// Held both times, and the hub that answered is another.
+	case v.pidMismatch():
 		return metaOther
+	case m.Upstream.State == state.UpstreamNone:
+		return metaNothing
+	case !v.lockKnown(), v.first.state != v.second.state:
+		return metaUnknown
+	case v.first.free():
+		// Free both times, or missing both times.
+		return metaLeft
 	}
-	// Held both times, and no answer says whose record it is.
+	// Held both times; the hub that answered has the pid of the record, or
+	// no answer says whose record it is.
 	return metaCurrent
+}
+
+// pidMismatch reports whether a hub of the key answered (an answer that
+// passed the checks of §7.1) with another pid than meta.json's hub_pid: the
+// record is then of another hub, and its STARTED and UPSTREAM are not shown
+// as the answering hub's (§7.2).
+func (v *view) pidMismatch() bool {
+	return v.meta != nil && v.health.answered() && v.health.pid != v.meta.HubPID
 }
 
 // lockKnown reports whether both looks at the lock gave a state that is not
@@ -225,6 +236,8 @@ func (v *view) rowState() (string, string) {
 		return stateUnknown, "the hub's health answer cannot be used"
 	case v.first.held():
 		return stateUnknown, "the lock was let go while the records were read; a hub may be stopping"
+	case v.first.state != v.second.state:
+		return stateUnknown, "hub.lock appeared or went away while the records were read; a relay may be starting a hub"
 	case v.metaKind == metaLeft || len(v.leftovers()) > 0:
 		return stateLeft, ""
 	}

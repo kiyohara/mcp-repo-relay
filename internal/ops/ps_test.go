@@ -89,7 +89,8 @@ func TestPSStates(t *testing.T) {
 		{keyB, []string{keyB, quotedRoot, "lin", "stopping", "2026-01-02T03:04:05Z", "-", "exec pid=5100", "-"}},
 		{keyC, []string{keyC, quotedRoot, "sl", "stopping", "2026-01-02T03:04:05Z", "?", "exec pid=5200", "-"}},
 		{keyD, []string{keyD, "?", "?", "busy", "?", "?", "?", "-"}},
-		{keyE, []string{keyE, quotedRoot, "gh", "left", "2026-01-02T03:04:05Z", "-", "exec pid=6000", "-"}},
+		// No hub was asked: LAST REQUEST cannot be told.
+		{keyE, []string{keyE, quotedRoot, "gh", "left", "2026-01-02T03:04:05Z", "?", "exec pid=6000", "-"}},
 	} {
 		if got := p.row(t, c.key); strings.Join(got, "|") != strings.Join(c.want, "|") {
 			t.Errorf("row %s = %q, want %q", c.key, got, c.want)

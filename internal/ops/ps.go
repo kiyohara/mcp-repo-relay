@@ -15,15 +15,22 @@ var psHeader = []string{"KEY", "REPO", "SERVER", "STATE", "STARTED", "LAST REQUE
 // be left, a record that could not be used, or an error. Under a row it
 // writes, indented, what may be left (§5.4) and the notes. It does not find a
 // repo (git is not run) and does not ask Docker; a container is "not
-// checked". It ends with ExitIncomplete when a row is unknown, and with
-// ExitError when the state home cannot be used.
-func PS(ctx context.Context, o Options) int {
+// checked". It ends with ExitIncomplete when a row is unknown or a write to
+// o.Stdout or o.Stderr failed, and with ExitError when the state home cannot
+// be used.
+func PS(ctx context.Context, o Options) (code int) {
+	o, failed := trackOutput(o)
+	defer func() {
+		if failed() && code == ExitOK {
+			code = ExitIncomplete
+		}
+	}()
 	t, problem := Select(ctx, o, Selection{All: true})
 	if problem != "" {
 		errLine(o.Stderr, "ps: %s", problem)
 		return ExitError
 	}
-	code := ExitOK
+	code = ExitOK
 	var rows []psRow
 	for _, target := range t.List {
 		v := readView(ctx, target)
@@ -88,26 +95,22 @@ func newPSRow(v *view) psRow {
 	m := v.meta
 	row := psRow{cells: []string{v.target.Key, "?", "?", st, "?", "?", "?", "?"}}
 	if m != nil {
+		// REPO and SERVER come from the record only: the name in a health
+		// answer is bytes that a hub chose (§10.2), and is never shown.
 		row.cells[1] = fmt.Sprintf("%q", m.Root)
 		row.cells[2] = m.Name
-		if v.metaKind != metaOther {
+		if !v.pidMismatch() {
 			row.cells[4] = timeText(m.Started)
 			row.cells[6] = upstreamText(m.Kind, m.Upstream)
 		}
 	}
-	h := v.health
-	if h.answered() && h.name != "" {
-		row.cells[2] = h.name
-	}
-	switch {
-	case h.answered() && h.hasActivity && h.lastBad:
-	case h.answered() && h.hasActivity && h.lastRequest.IsZero():
+	// LAST REQUEST: "-" only for an answer that said that no request came;
+	// "?" when no answer was asked for or used, or for an older hub.
+	if h := v.health; h.answered() && h.hasActivity {
 		row.cells[5] = "-"
-	case h.answered() && h.hasActivity:
-		row.cells[5] = timeText(h.lastRequest)
-	case !v.asked && v.target.Err == nil:
-		// No hub held the lock: none answers.
-		row.cells[5] = "-"
+		if !h.lastRequest.IsZero() {
+			row.cells[5] = timeText(h.lastRequest)
+		}
 	}
 	switch v.logState {
 	case fileThere:

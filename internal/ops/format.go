@@ -74,6 +74,37 @@ func sizeText(n int64) string {
 	return fmt.Sprintf("%.1fGiB", float64(n)/(unit*unit*unit))
 }
 
+// trackOutput returns o with its Stdout and Stderr wrapped so that the first
+// write that fails is kept (later writes to that writer are not tried), and
+// a function that reports whether a write failed. A command that wrote less
+// than it meant to ends with ExitIncomplete (§7.6).
+func trackOutput(o Options) (Options, func() bool) {
+	out := &trackedWriter{w: o.Stdout}
+	errOut := &trackedWriter{w: o.Stderr}
+	o.Stdout, o.Stderr = out, errOut
+	return o, func() bool { return out.err != nil || errOut.err != nil }
+}
+
+// trackedWriter passes writes on to w and keeps the first error.
+type trackedWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (t *trackedWriter) Write(p []byte) (int, error) {
+	if t.err != nil {
+		return 0, t.err
+	}
+	n, err := t.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		t.err = err
+	}
+	return n, err
+}
+
 // errLine writes one line to w with the prefix of the cli.
 func errLine(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, errorPrefix+format+"\n", args...)

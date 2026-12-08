@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -8,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -208,6 +211,56 @@ func serveHealth(t *testing.T, d *state.Dir, code int, h hub.Health) {
 	})
 }
 
+// serveRaw answers every connection to the socket of d (hub.sock) with
+// answer, written as it is, and closes it, until the test ends: the raw
+// bytes let a test send what a hub never would (a broken HTTP answer, a body
+// of another form). An empty answer closes the connection without a byte.
+func serveRaw(t *testing.T, d *state.Dir, answer string) {
+	t.Helper()
+	path := filepath.Join(d.Path, "hub.sock")
+	if len(path) > hub.SocketPathLimit() {
+		t.Fatalf("the socket path of the test is too long: %d bytes", len(path))
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { _ = c.Close() }()
+				// The request has no body: it ends with an empty line.
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+				}
+				_, _ = io.WriteString(c, answer)
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+}
+
+// httpAnswer is a whole HTTP answer with code and body.
+func httpAnswer(code int, body string) string {
+	return fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", code, http.StatusText(code), len(body), body)
+}
+
 // health returns a health answer of a hub of key.
 func health(status, name string, pid int, key, kind string, lastRequest *string) hub.Health {
 	h := hub.Health{Status: status, Name: name, Version: "test", PID: pid, Upstream: hub.HealthUpstream{Kind: kind}, Key: key}
@@ -309,6 +362,10 @@ type psTable struct {
 	order  []string
 }
 
+// testPSHeader are the columns of ps (§7.2), written out here rather than
+// taken from the code under test.
+var testPSHeader = []string{"KEY", "REPO", "SERVER", "STATE", "STARTED", "LAST REQUEST", "UPSTREAM", "LOG"}
+
 // parsePS reads the output of ps. The columns are cut at the places of the
 // header's names: the cells hold no line break, and each is padded to the
 // width of its column.
@@ -319,8 +376,8 @@ func parsePS(t *testing.T, out string) psTable {
 		t.Fatalf("ps printed no header:\n%s", out)
 	}
 	header := lines[0]
-	starts := make([]int, len(psHeader))
-	for i, name := range psHeader {
+	starts := make([]int, len(testPSHeader))
+	for i, name := range testPSHeader {
 		starts[i] = strings.Index(header, name)
 		if starts[i] < 0 || (i > 0 && starts[i] <= starts[i-1]) {
 			t.Fatalf("the header %q does not have the columns in order", header)
