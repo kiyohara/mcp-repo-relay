@@ -164,16 +164,14 @@ func parseOps(args []string, stderr io.Writer) (req opsRequest, code int, ok boo
 		return opsRequest{}, ExitError, false
 	}
 
-	// The server name comes first, when there is one.
+	// The server name comes first, when there is one. It is checked after
+	// the flags: --help shows the usage whatever comes before it, and a
+	// help-like word that a flag takes as its value (--root --help) is that
+	// value, not a request for the usage.
+	name := ""
 	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") && req.command != "ps" {
-		req.sel.Name = rest[0]
+		name = rest[0]
 		rest = rest[1:]
-		if !state.ValidName(req.sel.Name) {
-			return nameError(req.sel.Name)
-		}
-	}
-	if req.command == "logs" && req.sel.Name == "" && !slices.ContainsFunc(rest, isHelp) {
-		return usageError("a server name is needed")
 	}
 
 	flags := flag.NewFlagSet(req.command, flag.ContinueOnError)
@@ -200,6 +198,13 @@ func parseOps(args []string, stderr io.Writer) (req opsRequest, code int, ok boo
 	if flags.NArg() > 0 {
 		return usageError("unexpected arguments")
 	}
+	if name != "" && !state.ValidName(name) {
+		return nameError(name)
+	}
+	req.sel.Name = name
+	if req.command == "logs" && name == "" {
+		return usageError("a server name is needed")
+	}
 	rootSet := false
 	flags.Visit(func(f *flag.Flag) { rootSet = rootSet || f.Name == "root" })
 	if rootFlag != nil {
@@ -219,9 +224,4 @@ func parseOps(args []string, stderr io.Writer) (req opsRequest, code int, ok boo
 		req.raw = *rawFlag
 	}
 	return req, ExitOK, true
-}
-
-// isHelp reports whether arg asks for the usage.
-func isHelp(arg string) bool {
-	return arg == "-h" || arg == "-help" || arg == "--help"
 }

@@ -35,6 +35,9 @@ func TestParseOps(t *testing.T) {
 		{args: []string{"ps", "gh"}, code: ExitError, problem: "ps: unexpected arguments"},
 		{args: []string{"ps", "--root", "/r"}, code: ExitError, problem: "ps: the flags are not valid"},
 		{args: []string{"ps", "--help"}, code: ExitOK},
+		{args: []string{"ps", "-help"}, code: ExitOK},
+		// ps takes no name: the flags end at "gh" (package flag).
+		{args: []string{"ps", "gh", "--help"}, code: ExitError, problem: "ps: unexpected arguments"},
 
 		{args: []string{"stop"}, want: opsRequest{command: "stop"}, ok: true},
 		{args: []string{"stop", "gh"}, want: opsRequest{command: "stop", sel: ops.Selection{Name: "gh"}}, ok: true},
@@ -46,12 +49,25 @@ func TestParseOps(t *testing.T) {
 		{args: []string{"stop", "gh", "lin"}, code: ExitError, problem: "stop: unexpected arguments"},
 		{args: []string{"stop", "init"}, code: ExitError, problem: `stop: "init" is a reserved name`},
 		{args: []string{"stop", "-x"}, code: ExitError, problem: "stop: the flags are not valid"},
+		{args: []string{"stop", "--help"}, code: ExitOK},
+		{args: []string{"stop", "bad name", "-h"}, code: ExitOK},
+		{args: []string{"stop", "gh", "--all", "--help"}, code: ExitOK},
+		// A help-like word taken as the value of --root is a value.
+		{args: []string{"stop", "--root", "--help"}, want: opsRequest{command: "stop", sel: ops.Selection{Root: "--help"}}, ok: true},
+		{args: []string{"stop", "bad name", "lin"}, code: ExitError, problem: "stop: unexpected arguments"},
 
 		{args: []string{"logs", "gh"}, want: opsRequest{command: "logs", sel: ops.Selection{Name: "gh"}}, ok: true},
 		{args: []string{"logs", "gh", "-f", "--raw", "--root", "/r"}, want: opsRequest{command: "logs", sel: ops.Selection{Name: "gh", Root: "/r"}, follow: true, raw: true}, ok: true},
 		{args: []string{"logs"}, code: ExitError, problem: "logs: a server name is needed"},
 		{args: []string{"logs", "-f"}, code: ExitError, problem: "logs: a server name is needed"},
 		{args: []string{"logs", "--help"}, code: ExitOK},
+		{args: []string{"logs", "-f", "--help"}, code: ExitOK},
+		{args: []string{"logs", "bad name", "--help"}, code: ExitOK},
+		// --root takes "--help" as its value: no usage, and the name is
+		// still needed (the empty name would select every server).
+		{args: []string{"logs", "--root", "--help"}, code: ExitError, problem: "logs: a server name is needed"},
+		{args: []string{"logs", "--root", "-h", "-f"}, code: ExitError, problem: "logs: a server name is needed"},
+		{args: []string{"logs", "--raw"}, code: ExitError, problem: "logs: a server name is needed"},
 		{args: []string{"logs", "gh", "--all"}, code: ExitError, problem: "logs: the flags are not valid"},
 		{args: []string{"logs", "bad name"}, code: ExitError, problem: `logs: "bad name" is not a valid server name`},
 
@@ -59,6 +75,9 @@ func TestParseOps(t *testing.T) {
 		{args: []string{"doctor", "gh"}, want: opsRequest{command: "doctor", sel: ops.Selection{Name: "gh"}}, ok: true},
 		{args: []string{"doctor", "--root", "/r"}, code: ExitError, problem: "doctor: the flags are not valid"},
 		{args: []string{"doctor", "-h"}, code: ExitOK},
+		{args: []string{"doctor", "bad name", "--help"}, code: ExitOK},
+		{args: []string{"doctor", "bad name"}, code: ExitError, problem: `doctor: "bad name" is not a valid server name`},
+		{args: []string{"doctor", "gh", "lin"}, code: ExitError, problem: "doctor: unexpected arguments"},
 	} {
 		var stderr bytes.Buffer
 		got, code, ok := parseOps(tt.args, &stderr)
