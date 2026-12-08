@@ -25,7 +25,7 @@ const usage = `Usage:
   mcp-repo-relay <name> [--root <dir>] [--config <file>]
   mcp-repo-relay ps
   mcp-repo-relay stop [<name>] [--root <dir>] [--all]
-  mcp-repo-relay logs <name> [--root <dir>] [-f]
+  mcp-repo-relay logs <name> [--root <dir>] [-f] [--raw]
   mcp-repo-relay doctor [<name>]
   mcp-repo-relay init <preset>
   mcp-repo-relay hub --config <file> --socket <path> [--name <n>]
@@ -55,7 +55,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return ExitOK
 	case "hub":
 		return runHub(ctx, args[1:], stdin, stderr)
-	case "ps", "stop", "logs", "doctor", "init":
+	case "ps", "stop", "logs", "doctor":
+		// The operation commands (docs/design/m3-lifecycle.md §7): their
+		// exit codes are those of internal/ops (§7.6).
+		return runOps(ctx, args, stdout, stderr)
+	case "init":
 		fmt.Fprintf(stderr, errorPrefix+"%q is not implemented yet\n", args[0])
 		return ExitError
 	default:

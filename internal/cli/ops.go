@@ -1,0 +1,193 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/ops"
+	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
+	"github.com/kiyohara/mcp-repo-relay/internal/state"
+)
+
+// The usage of each operation command (README §8; docs/design/m3-lifecycle.md
+// §3.5).
+const (
+	psUsage = `Usage:
+  mcp-repo-relay ps
+
+Lists the hubs of the state home that may run, what earlier hubs may have
+left, and the records that could not be used. Runs neither git nor docker.
+`
+	stopUsage = `Usage:
+  mcp-repo-relay stop [<name>] [--root <dir>] [--all]
+
+Asks the hubs of the repository (or of the server <name>) to stop.
+
+  --root <dir>  the repository root (default: git rev-parse --show-toplevel)
+  --all         every hub of the state home; not with <name> or --root
+`
+	logsUsage = `Usage:
+  mcp-repo-relay logs <name> [--root <dir>] [-f] [--raw]
+
+Shows the lines that the hub of the server <name> wrote itself.
+
+  --root <dir>  the repository root (default: git rev-parse --show-toplevel)
+  -f            follow the log until SIGINT or SIGTERM
+  --raw         show all of the log, the output of the upstream included
+`
+	doctorUsage = `Usage:
+  mcp-repo-relay doctor [<name>]
+
+Checks what the servers of the repository (or the server <name>) need, and
+what earlier hubs may have left. Starts no hub, upstream, container or op.
+`
+)
+
+// opsRequest is a command line of an operation command, read.
+type opsRequest struct {
+	command string // "ps", "stop", "logs" or "doctor"
+	sel     ops.Selection
+	follow  bool // logs -f
+	raw     bool // logs --raw
+}
+
+// runOps runs the operation command args[0] (ps, stop, logs, doctor) as
+// main does: it reads the command line, points the standard logger at a
+// writer that writes one fixed line (as relay mode does: a library may quote
+// there bytes of a hub's answer; D34, D71), builds the environment once
+// (procenv.CompletePath(os.Environ(), completeDirs), then CleanPath; §7.1,
+// §8), and runs the command of internal/ops. logs -f ends on SIGINT and
+// SIGTERM with the code of logs; the other commands keep the default
+// handling of the signals.
+func runOps(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	req, code, ok := parseOps(args, stderr)
+	if !ok {
+		return code
+	}
+	// Set before anything can write there, and never restored.
+	// slog.SetDefault is not used.
+	log.SetOutput(relayLogWriter{w: stderr})
+	env, _ := procenv.CleanPath(procenv.CompletePath(os.Environ(), completeDirs))
+	// "" when the working directory cannot be told: the commands that need it
+	// say so.
+	wd, _ := os.Getwd()
+	if req.follow {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
+	return dispatchOps(ctx, req, ops.Options{Env: env, Dir: wd, Stdout: stdout, Stderr: stderr})
+}
+
+// dispatchOps runs the command of req with o.
+func dispatchOps(ctx context.Context, req opsRequest, o ops.Options) int {
+	switch req.command {
+	case "ps":
+		return ops.PS(ctx, o)
+	case "logs":
+		return ops.Logs(ctx, o, ops.LogsRequest{Selection: req.sel, Follow: req.follow, Raw: req.raw})
+	case "doctor":
+		return ops.Doctor(ctx, o, ops.DoctorRequest{Name: req.sel.Name})
+	}
+	// stop: the targets first, then the body (P7b).
+	t, problem := ops.Select(ctx, o, req.sel)
+	if problem != "" {
+		fmt.Fprintln(o.Stderr, errorPrefix+"stop: "+problem)
+		return ExitError
+	}
+	return ops.Stop(ctx, o, t)
+}
+
+// parseOps reads the command line of an operation command (§3.5). ok is false
+// when the command does not run: --help (code ExitOK) or a mistake (code
+// ExitError, with the problem and the usage on stderr). The arguments are not
+// repeated in a message, but a server name (a mistake of its form is shown
+// with %q, as in relay mode).
+func parseOps(args []string, stderr io.Writer) (req opsRequest, code int, ok bool) {
+	req.command = args[0]
+	rest := args[1:]
+	usage := map[string]string{"ps": psUsage, "stop": stopUsage, "logs": logsUsage, "doctor": doctorUsage}[req.command]
+	usageError := func(problem string) (opsRequest, int, bool) {
+		fmt.Fprintln(stderr, errorPrefix+req.command+": "+problem)
+		fmt.Fprint(stderr, usage)
+		return opsRequest{}, ExitError, false
+	}
+	nameError := func(name string) (opsRequest, int, bool) {
+		if slices.Contains(state.Reserved, name) {
+			fmt.Fprintf(stderr, errorPrefix+"%s: %q is a reserved name and cannot be a server name\n", req.command, name)
+		} else {
+			fmt.Fprintf(stderr, errorPrefix+"%s: %q is not a valid server name: letters, digits, \"_\", \".\" and \"-\", starting with a letter or a digit, at most 63 bytes\n", req.command, name)
+		}
+		return opsRequest{}, ExitError, false
+	}
+
+	// The server name comes first, when there is one.
+	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") && req.command != "ps" {
+		req.sel.Name = rest[0]
+		rest = rest[1:]
+		if !state.ValidName(req.sel.Name) {
+			return nameError(req.sel.Name)
+		}
+	}
+	if req.command == "logs" && req.sel.Name == "" && !slices.ContainsFunc(rest, isHelp) {
+		return usageError("a server name is needed")
+	}
+
+	flags := flag.NewFlagSet(req.command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var rootFlag *string
+	var allFlag, followFlag, rawFlag *bool
+	switch req.command {
+	case "stop":
+		rootFlag = flags.String("root", "", "repository root")
+		allFlag = flags.Bool("all", false, "every hub of the state home")
+	case "logs":
+		rootFlag = flags.String("root", "", "repository root")
+		followFlag = flags.Bool("f", false, "follow")
+		rawFlag = flags.Bool("raw", false, "all of the log")
+	}
+	if err := flags.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, usage)
+			return opsRequest{}, ExitOK, false
+		}
+		// The text of flag is not shown: it quotes the arguments.
+		return usageError("the flags are not valid")
+	}
+	if flags.NArg() > 0 {
+		return usageError("unexpected arguments")
+	}
+	rootSet := false
+	flags.Visit(func(f *flag.Flag) { rootSet = rootSet || f.Name == "root" })
+	if rootFlag != nil {
+		if rootSet && *rootFlag == "" {
+			return usageError("--root must not be empty")
+		}
+		req.sel.Root = *rootFlag
+	}
+	if allFlag != nil && *allFlag {
+		if req.sel.Name != "" || rootSet {
+			return usageError("--all goes with neither a server name nor --root")
+		}
+		req.sel.All = true
+	}
+	if followFlag != nil {
+		req.follow = *followFlag
+		req.raw = *rawFlag
+	}
+	return req, ExitOK, true
+}
+
+// isHelp reports whether arg asks for the usage.
+func isHelp(arg string) bool {
+	return arg == "-h" || arg == "-help" || arg == "--help"
+}
