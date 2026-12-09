@@ -151,15 +151,3 @@ func TestSelect(t *testing.T) {
 		}
 	})
 }
-
-// TestStopNotImplemented: P7a's Stop takes the targets and says that it does
-// not stop yet (P7b), with ExitIncomplete.
-func TestStopNotImplemented(t *testing.T) {
-	var o output
-	if code := Stop(context.Background(), o.options(nil, ""), &Targets{}); code != ExitIncomplete {
-		t.Errorf("Stop = %d", code)
-	}
-	if got := o.stderr.String(); got != "mcp-repo-relay: stop is not implemented yet\n" {
-		t.Errorf("stderr = %q", got)
-	}
-}
