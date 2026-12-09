@@ -43,6 +43,14 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 09:14。JST。`date` で確かめた）: PR #78（P10）は、CI 成功を読み、ユーザーの確認（「merge する」。2026-12-08 の 10 時すぎ）を得て、main に入った（`34a0120`。merge の実行は、セッションが止まっていたため、2026-12-09 の朝になった。merge の前に、head `702fe1c` と CI が変わっていないことを確かめ直した。main の中身は、PR の head と、`progress.md` を除いて同じ。リモートのブランチは消した）。main の CI（run 48194248677）は実行中（結果を読むまで、`progress.md` を push しない）。**
+
+**PR #79（P7a）の1回目の直しが push された（先頭 `7589525`、tree `4e6a13a`。8 コミット、どれも署名あり。22 ファイル、+2,422/−365。CI 成功。ワーカー `a2cc529dabc23054f`、worktree `.claude/worktrees/agent-a2cc529dabc23054f`、文脈は 36 万ほど）。Codex の2回目を出した（`ae8cb2ffdbbb84784`）。あわせて、main `34a0120` に `m3-ops-read` を commit なしで merge した worktree（`orch-m3-p7a-integration`。tree `3d95fad`）で、`check` と macOS の `--race` を裏で流している。次: 2回目の指摘を裁定 → 直し → 合わせた確かめの結果 → ユーザーに merge を聞く（`ps` の `SERVER` 欄の変更を伝える）→ P7b。**
+
+- PR #79 が足した公開の関数（オーケストレーターが差分を読んだ）: `state.(*Dir).CheckFallbackSocket(env, limit) (string, error)`、`upstream.DockerPS(ctx, dockerPath, env, keep, args...) ([]byte, error)`。P8 でメモ §3.1、§3.3 に宣言を足す。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-08 の 10:08。JST。`date` で確かめた）: PR #78（P10）の Codex の2回目が戻った（**merge as is**。1回目の6件は全部閉じた。新しい must-fix、should-fix はない。NIT が1つ（テストの役の関門が、放されないと1時間で開く）で、直さない）。レビューの記録を PR のコメントに残した（issuecomment-7501521317）。head は `702fe1c`。CI（run 47959337043）は、lint が成功、test が実行中。次: CI を読む → ユーザーに merge を聞く。PR #79（P7a）は、ワーカー `a2cc529dabc23054f` が直しを進めている。**
 
 - PR #78 が先に入る見込み。**PR #79 の merge を聞く前に、#78 を含む main の上で、合わせた状態の `check` と macOS の `--race` を流す**（PR #78 が `internal/cli` のテストに足した名前: `setReadyGate`、`startReadyGated`、`TestHubStopLockOnly`、`hubReadyGateEnv`。1回目のコミットの分は `hub_stop_test.go`）。
