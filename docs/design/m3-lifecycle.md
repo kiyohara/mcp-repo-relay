@@ -507,7 +507,7 @@ func CompletePath(env []string, dirs []string) []string
   - `claimIdle` は引数の `now` を取らない（`claimIdle(ready, timeout)`）。flight、`draining`、確認の失敗を見た後に、`s.mu` の中で自分の時計を読む。upstream の終了は見ない（オーケストレーターの決め。`select` の優先で扱う）。
   - 終わりの理由は、`select` の直後に取った状態から、純関数（`decideEnd`）で決める。見張りの goroutine を待つ間に取り消しが来ても、決めた終わりは変えない。
   - idle 以外が勝ったときは、`unclaimIdle` で、claim だけが立てた `draining` を戻す（`Drain` と `Shutdown` が立てたものは戻さない）。そのため、`Drain` のない道（upstream の終了、確認の失敗）では、後始末の間に来た要求は `shutting_down` でなく、`upstream_exited`、`upstream_not_verified`、dial の失敗のどれかを受ける。`Drain` のある道（取り消し、`Serve` の失敗）では、idle 以外でも、`Drain` の間は `shutting_down` を受ける。
-  - idle の固定の行の前に、`Shutdown` に加えて listener を明示して閉じる。idle で起きた後に見た `Serve` の誤りは、WARN の行（`the server stopped with an error`）になり、結果は変えない。`Serve` の終わりで起きた（idle で起きていない）ときは `PhaseListen`。
+  - idle の固定の行の前に、`Shutdown` に加えて listener を明示して閉じる。idle で起きた後に見た `Serve` の誤りは、WARN の行（`the server stopped with an error`）になり、結果は変えない。`Serve` の終わりで起き、起きた時点で、取り消し、確認の失敗、upstream の終了のどれも見えなかったときは `PhaseListen`（どれかが見えれば、`decideEnd` の順で、そちらの終わりになる）。
   - idle の判定は、どちらかの時計の差が期限に達したら（`>=`）。見張りの間隔は `max(10ms, min(timeout/4, 30s))`。確認の失敗が勝ったときの終了コードは、後始末が済めば 3、済まなければ 4。
   - 分かっている限り: claim と別の起きる理由が同じ瞬間だと、`draining` が一瞬立ち、その間の要求は 503 `shutting_down` を受ける。darwin の monotonic の時計（`mach_absolute_time`）が眠りの間に進まないことは、読んだだけ【推】。
 
@@ -883,7 +883,7 @@ func CompletePath(env []string, dirs []string) []string
 5. **`hub.log` の量:** M4（U3）。本物の host で使った後の大きさを記録し、回転を決める材料にする。
 
 - **P8 で手順書に入れた形（2026-12-09。`docs/manual-test.md` の §6）:** exec の 1 と 3 は #53〜#56（偽 upstream。いま行える）、docker の 1、2、4、5 は #57〜#60（M4）。オーケストレーターの決め（§15.3）。
-  - 1 の kill -9 は、記録か health の pid だけを根拠にしない。専用の state home に、自分で起動した hub（起動の行を見る）に限り、送る直前に、`meta.json` の `hub_pid`、health の `pid`、実行ファイル、fd 3 が、その state dir の `hub.lock` であることを照らし、開始時刻を目で確かめてから送る。kill の直後の手がかりは `meta.json` にあり、`leftovers` は次の結びつけた hub が起動してからできる。M3 の知らせには `docker rm -f` が出ないが、hub のログには、hub 自身の後始末の `docker rm -f did not confirm ...` の WARN が出うる（D97）。
+  - 1 の kill -9 は、記録か health の pid だけを根拠にしない。専用の state home に、自分で起動した hub に限り、起動の直後に key、pid、開始時刻を控え、送る直前の2回の照らしの両方で、その控えと、`meta.json` の `hub_pid`、health（HTTP 200 で、その key）の `pid`、実行ファイル、開始時刻、fd 3 がその state dir の `hub.lock` であることを比べてから送る。最後の照らしの後にも、pid が使い回される隙間は 0 ではない。自動のテスト（P9）は、テストの hub が自分に SIGKILL を送る形で、同じ場面を確かめる（§11.1 の注）。kill の直後の手がかりは `meta.json` にあり、`leftovers` は次の結びつけた hub が起動してからできる。M3 の知らせには `docker rm -f` が出ないが、hub のログには、hub 自身の後始末の `docker rm -f did not confirm ...` の WARN が出うる（D97）。
   - 3 の時間（2 分 30 秒、起きた後の 30 秒）は目安で、見張りの時刻と後始末の時間は保証されない（§4.4 の注）。idle の行は、listener を閉じた後、upstream を止めて記録を書く**前**に出る。今回の idle の行、lock の解放、`upstream.state=none` を、この順に見て、実時刻を書き留める。ログからは、どちらの時計で idle になったかは分からない。
   - 4 は、`op://` のない定義で行い、補ったフォルダにだけある `docker` が relay を通して使えることを見る。relay が起動した hub は補った環境を受けるので、`hub.log` に `added directories at the end of PATH` の行は出ない（§8.2 の注）。5 の大きさは `doctor` で読む（きれいに止まった key は `ps` に出ない）。
 
@@ -1184,7 +1184,7 @@ func CompletePath(env []string, dirs []string) []string
 | §14.1 | PATH の補完が入ったら、補うフォルダを差し替える | 差し替えの口の名前（`completeDirs`）と、`TestMain` が空にすること | O-3 の H1 |
 
 - **P8 で入れた（2026-12-09）:** どの行も README に入れた。D の番号は D76〜D98（README §10）。行ごとの入れた所と、実装に合わせて変えた点は、P8 の PR の本文。実装に合わせて変えた主な点: §8 の `ps` の `SERVER` は記録だけから（§7.2 の注）。`doctor` の案内が指す README の行の名前は「残った upstream（upstreams left behind）」（§7 の表の行）。§12 の M3 の「完了」と、P9 の自動テストの記録は、P9 が main に入った後に足す（保留）。§12 の M4 の行の「§11.6 の手順」は、#57〜#60 の分だけを M4 に置いた（#53〜#56 は M3 の間に行える。§15.3 の注）。完了条件の「消し方の案内」は、README では「見分け方の案内」とした（M3 の知らせは消すコマンドを出さず、`doctor` だけが README §7 を指し、`ps` と `stop` は `doctor` を指す。§5.5 の本文は変えていない）。
-- **1回目のレビュー（Codex）の後の直し（2026-12-09）:** README と手順書を、コードに合わせて直した。新しい D のうち、D77、D79、D81、D82、D83、D84、D87、D88、D93、D97 の理由と言い方を直した（結論は変えていない）。このメモは、§3.1、§3.2、§3.3、§4.4、§5.2、§5.4、§7.1〜§7.6、§11.6、§15.3、§16 の注を直すか足した（本文は変えていない）。
+- **1回目のレビュー（Codex）の後の直し（2026-12-09）:** README と手順書を、コードに合わせて直した。新しい D のうち、D77、D79、D81、D82、D83、D84、D87、D88、D93、D97 の理由と言い方を直した（結論は変えていない）。このメモは、§3.1、§3.2、§3.3、§4.4、§5.2、§5.4、§7.1〜§7.6、§8.2、§11.6、§15.3、§16 の注を直すか足した（本文は変えていない）。2回目のレビューの後、§4.4 と、この注を直し、§11.6 の注に、手順書の kill -9 の形を足した。
 
 ## 17. 確かめたこと
 
