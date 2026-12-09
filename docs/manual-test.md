@@ -514,7 +514,7 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
 
 - **本物の `op` は、ユーザーの確認を得てから呼ぶ**（CLAUDE.md）。token の値を、画面、ログ、記録に出さない。
 - E2E リポジトリへの write を伴う手順は、ここには置かない（README §12 の M4 の E2E で扱う）。
-- 終わったら、起動した hub を止める（`stop` は M3）。止め方は、health の `pid` に SIGTERM を送る: `curl -s --unix-socket "<state dir>/hub.sock" http://hub/_relay/health` の `pid`（socket が代わりの置き場所にあるときは、state dir の `socket-path` に書かれたパス）。state dir は README §6.1。`hub.lock` は消さない。
+- 終わったら、起動した hub を止める（`stop` は M3）。止め方は、health の `pid` に SIGTERM を送る: `curl -s --unix-socket "<state dir>/hub.sock" http://hub/_relay/health` の `pid`（socket が代わりの置き場所にあるときは、state dir の `socket-path` に書かれたパス）。state dir は README §6.1。`hub.lock` は消さない。M3 の後（2026-12-09）: relay が起動した M3 の hub は、リポジトリのフォルダで `mcp-repo-relay stop <name>` を実行して止められる（README §8。下の §6 の #53）。M2 の版の hub は `/_relay/stop` を受けないので、`stop` は `cannot stop: ...` と終了コード 2 を返す。そのときは、上の SIGTERM で止める。
 
 ### 確かめる項目
 
@@ -528,3 +528,177 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
 | 50 | 運転中に upstream が終わった後、tool を使ったときに承認が出て、成功する（D64） | **本物の `op`。先に確認し、ユーザーが在席しているときに行う。本物の host は、ユーザーが起動する。** 先に、起動し直しの上限に当たっていないこと（state dir の `respawns`）を確かめる。hub が動いている間に upstream を終わらせる（docker ならコンテナを止める。手順の細部は M4 で決める）。その後、すでに hub につないでいた同じ relay（host のセッションを閉じずに）から、read だけの tool を呼ぶ | tool を呼んだときに承認が出て、承認すると成功する（その relay が残っていて、起動し直しの条件（README §6.3）を通ったとき）。今回が1件として `respawns` に記録される（窓の外の古い行は書き直しで落ちるので、行の数がちょうど1つ増えるとは限らない） | |
 | 51 | 起動し直しの上限（state dir ごと（同じ state home の中の key ごと）に 10 分に 3 回）の窓の長さと回数が、本物の upstream（github-mcp-server）の落ち方に合うか | **E2E で集める分は本物の `op` を呼ぶので、先に確認し、ユーザーが在席しているときに行う。日々の利用の分は、利用者がふだん使った後に、すでにある `hub.log` と `respawns` を読むだけで、この確認のために relay や `op` を動かさない。** M4 の E2E と日々の利用で、`hub.log`（hub が終わった理由）と `respawns` を集める | 窓の長さと回数を直すかを決める（D64 の限定。README §6.3） | |
 | 52 | github-mcp-server が idle の接続を閉じる瞬間に要求が重なって、502（`upstream_unreachable`）が実際に起きるか（D66） | **本物の `op`。先に確認し、ユーザーが在席しているときに行う。本物の host は、ユーザーが起動する。** github-mcp-server の HTTP server の idle の接続の期限と、hub が upstream への idle の接続を閉じる期限（90 秒。`internal/hub/server.go` の `idleConnTimeout`）を調べ、短いほうを確かめる。同じ接続がまだ使い回される間隔で試す: github-mcp-server の期限のほうが短ければ、その期限の前後の間隔で、read だけの tool を呼ぶ。hub の 90 秒のほうが短ければ、hub が先に接続を閉じるので、この競合は起きにくい（hub が閉じた後に呼んでも、新しい接続を試すだけになる）。そのことを記録する。手順の細部は M4 で決める | 結果を記録する。起きるなら、送り直すか、hub の設定を見直すかを決める（D66 で採らなかった案） | |
+
+## 6. M3 の idle、残りの知らせ、運用コマンド（`ps`、`doctor`、`stop`、`logs`）
+
+M3 の自動テストは、偽の `git`、偽 upstream、偽の `docker` で確かめている（設計メモ [design/m3-lifecycle.md](design/m3-lifecycle.md) の §11）。ここは、端末から本物の relay と hub を動かして、idle の後の終了、kill -9 の後の復旧と知らせ、運用コマンドを、目で確かめる手順（同 §11.6）。後半（#57〜#60）は、本物の Docker、本物の host を使うので M4。
+
+**手順は、まだ実行していない下書き。** 期待する行と終了コードは、コード（`internal/ops`、`internal/cli`、`internal/hub`）の文と照らして書いた。行う人（ユーザー）が、確かめながら直す。
+
+**いつ行うか:** #53〜#56 は、いつでもよい（本物の `op`、Docker、MCP host を使わない）。#57〜#60 は M4。
+
+### 決まり
+
+- **#53〜#56 は、本物の `op`、Docker、MCP host を使わない。** config に `[secrets]` を書かず、token はダミーの値（`github_pat_dummyMANUAL`）をそのまま書く（§4 と同じ。直接書くのは、このダミーの値に限る）。`op://` がないので、hub も `doctor` も `op` を探さない。docker の server がないので、`doctor` は Docker に問い合わせない。
+- upstream は、`internal/hub` のテスト用バイナリの偽 upstream の役（`fake-upstream`）に `-hold-lock` を付けて使う（[test-doubles.md](test-doubles.md) の §2.2 の「upstream の生死の観測」）。upstream が動いているかは、そのフォルダの `<pid>.lock` の lock で見て、pid に signal を送らない。止めるときは、そのフォルダに `stop` のファイルを置く（**同じフォルダを使う upstream は、すべて止まる**）。
+- state home は、作業用のフォルダの下に置く（`XDG_STATE_HOME` を、どの端末でも設定する）。ふだんの state home には触れない。
+- 終わったら、hub を `stop` で止め、upstream を `stop` のファイルで止めてから、作業用のフォルダを消す。
+
+### 準備
+
+PR のブランチ（か main）を checkout したリポジトリのフォルダで、1回だけ行う（`bin/` は gitignore 済み）。
+
+```sh
+scripts/build-darwin.sh                                  # bin/mcp-repo-relay
+scripts/test-darwin.sh ./internal/hub -- -test.run '^$'  # bin/darwin-test/internal/hub.test（テストは走らせない）
+B="$PWD/bin"
+D=$(mktemp -d /tmp/mrr-m3.XXXXXX); mkdir -m 700 "$D/state" "$D/obs" "$D/repo"; echo "$D"
+```
+
+ここから下は、どの端末でも、先に次を実行する（別の端末では、`B=` と `D=` に、上で出た値を入れる）。
+
+```sh
+export XDG_STATE_HOME="$D/state"
+cd "$D/repo"
+```
+
+一時の repo と、道具の関数（端末ごとに貼る）:
+
+```sh
+git init -q "$D/repo"; mkdir -p "$D/repo/.config/mcp-repo-relay"   # 1回だけ
+# write the server definition srv; $1 = idle_timeout (e.g. 30m or 2m)
+mkconf() { cat > "$D/repo/.config/mcp-repo-relay/srv.toml" <<EOF
+[upstream]
+kind = "exec"
+command = "$B/darwin-test/internal/hub.test"
+args = ["fake-upstream", "http", "--listen-host", "127.0.0.1", "--port", "\${port}", "-hold-lock", "$D/obs"]
+path = "/mcp"
+ready_path = "/.well-known/oauth-protected-resource"
+
+[inject.headers]
+"Authorization" = "Bearer github_pat_dummyMANUAL"
+
+[inject.env]
+FAKE_UPSTREAM_MAX_LIFETIME = "0"
+
+[lifecycle]
+idle_timeout = "$1"
+EOF
+}
+# send one MCP ping through a relay (as a host would), keep stdin open for 10 s, then print the exit code
+send() { { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"ping"}'; sleep 10; } | "$B/mcp-repo-relay" srv; echo "exit=$?"; }
+# print the records of the state directories (no secret is in them)
+records() { for f in "$XDG_STATE_HOME"/mcp-repo-relay/*/meta.json "$XDG_STATE_HOME"/mcp-repo-relay/*/leftovers; do [ -f "$f" ] && { echo "== $f"; cat "$f"; }; done; }
+# tell whether the upstream of pid $1 still holds its lock (running) or not (ended)
+upstate() { /usr/bin/perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or die "no lock file\n"; print flock($f, LOCK_SH|LOCK_NB) ? "ended\n" : "running\n"' "$D/obs/$1.lock"; }
+```
+
+- `FAKE_UPSTREAM_MAX_LIFETIME = "0"` は、偽 upstream が 10 分で自分で終わる既定を止める（残りの upstream を、確かめる間、生かしておくため）。
+- `send` の stdout に、`"id":1` と `"result"` を含む応答の1行が出て、`exit=0` なら、relay、hub、upstream を通った。hub を起動したときは、stderr に `mcp-repo-relay: starting the hub for "srv"; 1Password may ask for approval (waiting up to 131s)` の行が出る（`op` は呼ばれない）。stdin を 10 秒開けておくのは、stdin が閉じると relay が 1 秒の後に終わるため（hub の起動を待つ間に閉じると、応答を待たずに終わる）。
+- `records` の `hub_pid` が hub の pid、`upstream` の `pid` が upstream（偽 upstream）の pid。`ps` は hub の pid を出さない。
+- `upstate <pid>` の `running` は、その upstream が動いていること、`ended` は終わったこと（lock のファイルは消えない）。
+- 以下で、`<key>` は state dir の名前（16 桁の16進）、`<state dir>` は `$XDG_STATE_HOME/mcp-repo-relay/<key>`。macOS の `/tmp` は `/private/tmp` への symlink なので、`REPO`（`git` が返す realpath）には `/private/tmp/...` が出る。
+
+### 53. `ps`、`doctor`、`logs`、`stop` を、動いている hub で見る
+
+1. `mkconf 30m`、続けて `send`。
+2. `"$B/mcp-repo-relay" ps; echo "exit=$?"`
+3. `"$B/mcp-repo-relay" doctor; echo "exit=$?"`
+4. `"$B/mcp-repo-relay" logs srv; echo "exit=$?"`、続けて `"$B/mcp-repo-relay" logs srv --raw | grep 'upstream output'`
+5. `records` で upstream の pid を見て、`upstate <upstream の pid>`。
+6. `"$B/mcp-repo-relay" stop; echo "exit=$?"`、続けて 2 の `ps` と、5 の `upstate`、`ls "<state dir>"`。
+7. もう一度 `"$B/mcp-repo-relay" stop; echo "exit=$?"`
+
+期待する結果:
+
+- 1: `send` の応答の1行と `exit=0`。
+- 2: 見出しの行 `KEY  REPO  SERVER  STATE  STARTED  LAST REQUEST  UPSTREAM  LOG`（欄の幅は値で変わる）と、1行: `<key>`、`"<repo>"`、`srv`、`running`、起動時刻（UTC の RFC 3339）、最後の要求の時刻、`exec pid=<upstream の pid>`、`hub.log` の大きさ（`1.2KiB` など）。字下げの行はない。`exit=0`。
+- 3: 次の行がある（順は、ほぼこのとおり）。`error` の行がなく、`exit=0`。
+  ```
+  ok    git: "<path>"
+  ok    docker: ...                       （見つかったパスか、not found in PATH (no server here needs it)）
+  ok    config srv: "<repo>/.config/mcp-repo-relay/srv.toml"
+  ok    upstream srv: command "<bin>/darwin-test/internal/hub.test"
+  ok    state home "<state home>"
+  ok    state directory srv: "<state dir>"
+  ok    socket srv: "<state dir>/hub.sock" fits (<n> of 103 bytes)
+  ok    hub of key <key> (server srv): running
+  ok    hub of key <key> (server srv): hub.log is <size>
+  ok    owner check: it works
+  ```
+- 4: stderr に `mcp-repo-relay: logs: the log of the hub of key <key>: "<state dir>/hub.log"`。stdout に hub の行（`level=INFO msg="hub is ready"` など）が出て、`msg="upstream output"` の行は出ない。`exit=0`。`--raw` では、`msg="upstream output"` の行（偽 upstream が起動したときに書く `listening on 127.0.0.1:<port>` など）も出る。
+- 5: `running`。
+- 6: stderr に `mcp-repo-relay: stop: key <key> (server srv): stopped: the hub pid <hub の pid> has ended (nobody holds hub.lock)` の1行、`exit=0`。続く `ps` は見出しの行だけ（`exit=0`）。`upstate` は `ended`（hub が後始末で止めた）。`ls` に `hub.sock` がない（`hub.lock`、`hub.log`、`meta.json` は残る）。
+- 7: `mcp-repo-relay: stop: key <key> (server srv): not running: nobody was seen holding hub.lock`、`exit=0`。
+
+失敗の見え方: 2 で `STATE` が `unknown`（下の字下げの行に理由。`exit=2`）か `busy` のまま。3 で `error` の行があり `exit=2`。6 で `it could not be confirmed that the hub pid ... ended`（`exit=2`。38 秒で見るのをやめる）か、`cannot stop: ...`（`exit=2`。`--state-dir` を渡さない版の relay で起動した hub）。
+
+### 54. kill -9 の後の復旧と、残りの知らせ
+
+1. `mkconf 30m`（#53 のままなら不要）、`send`。`records` で `hub_pid`（`<H>`）と upstream の `pid`（`<U>`）を控える。
+2. `kill -9 <H>`。
+3. `upstate <U>`、`ps -p <U> -o lstart=,comm=`
+4. `"$B/mcp-repo-relay" ps; echo "exit=$?"`
+5. `"$B/mcp-repo-relay" doctor; echo "exit=$?"`
+6. `send`（新しい hub が起動する）。続けて `"$B/mcp-repo-relay" logs srv | grep 'earlier hub'`
+7. `"$B/mcp-repo-relay" ps; echo "exit=$?"`
+8. `"$B/mcp-repo-relay" stop; echo "exit=$?"`
+9. 残った upstream を止める: `touch "$D/obs/stop"`。`upstate <U>` が `ended` になるのを待つ（20ms ごとに見ているので、すぐ）。続けて `rm "$D/obs/stop"`（残すと、次に起動する upstream がすぐ止まる）。
+10. `"$B/mcp-repo-relay" ps; echo "exit=$?"`、続けて、案内の行のとおり `rm "<state dir>/leftovers"`、もう一度 `ps`。
+
+期待する結果:
+
+- 3: `running`（hub が kill -9 されても、upstream は残る）。`ps -p` は、起動時刻と `hub.test`。
+- 4: `STATE` が `left`、`UPSTREAM` が `exec pid=<U>` の行と、その下に字下げの1行、`exit=0`:
+  ```
+    may be left (from meta.json): hub pid <H> (started <時刻>), server "srv", exec: upstream pid <U> exists (it may be another process that reused the pid); to tell whether it is the upstream, look at its start time and command name with: ps -p <U> -o lstart=,comm=
+  ```
+- 5: `ok    hub of key <key> (server srv): left` と、`warn  hub of key <key> (server srv): may be left (from meta.json): ...`（4 と同じ文）。`warn` は `exit` を変えない（`exit=0`）。Docker には問い合わせない（`docker ps` の行がない）。`docker rm -f` はどこにも出ない。
+- 6: `send` が `exit=0`（stale な socket を消して、新しい hub を起動した）。`logs` に `level=WARN msg="an earlier hub may have left its upstream running; see doctor" entries=1 dropped=0`。
+- 7: 新しい hub の行（`running`）の下に、`may be left (from leftovers): hub pid <H> ...`（4 と同じ形）と、`once what may be left is dealt with, and no session uses the server, remove "<state dir>/leftovers"`。`exit=0`。
+- 8: `stopped: the hub pid <新しい hub の pid> has ended (nobody holds hub.lock)` の行と、`mcp-repo-relay: stop: key <key> (server srv): may be left (from leftovers): hub pid <H> ...` の行。`exit=0`。`stop` は残りを止めない（3 の `upstate <U>` は、まだ `running`）。
+- 9: `ended`。
+- 10: 1回目の `ps` は `left` の行（`leftovers` の項目が残る。pid は `does not exist` になる）。`leftovers` を消した後は、見出しの行だけ。
+
+失敗の見え方: 4 で行がない、または `unknown`。6 で WARN の行がない。どこかで `upstate <U>` が、9 より前に `ended` になる（プログラムが残りを止めた）。
+
+### 55. idle の後の終了
+
+1. `"$B/mcp-repo-relay" stop`（前の hub を止める）。`mkconf 2m`（config が変わるので、別の key になる）、`send`。時刻と、`records` の、この key の upstream の `pid`（`<U>`）を控える（hub が終わると、`meta.json` から pid が消える）。
+2. 2 分 30 秒ほど待つ（`idle_timeout` 2 分 + 見張りの間隔、`idle_timeout` の 1/4 で 30 秒）。その間に `ps` を見てもよい（`running`。`LAST REQUEST` は 1 の時刻）。
+3. `"$B/mcp-repo-relay" ps; echo "exit=$?"`、`"$B/mcp-repo-relay" logs srv | tail -n 6`、`records`、`upstate <U>`、`ls "<state dir>"`。
+4. `send`、続けて `"$B/mcp-repo-relay" stop`。
+
+期待する結果:
+
+- 3: `ps` は見出しの行だけ（`exit=0`）。`logs` の終わりのほうに `level=INFO msg="stopping the hub because it was idle" idle_timeout=2m0s` があり、その後に upstream を止めた行が続く。`records` の、この key の `meta.json` の `upstream` は `{"state":"none"}`。`upstate` は `ended`。`hub.sock` がない。
+- 4: `send` が `exit=0`（新しい hub が起動する）。`stop` が `stopped: ...`。
+
+失敗の見え方: 3 分を過ぎても `ps` が `running`。idle の行がない。`upstate` が `running`。
+
+### 56. Mac の眠りと idle（README §6.3 の時計。D84）
+
+#55 の 1 の後（`idle_timeout` 2 分）、すぐに Mac を 10 分ほど眠らせる（アップルメニューの「スリープ」）。起きたら、時刻を控えて、#55 の 3 を行う。
+
+- 期待する結果: `stopping the hub because it was idle` の行の `time=` が、起きた時刻から 30 秒以内（見張りの間隔）。眠りの間は monotonic の時計が進まない見込みで、壁時計の差で idle になる（README §6.3）。眠っている間の時刻（壁時計で、起きる前）に出ることはない。
+- 時刻を手で戻す確かめは、システムの設定の変更なので行わない。
+
+### 後始末（#53〜#56）
+
+```sh
+"$B/mcp-repo-relay" stop
+touch "$D/obs/stop"     # every fake upstream that uses $D/obs ends
+rm -rf "$D"
+unset XDG_STATE_HOME
+```
+
+### 57〜60. 本物の Docker と host（M4）
+
+**本物の Docker の項目（#57、#58）は、github-mcp-server の image を動かす。外向きの通信の止め方が M4 で決まるまで行わない**（上の §2 の「hub から本物の Docker を動かす項目」の前提と同じ）。token は `github_pat_dummy` で始まるダミーの値だけを送る。本物の `op` は使わない（`env:` の参照にする）。
+
+| # | 確かめること | 手順の要点 | 期待する結果 | 実測（版、日付） |
+|---|---|---|---|---|
+| 57 | docker の upstream で、hub の kill -9 の後に残るコンテナと、その確かめ方と消し方（README §7 の「残った upstream」の行） | docker の server で relay から hub を起動し、`ps` の `UPSTREAM` の `docker "<name>"` を控えて、`meta.json` の `hub_pid` に `kill -9`。**その hub が使った Docker の上で**（同じ `DOCKER_HOST` と context の端末で）、`docker ps --filter label=mcp-repo-relay.key=<key> --format '{{.Names}}'` で残るコンテナを見る（名前だけを出す。既定の `COMMAND` の欄は config の引数を出しうるので使わない）。`docker ps` は CLI のプロセスを見ないので、CLI は `ps` の行の `docker CLI pid <pid> exists` / `does not exist` で見る。`doctor` を実行し、`it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used` の行に出た名前だけを、同じ Docker の上で `docker rm -f <name>` で消す。別の Docker（別の `DOCKER_HOST` か context）の上で同じ名前を見ても、それが残りとは言えないので消さない。最後に、案内のとおり `leftovers` を消す | kill の後、コンテナは残る（`docker ps` に名前が1つ）。`ps` は `left` と `may be left (from meta.json): ... docker container "<name>"; ...; the container is not checked (doctor checks it)`。`doctor` は「記録のコンテナ」の行（`warn`、`exit=0`）。`docker rm -f` の後の `docker ps` は何も出さない。プログラムの出力のどこにも `docker rm -f` は出ない | |
+| 58 | `stop` の時間（本物の Docker） | 動いている docker の hub に `stop` を実行し、始めから結果の行までの時間を、利用者の側で測る（合否の基準にしない）。別に、承認待ちなどで起動の途中の hub に `stop` を実行し、`waiting up to 2m20s for it to answer` の行からの時間を記録する | 結果は `stopped: ...`（`exit=0`）。58 秒（`StopBudget` + 10 秒）は POST を送った時からの期限で、コマンドの始めからの時間ではない。起動の途中の hub は、既定で 140 秒まで待つ（`ready_timeout` が上限の 5 分なら 410 秒） | |
+| 59 | GUI から起動した host での PATH の補完（README §5.1、§12 の M4） | **本物の host は、ユーザーが起動する。** Dock などから起動した host が起動した relay と hub で、補ったフォルダの `docker` が使われることを、hub の `hub.log` の `added directories at the end of PATH` の行（欄 `added`）と、docker の upstream が起動することで見る。`op://` を使う config では本物の `op` が呼ばれるので、先にユーザーの確認を得る（README の D18）。端末から実行した `doctor` は、host の環境を見ない | 補ったフォルダが PATH の末尾に足され、`docker` が見つかる | |
+| 60 | `hub.log` の量（README の D78） | 本物の host で、ふだんどおり使った後の `hub.log` の大きさを、`ps` の `LOG` か `doctor` の `hub.log is <size>` で記録する（使った日数と、セッションの数も）。この確かめのために relay や `op` を動かさない | 回転を入れるか、入れるならどの形かを決める材料にする（README §12 の M4） | |
