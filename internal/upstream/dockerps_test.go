@@ -133,8 +133,17 @@ func TestDockerPS(t *testing.T) {
 		if got, want := err.Error(), "the output of docker ps was not read to its end"; got != want {
 			t.Errorf("error = %q, want %q", got, want)
 		}
-		// The case is the one meant: the member still holds stdout.
-		requireAlive(t, "the member that holds stdout", witnessPath(dir, "linger"))
+		// The case is the one meant: the member took its witness and still
+		// holds stdout (a slow start is waited for; the deadline only bounds
+		// a failure). The cleanup then ends its group.
+		member := witnessPath(dir, "linger")
+		deadline := time.Now().Add(20 * time.Second)
+		for !alive(member) {
+			if time.Now().After(deadline) {
+				t.Fatal("the member that holds stdout did not start")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	})
 
 	t.Run("canceled_while_it_hangs", func(t *testing.T) {

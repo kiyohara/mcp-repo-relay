@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 	"github.com/kiyohara/mcp-repo-relay/internal/ops"
 	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
@@ -462,7 +464,7 @@ func TestOpsDuplicatedPath(t *testing.T) {
 	decoys, record := decoyDir(t)
 	added := t.TempDir()
 	dirs := []string{added}
-	env := withPath(docker.Env(op.Env(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t)}))),
+	env := withPath(docker.Env(op.Env(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t), "TMPDIR=" + opsShortTemp(t)}))),
 		decoys, g.BinDir()+":"+op.BinDir()+":"+docker.BinDir())
 
 	// The steps of runOps, on env instead of os.Environ().
@@ -489,6 +491,24 @@ func TestOpsDuplicatedPath(t *testing.T) {
 	}
 	requireDoublesFound(t, out, g, op, docker)
 	requireNoDecoyCalls(t, record)
+}
+
+// opsShortTemp returns a new short directory for TMPDIR, removed at the end
+// of the test. On a Mac, hub.sock below t.TempDir() does not fit, and doctor
+// checks the fallback below TMPDIR (it creates nothing there): with this, the
+// check does not depend on what the system's temporary directory holds.
+func opsShortTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, fmt.Sprintf("mcp-repo-relay-%d", os.Geteuid()), "0123456789abcdef.sock")
+	if len(sock) > hub.SocketPathLimit() {
+		t.Fatalf("the fallback socket below %q would be %d bytes, over the limit", dir, len(sock))
+	}
+	return dir
 }
 
 // opsDoubleDoctorCode is the code of doctor for opsDockerOpConfig when git,
@@ -548,7 +568,7 @@ func TestOpsCompletesPathAtTheEnd(t *testing.T) {
 	docker := fakedocker.New(t)
 	decoys, record := decoyDir(t)
 	dirs := []string{decoys}
-	env := withPath(docker.Env(op.Env(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t)}))), g.BinDir()+":"+op.BinDir()+":"+docker.BinDir())
+	env := withPath(docker.Env(op.Env(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t), "TMPDIR=" + opsShortTemp(t)}))), g.BinDir()+":"+op.BinDir()+":"+docker.BinDir())
 	path := completedPath(env, dirs)
 	if !strings.HasSuffix(path, ":"+decoys) {
 		t.Fatalf("the completed PATH %q does not end with the added directory", path)
