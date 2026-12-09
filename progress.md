@@ -43,6 +43,16 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 21:37。JST。`date` で確かめた）: P9（`m3-acceptance`）の実装が終わり、draft PR #82 になった（head `285585a`、tree `db8ade4`、親は `ad94948`。1 コミット、署名あり。4 ファイル、+825/−21。**製品のコードの変更はない。製品の誤りは見つからなかった**（作者の報告）。作者 `a7878d418bc690c6c`、worktree `.claude/worktrees/agent-a7878d418bc690c6c`。文脈の圧縮が1回）。Codex の1回目を出した（`a54135c2dd335e810`。問い A〜H）。PR #81（P8）は、同じ作者（`a1c445366b8d5956a`）が、1回目の指摘を直している。**
+
+- **P9 の中身:** `internal/cli/acceptance_test.go`（`TestAcceptIdle`、`TestAcceptKill9`、`TestAcceptStop`。exec と docker。どの経路にも「関係のないもの」を置く）、`hub_self_kill_test.go`（hub の役が、`CLI_TEST_HUB_KILL9_DIR/<pid>.kill9` ができたら、自分に SIGKILL を送る）、`main_test.go`（`hubRole` に `watchSelfKill()` の1行）、`hub_records_test.go`（`startUnreaped`／`startReadyUnreaped` の後片づけを、回収を始めた後は signal を送らない形に）。オーケストレーターが、差分の中の signal を送る所を全部見た（helper の `Process.Kill()` の2か所と、自分への SIGKILL だけ）。
+- **作者の実行:** `check`、macOS の 15 パッケージと `--race`、cli の繰り返し（Linux と macOS の 10 回。新しいテストと、変えた helper を使うテストを 20 回）が通った。mutation 4点は検出。stub の `op` の記録はない。
+- **限り（作者）:** 失敗の道では、共有の helper が signal を送る（`relayFixture.stopHubs` の SIGTERM、`startRelayCmd` の後片づけの Kill、`fakedocker.New` の後片づけ。どれも、この PR の外）。docker の「CLI の pid がある」の期待は、偽の Docker のふるまい（`docs/test-doubles.md` の T30）に依る（本物は M4 で手で確かめる）。
+- **作者の問い:** 前景の hub を、いまの `hubConfig` のままにするか、repo の `srv.toml` を別の socket で動かす形に強めるか。→ Codex の答えを見て決める（いまの形で足りる見込み）。
+- **P8 への申し送り（P9 から）:** 手順書の kill -9 の後の手順に、実際の文面を載せる（WARN の行、`ps` と `doctor` の行、idle の行、`stop` の行）。本物の docker の CLI が残るかは、M4 で手で確かめる。メモ §11.1 に、kill -9 の口の1文。P9 が main に入った後、README §12 の M3 を「完了」に。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 21:30。JST。`date` で確かめた）: PR #81（P8）の Codex の1回目（文書をコードと照らす）が戻った（revise first。must-fix 22、should-fix 5、nit 2。`.git/orch-notes/M3-P8-codex-1.md` に、文書の行、コードの根拠、直す形）。全部を直すと決め（文書は、コードに合わせる）、同じ作者（`a1c445366b8d5956a`）に頼んだ。直しの後、Codex の2回目を出す。P9（`a7878d418bc690c6c`）は、まだ作業中。**
 
 - **主な食い違い:** 手順書が、記録や health の pid だけで `kill` を書いていた。偽の upstream が終わる前に、作業フォルダを消す手順だった。README の §12 などに、実装にない SIGKILL と自動の掃除が残っていた。`/_relay/stop` の 202 の条件、idle の「以上」と見張りの間隔、`doctor` の 10 秒の意味、運用コマンドの終了コードの例外、D77・D79・D81〜D84・D87・D93・D97 の理由の言い方。
