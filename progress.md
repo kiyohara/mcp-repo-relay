@@ -43,7 +43,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
-**いまここ（2026-12-09 の 13:51。JST。`date` で確かめた）: PR #79（P7a）は、ユーザーの確認（「merge する」。`ps` の `SERVER` 欄の変更と、`stop` が P7b まで仮の答えであることを伝えたうえで）を得て、main に入った（`bd9765e`。main の中身は、合わせて確かめた tree `c79bc17` と、`progress.md` を除いて同じ。リモートのブランチと、合わせ用の worktree は消した）。**P7b（`m3-ops-stop`。`stop` コマンドの本体）のワーカーを起動した（`a2963f1f870d748c2`。依頼文は `.git/orch-notes/briefs/M3-P7b.md`）。** main の CI（run 48231540031）は実行中（結果を読むまで、`progress.md` を push しない）。**
+**いまここ（2026-12-09 の 13:51。JST。`date` で確かめた）: PR #79（P7a）は、ユーザーの確認（「merge する」。`ps` の `SERVER` 欄の変更と、`stop` が P7b まで仮の答えであることを伝えたうえで）を得て、main に入った（`bd9765e`。main の中身は、合わせて確かめた tree `c79bc17` と、`progress.md` を除いて同じ。リモートのブランチと、合わせ用の worktree は消した）。**P7b（`m3-ops-stop`。`stop` コマンドの本体）のワーカーを起動した（`a2963f1f870d748c2`。依頼文は `.git/orch-notes/briefs/M3-P7b.md`）。** main の CI（`bd9765e`。run 48231540031）は成功（2026-12-09 の 13:56 に読んだ）。**
 
 - **M3 の残り:** P7b（実装中）→ P9（完了条件のテスト。T-idle と T-kill9）→ P8（README、手順書、メモの確定）。
 - **片づけ:** 最初の波の作者4人の worktree と手元のブランチを消した（変更がなく、head が main に入っていることを確かめた。続きの直しの見込みがなくなったため）。残る worktree: `agent-a08b97540150d6624`（P5a の作者）、`agent-a0333448fc3635db6`（P10 の直し）、`agent-a2cc529dabc23054f`（P7a の直し）、`agent-a2963f1f870d748c2`（P7b）、`agent-a06ae2f334eb18575`（host の確認のスクリプト）、`agent-a7716843ab9ebb7a2`（PR #71 の作者）。
