@@ -112,7 +112,14 @@ func serveAsImpostor(listener net.Listener, status int) *impostor {
 	return imp
 }
 
-func (i *impostor) Close() { _ = i.server.Close() }
+// Close stops the impostor. The listener is closed here, before Close
+// returns: Server.Close closes only the listeners that Serve has got to, and
+// Serve runs in a goroutine of its own that may not have started yet (it
+// would then close the listener later, at a time nobody chose).
+func (i *impostor) Close() {
+	_ = i.server.Close()
+	_ = i.listener.Close()
+}
 
 // requestThrough sends one GET with the dummy token to the upstream, over a
 // new connection from Dial, and returns status and body.
@@ -378,8 +385,20 @@ func TestOwnerSceneRuntime(t *testing.T) {
 // dial and the dial, the child turns SO_REUSEPORT on and the impostor binds
 // the port with SO_REUSEPORT too; it closes again before the check after
 // the dial. That check refuses.
+//
+// The impostor must be gone, not closing, when the check after the dial
+// reads the table. On Linux, /proc/self/net/tcp is a seq_file, read in
+// parts. If the impostor closes in the middle of the read, the read may keep
+// the impostor's row and miss the child's; the check then sees one listener
+// that is not the child's, and refuses with "changed" instead. (A test that
+// closed the impostor right after its row was read got "changed" every time;
+// why the child's row is the one missed, from the order of the rows inside
+// the kernel, has not been checked: see the note in
+// docs/design/m2-owner-check.md §3.2.2.) So impostor.Close closes the
+// listener before it returns, and the test is not parallel: a process that a
+// parallel test forks holds a copy of the listener until it calls exec, and
+// the listener stays open until then (see ownGroup).
 func TestOwnerSceneGLateHook(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	spec := h.ownerSpec()
 	var imp *impostor
