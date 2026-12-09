@@ -918,7 +918,7 @@ M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める
 |---|---|---|
 | Docker Desktop（`docker`、`docker compose`） | `dev` コンテナ、E2E の github-mcp-server | 失敗 |
 | `gh` | PR と CI の操作 | 警告 |
-| 1Password アプリと CLI（`op`） | コミットの署名、手動の確認、E2E | 警告（`--e2e` を付けると失敗）。通常の実行では PATH にあるかどうかだけを見て、`op` を実行しない |
+| 1Password アプリと CLI（`op`） | 手動の確認、E2E | 警告（`--e2e` を付けると失敗）。通常の実行では PATH にあるかどうかだけを見て、`op` を実行しない |
 | github-mcp-server v2.3.0 の digest 指定の image（D13） | E2E | 警告（`--e2e` を付けると失敗） |
 
 Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れない。`scripts/dev-doctor.sh` は確認するだけで、何も入れず、pull もしない。通常の実行では本物の `op` も実行しないので、いつ実行してもよい。**`--e2e` を付けると、バージョンの確認のために本物の `op`（`op --version`）を実行する。そのため `--e2e` の実行には、ユーザーの確認が要る**（D18）。
