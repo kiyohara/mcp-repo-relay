@@ -82,14 +82,12 @@ const (
 )
 
 // logLines returns how many lines of the file at path are exactly
-// "time=<one field> " followed by rest.
-func logLines(path, rest string) int {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
+// "time=<one field> " followed by rest. A file that cannot be read fails the
+// test (it is no "0").
+func logLines(t *testing.T, path, rest string) int {
+	t.Helper()
 	n := 0
-	for line := range strings.Lines(string(data)) {
+	for line := range strings.Lines(readLog(t, path)) {
 		line = strings.TrimSuffix(line, "\n")
 		stamp, after, ok := strings.Cut(line, " ")
 		if ok && strings.HasPrefix(stamp, "time=") && len(stamp) > len("time=") && after == rest {
@@ -97,6 +95,16 @@ func logLines(path, rest string) int {
 		}
 	}
 	return n
+}
+
+// readLog returns the file at path; an error fails the test.
+func readLog(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the log: %v", err)
+	}
+	return string(data)
 }
 
 // The state homes of newAcceptance.
@@ -200,6 +208,25 @@ type acceptRelay struct {
 	// reaping is set before the one Wait starts: from then on the pid may be
 	// reaped at any moment, and no signal is sent to it.
 	reaping atomic.Bool
+
+	drainOnce sync.Once
+	drained   chan struct{} // closed once stdout has ended, after drain
+}
+
+// drain starts, once, to read the relay's stdout to its end and to drop the
+// lines (they still go to seen, which the cleanup checks for the token). It
+// is called when the test stops reading answers: from then on the relay can
+// write as much as it wants while it ends. Nothing reads the answers after
+// it.
+func (p *acceptRelay) drain() {
+	p.drainOnce.Do(func() {
+		p.startReader()
+		go func() {
+			for range p.lines {
+			}
+			close(p.drained)
+		}()
+	})
 }
 
 // startAcceptRelay starts the relay of f in the repo with env. Its cleanup
@@ -211,11 +238,17 @@ type acceptRelay struct {
 func startAcceptRelay(t *testing.T, f *relayFixture, env []string) *acceptRelay {
 	t.Helper()
 	cmd, _ := f.command(f.root, env, relayName)
-	p := &acceptRelay{relayProc: &relayProc{t: t, cmd: cmd, stderr: &syncBuffer{}, done: make(chan struct{}), copied: make(chan struct{})}}
+	p := &acceptRelay{
+		relayProc: &relayProc{t: t, cmd: cmd, stderr: &syncBuffer{}, done: make(chan struct{}), copied: make(chan struct{})},
+		drained:   make(chan struct{}),
+	}
 	var ends [6]*os.File // [0] reading, [1] writing: stdin, stdout, stderr
 	for i := 0; i < len(ends); i += 2 {
 		r, w, err := os.Pipe()
 		if err != nil {
+			for _, taken := range ends[:i] {
+				_ = taken.Close()
+			}
 			t.Fatal(err)
 		}
 		ends[i], ends[i+1] = r, w
@@ -239,6 +272,8 @@ func startAcceptRelay(t *testing.T, f *relayFixture, env []string) *acceptRelay 
 		close(p.copied)
 	}()
 	t.Cleanup(func() {
+		// The relay must never stop on a full stdout while it ends.
+		p.drain()
 		_ = p.stdin.Close()
 		if !p.reaping.Load() {
 			select {
@@ -255,7 +290,13 @@ func startAcceptRelay(t *testing.T, f *relayFixture, env []string) *acceptRelay 
 		case <-p.done:
 		case <-time.After(relayWait):
 			t.Errorf("the relay %d was not reaped within %s; it is left running", cmd.Process.Pid, relayWait)
+			_ = p.stdout.Close() // the pipe is let go
 			return
+		}
+		select {
+		case <-p.drained:
+		case <-time.After(relayWait):
+			t.Errorf("the relay's stdout did not end within %s (another process holds it?)", relayWait)
 		}
 		_ = p.stdout.Close()
 		p.waitCopied()
@@ -354,7 +395,7 @@ func (a *acceptance) waitEnded(pid, want int) {
 // that hub with the upstream none, the upstream ended, and no socket.
 func (a *acceptance) requireStoppedRecord(m *state.Meta) {
 	a.t.Helper()
-	a.waitEnded(m.HubPID, ExitOK)
+	a.waitEnded(m.HubPID, 0)
 	if after := readMeta(a.t, a.dir); after.HubPID != m.HubPID || after.Upstream.State != "none" {
 		a.t.Errorf("meta.json after the end = %+v, want the hub %d with the upstream none", after, m.HubPID)
 	}
@@ -380,13 +421,13 @@ func (a *acceptance) stoppedLine(pid int) string {
 func (a *acceptance) stopHub(pid int, args ...string) string {
 	a.t.Helper()
 	p := startOps(a.t, a.f.env(), a.f.root, append([]string{hubRoleArg, "stop"}, args...)...)
-	if code := p.wait(a.t); code != ExitOK {
-		a.t.Fatalf("stop %v = %d, want %d; stderr %q", args, code, ExitOK, p.stderr.String())
+	if code := p.wait(a.t); code != 0 {
+		a.t.Fatalf("stop %v = %d, want 0; stderr %q", args, code, p.stderr.String())
 	}
 	if out := p.stdout.String(); out != "" {
 		a.t.Errorf("stop wrote to stdout: %q", out)
 	}
-	a.waitEnded(pid, ExitOK)
+	a.waitEnded(pid, 0)
 	return p.stderr.String()
 }
 
@@ -395,9 +436,10 @@ func (a *acceptance) stopHub(pid int, args ...string) string {
 func (a *acceptance) finish(m *state.Meta) string {
 	a.t.Helper()
 	out := a.stopHub(m.HubPID, "--all")
+	a.relay.drain()
 	a.relay.closeStdin()
 	a.relay.reap()
-	a.relay.requireExit(ExitOK)
+	a.relay.requireExit(0)
 	return out
 }
 
@@ -410,7 +452,7 @@ func (a *acceptance) stopLeftHub() {
 	}
 	a.t.Logf("a hub of the test still runs; asking it to stop with the stop command")
 	p := startOps(a.t, a.f.env(), a.f.root, hubRoleArg, "stop", "--all")
-	if code := p.wait(a.t); code != ExitOK {
+	if code := p.wait(a.t); code != 0 {
 		a.t.Errorf("stop --all in the cleanup = %d; stderr %q", code, p.stderr.String())
 	}
 	deadline := time.Now().Add(relayWait)
@@ -533,12 +575,9 @@ func (a *acceptance) placeUnrelated() *unrelated {
 			"--label", "mcp-repo-relay.key="+a.dir.Key, "--label", "mcp-repo-relay.server="+relayName,
 			"-p", "127.0.0.1::9000", relayDockerImage, "http", "--port", "9000")
 		// Right after the start: the container is removed through the fake
-		// docker (also when it is not there), and its CLI, which ends with it,
-		// is reaped with no signal.
-		t.Cleanup(func() {
-			dockerRm(t, a.f.docker, acceptOtherContainer)
-			waitChild(t, u.other, "the docker run CLI of the other state home")
-		})
+		// docker, also one that the CLI makes late, and the CLI, which ends
+		// with it, is reaped with no signal.
+		t.Cleanup(u.endOtherContainer)
 		up.PID, up.Container = u.other.cmd.Process.Pid, acceptOtherContainer
 		waitFor(t, "the container of the other state home", func() bool { return a.containerRuns(acceptOtherContainer) })
 	}
@@ -556,6 +595,39 @@ func (a *acceptance) placeUnrelated() *unrelated {
 	u.fgSock = s.sock
 	u.fg = u.startForeground(&boundHub{hubSetup: s})
 	return u
+}
+
+// endOtherContainer ends the docker run CLI of the other state home and its
+// container from their own side, within one hubWait: it reaps the CLI (no
+// signal from then on), and until the CLI has ended, removes the container
+// with `docker rm -f` whenever the fake docker shows it, also one that the
+// CLI makes only now. Once the CLI has ended, a container still there is
+// removed too. It may be called again.
+func (u *unrelated) endOtherContainer() {
+	a := u.a
+	t := a.t
+	t.Helper()
+	u.other.reap()
+	deadline := time.After(hubWait)
+	for ended := false; !ended; {
+		if a.containerRuns(acceptOtherContainer) {
+			dockerRm(t, a.f.docker, acceptOtherContainer)
+		}
+		select {
+		case <-u.other.done:
+			ended = true
+		case <-deadline:
+			t.Errorf("the docker run CLI of the other state home did not end within %s; it is left running", hubWait)
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if a.containerRuns(acceptOtherContainer) {
+		dockerRm(t, a.f.docker, acceptOtherContainer)
+	}
+	if a.containerRuns(acceptOtherContainer) {
+		t.Errorf("the container %q of the other state home is still there", acceptOtherContainer)
+	}
 }
 
 // startForeground is startReadyUnreaped of b, with a cleanup registered
@@ -585,8 +657,13 @@ func (u *unrelated) startForeground(b *boundHub) *unreapedHub {
 			time.Sleep(50 * time.Millisecond)
 		}
 		client.CloseIdleConnections()
-		// Not the stop file here: it would stop the upstream of the next
-		// attempt too.
+		if !strings.Contains(p.stderr.String(), errorPrefix) {
+			// Not ready in time, and no error: the cleanup registered above
+			// ends it (the stop file, then the reaping).
+			t.Fatalf("the foreground hub was not ready within %s; stderr:\n%s", readyWait, p.stderr.String())
+		}
+		// The hub ends by itself. Not the stop file here: it would stop the
+		// upstream of the next attempt too.
 		code, ok := reapHub(t, p)
 		if !ok {
 			t.FailNow()
@@ -708,10 +785,9 @@ func (u *unrelated) end() {
 			a.t.Errorf("the upstream of the other state home ended with %d, want 0", code)
 		}
 	case config.KindDocker:
-		a.removeContainer(acceptOtherContainer)
 		// The CLI ends as its container did (by SIGKILL; docs/test-doubles.md
 		// §6.5): its exit code is not looked at.
-		waitChild(a.t, u.other, "the docker run CLI of the other state home")
+		u.endOtherContainer()
 	}
 }
 
@@ -771,14 +847,14 @@ func TestAcceptIdle(t *testing.T) {
 				h, status, ok := dirHealth(a.dir)
 				return ok && status == http.StatusOK && h.Status == "ok" && h.PID == m.HubPID && h.Activity != nil && h.Activity.InFlight == 0
 			})
-			if n := logLines(a.dir.LogPath(), acceptIdleLine); n != 0 {
+			if n := logLines(t, a.dir.LogPath(), acceptIdleLine); n != 0 {
 				t.Fatalf("hub.log has the line of the idle end %d times before the tick", n)
 			}
 			writeTick(t, filepath.Join(a.clockDir, strconv.Itoa(m.HubPID)), 1, acceptIdleTimeout)
 
 			a.requireStoppedRecord(m)
 			// Before the next hub starts: the line is the ended hub's.
-			if n := logLines(a.dir.LogPath(), acceptIdleLine); n != 1 {
+			if n := logLines(t, a.dir.LogPath(), acceptIdleLine); n != 1 {
 				t.Errorf("hub.log has the line %q (after its time) %d times, want once", acceptIdleLine, n)
 			}
 			u.require("after the idle end")
@@ -842,11 +918,8 @@ func TestAcceptKill9(t *testing.T) {
 				t.Errorf("meta.json after the kill = %+v, want it as the hub left it (%+v)", got, m)
 			}
 			a.requireRunning(m, "after the kill")
-			before, err := os.ReadFile(a.dir.LogPath())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if lines := warnLines(string(before)); len(lines) != 0 {
+			before := readLog(t, a.dir.LogPath())
+			if lines := warnLines(before); len(lines) != 0 {
 				t.Fatalf("hub.log has the warning of an earlier hub before the next hub: %q", lines)
 			}
 
@@ -859,19 +932,24 @@ func TestAcceptKill9(t *testing.T) {
 			if l := readLeftovers(t, a.dir); l == nil || len(l.Entries) != 1 || l.Entries[0] != want || l.Dropped != 0 {
 				t.Errorf("leftovers = %+v, want the one entry %+v", l, want)
 			}
-			log, err := os.ReadFile(a.dir.LogPath())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasPrefix(string(log), string(before)) {
+			// The hub serves before it writes its ready line (§8): hub.log is
+			// read, and later sized for ps and doctor, once the new hub's
+			// ready line is in what it added.
+			waitFor(t, "the ready line of the new hub in hub.log", func() bool { return readyLines(a.dir) == 2 })
+			log := readLog(t, a.dir.LogPath())
+			if !strings.HasPrefix(log, before) {
 				t.Fatal("hub.log after the next hub does not begin with hub.log before it")
 			}
+			added := log[len(before):]
+			if n := strings.Count(added, `msg="hub is ready"`); n != 1 {
+				t.Fatalf("the new hub added %d ready lines to hub.log, want 1", n)
+			}
 			// The warning is in what the next hub added, once, and nowhere else.
-			requireWarn(t, string(log[len(before):]), 1, 0)
-			requireWarn(t, string(log), 1, 0)
+			requireWarn(t, added, 1, 0)
+			requireWarn(t, log, 1, 0)
 
 			left := a.leftText(m)
-			leftoversPath := strconv.Quote(filepath.Join(a.dir.Path, state.LeftoversName))
+			leftoversPath := strconv.Quote(filepath.Join(a.dir.Path, "leftovers"))
 			psLeft, doctorLeft := left, left
 			if kind == config.KindDocker {
 				psLeft += "; the container is not checked (doctor checks it)"
@@ -945,35 +1023,41 @@ func (a *acceptance) requireLeftAlone(m *state.Meta, when string) {
 	}
 }
 
-// acceptSize is the size of a file as ps and doctor write it (§7.2): bytes
-// below 1 KiB, KiB with one decimal below 1 MiB.
-func acceptSize(t *testing.T, path string) string {
+// fileSize returns the size of the file at path in bytes.
+func fileSize(t *testing.T, path string) int64 {
 	t.Helper()
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := info.Size()
+	return info.Size()
+}
+
+// acceptSize is a size of n bytes as ps and doctor write it (§7.2): bytes
+// below 1 KiB, KiB with one decimal below 1 MiB.
+func acceptSize(t *testing.T, n int64) string {
+	t.Helper()
 	if n < 1024 {
 		return fmt.Sprintf("%dB", n)
 	}
 	if n >= 1024*1024 {
-		t.Fatalf("%s has %d bytes; the expected text knows only B and KiB", path, n)
+		t.Fatalf("hub.log has %d bytes; the expected text knows only B and KiB", n)
 	}
 	return fmt.Sprintf("%.1fKiB", float64(n)/1024)
 }
 
-// stableRun runs run, and checks that hub.log has the same size before and
-// after it: the size in the expected output of ps and doctor is the one they
-// saw.
+// stableRun runs run, and checks that hub.log has the same number of bytes
+// before and after it: the size in the expected output of ps and doctor,
+// made from that number, is the one they saw. The caller has waited for the
+// ready line of the hub (it may come after the hub's first answer).
 func (a *acceptance) stableRun(what string, run func()) string {
 	a.t.Helper()
-	size := acceptSize(a.t, a.dir.LogPath())
+	n := fileSize(a.t, a.dir.LogPath())
 	run()
-	if after := acceptSize(a.t, a.dir.LogPath()); after != size {
-		a.t.Fatalf("hub.log changed from %s to %s while %s ran", size, after, what)
+	if after := fileSize(a.t, a.dir.LogPath()); after != n {
+		a.t.Fatalf("hub.log changed from %d to %d bytes while %s ran", n, after, what)
 	}
-	return size
+	return acceptSize(a.t, n)
 }
 
 // requirePS runs ps as main runs it, and compares all of its stdout with the
@@ -988,14 +1072,12 @@ func (a *acceptance) requirePS(m *state.Meta, notes []string) {
 	if !ok || status != http.StatusOK || h.PID != m.HubPID || h.Activity == nil {
 		a.t.Fatalf("health of the hub %d before ps: %d %+v (answered: %v)", m.HubPID, status, h, ok)
 	}
-	last := "-"
-	if h.Activity.LastRequest != "" {
-		at, err := time.Parse(time.RFC3339Nano, h.Activity.LastRequest)
-		if err != nil {
-			a.t.Fatalf("last_request of health = %q: %v", h.Activity.LastRequest, err)
-		}
-		last = at.UTC().Format(time.RFC3339)
+	// ps runs after requests through the relay: the hub had one.
+	at, err := time.Parse(time.RFC3339Nano, h.Activity.LastRequest)
+	if err != nil {
+		a.t.Fatalf("last_request of health = %q, want the time of the last request: %v", h.Activity.LastRequest, err)
 	}
+	last := at.UTC().Format(time.RFC3339)
 	var p *opsProc
 	var code int
 	size := a.stableRun("ps", func() {
@@ -1034,7 +1116,7 @@ func (a *acceptance) requirePS(m *state.Meta, notes []string) {
 	if out := p.stdout.String(); out != want.String() {
 		a.t.Errorf("ps wrote\n%s\nwant\n%s", out, want.String())
 	}
-	if errOut := p.stderr.String(); errOut != "" || code != ExitOK {
+	if errOut := p.stderr.String(); errOut != "" || code != 0 {
 		a.t.Errorf("ps = %d, stderr %q; want 0 and nothing on stderr", code, errOut)
 	}
 }
@@ -1046,7 +1128,7 @@ func (a *acceptance) requirePS(m *state.Meta, notes []string) {
 // Nothing in it is an error, and nothing tells to remove a container.
 func (a *acceptance) requireDoctor(warns []string) {
 	a.t.Helper()
-	limit := hub.SocketPathLimit()
+	limit := maxSocketPath() // the test's own value, not the product's
 	sock := filepath.Join(a.dir.Path, "hub.sock")
 	if len(sock) > limit {
 		a.t.Fatalf("hub.sock (%d bytes) is over the limit of %d bytes: the expected text is that of a short state home", len(sock), limit)
@@ -1090,7 +1172,7 @@ func (a *acceptance) requireDoctor(warns []string) {
 	if out := p.stdout.String(); out != wantText {
 		a.t.Errorf("doctor wrote\n%s\nwant\n%s", out, wantText)
 	}
-	if errOut := p.stderr.String(); errOut != "" || code != ExitOK {
+	if errOut := p.stderr.String(); errOut != "" || code != 0 {
 		a.t.Errorf("doctor = %d, stderr %q; want 0 and nothing on stderr", code, errOut)
 	}
 }
@@ -1101,7 +1183,7 @@ func (a *acceptance) requireDoctor(warns []string) {
 // the relay and the hub use is <TMPDIR>/mcp-repo-relay-<uid>/<16>.sock.
 func (a *acceptance) requireFallbackSocket() {
 	a.t.Helper()
-	limit := hub.SocketPathLimit()
+	limit := maxSocketPath() // the test's own value, not the product's
 	direct := filepath.Join(a.dir.Path, "hub.sock")
 	if len(direct) <= limit {
 		a.t.Fatalf("hub.sock of the state directory has %d bytes, within the limit of %d: the fallback is not used", len(direct), limit)
@@ -1144,11 +1226,12 @@ func TestAcceptStop(t *testing.T) {
 				t.Errorf("stop wrote %q, want %q", out, want)
 			}
 			a.requireStoppedRecord(m)
-			if n := logLines(a.dir.LogPath(), acceptStopLine); n != 1 {
+			if n := logLines(t, a.dir.LogPath(), acceptStopLine); n != 1 {
 				t.Errorf("hub.log has the line %q (after its time) %d times, want once", acceptStopLine, n)
 			}
+			log := readLog(t, a.dir.LogPath())
 			for _, msg := range []string{acceptSignalMsg, acceptSecondSignalMsg} {
-				if n := countIn(a.dir.LogPath(), msg); n != 0 {
+				if n := strings.Count(log, msg); n != 0 {
 					t.Errorf("hub.log has %s: the hub got a signal", msg)
 				}
 			}

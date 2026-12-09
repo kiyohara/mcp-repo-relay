@@ -489,13 +489,18 @@ func warnLines(stderr string) []string {
 }
 
 // requireWarn checks that stderr has the warning of §5.4 once, at level
-// WARN, with only the numbers entries and dropped, and returns that line.
+// WARN, with only the numbers entries and dropped: after its time field, the
+// whole line is that. It returns the line.
 func requireWarn(t *testing.T, stderr string, entries, dropped int) string {
 	t.Helper()
 	lines := warnLines(stderr)
-	want := fmt.Sprintf(` level=WARN msg=%q entries=%d dropped=%d`+"\n", earlierUpstreamWarning, entries, dropped)
-	if len(lines) != 1 || !strings.HasSuffix(lines[0], want) {
-		t.Fatalf("the warnings of an earlier hub are %q, want one line ending in %q", lines, want)
+	want := fmt.Sprintf(`level=WARN msg=%q entries=%d dropped=%d`+"\n", earlierUpstreamWarning, entries, dropped)
+	if len(lines) != 1 {
+		t.Fatalf("the warnings of an earlier hub are %q, want one line %q after its time", lines, want)
+	}
+	stamp, rest, _ := strings.Cut(lines[0], " ")
+	if !strings.HasPrefix(stamp, "time=") || len(stamp) == len("time=") || rest != want {
+		t.Fatalf("the warnings of an earlier hub are %q, want one line %q after its time", lines, want)
 	}
 	return lines[0]
 }
