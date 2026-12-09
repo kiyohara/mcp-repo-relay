@@ -533,7 +533,7 @@ mcp-repo-relay version
 | 終了コード | 意味 |
 |---|---|
 | 0 | 取り消し（SIGINT、SIGTERM、SIGHUP、`/_relay/stop`）か idle（§6.3。D82）で止まり、後始末も済んだ。`--help` も 0 |
-| 1 | 設定や前提の誤り、コマンドラインの誤り。exec で、upstream の port の持ち主の確認が働かない環境（自己試験の失敗。MCP host の sandbox など。D57）。`--state-dir` の確かめの失敗と、起動のときに記録（§6.1）を読み書きできないとき（secret を解決した後、upstream を起動する前に `meta.json` を書けなかったときを含む。M3）も 1。upstream は起動していない。ただし、子のコマンドを実行した後のこともある: `meta.json` を書けなかったときは、docker の `docker image inspect` と、secret を解決する `op` は、もう実行されている場合がある。例外がごくまれに1つある: `net/http` の内部の矛盾で `log.Fatalf` が呼ばれると、後始末なしに 1 で終わる（下の注） |
+| 1 | 設定や前提の誤り、コマンドラインの誤り。exec で、upstream の port の持ち主の確認が働かない環境（自己試験の失敗。MCP host の sandbox など。D57）。`--state-dir` の確かめの失敗と、起動のときに記録（§6.1）を読み書きできないとき（secret を解決した後、upstream を起動する前に `meta.json` を書けなかったときを含む。M3）も 1。upstream は起動していない。ただし、子のコマンドを実行した後のこともある: docker では、1 のときに `docker image inspect` がもう実行されている場合がある（image の確かめの失敗も 1）。upstream を起動する前に `meta.json` を書けなかったときは、secret を解決する `op` も、もう実行されている場合がある。例外がごくまれに1つある: `net/http` の内部の矛盾で `log.Fatalf` が呼ばれると、後始末なしに 1 で終わる（下の注） |
 | 2 | 起動の失敗（secret の解決、upstream の起動（ready のときの upstream の port の確認の失敗を含む。D56）、socket の listen）。Go の runtime による終了（panic、fatal error、SIGQUIT）も 2 になり、このときは後始末がされない（下の注、D48） |
 | 3 | 運転中に upstream を失った（終わった、または upstream の port の確認が失敗して hub が止めた。D56）。後始末は済んだ |
 | 4 | upstream の後始末に失敗した。プロセスかコンテナが残っているかもしれない（元の原因が何であっても 4 を優先し、元の原因はログに残す）。hub が分類できないエラーで終わった場合も 4（D47） |
