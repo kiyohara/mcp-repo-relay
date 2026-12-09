@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/ops"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
@@ -80,7 +81,13 @@ func TestStopBoundHub(t *testing.T) {
 // answers on its socket, but is not bound to it (started with --lock-fd
 // only, as an older relay would), answers the stop request with 404: stop
 // says that it cannot stop it, with the pid of the health answer, and ends
-// with 2; the hub goes on. stop <name> --root runs neither git nor docker.
+// with 2; the hub goes on. The hub writes no record, which stop tells (the
+// directory is of the key of the current definition; §7.1). stop <name>
+// --root runs neither git nor docker.
+//
+// Nobody waits for the hub until the test sends it SIGTERM (startUnreaped),
+// so that the signal reaches this process; it is reaped once, after the
+// signal, and nothing signals it after that.
 func TestStopUnboundHub(t *testing.T) {
 	b, _ := newOwnSocketHub(t, "")
 	// The current definition of the server in the repo: it selects the state
@@ -96,7 +103,7 @@ func TestStopUnboundHub(t *testing.T) {
 	b.stdin = b.content
 	b.extraFiles = []*os.File{lock.File()}
 	b.hubArgs = []string{"--config-stdin", "--config-sha256", sha256Hex(b.content), "--key", b.key, "--lock-fd", "3"}
-	p := b.startReady()
+	p := b.startReadyUnreaped()
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -104,14 +111,25 @@ func TestStopUnboundHub(t *testing.T) {
 
 	s := startOps(t, env, t.TempDir(), hubRoleArg, "stop", "srv", "--root", b.root)
 	code := s.wait(t)
-	want := "mcp-repo-relay: stop: key " + b.key + " (server srv): cannot stop: on this socket the hub takes no stop request (an older hub, a hub not bound to the state directory, or a hub on another socket); pid " + strconv.Itoa(p.cmd.Process.Pid) + " answered the health request just before\n"
+	want := "mcp-repo-relay: stop: key " + b.key + " (server srv) (no record): cannot stop: on this socket the hub takes no stop request (an older hub, a hub not bound to the state directory, or a hub on another socket); pid " + strconv.Itoa(p.cmd.Process.Pid) + " answered the health request just before\n"
 	if code != ops.ExitIncomplete || s.stderr.String() != want {
 		t.Errorf("stop srv = %d, stderr %q; want 2 and %q", code, s.stderr.String(), want)
 	}
 	requireHealthOK(t, b.sock)
 	requireNoGitNorDocker(t, g, d)
+
+	// The hub has not been reaped: its pid is still its own.
 	p.signal(syscall.SIGTERM)
-	if code := p.wait(); code != ExitOK {
+	p.reap()
+	select {
+	case <-p.done:
+	case <-time.After(hubWait):
+		// Nothing more is sent to it: it is waited for until it ends (the
+		// timeout of go test bounds that).
+		t.Errorf("the hub did not end in %s after SIGTERM; stderr:\n%s", hubWait, p.stderr.String())
+		<-p.done
+	}
+	if code := p.cmd.ProcessState.ExitCode(); code != ExitOK {
 		t.Fatalf("exit code = %d, want %d; stderr:\n%s", code, ExitOK, p.stderr.String())
 	}
 }

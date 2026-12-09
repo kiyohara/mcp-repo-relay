@@ -89,10 +89,11 @@ func (c *stopClock) setOnPause(f func(n int)) {
 	c.onPause = f
 }
 
-// pause is stopPause: the interval must be 200ms (§7.3), written out here.
+// pause is stopPause: the interval is 200ms (§7.3), written out here, or what
+// is left of a deadline when that is shorter.
 func (c *stopClock) pause(_ context.Context, d time.Duration) {
-	if d != 200*time.Millisecond {
-		c.t.Errorf("stop paused for %s, want 200ms", d)
+	if d <= 0 || d > 200*time.Millisecond {
+		c.t.Errorf("stop paused for %s, want 200ms or less (and more than 0)", d)
 	}
 	c.mu.Lock()
 	c.now = c.now.Add(d)
@@ -174,15 +175,18 @@ type fakeStopHub struct {
 	d     *state.Dir
 	clock *stopClock
 
-	mu     sync.Mutex
-	pid    int
-	status string // "ok", "stopping", "upstream_exited"; "" closes without a byte
-	kind   string
-	key    string
-	raw    string                      // a raw HTTP answer to health instead
-	answer func(w http.ResponseWriter) // the answer to a stop request; nil: 202 with pid
-	onPost func()                      // called when a stop request came, before the answer
-	posts  []stopPost
+	mu       sync.Mutex
+	pid      int
+	status   string // "ok", "stopping", "upstream_exited"; "" closes without a byte
+	kind     string
+	key      string
+	raw      string                      // a raw HTTP answer to health instead
+	answer   func(w http.ResponseWriter) // the answer to a stop request; nil: 202 with pid
+	onPost   func()                      // called when a stop request came, before the answer
+	onHealth func()                      // called when a health request came, before the answer
+	posts    []stopPost
+
+	close func() // ends the server and removes its socket; once
 }
 
 // newFakeStopHub starts a fakeStopHub on the socket of d, until the test
@@ -204,10 +208,15 @@ func newFakeStopHub(t *testing.T, d *state.Dir, clock *stopClock, pid int, statu
 		defer close(done)
 		_ = srv.Serve(ln)
 	}()
-	t.Cleanup(func() {
-		_ = srv.Close()
-		<-done
-	})
+	var once sync.Once
+	f.close = func() {
+		once.Do(func() {
+			// Closing the listener removes the socket file.
+			_ = srv.Close()
+			<-done
+		})
+	}
+	t.Cleanup(f.close)
 	return f
 }
 
@@ -253,6 +262,14 @@ func (f *fakeStopHub) setOnPost(onPost func()) {
 	f.onPost = onPost
 }
 
+// setOnHealth sets what is called when a health request comes, before it is
+// answered (and before the hub that answers is read).
+func (f *fakeStopHub) setOnHealth(onHealth func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onHealth = onHealth
+}
+
 // stopPosts returns the requests to /_relay/stop so far.
 func (f *fakeStopHub) stopPosts() []stopPost {
 	f.mu.Lock()
@@ -283,6 +300,12 @@ func (f *fakeStopHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = fmt.Fprintf(w, `{"status":"stopping","pid":%d}`+"\n", pid)
 	case "/_relay/health":
+		f.mu.Lock()
+		onHealth := f.onHealth
+		f.mu.Unlock()
+		if onHealth != nil {
+			onHealth()
+		}
 		f.mu.Lock()
 		status, pid, kind, key, raw := f.status, f.pid, f.kind, f.key, f.raw
 		f.mu.Unlock()
@@ -376,20 +399,113 @@ func (s *stopSetup) stop(t *testing.T, sel Selection) (string, int) {
 	return o.stderr.String(), code
 }
 
+// stopInBackground selects the targets of sel (as stop does) and runs Stop in
+// a goroutine of its own, so that the test goroutine can change the hubs
+// while stop waits in a hook (a gate). wait returns what stop wrote to
+// stderr and its code.
+func (s *stopSetup) stopInBackground(t *testing.T, sel Selection) (wait func() (string, int)) {
+	t.Helper()
+	if !sel.All && sel.Root == "" {
+		sel.Root = s.root
+	}
+	var o output
+	opts := o.options(s.env, "")
+	targets, problem := Select(s.ctx, opts, sel)
+	if problem != "" {
+		t.Fatalf("Select: %s", problem)
+	}
+	done := make(chan int, 1)
+	go func() { done <- Stop(s.ctx, opts, targets) }()
+	return func() (string, int) {
+		t.Helper()
+		code := <-done
+		if o.stdout.Len() != 0 {
+			t.Errorf("stop wrote to stdout: %q", o.stdout.String())
+		}
+		requireNoMarker(t, o.stderr.String())
+		return o.stderr.String(), code
+	}
+}
+
+// gate holds stop in a hook until the test goroutine opens it.
+type gate struct {
+	once    sync.Once
+	reached chan struct{} // closed when stop came to the gate
+	opened  chan struct{} // closed by open
+	opening sync.Once
+}
+
+// newGate returns a closed gate, which is opened when the test ends at the
+// latest (so that no stop is left waiting).
+func newGate(t *testing.T) *gate {
+	g := &gate{reached: make(chan struct{}), opened: make(chan struct{})}
+	t.Cleanup(g.open)
+	return g
+}
+
+// wait, in the hook of stop, tells that stop came to the gate the first time,
+// and waits until it is opened.
+func (g *gate) wait() {
+	g.once.Do(func() { close(g.reached) })
+	<-g.opened
+}
+
+// open lets stop go on.
+func (g *gate) open() { g.opening.Do(func() { close(g.opened) }) }
+
 // stopLine is a line of stop about the state directory of key of the server
-// gh, as stop writes it: the prefix, "stop: ", the key and the server.
+// gh, as stop writes it: the prefix, "stop: ", the key, the server, and that
+// the directory had no record when it was selected by the key of the current
+// definition (§7.1).
 func stopLine(key, text string) string {
+	return "mcp-repo-relay: stop: key " + key + " (server gh) (no record): " + text + "\n"
+}
+
+// recordedLine is stopLine of a directory with a meta.json that the
+// selection read, or of one that was selected by its record.
+func recordedLine(key, text string) string {
 	return "mcp-repo-relay: stop: key " + key + " (server gh): " + text + "\n"
 }
 
-// requireLines fails unless out has each of lines.
+// allLine is a line of stop --all about a directory with no meta.json: no
+// server name (and no note, as --all reads no record to select).
+func allLine(key, text string) string {
+	return "mcp-repo-relay: stop: key " + key + ": " + text + "\n"
+}
+
+// requireLines fails unless out is lines, each whole, in this order, and
+// nothing else.
 func requireLines(t *testing.T, out string, lines ...string) {
 	t.Helper()
-	for _, line := range lines {
-		if !strings.Contains(out, line) {
-			t.Errorf("stop did not write %q; it wrote:\n%s", line, out)
+	if want := strings.Join(lines, ""); out != want {
+		t.Errorf("stop wrote:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// requireBlocks fails unless out is the blocks, each whole, in some order,
+// and nothing else: the directories are handled side by side, and the lines
+// of each come in one block.
+func requireBlocks(t *testing.T, out string, blocks ...string) {
+	t.Helper()
+	if !isBlocks(out, blocks) {
+		t.Errorf("stop wrote:\n%s\nwant these blocks in any order:\n%s", out, strings.Join(blocks, "--\n"))
+	}
+}
+
+// isBlocks reports whether out is the blocks in some order.
+func isBlocks(out string, blocks []string) bool {
+	if len(blocks) == 0 {
+		return out == ""
+	}
+	for i, b := range blocks {
+		if rest, ok := strings.CutPrefix(out, b); ok {
+			others := append(append([]string(nil), blocks[:i]...), blocks[i+1:]...)
+			if isBlocks(rest, others) {
+				return true
+			}
 		}
 	}
+	return false
 }
 
 // requireNoMarker fails when out has the marker of the tests.

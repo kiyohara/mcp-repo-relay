@@ -2,8 +2,10 @@ package ops
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,8 +21,9 @@ import (
 )
 
 // Tests of stop (docs/design/m3-lifecycle.md §7.3, §7.6, §11.3, §11.5). The
-// hubs are fakeStopHub; the clock moves only when stop pauses
-// (stop_helpers_test.go). The texts that stop writes are written out here.
+// hubs are fakeStopHub; the clock moves only when stop pauses, or when a test
+// moves it while stop waits for an answer (stop_helpers_test.go). The texts
+// that stop writes are written out here, and each output is compared whole.
 
 // releaseOnce makes a release function safe to call from several stops.
 func releaseOnce(release func()) func() {
@@ -51,22 +54,27 @@ func requireNoPost(t *testing.T, f *fakeStopHub) {
 	}
 }
 
+// requireCode fails unless stop ended with want.
+func requireCode(t *testing.T, code, want int, out string) {
+	t.Helper()
+	if code != want {
+		t.Errorf("stop = %d, want %d:\n%s", code, want, out)
+	}
+}
+
 // TestStopNotRunning: nobody holds the lock (no lock file, a free one, no
 // state directory): not running, 0, nothing sent and nothing changed; the
-// records are read again and what may be left is told (§7.3, 1 and 5).
+// records are read again and what may be left is told (§7.3, 1 and 5). A
+// directory of the key of the current definition without meta.json says so
+// (§7.1).
 func TestStopNotRunning(t *testing.T) {
 	t.Run("no lock file", func(t *testing.T) {
 		s := newStopSetup(t)
 		d := s.server(t, execConfig)
 		before := snapshot(t, s.home)
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
-		requireLines(t, out, stopLine(d.Key, "not running: nobody was seen holding hub.lock"))
-		if n := strings.Count(out, "\n"); n != 1 {
-			t.Errorf("stop wrote %d lines, want 1:\n%s", n, out)
-		}
+		requireCode(t, code, ExitOK, out)
+		requireLines(t, out, stopLine(d.Key, "not running: nobody was seen holding hub.lock (the file hub.lock was not seen)"))
 		requireSameTree(t, before, snapshot(t, s.home))
 	})
 	t.Run("free, with what may be left", func(t *testing.T) {
@@ -78,13 +86,11 @@ func TestStopNotRunning(t *testing.T) {
 		s.pids.set(4343, pidExists)
 		before := snapshot(t, s.home)
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
 		requireLines(t, out,
-			stopLine(d.Key, "not running: nobody was seen holding hub.lock"),
-			stopLine(d.Key, `may be left (from leftovers): hub pid 101 (started 2026-01-02T03:04:05Z), server "gh", exec: upstream pid 4242 does not exist`),
-			stopLine(d.Key, `may be left (from meta.json): hub pid 102 (started 2026-01-02T03:04:05Z), server "gh", docker container "mcp-repo-relay-gh-0a1b2c3d"; docker CLI pid 4343 exists (it may be another process that reused the pid); the container is not checked (doctor checks it)`),
+			recordedLine(d.Key, "not running: nobody was seen holding hub.lock"),
+			recordedLine(d.Key, `may be left (from leftovers): hub pid 101 (started 2026-01-02T03:04:05Z), server "gh", exec: upstream pid 4242 does not exist`),
+			recordedLine(d.Key, `may be left (from meta.json): hub pid 102 (started 2026-01-02T03:04:05Z), server "gh", docker container "mcp-repo-relay-gh-0a1b2c3d"; docker CLI pid 4343 exists (it may be another process that reused the pid); the container is not checked (doctor checks it)`),
 		)
 		requireSameTree(t, before, snapshot(t, s.home))
 	})
@@ -95,11 +101,9 @@ func TestStopNotRunning(t *testing.T) {
 		// Mac); nothing may be created in it.
 		before := snapshot(t, s.home)
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
 		path := filepath.Join(s.home, "mcp-repo-relay", key)
-		requireLines(t, out, stopLine(key, fmt.Sprintf("not running: nobody was seen holding hub.lock (the state directory %q does not exist)", path)))
+		requireLines(t, out, recordedLine(key, fmt.Sprintf("not running: nobody was seen holding hub.lock (the state directory %q does not exist)", path)))
 		requireSameTree(t, before, snapshot(t, s.home))
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("stop created the state directory (Lstat: %v)", err)
@@ -119,9 +123,7 @@ func TestStopCannotTell(t *testing.T) {
 		}
 		f := newFakeStopHub(t, d, s.clock, 4100, "ok")
 		out, code := s.stop(t, Selection{})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
+		requireCode(t, code, ExitIncomplete, out)
 		requireLines(t, out, stopLine(d.Key, "it cannot be told whether a hub runs: hub.lock is not a regular file of the user; nothing was sent"))
 		requireNoPost(t, f)
 	})
@@ -132,10 +134,8 @@ func TestStopCannotTell(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, code := s.stop(t, Selection{})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
-		requireLines(t, out, stopLine(d.Key, fmt.Sprintf("the state directory %q cannot be used: it is not private to the user (another owner, or bits for the group or others); it cannot be told whether a hub runs, and nothing was sent", d.Path)))
+		requireCode(t, code, ExitIncomplete, out)
+		requireLines(t, out, recordedLine(d.Key, fmt.Sprintf("the state directory %q cannot be used: it is not private to the user (another owner, or bits for the group or others); it cannot be told whether a hub runs, and nothing was sent", d.Path)))
 	})
 	t.Run("socket", func(t *testing.T) {
 		// hub.sock does not fit, and the socket-path record names another
@@ -152,48 +152,103 @@ func TestStopCannotTell(t *testing.T) {
 		holdLock(t, d)
 		ctxSetup.env = baseEnv(home)
 		out, code := ctxSetup.stop(t, Selection{All: true})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
-		requireLines(t, out, "mcp-repo-relay: stop: key "+keyA+": a hub holds hub.lock, but the socket of the state directory cannot be told: ")
-		for _, bad := range []string{marker, sockErr.Error()} {
-			if strings.Contains(out, bad) {
-				t.Errorf("stop wrote %q:\n%s", bad, out)
-			}
+		requireCode(t, code, ExitIncomplete, out)
+		requireLines(t, out, allLine(keyA, "hub.lock was held, but the socket of the state directory cannot be told: "+errorClass(sockErr)+"; nothing was sent"))
+		if strings.Contains(out, sockErr.Error()) {
+			t.Errorf("stop wrote the error:\n%s", out)
 		}
 	})
 }
 
 // TestStopRequest: a hub that answers ok gets one POST /_relay/stop with the
 // key; once the lock is free, it has stopped (0), and the records are read
-// again (§7.3, 3 to 5). Nothing of the hub's answers shows, and nothing in
-// the state home changes.
+// again (§7.3, 3 to 5): what they hold then, not what they held when stop
+// began. Nothing of the hub's answers shows, and stop changes nothing in the
+// state home.
 func TestStopRequest(t *testing.T) {
 	s := newStopSetup(t)
 	d := s.server(t, execConfig)
 	writeMeta(t, d, newMeta(s.root, "gh", "exec", 4100, execRunning(4200)))
 	release := holdLock(t, d)
 	f := newFakeStopHub(t, d, s.clock, 4100, "ok")
+	g := newGate(t)
+	s.clock.setOnPause(func(n int) {
+		if n == 1 {
+			g.wait()
+		}
+	})
+	start := snapshot(t, s.home)
+	wait := s.stopInBackground(t, Selection{})
+	<-g.reached
+	requireSameTree(t, start, snapshot(t, s.home))
+	// The hub writes its record again as it ends (here with an upstream that
+	// is still there), and lets the lock go.
+	writeMeta(t, d, newMeta(s.root, "gh", "exec", 4100, execRunning(4300)))
+	release()
+	before := snapshot(t, s.home)
+	g.open()
+	out, code := wait()
+	requireCode(t, code, ExitOK, out)
+	requireOnePost(t, f, d.Key)
+	requireLines(t, out,
+		recordedLine(d.Key, "stopped: the hub pid 4100 has ended (nobody holds hub.lock)"),
+		recordedLine(d.Key, `may be left (from meta.json): hub pid 4100 (started 2026-01-02T03:04:05Z), server "gh", exec: upstream pid 4300 does not exist`),
+	)
+	requireSameTree(t, before, snapshot(t, s.home))
+}
+
+// TestStopFinalReadUnknown: when the lock changes between the two looks of
+// the final read (a hub starts again), it cannot be told whether the upstream
+// of meta.json is left (§5.4); stop says so in fixed words, and still ends
+// with 0 (§7.3, 5).
+func TestStopFinalReadUnknown(t *testing.T) {
+	s := newStopSetup(t)
+	d := s.server(t, execConfig)
+	writeMeta(t, d, newMeta(s.root, "gh", "exec", 4100, execRunning(4200)))
+	release := holdLock(t, d)
+	newFakeStopHub(t, d, s.clock, 4100, "ok")
 	s.clock.setOnPause(func(n int) {
 		if n == 1 {
 			release()
 		}
 	})
-	before := snapshot(t, s.home)
+	var mu sync.Mutex
+	var taken *state.Lock
+	var takeErr error
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if taken != nil {
+			_ = taken.Close()
+		}
+	})
+	setBeforeSecondProbe(t, func(d *state.Dir) {
+		mu.Lock()
+		defer mu.Unlock()
+		if taken != nil || takeErr != nil {
+			return
+		}
+		l, ok, err := d.TryLock()
+		switch {
+		case err != nil:
+			takeErr = err
+		case !ok:
+			takeErr = errors.New("the lock was held")
+		default:
+			taken = l
+		}
+	})
 	out, code := s.stop(t, Selection{})
-	if code != ExitOK {
-		t.Errorf("stop = %d, want 0:\n%s", code, out)
+	mu.Lock()
+	if takeErr != nil || taken == nil {
+		t.Errorf("the test could not take the lock in the final read: %v", takeErr)
 	}
-	requireOnePost(t, f, d.Key)
+	mu.Unlock()
+	requireCode(t, code, ExitOK, out)
 	requireLines(t, out,
-		stopLine(d.Key, "stopped: the hub pid 4100 has ended (nobody holds hub.lock)"),
-		stopLine(d.Key, `may be left (from meta.json): hub pid 4100 (started 2026-01-02T03:04:05Z), server "gh", exec: upstream pid 4200 does not exist`),
+		recordedLine(d.Key, "stopped: the hub pid 4100 has ended (nobody holds hub.lock)"),
+		recordedLine(d.Key, `it cannot be told whether it is left (from meta.json; the lock changed while the records were read; a hub may be starting or stopping): hub pid 4100 (started 2026-01-02T03:04:05Z), server "gh", exec: upstream pid 4200 does not exist`),
 	)
-	if strings.Contains(out, "replaced") {
-		t.Errorf("stop told of a replaced hub:\n%s", out)
-	}
-	requireNoMarker(t, out)
-	requireSameTree(t, before, snapshot(t, s.home))
 }
 
 // TestStopReplaced: the hub that answered health (A) is replaced before the
@@ -203,25 +258,35 @@ func TestStopRequest(t *testing.T) {
 // never looked at.
 func TestStopReplaced(t *testing.T) {
 	t.Run("stopped", func(t *testing.T) {
+		// A and B are two servers of their own on the socket, one after the
+		// other: A is gone when the request is sent.
 		s := newStopSetup(t)
 		d := s.server(t, execConfig)
 		release := holdLock(t, d)
-		f := newFakeStopHub(t, d, s.clock, 4100, "ok")
-		setBeforeStopPost(t, func(*state.Dir) { f.set(4300, "ok") })
+		a := newFakeStopHub(t, d, s.clock, 4100, "ok")
+		g := newGate(t)
+		setBeforeStopPost(t, func(*state.Dir) { g.wait() })
 		s.clock.setOnPause(func(n int) {
 			if n == 1 {
 				release()
 			}
 		})
-		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
-		requireOnePost(t, f, d.Key)
+		wait := s.stopInBackground(t, Selection{})
+		<-g.reached
+		a.close()
+		b := newFakeStopHub(t, d, s.clock, 4300, "ok")
+		g.open()
+		out, code := wait()
+		requireCode(t, code, ExitOK, out)
+		requireNoPost(t, a)
+		requireOnePost(t, b, d.Key)
 		requireLines(t, out,
 			stopLine(d.Key, "the hub seen before (pid 4100) was replaced; the stop request was taken by the current hub (pid 4300)"),
 			stopLine(d.Key, "stopped: the hub pid 4300 has ended (nobody holds hub.lock)"),
 		)
+		if s.pids.wasAsked(4100) {
+			t.Error("stop looked at the pid of the hub seen before the request")
+		}
 	})
 	t.Run("a third hub answers", func(t *testing.T) {
 		s := newStopSetup(t)
@@ -239,11 +304,12 @@ func TestStopReplaced(t *testing.T) {
 			}
 		})
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
 		requireOnePost(t, f, d.Key)
-		requireLines(t, out, stopLine(d.Key, "stopped: the hub pid 4300 has ended (nobody holds hub.lock)"))
+		requireLines(t, out,
+			stopLine(d.Key, "the hub seen before (pid 4100) was replaced; the stop request was taken by the current hub (pid 4300)"),
+			stopLine(d.Key, "stopped: the hub pid 4300 has ended (nobody holds hub.lock)"),
+		)
 		if n := s.clock.count(); n != 3 {
 			t.Errorf("stop paused %d times, want 3 (until the lock was free)", n)
 		}
@@ -264,12 +330,14 @@ func setBeforeStopPost(t *testing.T, f func(d *state.Dir)) {
 }
 
 // TestStopAnotherHubAnswers: after the 202, another pid answers health; once
-// the pid of the 202 is gone, the stopped hub has ended (0), and the other
-// hub, which still holds the lock, is not stopped (§7.3, 4; §11.3).
+// the pid of the 202 is gone, the stopped hub has ended (0), the other hub,
+// which still holds the lock, is not stopped, and the records are read again
+// (§7.3, 4 and 5; §11.3).
 func TestStopAnotherHubAnswers(t *testing.T) {
 	s := newStopSetup(t)
 	d := s.server(t, execConfig)
 	holdLock(t, d)
+	carryOver(t, d, newMeta(s.root, "gh", "exec", 101, execRunning(4242)))
 	f := newFakeStopHub(t, d, s.clock, 4100, "ok")
 	s.pids.set(4100, pidExists)
 	s.clock.setOnPause(func(n int) {
@@ -281,11 +349,12 @@ func TestStopAnotherHubAnswers(t *testing.T) {
 		}
 	})
 	out, code := s.stop(t, Selection{})
-	if code != ExitOK {
-		t.Errorf("stop = %d, want 0:\n%s", code, out)
-	}
+	requireCode(t, code, ExitOK, out)
 	requireOnePost(t, f, d.Key)
-	requireLines(t, out, stopLine(d.Key, "the stopped hub (pid 4100) has ended; another hub (pid 4600) answers on the socket, and it was not stopped"))
+	requireLines(t, out,
+		stopLine(d.Key, "the stopped hub (pid 4100) has ended; another hub (pid 4600) answers on the socket, and it was not stopped"),
+		stopLine(d.Key, `may be left (from leftovers): hub pid 101 (started 2026-01-02T03:04:05Z), server "gh", exec: upstream pid 4242 does not exist`),
+	)
 	if n := s.clock.count(); n != 4 {
 		t.Errorf("stop paused %d times, want 4 (until the pid was gone)", n)
 	}
@@ -314,21 +383,11 @@ func TestStopRefused(t *testing.T) {
 			f := newFakeStopHub(t, d, s.clock, 4100, "ok")
 			f.setAnswer(func(w http.ResponseWriter) { writeRawAndClose(w, tt.answer) })
 			out, code := s.stop(t, Selection{})
-			if code != ExitIncomplete {
-				t.Errorf("stop = %d, want 2:\n%s", code, out)
-			}
+			requireCode(t, code, ExitIncomplete, out)
 			requireOnePost(t, f, d.Key)
 			requireLines(t, out, stopLine(d.Key, tt.line))
-			if n := strings.Count(out, "\n"); n != 1 {
-				t.Errorf("stop wrote %d lines, want 1:\n%s", n, out)
-			}
 			if n := s.clock.count(); n != 0 {
 				t.Errorf("stop paused %d times, want none", n)
-			}
-			for _, bad := range []string{marker, "kill"} {
-				if strings.Contains(out, bad) {
-					t.Errorf("stop wrote %q:\n%s", bad, out)
-				}
 			}
 		})
 	}
@@ -341,12 +400,18 @@ func httpError(status int, code string) string {
 	return fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nX-Relay-Error: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, http.StatusText(status), code, len(body), body)
 }
 
+// unknownLine is the text of a stop request whose result is unknown.
+const unknownLine = "the result of the stop request is unknown (no answer, a cut answer, or one not of its form; pid 4100 answered the health request just before)"
+
 // TestStopResultUnknown: an answer to the stop request that does not reach
 // stop, is cut, or is not of a form of §6.1 makes the result unknown: stop
 // only watches, sends nothing more (a redirect is not followed), and ends
 // with 2 also when the lock is let go (§7.3, 3). Nothing of the answer shows.
+// Every value of X-Relay-Error counts: a 202 has none, and a 404 or 409 has
+// exactly its one code.
 func TestStopResultUnknown(t *testing.T) {
 	long := `{"status":"stopping","pid":4100,"x":"` + strings.Repeat("x", 5000) + `"}`
+	const accepted = `{"status":"stopping","pid":4100}`
 	for _, tt := range []struct {
 		name   string
 		answer string // a raw answer; "" closes without a byte
@@ -354,7 +419,7 @@ func TestStopResultUnknown(t *testing.T) {
 		{"no answer", ""},
 		{"cut", "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"status\":\"stopping\""},
 		{"broken", "HTTP/1.1 2" + marker + "\r\n\r\n"},
-		{"500", httpAnswer(500, `{"status":"stopping","pid":4100}`)},
+		{"500", httpAnswer(500, accepted)},
 		{"400", httpError(400, "bad_request")},
 		{"405", httpError(405, "method_not_allowed")},
 		{"413", httpError(413, "request_too_large")},
@@ -368,10 +433,13 @@ func TestStopResultUnknown(t *testing.T) {
 		{"202 pid too large", httpAnswer(202, `{"status":"stopping","pid":2147483648}`)},
 		{"202 pid a string", httpAnswer(202, `{"status":"stopping","pid":"4100"}`)},
 		{"202 too long", httpAnswer(202, long)},
-		{"202 with an error code", "HTTP/1.1 202 Accepted\r\nX-Relay-Error: x\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"status\":\"stopping\",\"pid\":4100}"},
+		{"202 with an error code", "HTTP/1.1 202 Accepted\r\nX-Relay-Error: x\r\nContent-Length: 32\r\nConnection: close\r\n\r\n" + accepted},
+		{"202 with an empty error code", "HTTP/1.1 202 Accepted\r\nX-Relay-Error: \r\nContent-Length: 32\r\nConnection: close\r\n\r\n" + accepted},
 		{"404 without its code", httpAnswer(404, `{}`)},
 		{"409 without its code", httpAnswer(409, `{}`)},
 		{"404 with another code", httpError(404, "key_mismatch")},
+		{"404 with two codes", "HTTP/1.1 404 Not Found\r\nX-Relay-Error: not_found\r\nX-Relay-Error: not_found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"},
+		{"409 with two codes", "HTTP/1.1 409 Conflict\r\nX-Relay-Error: key_mismatch\r\nX-Relay-Error: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newStopSetup(t)
@@ -385,15 +453,9 @@ func TestStopResultUnknown(t *testing.T) {
 				}
 			})
 			out, code := s.stop(t, Selection{})
-			if code != ExitIncomplete {
-				t.Errorf("stop = %d, want 2:\n%s", code, out)
-			}
+			requireCode(t, code, ExitIncomplete, out)
 			requireOnePost(t, f, d.Key)
-			requireLines(t, out, stopLine(d.Key, "the result of the stop request is unknown (no answer, a cut answer, or one not of its form; pid 4100 answered the health request just before); afterwards, nobody was seen holding hub.lock"))
-			if strings.Contains(out, "stopped") {
-				t.Errorf("stop told of a stopped hub:\n%s", out)
-			}
-			requireNoMarker(t, out)
+			requireLines(t, out, stopLine(d.Key, unknownLine+"; afterwards, nobody was seen holding hub.lock"))
 		})
 	}
 }
@@ -413,18 +475,78 @@ func TestStopLostAnswer(t *testing.T) {
 		writeRawAndClose(w, "")
 	})
 	out, code := s.stop(t, Selection{})
-	if code != ExitIncomplete {
-		t.Errorf("stop = %d, want 2:\n%s", code, out)
-	}
+	requireCode(t, code, ExitIncomplete, out)
 	requireOnePost(t, f, d.Key)
-	requireLines(t, out, stopLine(d.Key, "the result of the stop request is unknown (no answer, a cut answer, or one not of its form; pid 4100 answered the health request just before); last seen: hub.lock was held, the hub pid 4700 answered ok; nothing more was done"))
+	requireLines(t, out, stopLine(d.Key, unknownLine+"; last seen: hub.lock was held, the hub pid 4700 answered ok; nothing more was done"))
 	if got := s.clock.elapsed(); got != 38*time.Second {
 		t.Errorf("stop watched for %s of the clock, want 38s", got)
 	}
 	if st, err := d.ProbeLock(); err != nil || st != state.LockHeld {
 		t.Errorf("ProbeLock after stop = %v, %v; the other hub must still hold the lock", st, err)
 	}
-	requireNoMarker(t, out)
+}
+
+// setStopPostContext makes stop bound its request with f until the test
+// ends.
+func setStopPostContext(t *testing.T, f func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)) {
+	t.Helper()
+	old := stopPostContext
+	stopPostContext = f
+	t.Cleanup(func() { stopPostContext = old })
+}
+
+// TestStopRequestNotAnswered: a hub that takes the request and keeps the
+// connection open without an answer. stop bounds the request by what is left
+// of its one deadline (38s from the request); when it is over, the result is
+// unknown, nothing more is sent, and stop ends with 2 at once. The clock of
+// the test does not run in real time: the test moves it past the deadline
+// while the hub holds the request, and ends the request as its deadline
+// would.
+func TestStopRequestNotAnswered(t *testing.T) {
+	s := newStopSetup(t)
+	d := s.server(t, execConfig)
+	holdLock(t, d)
+	f := newFakeStopHub(t, d, s.clock, 4100, "ok")
+	var mu sync.Mutex
+	var limits []time.Duration
+	var cancels []context.CancelFunc
+	setStopPostContext(t, func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(ctx)
+		mu.Lock()
+		defer mu.Unlock()
+		limits = append(limits, d)
+		cancels = append(cancels, cancel)
+		return ctx, cancel
+	})
+	f.setOnPost(func() {
+		s.clock.advance(38 * time.Second)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
+	})
+	f.setAnswer(func(w http.ResponseWriter) {
+		// No answer: the connection stays open until stop goes away.
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = io.Copy(io.Discard, c)
+	})
+	out, code := s.stop(t, Selection{})
+	requireCode(t, code, ExitIncomplete, out)
+	requireOnePost(t, f, d.Key)
+	mu.Lock()
+	if len(limits) != 1 || limits[0] != 38*time.Second {
+		t.Errorf("stop bounded its requests by %v, want one of 38s", limits)
+	}
+	mu.Unlock()
+	requireLines(t, out, stopLine(d.Key, unknownLine+"; last seen: hub.lock was held, and no time was left to ask the health of the hub; nothing more was done"))
+	if n := s.clock.count(); n != 0 {
+		t.Errorf("stop paused %d times, want none", n)
+	}
 }
 
 // TestStopDeadline: one deadline from the request, StopBudget of the kind in
@@ -450,9 +572,7 @@ func TestStopDeadline(t *testing.T) {
 			// request, not from the answer.
 			f.setOnPost(func() { s.clock.advance(5 * time.Second) })
 			out, code := s.stop(t, Selection{})
-			if code != ExitIncomplete {
-				t.Errorf("stop = %d, want 2:\n%s", code, out)
-			}
+			requireCode(t, code, ExitIncomplete, out)
 			post := requireOnePost(t, f, d.Key)
 			if got := s.clock.Now().Sub(post.at); got != tt.want {
 				t.Errorf("stop watched for %s of the clock after the request, want %s", got, tt.want)
@@ -465,7 +585,8 @@ func TestStopDeadline(t *testing.T) {
 // TestStopWhileStopping: a hub that answers 503 stopping or upstream_exited
 // gets no request; it has ended once its pid is gone, not when the lock is
 // free; the records are read again then. Its deadline counts from the 503
-// (§7.3, 2; §11.3).
+// (§7.3, 2; §11.3), and a pid that is gone only at the deadline is not taken
+// for the end.
 func TestStopWhileStopping(t *testing.T) {
 	for _, tt := range []struct {
 		status, what string
@@ -489,9 +610,7 @@ func TestStopWhileStopping(t *testing.T) {
 				}
 			})
 			out, code := s.stop(t, Selection{})
-			if code != ExitOK {
-				t.Errorf("stop = %d, want 0:\n%s", code, out)
-			}
+			requireCode(t, code, ExitOK, out)
 			requireNoPost(t, f)
 			requireLines(t, out,
 				stopLine(d.Key, "the hub pid 4100 "+tt.what+" (not by this command); it has ended; nothing was sent"),
@@ -500,7 +619,6 @@ func TestStopWhileStopping(t *testing.T) {
 			if n := s.clock.count(); n != 3 {
 				t.Errorf("stop paused %d times, want 3 (until the pid was gone)", n)
 			}
-			requireNoMarker(t, out)
 		})
 	}
 	t.Run("deadline", func(t *testing.T) {
@@ -510,11 +628,28 @@ func TestStopWhileStopping(t *testing.T) {
 		f := newFakeStopHub(t, d, s.clock, 4100, "stopping")
 		s.pids.set(4100, pidExists)
 		out, code := s.stop(t, Selection{})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
+		requireCode(t, code, ExitIncomplete, out)
 		requireNoPost(t, f)
 		requireLines(t, out, stopLine(d.Key, "the hub pid 4100 is stopping (not by this command); it could not be confirmed that it ended: hub pid 4100 exists (it may be another process that reused the pid); nothing was sent"))
+		if got := s.clock.elapsed(); got != 38*time.Second {
+			t.Errorf("stop watched for %s of the clock, want 38s", got)
+		}
+	})
+	t.Run("gone only at the deadline", func(t *testing.T) {
+		s := newStopSetup(t)
+		d := s.server(t, execConfig)
+		holdLock(t, d)
+		f := newFakeStopHub(t, d, s.clock, 4100, "stopping")
+		s.pids.set(4100, pidExists)
+		s.clock.setOnPause(func(n int) {
+			if n == 190 { // 38s of the clock: the deadline
+				s.pids.set(4100, pidGone)
+			}
+		})
+		out, code := s.stop(t, Selection{})
+		requireCode(t, code, ExitIncomplete, out)
+		requireNoPost(t, f)
+		requireLines(t, out, stopLine(d.Key, "the hub pid 4100 is stopping (not by this command); it could not be confirmed that it ended: hub pid 4100 does not exist (seen only at the end of the watch); nothing was sent"))
 		if got := s.clock.elapsed(); got != 38*time.Second {
 			t.Errorf("stop watched for %s of the clock, want 38s", got)
 		}
@@ -547,12 +682,9 @@ func TestStopHealthUnusable(t *testing.T) {
 			f := newFakeStopHub(t, d, s.clock, 4100, "ok")
 			tt.set(f)
 			out, code := s.stop(t, Selection{})
-			if code != ExitIncomplete {
-				t.Errorf("stop = %d, want 2:\n%s", code, out)
-			}
+			requireCode(t, code, ExitIncomplete, out)
 			requireNoPost(t, f)
-			requireLines(t, out, stopLine(d.Key, "a hub holds hub.lock, but its health answer cannot be used (another key, or not of its form); nothing was sent"))
-			requireNoMarker(t, out)
+			requireLines(t, out, stopLine(d.Key, "hub.lock was held, but its health answer cannot be used (another key, or not of its form); nothing was sent"))
 		})
 	}
 }
@@ -561,14 +693,18 @@ func TestStopHealthUnusable(t *testing.T) {
 // (a)): the budget of the relay is 131s for exec and 140s for docker with
 // the default ready_timeout of 30s.
 func waitLine(key, budget string) string {
-	return stopLine(key, "a hub holds hub.lock and does not answer: it is starting or stopping; waiting up to "+budget+" for it to answer")
+	return stopLine(key, "hub.lock was held, and no hub answers: a hub may be starting or stopping; waiting up to "+budget+" for it to answer")
 }
+
+// lateWait is the text of a wait of Y4 that came to its end.
+const lateWait = "hub.lock was still held, and no hub answered before the end of the wait; nothing was sent"
 
 // TestStopWaitsForAStartingHub: a hub that holds the lock and does not
 // answer, of the key of the current definition, is waited for (Y4 = (a);
 // §7.3, 2; §11.3): one line at once; an ok answer during the wait is sent the
-// request, a 503 goes to its watch, a free lock is "ended", and the end of
-// the budget of the relay is 2. Its deadline is its own.
+// request, a 503 goes to its watch, a free lock ends the wait, and the end of
+// the budget of the relay is 2. Its deadline is its own. A directory of
+// another key is not waited for, and gets no request.
 func TestStopWaitsForAStartingHub(t *testing.T) {
 	t.Run("ok during the wait", func(t *testing.T) {
 		s := newStopSetup(t)
@@ -584,17 +720,11 @@ func TestStopWaitsForAStartingHub(t *testing.T) {
 			}
 		})
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
 		requireOnePost(t, f, d.Key)
-		wait := waitLine(d.Key, "2m11s")
-		if !strings.HasPrefix(out, wait) {
-			t.Errorf("stop did not first write %q:\n%s", wait, out)
-		}
-		requireLines(t, out, stopLine(d.Key, "stopped: the hub pid 4100 has ended (nobody holds hub.lock)"))
+		requireLines(t, out, waitLine(d.Key, "2m11s"), stopLine(d.Key, "stopped: the hub pid 4100 has ended (nobody holds hub.lock)"))
 	})
-	t.Run("ended during the wait", func(t *testing.T) {
+	t.Run("let go during the wait", func(t *testing.T) {
 		s := newStopSetup(t)
 		d := s.server(t, execConfig)
 		release := holdLock(t, d)
@@ -606,13 +736,11 @@ func TestStopWaitsForAStartingHub(t *testing.T) {
 			}
 		})
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
 		requireNoPost(t, f)
 		requireLines(t, out,
 			waitLine(d.Key, "2m11s"),
-			stopLine(d.Key, "the hub ended while it was starting or stopping; nothing was sent"),
+			stopLine(d.Key, "nobody holds hub.lock any more (it was let go during the wait); nothing was sent"),
 			stopLine(d.Key, `may be left (from leftovers): hub pid 101 (started 2026-01-02T03:04:05Z), server "gh", exec: upstream pid 4242 does not exist`),
 		)
 	})
@@ -631,9 +759,7 @@ func TestStopWaitsForAStartingHub(t *testing.T) {
 			}
 		})
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
 		requireNoPost(t, f)
 		requireLines(t, out, waitLine(d.Key, "2m11s"), stopLine(d.Key, "the hub pid 4100 is stopping (not by this command); it has ended; nothing was sent"))
 	})
@@ -649,11 +775,9 @@ func TestStopWaitsForAStartingHub(t *testing.T) {
 			}
 		})
 		out, code := s.stop(t, Selection{})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
+		requireCode(t, code, ExitIncomplete, out)
 		requireNoPost(t, f)
-		requireLines(t, out, stopLine(d.Key, "a hub holds hub.lock, but its health answer cannot be used (another key, or not of its form); nothing was sent"))
+		requireLines(t, out, waitLine(d.Key, "2m11s"), stopLine(d.Key, "hub.lock was held, but its health answer cannot be used (another key, or not of its form); nothing was sent"))
 		if n := s.clock.count(); n != 2 {
 			t.Errorf("stop paused %d times, want 2", n)
 		}
@@ -671,27 +795,25 @@ func TestStopWaitsForAStartingHub(t *testing.T) {
 			holdLock(t, d)
 			f := newFakeStopHub(t, d, s.clock, 4100, "")
 			out, code := s.stop(t, Selection{})
-			if code != ExitIncomplete {
-				t.Errorf("stop = %d, want 2:\n%s", code, out)
-			}
+			requireCode(t, code, ExitIncomplete, out)
 			requireNoPost(t, f)
-			requireLines(t, out, waitLine(d.Key, tt.budget), stopLine(d.Key, "the hub is still starting or stopping, or does not answer; it was not stopped"))
+			requireLines(t, out, waitLine(d.Key, tt.budget), stopLine(d.Key, lateWait))
 			if got := s.clock.elapsed(); got != tt.want {
 				t.Errorf("stop waited for %s of the clock, want %s", got, tt.want)
 			}
 		})
 	}
-	const notWaited = "a hub holds hub.lock and does not answer: it is starting or stopping; it was not stopped (no current server definition has this key, so it is not waited for)"
+	const notWaited = "hub.lock was held, and no hub answers: a hub may be starting or stopping; it was not stopped (no current server definition has this key, so it is not waited for)"
 	t.Run("selected by its record", func(t *testing.T) {
 		s := newStopSetup(t)
 		d := openDir(t, s.home, keyB)
 		writeMeta(t, d, newMeta(s.root, "gh", "exec", 4100, execRunning(4200)))
 		holdLock(t, d)
+		f := newFakeStopHub(t, d, s.clock, 4100, "")
 		out, code := s.stop(t, Selection{})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
-		requireLines(t, out, stopLine(keyB, notWaited))
+		requireCode(t, code, ExitIncomplete, out)
+		requireNoPost(t, f)
+		requireLines(t, out, recordedLine(keyB, notWaited))
 		if n := s.clock.count(); n != 0 {
 			t.Errorf("stop paused %d times, want none", n)
 		}
@@ -700,13 +822,84 @@ func TestStopWaitsForAStartingHub(t *testing.T) {
 		s := newStopSetup(t)
 		d := s.server(t, execConfig)
 		holdLock(t, d)
+		f := newFakeStopHub(t, d, s.clock, 4100, "")
 		out, code := s.stop(t, Selection{All: true})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
-		requireLines(t, out, "mcp-repo-relay: stop: key "+d.Key+": "+notWaited+"\n")
+		requireCode(t, code, ExitIncomplete, out)
+		requireNoPost(t, f)
+		requireLines(t, out, allLine(d.Key, notWaited))
 		if n := s.clock.count(); n != 0 {
 			t.Errorf("stop paused %d times, want none", n)
+		}
+	})
+}
+
+// TestStopLateLooks: what stop sees at or after the deadline of a stage,
+// while a health answer is read, leads neither to a request nor to "stopped"
+// or "ended" (§7.3): it ends that stage at its deadline, with 2.
+func TestStopLateLooks(t *testing.T) {
+	t.Run("an ok answer after the end of the wait", func(t *testing.T) {
+		s := newStopSetup(t)
+		d := s.server(t, execConfig)
+		holdLock(t, d)
+		f := newFakeStopHub(t, d, s.clock, 4100, "")
+		var once sync.Once
+		s.clock.setOnPause(func(n int) {
+			if n == 1 {
+				// The hub answers ok, but the answer takes the rest of the
+				// wait (131s) and more.
+				f.set(4100, "ok")
+				f.setOnHealth(func() { once.Do(func() { s.clock.advance(131 * time.Second) }) })
+			}
+		})
+		out, code := s.stop(t, Selection{})
+		requireCode(t, code, ExitIncomplete, out)
+		requireNoPost(t, f)
+		requireLines(t, out, waitLine(d.Key, "2m11s"), stopLine(d.Key, lateWait))
+	})
+	t.Run("another hub answers after the deadline", func(t *testing.T) {
+		s := newStopSetup(t)
+		d := s.server(t, execConfig)
+		holdLock(t, d)
+		f := newFakeStopHub(t, d, s.clock, 4100, "ok")
+		s.pids.set(4100, pidExists)
+		var once sync.Once
+		f.setOnPost(func() {
+			f.set(4600, "ok")
+			// The first health answer after the request takes 38s: by then
+			// the pid of the stopped hub is gone, but it is past the deadline.
+			f.setOnHealth(func() {
+				once.Do(func() {
+					s.clock.advance(38 * time.Second)
+					s.pids.set(4100, pidGone)
+				})
+			})
+		})
+		out, code := s.stop(t, Selection{})
+		requireCode(t, code, ExitIncomplete, out)
+		requireOnePost(t, f, d.Key)
+		requireLines(t, out, stopLine(d.Key, "it could not be confirmed that the hub pid 4100 ended; last seen: hub.lock was held, the hub pid 4600 answered ok; nothing more was done"))
+	})
+	t.Run("the lock is let go at the deadline", func(t *testing.T) {
+		s := newStopSetup(t)
+		d := s.server(t, execConfig)
+		release := holdLock(t, d)
+		f := newFakeStopHub(t, d, s.clock, 4100, "ok")
+		var once sync.Once
+		f.setOnPost(func() {
+			// The first health answer after the request takes 37.6s.
+			f.setOnHealth(func() { once.Do(func() { s.clock.advance(37600 * time.Millisecond) }) })
+		})
+		s.clock.setOnPause(func(n int) {
+			if n == 2 { // 38s after the request: the deadline
+				release()
+			}
+		})
+		out, code := s.stop(t, Selection{})
+		requireCode(t, code, ExitIncomplete, out)
+		requireOnePost(t, f, d.Key)
+		requireLines(t, out, stopLine(d.Key, "it could not be confirmed that the hub pid 4100 ended; last seen: nobody held hub.lock, seen only at the end of the watch; nothing more was done"))
+		if got := s.clock.elapsed(); got != 38*time.Second {
+			t.Errorf("stop watched for %s of the clock, want 38s", got)
 		}
 	})
 }
@@ -725,7 +918,7 @@ func TestStopSideBySide(t *testing.T) {
 	newFakeStopHub(t, gh, s.clock, 4100, "")
 	newFakeStopHub(t, gl, s.clock, 4200, "")
 	waitGH := waitLine(gh.Key, "2m11s")
-	waitGL := "mcp-repo-relay: stop: key " + gl.Key + " (server gl): a hub holds hub.lock and does not answer: it is starting or stopping; waiting up to 2m20s for it to answer\n"
+	waitGL := "mcp-repo-relay: stop: key " + gl.Key + " (server gl) (no record): hub.lock was held, and no hub answers: a hub may be starting or stopping; waiting up to 2m20s for it to answer\n"
 	errOut := &syncBuffer{}
 	var once sync.Once
 	s.clock.setOnPause(func(int) {
@@ -748,14 +941,16 @@ func TestStopSideBySide(t *testing.T) {
 	if problem != "" {
 		t.Fatal(problem)
 	}
-	if code := Stop(s.ctx, opts, targets); code != ExitOK {
-		t.Errorf("stop = %d, want 0:\n%s", code, errOut.String())
-	}
-	requireLines(t, errOut.String(),
-		stopLine(gh.Key, "the hub ended while it was starting or stopping; nothing was sent"),
-		"mcp-repo-relay: stop: key "+gl.Key+" (server gl): the hub ended while it was starting or stopping; nothing was sent\n",
+	code := Stop(s.ctx, opts, targets)
+	out := errOut.String()
+	requireCode(t, code, ExitOK, out)
+	requireBlocks(t, out,
+		waitGH,
+		waitGL,
+		stopLine(gh.Key, "nobody holds hub.lock any more (it was let go during the wait); nothing was sent"),
+		"mcp-repo-relay: stop: key "+gl.Key+" (server gl) (no record): nobody holds hub.lock any more (it was let go during the wait); nothing was sent\n",
 	)
-	requireNoMarker(t, errOut.String())
+	requireNoMarker(t, out)
 }
 
 // TestStopOverlapping (§11.3): two stops of the same hub at the same time;
@@ -810,6 +1005,7 @@ func TestStopOverlapping(t *testing.T) {
 // could not assign is told and nothing is done to it, no directory is 0 with
 // one line, and a failed write is 2 (§7.6).
 func TestStopCodes(t *testing.T) {
+	const notRunning = "not running: nobody was seen holding hub.lock (the file hub.lock was not seen)"
 	t.Run("two directories", func(t *testing.T) {
 		s := newStopSetup(t)
 		gh := openDir(t, s.home, writeConfig(t, s.root, "gh", execConfig))
@@ -818,30 +1014,34 @@ func TestStopCodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, code := s.stop(t, Selection{})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
-		}
-		requireLines(t, out,
-			stopLine(gh.Key, "not running: nobody was seen holding hub.lock"),
-			"mcp-repo-relay: stop: key "+gl.Key+" (server gl): it cannot be told whether a hub runs: hub.lock is not a regular file of the user; nothing was sent\n",
+		requireCode(t, code, ExitIncomplete, out)
+		requireBlocks(t, out,
+			stopLine(gh.Key, notRunning),
+			"mcp-repo-relay: stop: key "+gl.Key+" (server gl) (no record): it cannot be told whether a hub runs: hub.lock is not a regular file of the user; nothing was sent\n",
 		)
 		out, code = s.stop(t, Selection{Name: "gh"})
-		if code != ExitOK || strings.Contains(out, gl.Key) {
-			t.Errorf("stop gh = %d, want 0 and nothing of gl:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
+		requireLines(t, out, stopLine(gh.Key, notRunning))
 	})
 	t.Run("a definition that cannot be read", func(t *testing.T) {
 		s := newStopSetup(t)
 		gh := s.server(t, execConfig)
 		writeConfig(t, s.root, "bad", "[upstream\n")
 		out, code := s.stop(t, Selection{})
-		if code != ExitIncomplete {
-			t.Errorf("stop = %d, want 2:\n%s", code, out)
+		requireCode(t, code, ExitIncomplete, out)
+		// The lines of the definition come first; their text is of
+		// internal/config, and only their beginning is written out here.
+		prefix := fmt.Sprintf("mcp-repo-relay: stop: the server definition %q: ", state.ConfigPath(s.root, "bad"))
+		last := stopLine(gh.Key, notRunning)
+		head, ok := strings.CutSuffix(out, last)
+		if !ok || head == "" {
+			t.Fatalf("stop did not end with %q:\n%s", last, out)
 		}
-		requireLines(t, out,
-			fmt.Sprintf("mcp-repo-relay: stop: the server definition %q: ", state.ConfigPath(s.root, "bad")),
-			stopLine(gh.Key, "not running: nobody was seen holding hub.lock"),
-		)
+		for _, line := range strings.SplitAfter(head, "\n") {
+			if line != "" && (!strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, "\n")) {
+				t.Errorf("stop wrote %q before the line of gh, want only lines of the definition", line)
+			}
+		}
 	})
 	t.Run("a directory that cannot be assigned", func(t *testing.T) {
 		s := newStopSetup(t)
@@ -849,21 +1049,28 @@ func TestStopCodes(t *testing.T) {
 		other := openDir(t, s.home, keyB)
 		writeRecordFile(t, other, state.MetaName, []byte(marker))
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK {
-			t.Errorf("stop = %d, want 0:\n%s", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
 		requireLines(t, out,
 			fmt.Sprintf("mcp-repo-relay: stop: the meta.json of the state directory %q (key %s) cannot be used: it is not a valid record of this state directory (it was left as it is); it cannot be told whose it is; nothing was done to it\n", other.Path, keyB),
-			stopLine(gh.Key, "not running: nobody was seen holding hub.lock"),
+			stopLine(gh.Key, notRunning),
 		)
-		requireNoMarker(t, out)
+	})
+	t.Run("only a directory that cannot be assigned", func(t *testing.T) {
+		s := newStopSetup(t)
+		other := openDir(t, s.home, keyB)
+		writeRecordFile(t, other, state.MetaName, []byte(marker))
+		out, code := s.stop(t, Selection{})
+		requireCode(t, code, ExitOK, out)
+		requireLines(t, out,
+			fmt.Sprintf("mcp-repo-relay: stop: the meta.json of the state directory %q (key %s) cannot be used: it is not a valid record of this state directory (it was left as it is); it cannot be told whose it is; nothing was done to it\n", other.Path, keyB),
+			"mcp-repo-relay: stop: no state directory of the selection was found; nothing was sent\n",
+		)
 	})
 	t.Run("no directory", func(t *testing.T) {
 		s := newStopSetup(t)
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK || out != "mcp-repo-relay: stop: no state directory of the selection was found; nothing was sent\n" {
-			t.Errorf("stop = %d, %q", code, out)
-		}
+		requireCode(t, code, ExitOK, out)
+		requireLines(t, out, "mcp-repo-relay: stop: no state directory of the selection was found; nothing was sent\n")
 	})
 	t.Run("a write fails", func(t *testing.T) {
 		s := newStopSetup(t)
@@ -900,14 +1107,13 @@ func TestStopRunsNoDockerNorGit(t *testing.T) {
 		}
 	})
 	out, code := s.stop(t, Selection{All: true})
-	if code != ExitOK {
-		t.Errorf("stop --all = %d, want 0:\n%s", code, out)
-	}
+	requireCode(t, code, ExitOK, out)
 	requireOnePost(t, f, d.Key)
-	// --all reads no record to select: without a meta.json, no server name.
+	// --all reads no record to select: without a meta.json, no server name
+	// (and no note that there is no record).
 	requireLines(t, out,
-		"mcp-repo-relay: stop: key "+d.Key+": stopped: the hub pid 4100 has ended (nobody holds hub.lock)\n",
-		"mcp-repo-relay: stop: key "+d.Key+`: may be left (from leftovers): hub pid 101 (started 2026-01-02T03:04:05Z), server "gh", docker container "mcp-repo-relay-gh-0a1b2c3d"; docker CLI pid 4343 does not exist; the container is not checked (doctor checks it)`+"\n",
+		allLine(d.Key, "stopped: the hub pid 4100 has ended (nobody holds hub.lock)"),
+		allLine(d.Key, `may be left (from leftovers): hub pid 101 (started 2026-01-02T03:04:05Z), server "gh", docker container "mcp-repo-relay-gh-0a1b2c3d"; docker CLI pid 4343 does not exist; the container is not checked (doctor checks it)`),
 	)
 	if calls := docker.Calls(); len(calls) != 0 {
 		t.Errorf("stop ran docker: %v", calls)
