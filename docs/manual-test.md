@@ -671,7 +671,7 @@ upstate() { /usr/bin/perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or die "
 
 期待する結果:
 
-- 3: `ps` は見出しの行だけ（`exit=0`）。`logs` の終わりのほうに `level=INFO msg="stopping the hub because it was idle" idle_timeout=2m0s` があり、その後に upstream を止めた行が続く。`records` の、この key の `meta.json` の `upstream` は `{"state":"none"}`。`upstate` は `ended`。`hub.sock` がない。
+- 3: `ps` は見出しの行だけ（`exit=0`）。`logs` は、いまの config（2 分）の key の `hub.log` を選び（stderr に `mcp-repo-relay: logs: the log of the hub of key <key>: ...`。前の config の key は `mcp-repo-relay: logs: another hub of the server has key <古い key>: ...` の行で出る）、終わりのほうに `level=INFO msg="stopping the hub because it was idle" idle_timeout=2m0s` がある（止まり始めたという行で、きれいに止まったことは言わない）。`records` の、この key の `meta.json` の `upstream` は `{"state":"none"}`。`upstate` は `ended`。`hub.sock` がない。
 - 4: `send` が `exit=0`（新しい hub が起動する）。`stop` が `stopped: ...`。
 
 失敗の見え方: 3 分を過ぎても `ps` が `running`。idle の行がない。`upstate` が `running`。
@@ -682,6 +682,15 @@ upstate() { /usr/bin/perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or die "
 
 - 期待する結果: `stopping the hub because it was idle` の行の `time=` が、起きた時刻から 30 秒以内（見張りの間隔）。眠りの間は monotonic の時計が進まない見込みで、壁時計の差で idle になる（README §6.3）。眠っている間の時刻（壁時計で、起きる前）に出ることはない。
 - 時刻を手で戻す確かめは、システムの設定の変更なので行わない。
+
+### 実測（#53〜#56）
+
+| # | 実測（版、日付）。期待と違った行は、そのまま写す（secret とパスの中のユーザー名は伏せる） |
+|---|---|
+| 53 | |
+| 54 | |
+| 55 | |
+| 56 | |
 
 ### 後始末（#53〜#56）
 
@@ -699,6 +708,6 @@ unset XDG_STATE_HOME
 | # | 確かめること | 手順の要点 | 期待する結果 | 実測（版、日付） |
 |---|---|---|---|---|
 | 57 | docker の upstream で、hub の kill -9 の後に残るコンテナと、その確かめ方と消し方（README §7 の「残った upstream」の行） | docker の server で relay から hub を起動し、`ps` の `UPSTREAM` の `docker "<name>"` を控えて、`meta.json` の `hub_pid` に `kill -9`。**その hub が使った Docker の上で**（同じ `DOCKER_HOST` と context の端末で）、`docker ps --filter label=mcp-repo-relay.key=<key> --format '{{.Names}}'` で残るコンテナを見る（名前だけを出す。既定の `COMMAND` の欄は config の引数を出しうるので使わない）。`docker ps` は CLI のプロセスを見ないので、CLI は `ps` の行の `docker CLI pid <pid> exists` / `does not exist` で見る。`doctor` を実行し、`it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used` の行に出た名前だけを、同じ Docker の上で `docker rm -f <name>` で消す。別の Docker（別の `DOCKER_HOST` か context）の上で同じ名前を見ても、それが残りとは言えないので消さない。最後に、案内のとおり `leftovers` を消す | kill の後、コンテナは残る（`docker ps` に名前が1つ）。`ps` は `left` と `may be left (from meta.json): ... docker container "<name>"; ...; the container is not checked (doctor checks it)`。`doctor` は「記録のコンテナ」の行（`warn`、`exit=0`）。`docker rm -f` の後の `docker ps` は何も出さない。プログラムの出力のどこにも `docker rm -f` は出ない | |
-| 58 | `stop` の時間（本物の Docker） | 動いている docker の hub に `stop` を実行し、始めから結果の行までの時間を、利用者の側で測る（合否の基準にしない）。別に、承認待ちなどで起動の途中の hub に `stop` を実行し、`waiting up to 2m20s for it to answer` の行からの時間を記録する | 結果は `stopped: ...`（`exit=0`）。58 秒（`StopBudget` + 10 秒）は POST を送った時からの期限で、コマンドの始めからの時間ではない。起動の途中の hub は、既定で 140 秒まで待つ（`ready_timeout` が上限の 5 分なら 410 秒） | |
+| 58 | `stop` の時間（本物の Docker） | 動いている docker の hub に `stop` を実行し、始めから結果の行までの時間を、利用者の側で測る（合否の基準にしない）。別に、upstream の ready を待っている（`ready_timeout` の中の）起動の途中の hub に `stop` を実行し、`waiting up to 2m20s for it to answer` の行からの時間を記録する | 結果は `stopped: ...`（`exit=0`）。58 秒（`StopBudget` + 10 秒）は POST を送った時からの期限で、コマンドの始めからの時間ではない。起動の途中の hub は、既定で 140 秒まで待つ（`ready_timeout` が上限の 5 分なら 410 秒） | |
 | 59 | GUI から起動した host での PATH の補完（README §5.1、§12 の M4） | **本物の host は、ユーザーが起動する。** Dock などから起動した host が起動した relay と hub で、補ったフォルダの `docker` が使われることを、hub の `hub.log` の `added directories at the end of PATH` の行（欄 `added`）と、docker の upstream が起動することで見る。`op://` を使う config では本物の `op` が呼ばれるので、先にユーザーの確認を得る（README の D18）。端末から実行した `doctor` は、host の環境を見ない | 補ったフォルダが PATH の末尾に足され、`docker` が見つかる | |
 | 60 | `hub.log` の量（README の D78） | 本物の host で、ふだんどおり使った後の `hub.log` の大きさを、`ps` の `LOG` か `doctor` の `hub.log is <size>` で記録する（使った日数と、セッションの数も）。この確かめのために relay や `op` を動かさない | 回転を入れるか、入れるならどの形かを決める材料にする（README §12 の M4） | |
