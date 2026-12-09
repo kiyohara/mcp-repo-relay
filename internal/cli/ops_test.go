@@ -292,7 +292,8 @@ func opsHome(t *testing.T) string {
 
 // TestOpsCommands: ps and stop run as main runs them, with the environment of
 // the process: ps reads the state home of XDG_STATE_HOME and runs no git;
-// stop selects its targets and ends with the line of P7a.
+// stop selects its targets (none here: no definition and no record) and
+// says so, with 0.
 func TestOpsCommands(t *testing.T) {
 	t.Parallel()
 	home := opsHome(t)
@@ -313,7 +314,7 @@ func TestOpsCommands(t *testing.T) {
 
 	root := t.TempDir()
 	p = startOps(t, env, t.TempDir(), hubRoleArg, "stop", "gh", "--root", root)
-	if code := p.wait(t); code != ops.ExitIncomplete || p.stderr.String() != "mcp-repo-relay: stop is not implemented yet\n" {
+	if code := p.wait(t); code != ExitOK || p.stderr.String() != "mcp-repo-relay: stop: no state directory of the selection was found; nothing was sent\n" {
 		t.Errorf("stop = %d, stderr %q", code, p.stderr.String())
 	}
 	if calls := g.Calls(); len(calls) != 0 {
