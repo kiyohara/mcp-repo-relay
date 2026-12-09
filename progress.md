@@ -43,6 +43,10 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 22:57。JST。`date` で確かめた）: PR #82（P9）の2回目の直しが push された（先頭 `409aa1e`、tree `b305945`。署名あり。`acceptance_test.go` と `hub_records_test.go` の `requireWarn` だけ、+156/−68）。オーケストレーターが差分を全部読み、R1〜R6 とも扱いのとおりと確かめた（Codex の3回目は出さない）。PR の全体で signal を送る所は4か所（回収の前の `Process.Kill()` が3つと、hub の役の、自分への SIGKILL）。レビューの記録を PR のコメントに残した（issuecomment-7553404453）。CI は実行中。次: CI を読む → ユーザーに merge を聞く → P8 に、§12 の M3 の「完了」と、P9 の申し送りを足させる → P8 の merge を聞く。**
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 22:23。JST。`date` で確かめた）: PR #82（P9）の Codex の2回目が戻った（revise first。`.git/orch-notes/M3-P9-codex-1.md` の「Pass 2」の節）。S1〜S5 と NIT は閉じ、signal を送る所は、どれも決まりのとおり。残りの6件（R1〜R6。どれもテスト: 遅れて出るコンテナの後片づけ、relay の stdout が詰まる場合、`hub.log` の大きさを生のバイト数で比べる、WARN の行の全体、last request が空でないこと、pipe の後片づけ）を直すと決め、同じ作者（`a7878d418bc690c6c`）に頼んだ。直しの後は、オーケストレーターが差分を全部読んで確かめる（Codex の3回目は出さない）→ CI → ユーザーに merge を聞く。PR #81（P8）は、P9 が main に入るのを待っている。**
 
 （1つ前の記録。上が新しい）
