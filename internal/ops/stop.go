@@ -267,14 +267,27 @@ func (s *stopRun) run() int {
 		return ExitIncomplete
 	}
 	// 2. The health of the hub.
-	return s.decide(lookHealth(s.ctx, t.Dir))
+	return s.decide(lookHealth(s.ctx, t.Dir), nil)
+}
+
+// readyWait is the wait of Y4 = (a) that an answer came in: its deadline
+// holds until the stop request is sent, and what it saw last.
+type readyWait struct {
+	deadline time.Time
+	seen     watchSeen
+}
+
+// endText is the line of a wait of Y4 that came to its end.
+func (w *readyWait) endText() string {
+	return "the wait for the hub came to its end; last seen: " + w.seen.text("wait") + "; nothing was sent"
 }
 
 // decide takes the health answer h of a hub whose lock was held (§7.3, 2).
-func (s *stopRun) decide(h healthResult) int {
+// wait is the wait of Y4 in which h came, or nil.
+func (s *stopRun) decide(h healthResult, wait *readyWait) int {
 	switch h.kind {
 	case healthOK:
-		return s.send(h)
+		return s.send(h, wait)
 	case healthStopping, healthExited:
 		return s.watchEnd(h)
 	case healthNone:
@@ -298,7 +311,8 @@ func healthProblem(h healthResult) string {
 // current definition, for the budget of the relay, looking at the lock and
 // the health every stopInterval. Its deadline is its own, from its
 // beginning (the line that tells of the wait is in it); an answer that comes
-// at or after it is not used (no request is sent then).
+// at or after it is not used, and an ok that came before it sends the request
+// only while the deadline has not come (send checks it again).
 func (s *stopRun) waitReady() int {
 	c := s.t.Current
 	if c == nil || c.Config == nil || c.Key != s.t.Key {
@@ -306,22 +320,19 @@ func (s *stopRun) waitReady() int {
 		return ExitIncomplete
 	}
 	budget := hub.StartBudget(c.Config) + startMargin
-	deadline := stopNow().Add(budget)
+	w := &readyWait{deadline: stopNow().Add(budget)}
+	// What made stop wait: the lock held, and no health answer.
+	w.seen = watchSeen{lock: probe{state: state.LockHeld}, health: healthResult{kind: healthNone}, asked: true}
 	s.sayNow("hub.lock was held, and no hub answers: a hub may be starting or stopping; waiting up to %s for it to answer", budget)
-	const late = "hub.lock was still held, and no hub answered before the end of the wait; nothing was sent"
 	for {
-		if !s.pause(deadline) {
-			s.say(late)
+		if !s.pause(w.deadline) {
+			s.say("%s", w.endText())
 			return ExitIncomplete
 		}
-		p := lookLock(s.t.Dir)
-		var h healthResult // healthNone
-		if p.held() {
-			h, _ = s.health(deadline)
-		}
+		p, h, _ := w.seen.look(s, w.deadline)
 		switch {
-		case due(deadline):
-			s.say(late)
+		case due(w.deadline):
+			s.say("%s", w.endText())
 			return ExitIncomplete
 		case p.free():
 			s.say("nobody holds hub.lock any more (it was let go during the wait); nothing was sent")
@@ -331,9 +342,10 @@ func (s *stopRun) waitReady() int {
 			s.say("while waiting, it cannot be told whether a hub runs: %s; nothing was sent", lockText(p))
 			return ExitIncomplete
 		case h.kind != healthNone:
-			// Back to the beginning of step 2 with the answer: ok sends, a
-			// 503 goes to its own watch.
-			return s.decide(h)
+			// Back to the beginning of step 2 with the answer: ok sends (if
+			// the wait has not come to its end by then), a 503 goes to its own
+			// watch.
+			return s.decide(h, w)
 		}
 	}
 }
@@ -372,8 +384,9 @@ func (s *stopRun) watchEnd(h healthResult) int {
 // send sends the stop request once to the hub that answered h with ok
 // (§7.3, 3), and watches what follows (4). From here, no request is sent
 // again, and the one deadline counts from the request: the reading of the
-// answer and the watch are in it.
-func (s *stopRun) send(h healthResult) int {
+// answer and the watch are in it. When h came in a wait of Y4 (wait), the
+// request is sent only if the deadline of that wait has not come by then.
+func (s *stopRun) send(h healthResult, wait *readyWait) int {
 	d := s.t.Dir
 	if beforeStopPost != nil {
 		beforeStopPost(d)
@@ -384,7 +397,10 @@ func (s *stopRun) send(h healthResult) int {
 		s.say("hub.lock was held, but the socket of the state directory cannot be told: %s; nothing was sent", errorClass(err))
 		return ExitIncomplete
 	case !ok:
-		s.say("hub.lock was held, but the state directory has no socket now; nothing was sent")
+		s.say("hub.lock was held, but where its socket is could not be told from the state directory; nothing was sent")
+		return ExitIncomplete
+	case wait != nil && due(wait.deadline):
+		s.say("%s", wait.endText())
 		return ExitIncomplete
 	}
 	deadline := stopNow().Add(hub.StopBudget(config.Kind(h.upstreamKind)) + stopMargin)
@@ -422,7 +438,7 @@ func (s *stopRun) watchStop(pid int, deadline time.Time) int {
 		// A look that ends nothing is followed by a pause, unless nothing is
 		// left of the deadline.
 		case due(deadline), !p.free() && !other && !s.pause(deadline):
-			s.say("it could not be confirmed that the hub pid %d ended; last seen: %s; nothing more was done", pid, w.text())
+			s.say("it could not be confirmed that the hub pid %d ended; last seen: %s; nothing more was done", pid, w.text("watch"))
 			return ExitIncomplete
 		case p.free():
 			s.say("stopped: the hub pid %d has ended (nobody holds hub.lock)", pid)
@@ -447,7 +463,7 @@ func (s *stopRun) watchUnknown(seen int, deadline time.Time) {
 		p, _, _ := w.look(s, deadline)
 		switch {
 		case due(deadline), !p.free() && !s.pause(deadline):
-			s.say(unknown+"; last seen: %s; nothing more was done", seen, w.text())
+			s.say(unknown+"; last seen: %s; nothing more was done", seen, w.text("watch"))
 			return
 		case p.free():
 			s.say(unknown+"; afterwards, nobody was seen holding hub.lock", seen)
@@ -464,8 +480,8 @@ type watchSeen struct {
 	asked  bool // a health request was sent at least once
 }
 
-// look is one look of the watch after the stop request: the lock, and, when
-// it is not free, the health of the hub within what is left until deadline.
+// look is one look of a watch (or of the wait of Y4): the lock, and, when it
+// is not free, the health of the hub within what is left until deadline.
 // asked is false when no health request was sent in this look.
 func (w *watchSeen) look(s *stopRun, deadline time.Time) (p probe, h healthResult, asked bool) {
 	p = lookLock(s.t.Dir)
@@ -480,11 +496,12 @@ func (w *watchSeen) look(s *stopRun, deadline time.Time) (p probe, h healthResul
 	return p, h, asked
 }
 
-// text describes what a watch that came to its deadline saw last.
-func (w *watchSeen) text() string {
+// text describes what a watch (or a wait: what is "watch" or "wait") that
+// came to its deadline saw last.
+func (w *watchSeen) text(what string) string {
 	switch {
 	case w.lock.free():
-		return "nobody held hub.lock, seen only at the end of the watch"
+		return "nobody held hub.lock, seen only at the end of the " + what
 	case !w.asked:
 		return lockText(w.lock) + ", and no time was left to ask the health of the hub"
 	}
@@ -500,13 +517,38 @@ func (s *stopRun) finalRead() {
 	for _, item := range v.leftItems() {
 		s.say("may be left (from %s): %s", item.source, stopLeftText(item.hubPID, item.started, item.name, item.kind, item.upstream))
 	}
-	if m := v.meta; m != nil && v.metaKind == metaUnknown {
+	if m := v.meta; stopMetaUnknown(v) {
 		why := "the lock changed while the records were read; a hub may be starting or stopping"
 		if !v.lockKnown() {
 			why = "the lock cannot be looked at"
 		}
 		s.say("it cannot be told whether it is left (from %s; %s): %s", state.MetaName, why, stopLeftText(m.HubPID, timeText(m.Started), m.Name, m.Kind, m.Upstream))
 	}
+}
+
+// stopMetaUnknown reports whether the final read cannot tell whether the
+// upstream of meta.json is left: a record that can be used and whose
+// upstream is not none, while the two looks at the lock differed or one
+// failed (§5.4). This is decided here for stop only, also when a hub answered
+// with another pid than the record (which the view takes for the record of
+// another hub, metaOther, before it looks at the lock): an answer of a new
+// hub does not tell whether the upstream of the record is left. A record
+// that leftovers also holds (the same hub pid and start) is told once, from
+// leftovers.
+func stopMetaUnknown(v *view) bool {
+	m := v.meta
+	if m == nil || m.Upstream.State == state.UpstreamNone {
+		return false
+	}
+	if v.lockKnown() && v.first.state == v.second.state {
+		return false
+	}
+	for _, e := range v.leftovers() {
+		if e.HubPID == m.HubPID && e.Started.Equal(m.Started) {
+			return false
+		}
+	}
+	return true
 }
 
 // stopLeftText is leftText, with a note on a docker container, which stop

@@ -39,8 +39,16 @@ type stopClock struct {
 	mu      sync.Mutex
 	now     time.Time
 	pauses  int
+	last    time.Duration // the length of the last pause
 	onPause func(n int)
 	over    bool
+}
+
+// lastPause returns the length of the last pause.
+func (c *stopClock) lastPause() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.last
 }
 
 // clockStart is the time of the clock of the tests when they begin.
@@ -97,6 +105,7 @@ func (c *stopClock) pause(_ context.Context, d time.Duration) {
 	}
 	c.mu.Lock()
 	c.now = c.now.Add(d)
+	c.last = d
 	c.pauses++
 	n, f := c.pauses, c.onPause
 	over := n > pauseLimit && !c.over
@@ -401,9 +410,12 @@ func (s *stopSetup) stop(t *testing.T, sel Selection) (string, int) {
 
 // stopInBackground selects the targets of sel (as stop does) and runs Stop in
 // a goroutine of its own, so that the test goroutine can change the hubs
-// while stop waits in a hook (a gate). wait returns what stop wrote to
-// stderr and its code.
-func (s *stopSetup) stopInBackground(t *testing.T, sel Selection) (wait func() (string, int)) {
+// while stop waits in a hook, at one of gates. wait returns what stop wrote
+// to stderr and its code. If the test ends before (a Fatal after a gate),
+// the gates are opened and the end of Stop is waited for, before the
+// functions that the test replaced (the clock, the pids, the hooks) are put
+// back: those were set before this, so their cleanups run after this one.
+func (s *stopSetup) stopInBackground(t *testing.T, sel Selection, gates ...*gate) (wait func() (string, int)) {
 	t.Helper()
 	if !sel.All && sel.Root == "" {
 		sel.Root = s.root
@@ -414,11 +426,21 @@ func (s *stopSetup) stopInBackground(t *testing.T, sel Selection) (wait func() (
 	if problem != "" {
 		t.Fatalf("Select: %s", problem)
 	}
-	done := make(chan int, 1)
-	go func() { done <- Stop(s.ctx, opts, targets) }()
+	var code int
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		code = Stop(s.ctx, opts, targets)
+	}()
+	t.Cleanup(func() {
+		for _, g := range gates {
+			g.open()
+		}
+		<-ended
+	})
 	return func() (string, int) {
 		t.Helper()
-		code := <-done
+		<-ended
 		if o.stdout.Len() != 0 {
 			t.Errorf("stop wrote to stdout: %q", o.stdout.String())
 		}
