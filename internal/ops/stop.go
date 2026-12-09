@@ -107,7 +107,7 @@ func Stop(ctx context.Context, o Options, targets *Targets) (code int) {
 		out.write([]string{unassignedText(u) + "; nothing was done to it"})
 	}
 	if len(targets.List) == 0 {
-		out.write([]string{"no state directory of the selection was found; no hub runs for it"})
+		out.write([]string{"no state directory of the selection was found; nothing was sent"})
 		return code
 	}
 	codes := make([]int, len(targets.List))

@@ -314,7 +314,7 @@ func TestOpsCommands(t *testing.T) {
 
 	root := t.TempDir()
 	p = startOps(t, env, t.TempDir(), hubRoleArg, "stop", "gh", "--root", root)
-	if code := p.wait(t); code != ExitOK || p.stderr.String() != "mcp-repo-relay: stop: no state directory of the selection was found; no hub runs for it\n" {
+	if code := p.wait(t); code != ExitOK || p.stderr.String() != "mcp-repo-relay: stop: no state directory of the selection was found; nothing was sent\n" {
 		t.Errorf("stop = %d, stderr %q", code, p.stderr.String())
 	}
 	if calls := g.Calls(); len(calls) != 0 {

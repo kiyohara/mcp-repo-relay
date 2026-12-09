@@ -446,6 +446,9 @@ func TestStopDeadline(t *testing.T) {
 			holdLock(t, d)
 			f := newFakeStopHub(t, d, s.clock, 4100, "ok")
 			f.setKind(tt.kind)
+			// The answer takes 5s of the clock: the deadline counts from the
+			// request, not from the answer.
+			f.setOnPost(func() { s.clock.advance(5 * time.Second) })
 			out, code := s.stop(t, Selection{})
 			if code != ExitIncomplete {
 				t.Errorf("stop = %d, want 2:\n%s", code, out)
@@ -708,6 +711,52 @@ func TestStopWaitsForAStartingHub(t *testing.T) {
 	})
 }
 
+// TestStopSideBySide: the state directories are handled side by side, and the
+// line that stop waits for a starting hub (Y4 = (a)) is written at once, not
+// with the block of its directory: two hubs that hold their locks and do not
+// answer, of current keys, are both waited for at the same time. The hubs end
+// only once both lines are out, so a stop that handles one directory after the
+// other, or holds the line back, never ends them in time and fails.
+func TestStopSideBySide(t *testing.T) {
+	s := newStopSetup(t)
+	gh := openDir(t, s.home, writeConfig(t, s.root, "gh", execConfig))
+	gl := openDir(t, s.home, writeConfig(t, s.root, "gl", dockerConfig))
+	releaseGH, releaseGL := holdLock(t, gh), holdLock(t, gl)
+	newFakeStopHub(t, gh, s.clock, 4100, "")
+	newFakeStopHub(t, gl, s.clock, 4200, "")
+	waitGH := waitLine(gh.Key, "2m11s")
+	waitGL := "mcp-repo-relay: stop: key " + gl.Key + " (server gl): a hub holds hub.lock and does not answer: it is starting or stopping; waiting up to 2m20s for it to answer\n"
+	errOut := &syncBuffer{}
+	var once sync.Once
+	s.clock.setOnPause(func(int) {
+		once.Do(func() {
+			// 60s only bounds a failure.
+			deadline := time.Now().Add(60 * time.Second)
+			for !strings.Contains(errOut.String(), waitGH) || !strings.Contains(errOut.String(), waitGL) {
+				if time.Now().After(deadline) {
+					t.Errorf("the two lines of the wait were not both written while stop waited:\n%s", errOut.String())
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			releaseGH()
+			releaseGL()
+		})
+	})
+	opts := Options{Env: s.env, Stdout: &bytes.Buffer{}, Stderr: errOut}
+	targets, problem := Select(s.ctx, opts, Selection{Root: s.root})
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	if code := Stop(s.ctx, opts, targets); code != ExitOK {
+		t.Errorf("stop = %d, want 0:\n%s", code, errOut.String())
+	}
+	requireLines(t, errOut.String(),
+		stopLine(gh.Key, "the hub ended while it was starting or stopping; nothing was sent"),
+		"mcp-repo-relay: stop: key "+gl.Key+" (server gl): the hub ended while it was starting or stopping; nothing was sent\n",
+	)
+}
+
 // TestStopOverlapping (§11.3): two stops of the same hub at the same time;
 // the hub answers both with 202 only once both requests have come. Each
 // stop sends one request, and both see the hub stop.
@@ -811,7 +860,7 @@ func TestStopCodes(t *testing.T) {
 	t.Run("no directory", func(t *testing.T) {
 		s := newStopSetup(t)
 		out, code := s.stop(t, Selection{})
-		if code != ExitOK || out != "mcp-repo-relay: stop: no state directory of the selection was found; no hub runs for it\n" {
+		if code != ExitOK || out != "mcp-repo-relay: stop: no state directory of the selection was found; nothing was sent\n" {
 			t.Errorf("stop = %d, %q", code, out)
 		}
 	})

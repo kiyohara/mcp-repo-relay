@@ -67,6 +67,14 @@ func (c *stopClock) Now() time.Time {
 // elapsed returns how far the clock has moved.
 func (c *stopClock) elapsed() time.Duration { return c.Now().Sub(clockStart) }
 
+// advance moves the clock by d without a pause (time that passes while stop
+// waits for an answer).
+func (c *stopClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // count returns the number of pauses so far.
 func (c *stopClock) count() int {
 	c.mu.Lock()
