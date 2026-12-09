@@ -355,7 +355,8 @@ func (s *stopSetup) server(t *testing.T, content string) *state.Dir {
 
 // stop selects the targets of sel (the repo of the setup when sel has
 // neither Root nor All) and runs Stop. It returns what stop wrote to stderr
-// and its code; stop writes nothing to stdout.
+// and its code; stop writes nothing to stdout, and never the marker (the
+// health answers of fakeStopHub carry it in their name and version).
 func (s *stopSetup) stop(t *testing.T, sel Selection) (string, int) {
 	t.Helper()
 	if !sel.All && sel.Root == "" {
@@ -371,6 +372,7 @@ func (s *stopSetup) stop(t *testing.T, sel Selection) (string, int) {
 	if o.stdout.Len() != 0 {
 		t.Errorf("stop wrote to stdout: %q", o.stdout.String())
 	}
+	requireNoMarker(t, o.stderr.String())
 	return o.stderr.String(), code
 }
 

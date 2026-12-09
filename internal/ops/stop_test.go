@@ -755,6 +755,7 @@ func TestStopSideBySide(t *testing.T) {
 		stopLine(gh.Key, "the hub ended while it was starting or stopping; nothing was sent"),
 		"mcp-repo-relay: stop: key "+gl.Key+" (server gl): the hub ended while it was starting or stopping; nothing was sent\n",
 	)
+	requireNoMarker(t, errOut.String())
 }
 
 // TestStopOverlapping (§11.3): two stops of the same hub at the same time;
