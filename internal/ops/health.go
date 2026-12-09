@@ -65,8 +65,11 @@ type healthResult struct {
 	pid          int
 	upstreamKind string
 	// hasActivity is false for an older hub (M2: no "activity").
-	// lastRequest is zero when no request came ("").
+	// hadRequest is false when no request came (""); lastRequest is the time
+	// of the last one when it is true, whatever the time (also the zero
+	// time, which a hub can send).
 	hasActivity bool
+	hadRequest  bool
 	lastRequest time.Time
 	// socketErr is the error of BoundSocketPath, for healthNoSocket. Show
 	// its class only.
@@ -211,7 +214,7 @@ func checkHealth(code int, body []byte, key string) healthResult {
 			if err != nil {
 				return unverified
 			}
-			r.lastRequest = t
+			r.hadRequest, r.lastRequest = true, t
 		}
 		r.hasActivity = true
 	}

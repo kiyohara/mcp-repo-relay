@@ -227,7 +227,6 @@ func (d *doctor) stateDir(t Target) {
 	switch {
 	case t.Err != nil:
 		d.line(resultError, "state directory %s: %q: %s", label, t.Path, errorClass(t.Err))
-		return
 	case t.Dir == nil:
 		d.line(resultOK, "state directory %s: %q (not created yet)", label, t.Path)
 	default:
@@ -235,13 +234,19 @@ func (d *doctor) stateDir(t Target) {
 	}
 	limit := hub.SocketPathLimit()
 	sock := filepath.Join(t.Path, "hub.sock")
-	if len(sock) <= limit {
-		d.line(resultOK, "socket %s: %q fits (%d of %d bytes)", label, sock, len(sock), limit)
-	} else {
-		// A directory that does not exist yet is checked by its path only:
-		// a relay creates it before it chooses a fallback.
+	switch {
+	case len(sock) <= limit:
+		// A directory that cannot be used has nothing more to tell here.
+		if t.Err == nil {
+			d.line(resultOK, "socket %s: %q fits (%d of %d bytes)", label, sock, len(sock), limit)
+		}
+	default:
+		// A directory that does not exist yet, or cannot be used (its error
+		// is told above), is checked by its path only: a relay creates it
+		// before it chooses a fallback, and the fallback is chosen by the
+		// path, so a hub of the key would need it too.
 		dir := t.Dir
-		if dir == nil {
+		if dir == nil || t.Err != nil {
 			dir = &state.Dir{Path: t.Path, Key: t.Key}
 		}
 		fallback, err := dir.CheckFallbackSocket(d.o.Env, limit)
@@ -254,7 +259,7 @@ func (d *doctor) stateDir(t Target) {
 			d.line(resultError, "socket %s: %q is over the limit of %d bytes, and the fallback %q cannot be used: %s", label, sock, limit, fallback, errorClass(err))
 		}
 	}
-	if t.Dir == nil {
+	if t.Err != nil || t.Dir == nil {
 		return
 	}
 	recorded, ok, err := t.Dir.BoundSocketPath(limit)

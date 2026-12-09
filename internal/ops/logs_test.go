@@ -276,20 +276,42 @@ func TestLogsChoice(t *testing.T) {
 			t.Errorf("stderr = %q, want %q", errOut, want)
 		}
 	})
-	t.Run("current key with the record of another server", func(t *testing.T) {
+	t.Run("current key with the record of another server or root", func(t *testing.T) {
 		// The directory of the current key has no hub.log, and its meta.json
-		// (newer) is of another server: it is not ranked with the records of
-		// gh.
+		// (newer) is of another server, or of gh in another root: it is not
+		// ranked with the records of gh in this root.
+		for _, other := range []struct{ root, name string }{{"", "other"}, {"/elsewhere", "gh"}} {
+			f := newLogsFixture(t)
+			key := writeConfig(t, f.root, "gh", execConfig)
+			cur := openDir(t, f.home, key)
+			root := other.root
+			if root == "" {
+				root = f.root
+			}
+			m := newMeta(root, other.name, "exec", 4242, upstreamNone())
+			m.Started = started.Add(time.Hour)
+			writeMeta(t, cur, m)
+			// The log of the other record exists only where the current
+			// key does not look (hub.log of the current key would win).
+			f.hub(t, keyA, started, "mcp-repo-relay: record of gh\n")
+			out, errOut, code := f.run(t, LogsRequest{Selection: Selection{Root: f.root, Name: "gh"}})
+			if code != ExitOK || out != "mcp-repo-relay: record of gh\n" {
+				t.Errorf("record of %q in %q: logs = %d, %q, stderr %q", other.name, root, code, out, errOut)
+			}
+		}
+	})
+	t.Run("no record and no log", func(t *testing.T) {
+		// The directory of the current key has neither meta.json nor hub.log,
+		// and there is no other: no log wins, and the directory is told
+		// before the end.
 		f := newLogsFixture(t)
 		key := writeConfig(t, f.root, "gh", execConfig)
 		cur := openDir(t, f.home, key)
-		m := newMeta(f.root, "other", "exec", 4242, upstreamNone())
-		m.Started = started.Add(time.Hour)
-		writeMeta(t, cur, m)
-		f.hub(t, keyA, started, "mcp-repo-relay: record of gh\n")
 		out, errOut, code := f.run(t, LogsRequest{Selection: Selection{Root: f.root, Name: "gh"}})
-		if code != ExitOK || out != "mcp-repo-relay: record of gh\n" {
-			t.Errorf("logs = %d, %q, stderr %q", code, out, errOut)
+		want := `mcp-repo-relay: logs: the state directory of key ` + key + `: "` + cur.Path + `" (no record)` + "\n" +
+			`mcp-repo-relay: logs: no log of the server "gh" was found` + "\n"
+		if code != ExitIncomplete || out != "" || errOut != want {
+			t.Errorf("logs = %d, %q, stderr %q; want %d, no output, stderr %q", code, out, errOut, ExitIncomplete, want)
 		}
 	})
 	t.Run("no record and unassigned", func(t *testing.T) {

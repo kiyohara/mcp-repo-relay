@@ -108,7 +108,7 @@ func newPSRow(v *view) psRow {
 	// "?" when no answer was asked for or used, or for an older hub.
 	if h := v.health; h.answered() && h.hasActivity {
 		row.cells[5] = "-"
-		if !h.lastRequest.IsZero() {
+		if h.hadRequest {
 			row.cells[5] = timeText(h.lastRequest)
 		}
 	}

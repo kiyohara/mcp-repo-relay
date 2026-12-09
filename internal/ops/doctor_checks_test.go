@@ -107,6 +107,29 @@ func TestDoctorFallbackSocket(t *testing.T) {
 		}
 		requireLine(t, out, "error", "socket gh: ", "and so is the fallback", "use a shorter XDG_STATE_HOME or TMPDIR")
 	})
+	t.Run("state directory cannot be used", func(t *testing.T) {
+		// The error of the directory stays, and the fallback is still checked
+		// by its path: a hub of the key would need it too.
+		f := newDoctorFixture(t)
+		f.home = longHome(t)
+		tmp := shortTemp(t)
+		f.setEnv(t, append(baseEnv(f.home), "TMPDIR="+tmp))
+		key := writeConfig(t, f.root, "gh", execConfig)
+		dir := openDir(t, f.home, key)
+		if err := os.Chmod(dir.Path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, _, code := f.run(t, "")
+		if code != ExitIncomplete {
+			t.Errorf("doctor = %d, want %d:\n%s", code, ExitIncomplete, out)
+		}
+		requireLine(t, out, "error", "state directory gh: ", key, "it is not private to the user")
+		base := filepath.Join(tmp, fmt.Sprintf("mcp-repo-relay-%d", os.Geteuid()))
+		requireLine(t, out, "ok", "socket gh: ", "is over the limit of", `; the fallback "`+base+"/")
+		if strings.Contains(out, "socket-path") {
+			t.Errorf("doctor looked at the recorded socket of a directory that cannot be used:\n%s", out)
+		}
+	})
 }
 
 // TestDoctorStateHomeFirst: a state home that cannot be used ends doctor

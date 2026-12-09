@@ -64,7 +64,9 @@ const (
 // it shows, and every other key of the server, are written to o.Stderr, one
 // line each.
 //
-// A key is told with "(no record)" when its directory has no meta.json, and
+// When no log is chosen, every directory of the selection is told on
+// o.Stderr before that. A key is told with "(no record)" when its directory
+// has no meta.json, and
 // the directories that the selection could not assign are told on o.Stderr
 // too (Targets.Unassigned).
 //
@@ -106,6 +108,21 @@ func Logs(ctx context.Context, o Options, r LogsRequest) int {
 		code = ExitIncomplete
 	}
 	if chosen == nil {
+		// The directories that were looked at, so that a key without a
+		// record or a log is not left out.
+		for i := range t.List {
+			c := &t.List[i]
+			switch {
+			case c.Err != nil && c.Current != nil:
+				// Told with the problems above.
+			case c.Err != nil:
+				errLine(o.Stderr, "logs: the state directory of key %s cannot be used: %q: %s", c.Key, c.Path, errorClass(c.Err))
+			case c.Dir == nil:
+				errLine(o.Stderr, "logs: the state directory of key %s: %q (not created yet)", c.Key, c.Path)
+			default:
+				errLine(o.Stderr, "logs: the state directory of key %s: %q%s", c.Key, c.Path, c.recordNote())
+			}
+		}
 		errLine(o.Stderr, "logs: no log of the server %q was found", r.Name)
 		return ExitIncomplete
 	}

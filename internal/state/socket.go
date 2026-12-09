@@ -213,7 +213,7 @@ func (d *Dir) CheckFallbackSocket(env []string, limit int) (string, error) {
 	if err := checkNotReplaceable(dir, placeCheck{what: "check the socket directory"}); err != nil {
 		return path, err
 	}
-	info, err := os.Lstat(dir)
+	_, err := os.Lstat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		// ChooseFallbackSocket would make it with os.Mkdir, which needs the
@@ -235,9 +235,14 @@ func (d *Dir) CheckFallbackSocket(env []string, limit int) (string, error) {
 		return path, pathError("check the socket directory", dir, err)
 	}
 	// An existing name: ChooseFallbackSocket's Mkdir would end with EEXIST,
-	// and then come these checks.
+	// and then come these checks, in its order: the directories above, and
+	// then a new look at the directory itself.
 	if err := checkNotReplaceable(dir, placeCheck{what: "check the socket directory", mustExist: true}); err != nil {
 		return path, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return path, pathError("check the socket directory", dir, err)
 	}
 	if err := checkPrivateRealDir(dir, info); err != nil {
 		return path, err

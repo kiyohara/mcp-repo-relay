@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -114,12 +117,34 @@ func TestDockerPS(t *testing.T) {
 		}
 	})
 
-	t.Run("canceled_while_it_hangs", func(t *testing.T) {
-		// A docker ps that does not answer: the end of ctx kills its process
-		// group, and DockerPS returns.
+	t.Run("stdout_held_after_the_exit", func(t *testing.T) {
+		// docker ps prints a part of a list and exits with code 0, but a
+		// member of its group keeps stdout open: the wait gives up on stdout
+		// after WaitDelay, so what was kept may be a part of the list, and it
+		// must not be used as the list.
 		t.Parallel()
 		dir := t.TempDir()
-		env := Env{testDockerHangEnv + "=ps", testDockerWitnessEnv + "=" + dir}
+		killLeftGroup(t, dir, "ps")
+		env := Env{testDockerLeaveEnv + "=ps", testDockerWitnessEnv + "=" + dir}
+		out, err := DockerPS(context.Background(), fakeupstream.Executable(t), env, 1024, args...)
+		if err == nil || out != nil {
+			t.Fatalf("DockerPS = %q, %v; want an error", out, err)
+		}
+		if got, want := err.Error(), "the output of docker ps was not read to its end"; got != want {
+			t.Errorf("error = %q, want %q", got, want)
+		}
+		// The case is the one meant: the member still holds stdout.
+		requireAlive(t, "the member that holds stdout", witnessPath(dir, "linger"))
+	})
+
+	t.Run("canceled_while_it_hangs", func(t *testing.T) {
+		// A docker ps that does not answer, with a member of its group that
+		// has a witness of its own: the end of ctx kills the whole process
+		// group (not only its leader), and DockerPS returns.
+		t.Parallel()
+		dir := t.TempDir()
+		killLeftGroup(t, dir, "ps")
+		env := Env{testDockerHangEnv + "=ps", testDockerMemberEnv + "=1", testDockerWitnessEnv + "=" + dir}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		type result struct {
@@ -132,10 +157,12 @@ func TestDockerPS(t *testing.T) {
 			results <- result{out, err}
 		}()
 		witness := witnessPath(dir, "docker-ps")
-		// The gate: the hanging docker ps holds its witness lock. The deadline
-		// only bounds a failure.
+		member := witnessPath(dir, "linger")
+		// The gate: the hanging docker ps holds its witness lock, which it
+		// takes after it started the member, and the member holds its own.
+		// The deadline only bounds a failure.
 		deadline := time.Now().Add(20 * time.Second)
-		for !alive(witness) {
+		for !alive(witness) || !alive(member) {
 			if time.Now().After(deadline) {
 				t.Fatal("the hanging docker ps did not start")
 			}
@@ -148,9 +175,39 @@ func TestDockerPS(t *testing.T) {
 		case <-time.After(20 * time.Second):
 			t.Fatal("DockerPS did not return after the end of ctx")
 		}
+		// The caller's cancel and the 10 s limit of the command give the same
+		// error here (DockerPS looks at the caller's ctx first); the test
+		// does not tell them apart by time (a known limit).
 		if res.out != nil || !errors.Is(res.err, context.Canceled) {
 			t.Errorf("DockerPS = %q, %v; want an error that wraps context.Canceled", res.out, res.err)
 		}
 		requireGone(t, "the hanging docker ps", witness)
+		requireGone(t, "the member of its group", member)
+	})
+}
+
+// killLeftGroup ends, in the cleanup of t, the process group that a docker of
+// testDockerLeaveEnv or testDockerMemberEnv left (its id is in
+// <dir>/docker-<subcommand>.pgid), if its member is still alive. The group
+// exists as long as the member does, so its id cannot have been reused.
+func killLeftGroup(t *testing.T, dir, subcommand string) {
+	t.Helper()
+	t.Cleanup(func() {
+		member := witnessPath(dir, "linger")
+		if !alive(member) {
+			return
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "docker-"+subcommand+".pgid"))
+		if err != nil {
+			t.Errorf("the member of the docker group is alive, but its group id cannot be read: %v", err)
+			return
+		}
+		pgid, err := strconv.Atoi(string(data))
+		if err != nil || pgid < 2 || pgid == syscall.Getpgrp() {
+			t.Errorf("the group id of the docker group is not usable: %q", data)
+			return
+		}
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		requireGone(t, "the member of the docker group", member)
 	})
 }

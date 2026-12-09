@@ -80,6 +80,20 @@ func TestParseOps(t *testing.T) {
 		{args: []string{"doctor", "bad name", "--help"}, code: ExitOK},
 		{args: []string{"doctor", "bad name"}, code: ExitError, problem: `doctor: "bad name" is not a valid server name`},
 		{args: []string{"doctor", "gh", "lin"}, code: ExitError, problem: "doctor: unexpected arguments"},
+
+		// A name that is given is checked, also when it is empty: "" must
+		// not widen the selection as a name that is left out does.
+		{args: []string{"stop"}, want: opsRequest{command: "stop"}, ok: true},
+		{args: []string{"stop", ""}, code: ExitError, problem: `stop: "" is not a valid server name`},
+		{args: []string{"stop", "--all"}, want: opsRequest{command: "stop", sel: ops.Selection{All: true}}, ok: true},
+		{args: []string{"stop", "", "--all"}, code: ExitError, problem: `stop: "" is not a valid server name`},
+		{args: []string{"doctor"}, want: opsRequest{command: "doctor"}, ok: true},
+		{args: []string{"doctor", ""}, code: ExitError, problem: `doctor: "" is not a valid server name`},
+		{args: []string{"logs", "-f"}, code: ExitError, problem: "logs: a server name is needed"},
+		{args: []string{"logs", "", "-f"}, code: ExitError, problem: `logs: "" is not a valid server name`},
+		{args: []string{"ps", ""}, code: ExitError, problem: "ps: unexpected arguments"},
+		// --help still shows the usage, whatever the name.
+		{args: []string{"stop", "", "--help"}, code: ExitOK},
 	} {
 		var stderr bytes.Buffer
 		got, code, ok := parseOps(tt.args, &stderr)
@@ -102,6 +116,9 @@ func TestParseOps(t *testing.T) {
 			nameMistake := strings.Contains(tt.problem, `" is `)
 			if !strings.HasPrefix(stderr.String(), "mcp-repo-relay: "+tt.problem) || strings.Contains(stderr.String(), "Usage:") == nameMistake {
 				t.Errorf("parseOps(%q) wrote %q, want %q and the usage", tt.args, stderr.String(), tt.problem)
+			}
+			if nameMistake && strings.Count(stderr.String(), "\n") != 1 {
+				t.Errorf("parseOps(%q) wrote %q, want one line", tt.args, stderr.String())
 			}
 		}
 	}

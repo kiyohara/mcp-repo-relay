@@ -95,6 +95,12 @@ func runOps(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // even while its stdout is not read). After the end of ctx a write that w
 // has not taken goes on in its goroutine, with its own copy of the bytes;
 // nothing waits for it, and every later write fails at once.
+//
+// The rule: a canceled writer is used only when the process ends soon after
+// (the command returns its code and the process exits, which ends that
+// goroutine too). The write that hangs is not itself canceled, since an
+// io.Writer has no way to be, and the chunk being written when ctx ends may
+// never reach w. Nothing is added to make stdout a cancelable writer.
 type cancelWriter struct {
 	ctx context.Context
 	w   io.Writer
@@ -168,9 +174,12 @@ func parseOps(args []string, stderr io.Writer) (req opsRequest, code int, ok boo
 	// the flags: --help shows the usage whatever comes before it, and a
 	// help-like word that a flag takes as its value (--root --help) is that
 	// value, not a request for the usage.
-	name := ""
+	// nameGiven tells an empty argument ("") from no argument: a name that
+	// is given is checked, even when it is empty, so that "" never widens
+	// the selection to the whole repository.
+	name, nameGiven := "", false
 	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") && req.command != "ps" {
-		name = rest[0]
+		name, nameGiven = rest[0], true
 		rest = rest[1:]
 	}
 
@@ -198,7 +207,7 @@ func parseOps(args []string, stderr io.Writer) (req opsRequest, code int, ok boo
 	if flags.NArg() > 0 {
 		return usageError("unexpected arguments")
 	}
-	if name != "" && !state.ValidName(name) {
+	if nameGiven && !state.ValidName(name) {
 		return nameError(name)
 	}
 	req.sel.Name = name

@@ -54,6 +54,18 @@ const (
 	testDockerWitnessEnv = "UPSTREAM_TEST_DOCKER_WITNESS"
 )
 
+// testDockerLeaveEnv names a docker subcommand that prints a line, leaves a
+// member of its process group behind that keeps its stdout open (the
+// upstream-test-linger role, witness "linger"), and exits with code 0.
+// testDockerMemberEnv, set to "1", makes a hanging subcommand leave such a
+// member too, before it takes its own witness. Both write the id of their
+// process group to <witness dir>/docker-<subcommand>.pgid, for the cleanup of
+// the test (killLeftGroup).
+const (
+	testDockerLeaveEnv  = "UPSTREAM_TEST_DOCKER_LEAVE"
+	testDockerMemberEnv = "UPSTREAM_TEST_DOCKER_MEMBER"
+)
+
 // testChildLifetime ends a child that a failed test left behind.
 const testChildLifetime = 30 * time.Second
 
@@ -103,21 +115,67 @@ func runIfTestChild() {
 }
 
 func runIfHangingDocker() {
-	hang, ok := os.LookupEnv(testDockerHangEnv)
-	if !ok {
+	hang, hangSet := os.LookupEnv(testDockerHangEnv)
+	leave, leaveSet := os.LookupEnv(testDockerLeaveEnv)
+	if !hangSet && !leaveSet {
 		return
 	}
 	args := os.Args[1:]
-	if len(args) > 0 && slices.Contains(strings.Split(hang, ","), args[0]) {
+	switch {
+	case len(args) == 0:
+	case hangSet && slices.Contains(strings.Split(hang, ","), args[0]):
 		os.Exit(hangingDockerMain(args[0]))
+	case leaveSet && args[0] == leave:
+		os.Exit(leavingDockerMain(args[0]))
 	}
 	os.Exit(fakedocker.Main(args, os.Stdout, os.Stderr))
 }
 
+// leaveMember writes the id of this process group to
+// <witness dir>/docker-<subcommand>.pgid and starts the upstream-test-linger
+// role in this group, with this stdout and stderr; it is never waited for.
+func leaveMember(subcommand string) error {
+	dir := os.Getenv(testDockerWitnessEnv)
+	if dir == "" {
+		return fmt.Errorf("%s is not set", testDockerWitnessEnv)
+	}
+	pgid := filepath.Join(dir, "docker-"+subcommand+".pgid")
+	if err := os.WriteFile(pgid, []byte(strconv.Itoa(syscall.Getpgrp())), 0o600); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	member := exec.Command(exe, testLingerArg, "-witness", dir)
+	member.Env = []string{}
+	member.Stdout = os.Stdout
+	member.Stderr = os.Stderr
+	return member.Start()
+}
+
+// leavingDockerMain is a docker subcommand that prints a line, leaves a
+// member of its group that keeps stdout open, and exits with code 0.
+func leavingDockerMain(subcommand string) int {
+	if err := leaveMember(subcommand); err != nil {
+		fmt.Fprintln(os.Stderr, "leaving docker:", err)
+		return 1
+	}
+	fmt.Println("a-part-of-a-list")
+	return 0
+}
+
 // hangingDockerMain is a docker subcommand that never finishes: it ignores
-// SIGTERM, takes its witness lock and sleeps until its lifetime ends.
+// SIGTERM, leaves a member of its group if testDockerMemberEnv asks for one,
+// takes its witness lock and sleeps until its lifetime ends.
 func hangingDockerMain(subcommand string) int {
 	signal.Ignore(syscall.SIGTERM)
+	if os.Getenv(testDockerMemberEnv) == "1" {
+		if err := leaveMember(subcommand); err != nil {
+			fmt.Fprintln(os.Stderr, "hanging docker:", err)
+			return 1
+		}
+	}
 	held, err := holdWitness(os.Getenv(testDockerWitnessEnv), "docker-"+subcommand)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "hanging docker:", err)

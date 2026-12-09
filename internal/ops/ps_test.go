@@ -147,6 +147,32 @@ func TestPSHubPIDMismatch(t *testing.T) {
 	}
 }
 
+// TestPSLastRequestZeroTime: a last_request that is not empty is the time of
+// a request, also the zero time; only "" is "-".
+func TestPSLastRequestZeroTime(t *testing.T) {
+	home := stateHome(t)
+	setPIDs(t, nil)
+	for i, c := range []struct{ key, last string }{
+		{keyA, "0001-01-01T00:00:00Z"},
+		{keyB, ""},
+	} {
+		d := openDir(t, home, c.key)
+		writeMeta(t, d, newMeta("/r", "gh", "exec", 4242+i, execRunning(5000+i)))
+		holdLock(t, d)
+		serveHealth(t, d, http.StatusOK, health(hub.HealthOK, "gh", 4242+i, c.key, "exec", ptr(c.last)))
+	}
+	out, _, code := runPS(t, baseEnv(home))
+	if code != ExitOK {
+		t.Fatalf("ps = %d:\n%s", code, out)
+	}
+	p := parsePS(t, out)
+	for key, want := range map[string]string{keyA: "0001-01-01T00:00:00Z", keyB: "-"} {
+		if r := p.row(t, key); r[3] != "running" || r[5] != want {
+			t.Errorf("row %s = %q, want running with LAST REQUEST %q", key, r, want)
+		}
+	}
+}
+
 // TestPSSwap: the lock changes between the two looks (§5.4). The upstream of
 // meta.json is told as left only when both looks found the lock free.
 func TestPSSwap(t *testing.T) {
