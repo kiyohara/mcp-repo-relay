@@ -19,20 +19,31 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// The two paths the hub answers. Every other path is 404: the upstream may
+// The paths the hub answers. Every other path is 404: the upstream may
 // select tools by URL path, so forwarding arbitrary paths would bypass the
-// injected tool allowlist (README §10 D21). The relay uses them
+// injected tool allowlist (README §10 D21). The relay uses the first two
 // (docs/design/m2-relay.md §3.4).
 const (
 	// MCPPath is forwarded to the upstream.
 	MCPPath = "/mcp"
 	// HealthPath answers GET with [Health].
 	HealthPath = "/_relay/health"
+	// StopPath takes POST with {"key":"<key>"} and makes the hub stop
+	// (docs/design/m3-lifecycle.md §6.1). Only a hub that has
+	// RunOptions.RequestStop answers it; any other hub answers 404, as it
+	// does an unknown path.
+	StopPath = "/_relay/stop"
 )
+
+// maxStopBody is the largest body of a POST to [StopPath] that the hub reads
+// (docs/design/m3-lifecycle.md §6.1, §14). It is the limit of what the hub
+// takes; a sender keeps its own limit on what it reads of the answer.
+const maxStopBody = 1 << 10
 
 // RelayErrorHeader marks a response that the hub produced itself, as opposed
 // to one it passed on from the upstream. Its value is one of the Code*
@@ -62,7 +73,20 @@ const (
 	// CodeUpstreamNotVerified: 502, the owner check of the upstream's port
 	// failed; nothing was sent to the upstream.
 	CodeUpstreamNotVerified = "upstream_not_verified"
+	// CodeKeyMismatch: 409, the key in the body of a POST to StopPath is not
+	// the hub's key; the hub does not stop.
+	CodeKeyMismatch = "key_mismatch"
 )
+
+// StopStatus is the "status" of the 202 answer to a POST to [StopPath].
+const StopStatus = "stopping"
+
+// StopAnswer is the body of the 202 answer to a POST to [StopPath]: the hub
+// that accepted it, by its process id.
+type StopAnswer struct {
+	Status string `json:"status"` // StopStatus
+	PID    int    `json:"pid"`
+}
 
 // notVerifiedMessage is the message of the 502 upstream_not_verified.
 const notVerifiedMessage = "the hub could not verify that the upstream's port is held by the upstream"
@@ -216,7 +240,8 @@ type HealthUpstream struct {
 
 // Server is the HTTP side of the hub: it serves /mcp and /_relay/health on a
 // listener (a unix socket, see [ListenUnix]) and forwards /mcp to the
-// upstream with the injected headers.
+// upstream with the injected headers. When [Run] gives it
+// RunOptions.RequestStop, it also serves /_relay/stop (see serveStop).
 //
 // The Server reads the body of a /mcp request to the end before it sends
 // anything to the upstream, and forwards it with its length; it never
@@ -252,14 +277,18 @@ type Server struct {
 	// RunOptions.Clock before Serve). It is called under mu, and must not
 	// block.
 	clock func() (wall time.Time, mono time.Duration)
+	// requestStop is RunOptions.RequestStop (Run sets it before Serve, like
+	// clock). Nil: StopPath is answered as an unknown path.
+	requestStop func()
 
-	mu       sync.Mutex
-	draining bool                 // set by Drain, Shutdown and claimIdle; cleared only by unclaimIdle
-	claimed  bool                 // draining was set by claimIdle alone
-	failed   bool                 // a dial failed the owner check (ErrUpstreamNotVerified); never cleared
-	failedCh chan struct{}        // closed when failed is set
-	last     stamp                // the latest arrival or end of a counted request
-	flights  map[*flight]struct{} // the /mcp requests being forwarded
+	mu           sync.Mutex
+	draining     bool                 // set by Drain, Shutdown and claimIdle; cleared only by unclaimIdle
+	claimed      bool                 // draining was set by claimIdle alone
+	stopAccepted bool                 // a POST to StopPath called requestStop; never cleared
+	failed       bool                 // a dial failed the owner check (ErrUpstreamNotVerified); never cleared
+	failedCh     chan struct{}        // closed when failed is set
+	last         stamp                // the latest arrival or end of a counted request
+	flights      map[*flight]struct{} // the /mcp requests being forwarded
 
 	watchOnce sync.Once
 	stopOnce  sync.Once
@@ -571,7 +600,8 @@ func (s *Server) touchLocked() {
 // /mcp, whether the hub is idle now, and if it is, puts the Server into the
 // stopping state (as Drain does, without waiting: nothing is in flight) and
 // returns true. The hub is idle when no request is in flight, the Server is
-// not stopping, no dial failed the owner check, and timeout has passed since
+// not stopping, no dial failed the owner check, no stop was accepted on
+// StopPath (docs/design/m3-lifecycle.md §6.1), and timeout has passed since
 // the later of ready (when Run became ready) and the latest request (the
 // request on the same monotonic reading), by either clock
 // (docs/design/m3-lifecycle.md §4.4). The clock is read here, under the
@@ -581,7 +611,7 @@ func (s *Server) touchLocked() {
 func (s *Server) claimIdle(ready stamp, timeout time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.flights) > 0 || s.draining || s.failed {
+	if len(s.flights) > 0 || s.draining || s.failed || s.stopAccepted {
 		return false
 	}
 	if !idleSince(later(ready, s.last), stampOf(s.clock), timeout) {
@@ -654,7 +684,15 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == HealthPath:
 		rec.Header().Set("Allow", http.MethodGet)
 		refuseUnread(rec, r, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "the health endpoint accepts GET only")
+	case r.URL.Path == StopPath && s.stopEnabled() && r.Method == http.MethodPost:
+		s.serveStop(rec, r)
+	case r.URL.Path == StopPath && s.stopEnabled():
+		rec.Header().Set("Allow", http.MethodPost)
+		refuseUnread(rec, r, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "the stop endpoint accepts POST only")
 	case r.URL.Path != MCPPath:
+		// Also StopPath on a hub without RequestStop: the same answer as an
+		// unknown path, as an older hub gives (docs/design/m3-lifecycle.md
+		// §6.1).
 		refuseUnread(rec, r, http.StatusNotFound, CodeNotFound, "the hub serves "+MCPPath+" and "+HealthPath+" only")
 	case r.Method == http.MethodPost || r.Method == http.MethodGet || r.Method == http.MethodDelete:
 		s.forward(rec, r)
@@ -685,6 +723,113 @@ func (s *Server) serveHealth(w http.ResponseWriter) {
 		health.Status, status = HealthUpstreamExited, http.StatusServiceUnavailable
 	}
 	writeJSON(w, status, health)
+}
+
+// stopEnabled reports whether the Server answers StopPath: only with a
+// requestStop and a key to compare with (a hub without a key was not bound to
+// a state directory; docs/design/m3-lifecycle.md §6.1).
+func (s *Server) stopEnabled() bool {
+	return s.requestStop != nil && s.opts.Health.Key != ""
+}
+
+// stopBodyForm is the message of the 400 to a POST to StopPath whose body
+// does not have the one form it takes.
+const stopBodyForm = `the body must be one JSON object with one string field, "key"`
+
+// serveStop answers a POST to StopPath (docs/design/m3-lifecycle.md §6.1).
+// The request is not forwarded, gets no injected header, and is not counted
+// among the requests in flight.
+//
+// The body is read up to maxStopBody (413 beyond it) and must be
+// {"key":"<key>"} and nothing else (400; stopKey). A key other than the hub's is
+// answered with 409 key_mismatch, and the hub does not stop. Otherwise the
+// answer is 202 with [StopAnswer]. requestStop is called at most once: not
+// when an earlier request was accepted, the Server is stopping (Drain,
+// Shutdown or the idle claim), a dial failed the owner check, or the upstream
+// has exited. In those cases the end of the hub is decided already, and the
+// answer is 202 all the same. The marks are looked at and stopAccepted is set
+// under one lock; requestStop is called outside of it.
+//
+// Neither the answer nor the log has a byte of the request or the text of an
+// error of encoding/json: the refusals have fixed messages, and only the
+// debug line of the request (logRequest, with the method as a fixed word) is
+// logged.
+func (s *Server) serveStop(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > maxStopBody {
+		// Refused before a byte of the body is read.
+		refuseTooLarge(w, stopTooLargeMessage)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStopBody))
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		refuseTooLarge(w, stopTooLargeMessage)
+		return
+	case err != nil:
+		refuse(w, http.StatusBadRequest, CodeBadRequest, "the request body could not be read")
+		return
+	}
+	key, ok := stopKey(body)
+	if !ok {
+		refuse(w, http.StatusBadRequest, CodeBadRequest, stopBodyForm)
+		return
+	}
+	if key != s.opts.Health.Key {
+		refuse(w, http.StatusConflict, CodeKeyMismatch, "the key is not the key of this hub; it does not stop")
+		return
+	}
+
+	s.mu.Lock()
+	decided := s.stopAccepted || s.draining || s.failed || s.upstreamExited()
+	if !decided {
+		s.stopAccepted = true
+	}
+	s.mu.Unlock()
+	if !decided {
+		s.requestStop()
+	}
+	writeJSON(w, http.StatusAccepted, StopAnswer{Status: StopStatus, PID: s.opts.Health.PID})
+}
+
+var stopTooLargeMessage = fmt.Sprintf("the request body is larger than %d bytes, the most the stop endpoint accepts", maxStopBody)
+
+// stopKey returns the key of a body of the form {"key":"<key>"}: valid UTF-8,
+// one JSON object whose one member is "key" (by that exact name, once), a
+// string, with nothing but white space after it.
+//
+// The body is read token by token, in that order: decoding it into a map
+// would merge a member that comes twice into one (the last wins), and
+// encoding/json replaces invalid UTF-8 in a string with U+FFFD, so a broken
+// body could be compared as a key instead of being refused.
+func stopKey(body []byte) (string, bool) {
+	if !utf8.Valid(body) {
+		return "", false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return "", false
+	}
+	if tok, err := dec.Token(); err != nil || tok != "key" {
+		return "", false
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return "", false
+	}
+	// Not a string: null, a number, a bool, or the start of an object or an
+	// array.
+	key, ok := tok.(string)
+	if !ok {
+		return "", false
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return "", false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return "", false
+	}
+	return key, true
 }
 
 // forward reads the body of a /mcp request and hands the request to the
@@ -1027,13 +1172,19 @@ func forwardFailure(ctx context.Context, err error) string {
 
 // logRequest writes one debug line per request: method, path on the hub,
 // status, duration and the X-Relay-Error code. Never header values, the query
-// or the body (README §7).
+// or the body (README §7). For StopPath, the method is a fixed word
+// (stopMethodWord): any token is a method that net/http takes, so its bytes
+// are the sender's (docs/design/m3-lifecycle.md §6.1, §10.2).
 func (s *Server) logRequest(r *http.Request, rec *statusRecorder, start time.Time) {
 	if !s.log.Enabled(r.Context(), slog.LevelDebug) {
 		return
 	}
+	method := r.Method
+	if r.URL.Path == StopPath {
+		method = stopMethodWord(method)
+	}
 	attrs := []slog.Attr{
-		slog.String("method", r.Method),
+		slog.String("method", method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", rec.status),
 		slog.Duration("duration", time.Since(start)),
@@ -1045,6 +1196,18 @@ func (s *Server) logRequest(r *http.Request, rec *statusRecorder, start time.Tim
 		attrs = append(attrs, slog.Bool("aborted", true))
 	}
 	s.log.LogAttrs(r.Context(), slog.LevelDebug, "request", attrs...)
+}
+
+// stopMethodWord is method as logRequest writes it for StopPath: one of the
+// methods of net/http's constants, by its exact name, and "other" for
+// anything else.
+func stopMethodWord(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:
+		return method
+	}
+	return "other"
 }
 
 // statusRecorder remembers the status of a response for the log. The

@@ -166,6 +166,19 @@ type RunOptions struct {
 	// errors it returns name only the state that could not be recorded
 	// (errors.Is and errors.As still reach the error of OnUpstream).
 	OnUpstream func(UpstreamRecord) error
+
+	// RequestStop is called, when not nil, at most once, when the Server
+	// accepts POST /_relay/stop (§6.1). The cli passes it only to a hub that
+	// it has bound to its state directory and whose socket is that directory's
+	// (§5.2); it is the cancel of the ctx
+	// it gives Run, behind the one "stopping" state that its signal handling
+	// shares. When nil, the Server answers /_relay/stop with 404, as it does
+	// an unknown path.
+	//
+	// (Sections of docs/design/m3-lifecycle.md.) It is called from a
+	// goroutine of the Server, and must not block for long: the 202 is
+	// written after it returns. A hub without Key answers 404 as well.
+	RequestStop func()
 }
 
 // UpstreamRecord is a state of the upstream for [RunOptions.OnUpstream].
@@ -586,8 +599,9 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 	if clock == nil {
 		clock = systemClock
 	}
-	// Before Serve, like maxBody: the Server reads it only while it serves.
+	// Before Serve, like maxBody: the Server reads them only while it serves.
 	srv.clock = clock
+	srv.requestStop = o.RequestStop
 	l, err := ListenUnix(o.SocketPath)
 	if err != nil {
 		canceled := ctx.Err() != nil
