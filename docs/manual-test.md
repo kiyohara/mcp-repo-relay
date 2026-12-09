@@ -514,7 +514,7 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
 
 - **本物の `op` は、ユーザーの確認を得てから呼ぶ**（CLAUDE.md）。token の値を、画面、ログ、記録に出さない。
 - E2E リポジトリへの write を伴う手順は、ここには置かない（README §12 の M4 の E2E で扱う）。
-- 終わったら、起動した hub を止める。M3 の版の relay が起動した hub は、リポジトリのフォルダで `mcp-repo-relay stop <name>` を実行して止める（README §8。下の §6 の #53）。`/_relay/stop` を受けない hub（M2 の版の hub など。`stop` は `cannot stop: ...` と終了コード 2 を返す）は、signal で止めるしかない。**記録か health の `pid` だけを根拠に signal を送らない**（pid は使い回されうる。404 の答えも、直前にその pid が health に答えたことまでしか示さない）。送ってよいのは、その手順で自分が起動した hub を、起動のときから特定していて、送る直前にも次を照らせたときだけ: health の `pid`（`curl -s --unix-socket "<state dir>/hub.sock" http://hub/_relay/health`。socket が代わりの置き場所にあるときは、state dir の `socket-path` に書かれたパス）と、`meta.json` があればその `hub_pid` が同じ。`ps -p <pid> -o lstart=,comm=` の開始時刻が、その手順で hub を起動した時刻の後で近く、実行ファイルが `mcp-repo-relay`。`/usr/sbin/lsof -a -p <pid> -d 3 -Fn` の `n` の行が、その state dir の `hub.lock` を指す（hub は fd 3 で lock を持つ。README §6.2）。照らせたら SIGTERM を1回だけ送る（SIGKILL は送らない）。照らせなければ送らず、記録する。state dir は README §6.1。`hub.lock` は消さない。
+- 終わったら、起動した hub を止める。M3 の版の relay が起動した hub は、リポジトリのフォルダで `mcp-repo-relay stop <name>` を実行して止める（README §8。下の §6 の #53）。`/_relay/stop` を受けない hub（M2 の版の hub など。`stop` は `cannot stop: ...` と終了コード 2 を返す）は、signal で止めるしかない。**記録か health の `pid` だけを根拠に signal を送らない**（pid は使い回されうる。404 の答えも、直前にその pid が health に答えたことまでしか示さない）。送ってよいのは、その手順で自分が起動した hub を、起動のときから特定していて、送る直前にも次を照らせたときだけ: health の `pid`（`curl -s --unix-socket "<state dir>/hub.sock" http://hub/_relay/health`。socket が代わりの置き場所にあるときは、state dir の `socket-path` に書かれたパス）と、`meta.json` があればその `hub_pid` が同じ。`ps -p <pid> -o lstart=,comm=` の開始時刻（ローカルの時刻。起動の前に `date` で控えた時刻と比べる）が、その手順で hub を起動した時刻の後で近く、実行ファイルが `mcp-repo-relay`。`/usr/sbin/lsof -a -p <pid> -d 3 -Fn` の `n` の行が、その state dir の `hub.lock` を指す（hub は fd 3 で lock を持つ。README §6.2）。照らせたら SIGTERM を1回だけ送る（SIGKILL は送らない）。照らせなければ送らず、記録する。state dir は README §6.1。`hub.lock` は消さない。
 
 ### 確かめる項目
 
@@ -638,6 +638,7 @@ killhub() {
 - `records` の `meta.json` の `hub_pid` が hub の pid、`upstream` の `pid` が upstream（偽 upstream）の pid。`ps` の行の欄には hub の pid がない（残りの知らせの字下げの行には `hub pid <pid>` が出る）。
 - `upstate <pid>` の `held` は、その upstream が lock を持っている（動いている）こと。`free` は lock が空いたこと（ふつうは終わったことを示すが、終わった理由や、pid がないことの証明ではない）。`error: ...` は、lock を見られなかったこと（`held` とは別）。lock のファイルは消えない。
 - `hubcheck` と `killhub` は、#54 のためのもの。照らすのは、`meta.json` の `hub_pid`、health の `pid`、実行ファイル（`ps -o comm`）、fd 3 が、この state dir の `hub.lock` であること（`lsof`。引数と環境は出さない）。開始時刻（`ps -o lstart`）は、目で、`send` の前に控えた時刻の後であることを確かめる。
+- 時刻は、どこでも `date`（ローカルの時刻）で控える。`ps -o lstart` もローカルの時刻（タイムゾーンの表示はない）、`hub.log` の `time=` はローカルの時刻に offset が付いた形。`meta.json` の `started`、`ps` の `STARTED` と `LAST REQUEST` は UTC（`Z` つき）。比べるときは、そろえてから比べる。
 - 以下で、`<key>` は state dir の名前（16 桁の16進）、`<state dir>` は `$XDG_STATE_HOME/mcp-repo-relay/<key>`。macOS の `/tmp` は `/private/tmp` への symlink なので、`REPO`（`git` が返す realpath）と `lsof` のパスには `/private/tmp/...` が出る。
 
 ### 53. `ps`、`doctor`、`logs`、`stop` を、動いている hub で見る
@@ -676,7 +677,7 @@ killhub() {
 
 ### 54. kill -9 の後の復旧と、残りの知らせ
 
-1. `mkconf 30m`（#53 のままなら不要）。`"$B/mcp-repo-relay" ps` で、この key の hub が動いていない（`running` の行がない）ことを確かめ、`date -u` で時刻を控えてから `send`（stderr に `starting the hub for "srv"` の行が出ること。この relay が、この専用の state home に hub を起動した）。`records` で `hub_pid`（`<H>`）と upstream の `pid`（`<U>`）を、`ps` で `<key>` を控える。
+1. `mkconf 30m`（#53 のままなら不要）。`"$B/mcp-repo-relay" ps` で、この key の hub が動いていない（`running` の行がない）ことを確かめ、`date` で時刻を控えてから `send`（stderr に `starting the hub for "srv"` の行が出ること。この relay が、この専用の state home に hub を起動した）。`records` で `hub_pid`（`<H>`）と upstream の `pid`（`<U>`）を、`ps` で `<key>` を控える。
 2. `killhub <key> <H>`（照らしが全部通り、開始時刻が 1 で控えた時刻の後であることを目で確かめて `yes` を打ったときだけ、kill -9 が送られる。`not killed` なら、ここで止めて記録する）。
 3. `upstate <U>`、`ps -p <U> -o lstart=,comm=`
 4. `"$B/mcp-repo-relay" ps; echo "exit=$?"`
@@ -706,9 +707,9 @@ killhub() {
 
 ### 55. idle の後の終了
 
-1. `"$B/mcp-repo-relay" stop`（前の hub を止める。前の config の key の `not running` の行も出てよい）。`mkconf 2m`（config が変わるので、別の key になる）、`send`。時刻（`date -u`）と、`ps` の、この key（`<key>`）、`records` の、この key の upstream の `pid`（`<U>`）と `hub_pid` を控える（hub が終わると、`meta.json` から upstream の pid が消える）。idle の行の数を控える: `"$B/mcp-repo-relay" logs srv | grep -c 'stopping the hub because it was idle'`。
+1. `"$B/mcp-repo-relay" stop`（前の hub を止める。前の config の key の `not running` の行も出てよい）。`mkconf 2m`（config が変わるので、別の key になる）、`send`。時刻（`date`）と、`ps` の、この key（`<key>`）、`records` の、この key の upstream の `pid`（`<U>`）と `hub_pid` を控える（hub が終わると、`meta.json` から upstream の pid が消える）。idle の行の数を控える: `"$B/mcp-repo-relay" logs srv | grep -c 'stopping the hub because it was idle'`。
 2. 2 分 30 秒ほど待つ（目安: `idle_timeout` 2 分 + 見張りの間隔、`idle_timeout` の 1/4 で 30 秒。見張りの時刻と後始末の時間は保証されない）。その間に `ps` を見てもよい（`running`。`LAST REQUEST` は 1 の時刻）。
-3. 次を、この順で見て、それぞれの実時刻（`date -u`）を書き留める。
+3. 次を、この順で見て、それぞれの実時刻（`date`）を書き留める。
    1. `"$B/mcp-repo-relay" logs srv | grep 'stopping the hub because it was idle'`（1 で控えた数より1つ多い。増えた行が、今回の idle の行）。
    2. `lockstate "$(sdir <key>)/hub.lock"`（`free`）。
    3. `records`（この key の `meta.json` の `upstream` の `state` が `"none"`）。
@@ -725,7 +726,7 @@ killhub() {
 
 ### 56. Mac の眠りと idle（README §6.3 の時計。D84）
 
-#55 の 1 の後（`idle_timeout` 2 分）、すぐに Mac を 10 分ほど眠らせる（アップルメニューの「スリープ」）。起きたら、起きた時刻（`date -u`）を控えて、#55 の 3 を行う。
+#55 の 1 の後（`idle_timeout` 2 分）、すぐに Mac を 10 分ほど眠らせる（アップルメニューの「スリープ」）。起きたら、起きた時刻（`date`）を控えて、#55 の 3 を行う。
 
 - 見ること: 今回の idle の行が1つ増え、その `time=` が、眠る前の、期限（1 の時刻 + 2 分）より前でないこと。起きてから、その行の時刻と、lock が空いた時刻、`none` になった時刻を、それぞれ書き留める（起きてから 30 秒ほど、が目安。見張りの時刻は保証されない）。
 - ログからは、どちらの時計（壁時計か monotonic）で idle になったかは分からない（README §6.3 は、眠りの間は monotonic が進まない見込みで、壁時計の差で idle になると書く。その見込みを、この時刻の記録で確かめる材料にする）。
@@ -746,9 +747,9 @@ killhub() {
 
 1. `"$B/mcp-repo-relay" stop; echo "exit=$?"`。どの key も `stopped: ...` か `not running: ...` で、`exit=0` であることを確かめる（そうでなければ、ここで止めて記録する）。
 2. `touch "$D/obs/stop"`（`$D/obs` を使う偽 upstream は、すべて終わる）。
-3. 観測の lock が全部空くのを待つ（`$D/obs` に `.lock` のファイルが1つもなければ飛ばす）。次を、`held` と `error` の行がなくなるまで、少し置いて繰り返す（`error` が続けば、止めて記録する）:
+3. 観測の lock が全部空くのを待つ。次を、`held` と `error` の行がなくなるまで、少し置いて繰り返す（何も出なければ、lock のファイルはない。`error` が続けば、止めて記録する）:
    ```sh
-   for f in "$D"/obs/*.lock; do [ -f "$f" ] && echo "$f: $(lockstate "$f")"; done
+   find "$D/obs" -maxdepth 1 -type f -name '*.lock' | while IFS= read -r f; do echo "$f: $(lockstate "$f")"; done
    ```
 4. 作業用のフォルダが、ここで作ったものであることを確かめてから消す:
    ```sh
