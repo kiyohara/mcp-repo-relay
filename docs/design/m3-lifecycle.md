@@ -11,7 +11,7 @@ M3（README §12）の設計。M1 の `docs/design/m1-hub.md`、M2 の `docs/des
 - 名前: U1〜U4 はユーザーの決定、O-1〜O-3 はオーケストレーターの決定、Y1〜Y10 は判断点（§13）、N1〜N6 は README §11 の項目（前の版の U1〜U6）、P1 などは実装の PR（§12）。
 - 本物の Docker、本物の `op`、MCP host を使う確かめは、手順だけを書く（§11.6）。README と、このメモ以外の文書は、この PR では変えない。README に入れる変更は §16。
 - **確定: 2026-12-09（M3 の実装が main に入った）。** このメモの設計は、実装の仕様として閉じた。main に入った PR: P1 が #73、P2 が #76、P3 が #75、P4 が #74（どれも 2026-12-08）、P5a が #77（2026-12-08）、P10 が #78、P7a が #79、P7b が #80（どれも 2026-12-09。日付は日本時間）。完了条件のテスト（P9。§11.1）は、別の PR で進めている。README には、§16 の変更を P8 で入れた（README §12 の M3 の「完了」は、P9 の後）。
-- **直し: 2026-12-09（実装での決めを注として足した。文書だけ）。** 本文は書き換えず、該当の節の末尾に「**実装での決め（PR #nn）:**」の注を足した。正は main のコード、PR の本文、そのコメント（レビューの記録とオーケストレーターの決め）の順。足した節: §3.1〜§3.5、§4.2、§4.4、§5.2〜§5.4、§7.1〜§7.6、§8.2、§11.1、§11.4、§15.3、§16。
+- **直し: 2026-12-09（実装での決めを注として足した。文書だけ）。** 本文は書き換えず、該当の節の末尾に「**実装での決め（PR #nn）:**」の注を足した。正は main のコード、PR の本文、そのコメント（レビューの記録とオーケストレーターの決め）の順。足した節: §3.1〜§3.5、§4.2、§4.4、§5.2〜§5.4、§7.1〜§7.6、§8.2、§11.1、§11.4、§11.6、§15.3、§16。1回目のレビューの後、これらの注をコードに合わせて直した（§16 の注）。
 
 ## 0. 対応表
 
@@ -357,7 +357,7 @@ func (d *Dir) BoundSocketPath(limit int) (path string, ok bool, err error)
   - `Started` は UTC で書く。`dropped` は `math.MaxInt` で止まる（そこからは「少なくとも」の意味）。
   - `List` は、key の形の名前（16 桁の小文字の16進）の symlink を、`Err` つきの項目として返す。フォルダでないもの（通常のファイル）は並べない。`<home>/mcp-repo-relay` が `Open` の確かめに通らなければ、`List` が誤りを返す。
   - `ProbeLock` は、開けない `hub.lock` を `Lstat` で分ける（socket や、他人の通常のファイルは `LockInvalid`。途中の誤りは error）。
-  - `SetAside` は、行き先が FIFO、元のファイルの hard link、他人のファイルのときも、何も変えずに失敗する。脇に置いた名前は `meta.json.rejected` と `leftovers.rejected`（公開の定数はない）。`CarryOver` は `leftovers` を読み直し、読めなければ何も書かずに誤りを返す。
+  - `SetAside` は、行き先が FIFO、元のファイルの hard link、他人のファイルのときも、何も変えずに失敗する。脇に置いた名前は `meta.json.rejected` と `leftovers.rejected`（公開の定数はない）。`CarryOver` は、前の記録がない、または upstream が none なら、何も読み直さず何も書かない。持ち越すものがあるときだけ `leftovers` を読み直し、読めなければ何も書かずに誤りを返す。
   - 分かっている限り: `internal/state` の誤りの鎖には、記録から読んだパスが残りうる（呼ぶ側は型と分類だけを出す。M3 の後の候補。§15.3）。
 - **実装での決め（PR #79）:** `(*Dir).CheckFallbackSocket(env []string, limit int) (string, error)` を足した。`ChooseFallbackSocket` と同じ確かめを同じ順で行い、作らず、書かず、変えない（`Mkdir` の代わりに、親があってフォルダで、`access(2)` で書きと検索ができることを確かめる）。`d` はまだない state dir でもよい。記録 `socket-path` を書けるかは言わない。`doctor` が使う（§7.5）。
 
@@ -416,10 +416,10 @@ type HealthActivity struct {
 - cli の `stopOnSignals` と `RequestStop` は、止まり始めの状態を1つ共有する（いまの goroutine の中の `stopping` を、両方から見える1つに移す）。先に来たほうが cancel を呼び、後のものは何もしない（signal は D44 の2回目以降と同じに warn、要求は何も書かない）。cli の側の変更は P10（§12）が持つ。
 - **実装での決め（PR #78）:**
   - 公開の名前を足した: `StopPath`（`"/_relay/stop"`）、`CodeKeyMismatch`（`"key_mismatch"`）、`StopStatus`（`"stopping"`）、`StopAnswer`（202 の本文の型）。本文の上限は unexported な `maxStopBody`（1 KiB）。
-  - 本文は、`key` がちょうど1つの JSON の object だけ（正しい UTF-8 で、token ごとに読む。`"key"` は大文字小文字を区別して1回、null でない文字列。その後は空白だけ）。ほかは 400。
+  - 本文は、`key` がちょうど1つの JSON の object だけ（正しい UTF-8 で、token ごとに読む。`"key"` は大文字小文字を区別して1回、null でない文字列。その後は空白だけ）。ほかは 400。1 KiB を超える本文は 413（`Content-Length` で分かれば読む前に）。key が合わなければ 409。key が合えば 202 で、`requestStop` を呼ぶのは、hub の終わりがまだ決まっていないとき（前の受け付け、`Drain`、idle の claim、確認の失敗、upstream の終了のどれもないとき）だけ。決まっていても 202 を返す。
   - `/_relay/stop` の debug のログのメソッドは、`net/http` の9つのメソッドの名前か `other` の固定の語（送り手の書いたバイト列を写さない）。
-  - cli は、結びつけが済み、定義を parse でき、`BoundSocketPath` が誤りなく返したパスが自分の `--socket` と同じときだけ `RequestStop` を渡す。止まり始めの状態は `atomic.Bool` で signal と共有する。受け付けた要求にログの行はなく、`Run` が signal のときと同じ `stopping the hub` の行を出す。
-  - 分かっている限り: latch 済みでまだ server に届いていない確認の失敗は見えない（§6.1 のとおり）。202 から `Drain` までの間、health は `ok` で、`/mcp` は転送される。`/mcp` と知らないパスの debug のログは、送り手のメソッドとパスをそのまま写す（M3 の後の候補。§15.3）。1 KiB と時間は測っていない。
+  - cli は、結びつけが済み、定義を parse でき、`BoundSocketPath` が誤りなく返したパスが自分の `--socket` と同じときだけ `RequestStop` を渡す。止まり始めの状態は `atomic.Bool` で signal と共有する。受け付けた要求に固有のログの行はない。止まり始めを決めた要求のときだけ、`Run` が signal のときと同じ `stopping the hub` の行を出す（202 ごとに停止の行が出るとは限らない）。
+  - 分かっている限り: latch 済みでまだ server に届いていない確認の失敗は見えない（§6.1 のとおり）。202 から `Drain` までの間、health は `ok` のことがあり、`/mcp` は転送されうる（どちらも保証されない）。`/mcp` と知らないパスの debug のログは、送り手のメソッドとパスをそのまま写す（M3 の後の候補。§15.3）。1 KiB と時間は測っていない。
 - **実装での決め（PR #75）:** `Server.Activity` のコメントを §4.2 の定義にそろえた。health の `last_request` は、秒までの RFC 3339（UTC）。
 
 ### 3.3 `internal/upstream`
@@ -445,7 +445,7 @@ type SpawnInfo struct {
 - いまの `StartExec` と `StartDocker` は、ready を待ってから戻り、pid は package の中にある。失敗のときは、自分で止めてから戻り、止まったと確かめられなければ `ErrLeftBehind` を包む。`cmd.Start` の前の誤り（引数の検証、終わった ctx）と `cmd.Start` の失敗では、何も起動していない【読: `internal/upstream/exec.go` の `startExec`、`docker.go` の `startDocker` とそのコメント】。hub は `SpawnInfo` を `UpstreamRecord` に写して `OnUpstream` を呼ぶ（hub の型を upstream が import すると循環する）。
 - pid の「ある / ない」の確かめ（§2.2 の signal 0 か `/proc`・libproc）は `internal/ops` の unexported な関数に置き、upstream の package には足さない。
 - **実装での決め（PR #74）:** `OnSpawn` は `cmd.Start` の後、port、ready、持ち主の確認の前に、ctx がどうでも呼ばれる。何も起動しなかったときは呼ばれない。`StageRecord` は 7（`record`）。その `StartError` の文言は固定で、フックの error の文を出さない（`Err` と `Unwrap` では残る）。
-- **実装での決め（PR #79）:** `DockerPS(ctx context.Context, dockerPath string, env Env, keep int, args ...string) ([]byte, error)` を足した（`doctor` の `docker ps` 用。§5.4、§7.5）。`docker ps <args>` だけを、絶対パスの `dockerPath` で、`env` を環境の全部として、自分の process group で、`DockerCommandTimeout` と ctx の短いほうの間だけ実行し、その後は group に SIGKILL。stderr は捨て、stdout は `keep` バイトまで。誤りは固定の語と終了コードだけで、docker の出力を持たない。終了コード 0 でも stdout を終わりまで読めなければ、固定の失敗（`the output of docker ps was not read to its end`）。分かっている限り: 共有の Docker の実行が、leader を回収した後に、その process group に signal を送りうる隙間がある（PR #79 の K1。M3 の後の候補。§15.3）。
+- **実装での決め（PR #79）:** `DockerPS(ctx context.Context, dockerPath string, env Env, keep int, args ...string) ([]byte, error)` を足した（`doctor` の `docker ps` 用。§5.4、§7.5）。`docker ps <args>` だけを、絶対パスの `dockerPath` で、`env` を環境の全部として、自分の process group で、`DockerCommandTimeout`（10 秒）と ctx の短いほうの間だけ実行し、その後は group に SIGKILL を送って回収する（10 秒は1回の実行の予算で、kill と回収を含む実時間の上限ではない）。stderr は捨て、stdout は `keep` バイトまで。誤りは docker の出力を持たない（固定の語と終了コードのほか、起動の OS の error、ctx の原因、出力の上限の値は含みうる）。終了コード 0 でも stdout を終わりまで読めなければ、固定の失敗（`the output of docker ps was not read to its end`）。分かっている限り: 共有の Docker の実行が、leader を回収した後に、その process group に signal を送りうる隙間がある（PR #79 の K1。M3 の後の候補。§15.3）。
 
 ### 3.4 `internal/procenv`
 
@@ -506,8 +506,9 @@ func CompletePath(env []string, dirs []string) []string
 - **実装での決め（PR #75）:**
   - `claimIdle` は引数の `now` を取らない（`claimIdle(ready, timeout)`）。flight、`draining`、確認の失敗を見た後に、`s.mu` の中で自分の時計を読む。upstream の終了は見ない（オーケストレーターの決め。`select` の優先で扱う）。
   - 終わりの理由は、`select` の直後に取った状態から、純関数（`decideEnd`）で決める。見張りの goroutine を待つ間に取り消しが来ても、決めた終わりは変えない。
-  - idle 以外が勝ったときは、`unclaimIdle` で、claim だけが立てた `draining` を戻す（`Drain` と `Shutdown` が立てたものは戻さない）。そのため、後始末の間に来た要求は `shutting_down` でなく、`upstream_exited`、`upstream_not_verified`、dial の失敗のどれかを受ける。
-  - idle の固定の行の前に、`Shutdown` に加えて listener を明示して閉じる。idle を claim した後に `Serve` が失敗したら `PhaseListen`。
+  - idle 以外が勝ったときは、`unclaimIdle` で、claim だけが立てた `draining` を戻す（`Drain` と `Shutdown` が立てたものは戻さない）。そのため、`Drain` のない道（upstream の終了、確認の失敗）では、後始末の間に来た要求は `shutting_down` でなく、`upstream_exited`、`upstream_not_verified`、dial の失敗のどれかを受ける。`Drain` のある道（取り消し、`Serve` の失敗）では、idle 以外でも、`Drain` の間は `shutting_down` を受ける。
+  - idle の固定の行の前に、`Shutdown` に加えて listener を明示して閉じる。idle で起きた後に見た `Serve` の誤りは、WARN の行（`the server stopped with an error`）になり、結果は変えない。`Serve` の終わりで起きた（idle で起きていない）ときは `PhaseListen`。
+  - idle の判定は、どちらかの時計の差が期限に達したら（`>=`）。見張りの間隔は `max(10ms, min(timeout/4, 30s))`。確認の失敗が勝ったときの終了コードは、後始末が済めば 3、済まなければ 4。
   - 分かっている限り: claim と別の起きる理由が同じ瞬間だと、`draining` が一瞬立ち、その間の要求は 503 `shutting_down` を受ける。darwin の monotonic の時計（`mach_absolute_time`）が眠りの間に進まないことは、読んだだけ【推】。
 
 ### 4.5 止め方（O-3 の I1）
@@ -562,7 +563,7 @@ func CompletePath(env []string, dirs []string) []string
   - それ以外（kill -9、`ErrLeftBehind`、記録を書く前に終わった）では pending か running のまま残り、次の hub が持ち越す。
 - hub が終わっても、プログラムは `meta.json` を消さない（`stop <name>` と `logs <name>` が、config を直した後の古い hub を root と名前で選ぶのに使う。README §8 の「cwd の repo の全 hub」）。
 - **実装での決め（PR #77）:**
-  - 結びつけの確かめ（この順。どれかに通らなければ、固定の1行を出し、何も書かず、何も起動せずに 1。誤りは `--state-dir:` で始まる）: パスが絶対で clean で、最後の名前が `--key`。`state.Lookup(<パスの2つ上>, --key)` の `Path` がそのパス（1つ上のフォルダの名前は `mcp-repo-relay`。state home は環境からでなく、パスから求める）。`--lock-fd` の file と `<state-dir>/hub.lock` が同じ dev と inode。**`hub.lock` が、このユーザーの通常のファイル**（`ProbeLock` が受け入れるのと同じ範囲。§3.1。オーケストレーターの決め）。`hub.lock` がない、`Lstat` できないときも 1。`state.ResolveRoot(".")` の root から計算し直した key が `--key`。
+  - 結びつけの確かめ（この順。どれかに通らなければ、`mcp-repo-relay: hub: --state-dir: ...` の固定の1行を出して 1。記録を書かず、子を起動しない。その前に PATH の補完の INFO の行を書くことはある。記録と `/_relay/stop` の可否は、state dir、lock、key、socket の結びつきだけで決まり、前景か、親の pid か、では区別しない）: パスが絶対で clean で、最後の名前が `--key`。`state.Lookup(<パスの2つ上>, --key)` の `Path` がそのパス（1つ上のフォルダの名前は `mcp-repo-relay`。state home は環境からでなく、パスから求める）。`--lock-fd` の file と `<state-dir>/hub.lock` が同じ dev と inode。**`hub.lock` が、このユーザーの通常のファイル**（`ProbeLock` が受け入れるのと同じ範囲。§3.1。オーケストレーターの決め）。`hub.lock` がない、`Lstat` できないときも 1。`state.ResolveRoot(".")` の root から計算し直した key が `--key`。
   - **定義を parse できない hub は、結びつけだけを確かめ、記録を読み書きしない**（定義の誤りは `hub.Run` が出す。1）。
   - 記録の `name` は実際の名前（`--name`、なければ `--config` の名前の部分）。`root` は `ResolveRoot(".")`。
   - pending の失敗は、ctx を見ずに 1（`PhasePrecondition`）。running の失敗（`StageRecord`）は 2（確かめられなければ 4）。none を書けなかったときは、WARN の固定の行（`the end of the upstream could not be recorded; the next hub will report it as possibly left running`）だけで、終了コードは変えない。取り消しの見本は、none を書く前（出力を閉じた直後）に取る。
@@ -595,7 +596,7 @@ func CompletePath(env []string, dirs []string) []string
   - `ps` と `doctor` の行の文（PR #79）: exec の pid が「ある」ときは `exec: upstream pid <pid> exists (it may be another process that reused the pid); to tell whether it is the upstream, look at its start time and command name with: ps -p <pid> -o lstart=,comm=`。docker は `the container is not checked (doctor checks it)`（`ps`）。exec の pending は `exec: an upstream whose pid is unknown may be running`。`doctor` の「記録のコンテナ」は `it is the recorded container, on the current Docker` に、README の §7 の行を指す固定の案内を添える。
   - lock が2回の見方の間に「ない」と「空き」の間で変わったとき、持たれていたものが空いたときも「分からない」。どちらも `ps` は 2。`leftovers` の項目は、そのときも出す（PR #79）。
   - `doctor` の `docker ps` の出力は 64 KiB まで。key の合わない行、切れた出力、重なった名前は、全体を「分からない」にする（PR #79）。
-  - `stop` の終わりの読み（§7.3 の 5）: 2回の見方の間に lock が変わったか、見られなかったときは、`it cannot be told whether it is left (from meta.json; <why>): ...` の固定の行を出す（終了コードは 0 のまま）。新しい hub が別の pid で答えたときも同じ。同じ記録（hub の pid と `started`）を `leftovers` から出したときは、`meta.json` の分を省く（1回だけ出す。PR #80）。
+  - `stop` の終わりの読み（§7.3 の 5）: 2回の見方の間に lock が変わったか、見られなかったときは、`it cannot be told whether it is left (from meta.json; <why>): ...` の固定の行を出す（終了コードは 0 のまま）。新しい hub が別の pid で答えたことは、`ps` の `metaOther` と違って、それだけではこの行を出さない（出すのは、前後の lock の見え方が食い違ったか、見られなかったときだけ。そのときは、別の pid の答えがあっても出す）。同じ記録（hub の pid と `started`）を `leftovers` から出したときは、`meta.json` の分を省く（1回だけ出す。PR #80）。
 
 ### 5.5 完了条件と、記録されない場合
 
@@ -660,7 +661,7 @@ func CompletePath(env []string, dirs []string) []string
   - health の確かめは、本文を指し示しの欄で decode し、`status`、`pid`、`key`、`upstream.kind` があって型が合うこと、`activity` があるなら形が正しいこと（`last_request` が空か RFC 3339、`in_flight` が 0 以上）。M2 の hub の答えも通る。pid は 2 から `math.MaxInt32` まで（外れれば「分からない」）。
   - 答えは3つに分ける: 使える、使えない（1バイトでも受けた後に失敗した。`unknown`）、答えがない（1バイトも受けない。`busy`）。
   - pid の確かめは signal 0: nil か `EPERM` なら「ある」、`ESRCH` なら「ない」、ほかは「分からない」。
-  - 選ぶ範囲に入るかもしれないが、誰のものか分からない state dir（使えない state dir と、`meta.json` を使えない state dir で、今の config の key でないもの）は、選ばずに、key とパスを添えた知らせの行だけを出す（`... it cannot be told whose it is`。何もしない。終了コードは変えない）。選んだ state dir に記録がなければ `(no record)`。
+  - 選ぶ範囲に入るかもしれないが、誰のものか分からない state dir（使えない state dir と、`meta.json` を使えない state dir で、今の config の key でないもの）は、選ばずに、key とパスを添えた知らせの行だけを出す（`... it cannot be told whose it is`。何もしない。終了コードは変えない）。選んだ state dir に記録がなければ `(no record)`、`meta.json` を使えなければ `(its meta.json cannot be used: <分類>)` の注（`stop` では、今の定義の key の、既にある state dir だけに付く）。
   - `<name>.toml` がないのは「定義がない」。あって読めない（フォルダを含む）のは、問題の行。
 
 ### 7.2 `ps`
@@ -678,7 +679,7 @@ func CompletePath(env []string, dirs []string) []string
   - 記録の `hub_pid` と health の `pid` の食い違いは、upstream が none であることや lock の変化より先に知らせる。
   - lock が2回の見方の間に「ない」と「空き」の間で変わったとき、持たれていたものが空いたときは `unknown`（どちらも終了コード 2）。
   - `LAST REQUEST` は、確かめた答えが「要求がない」と言ったときだけ `-`。ほかの答えのない場合（聞いていない、答えない、古い hub）は `?`。`LOG` の大きさは `12B`、`1.5KiB` の形で、ファイルがなければ `-`。時刻は UTC の RFC 3339。
-  - 503 の `stopping` と `upstream_exited` は、どちらも `stopping` と出す。stdout か stderr に書けなければ 2。
+  - 503 の `stopping` と `upstream_exited` は、どちらも `stopping` と出す。stdout か stderr に書けなければ 2（前提の誤りの 1 は、出力に失敗しても 1 のまま）。
 
 ### 7.3 `stop`
 
@@ -705,10 +706,11 @@ func CompletePath(env []string, dirs []string) []string
   - 期限は、待つ段ごと（Y4 の待ち、503 の見回り、送ってから後）に、段の入口で1回だけ作る。pause と health の要求は、その段の残りの時間で切る。期限の時かその後に見たものからは、送信にも「止まった」「終わった」にも進まず、その段は期限で終わる。Y4 の期限は、送る直前まで引き継ぎ、socket を見つけた後にもう一度確かめる。
   - 期限の値: 送った時から `StopBudget(kind)` + 10 秒（既定で exec 38 秒、docker 58 秒）。Y4 の待ちは `StartBudget(cfg)` + 5 秒で、待つ行に `waiting up to 2m11s for it to answer`（既定の exec。docker は `2m20s`）の形で出す。
   - 答えの `X-Relay-Error` は `Header.Values` で読む。202 はその欄がない（空の値もあるに数える）ときだけ。404 と 409 は、値がちょうど1つで、その code と合うときだけ。
-  - 行は stderr に `mcp-repo-relay: stop: key <key> (server <name>): ` で始まる（名前が分からなければ `key <key>: `）。今の定義の key の state dir に記録がなければ、ラベルの後に `(no record)`。Y4 の待つ行はすぐに出し、ほかは state dir ごとにまとめて出す。
-  - 対象が1つもなければ、`no state directory of the selection was found; nothing was sent` の1行で 0。
+  - 行は stderr に `mcp-repo-relay: stop: key <key> (server <name>): ` で始まる（名前が分からなければ `key <key>: `）。今の定義の key の、既にある state dir に記録がなければ、ラベルの後に `(no record)`（`meta.json` を使えなければ `(its meta.json cannot be used: <分類>)`）。Y4 の待つ行はすぐに出し、ほかは state dir ごとにまとめて出す。全体の行（定義の問題、誰のものか分からない dir、対象がない）は、key の接頭辞なしで `mcp-repo-relay: stop: ` の後に続く。
+  - 「動いていない」は、state dir がない（`(the state directory "<path>" does not exist)`、終わりの読みをしない）、`hub.lock` のファイルがない（`(the file hub.lock was not seen)`）、lock が空いている、で文が分かれる。
+  - 対象が1つもなければ、`no state directory of the selection was found; nothing was sent` の1行。終了コードは、定義の問題があれば 2、なければ 0。
   - 送るのは、keep-alive なし、redirect に従わない、`Expect` なしの、新しい transport で。
-  - 分かっている限り（PR #80 の本文）: 202 の奇妙な形は Go の decoder の読みに従う。SIGINT は ctx の取り消しにならない（受けた要求の効き目は残る）。重なりと入れ替わりのテストは偽の hub で行った。結果が分からないときは lock だけを見て、「止まった」とは言わない。HTTP は、段の入口で残っていた時間で切る。
+  - 分かっている限り（PR #80 の本文）: 202 の奇妙な形は Go の decoder の読みに従う。SIGINT は ctx の取り消しにならない（受けた要求の効き目は残る）。重なりと入れ替わりのテストは偽の hub で行った。結果が分からないときは、lock と、lock が空いていなければ health を見る（もう一度 POST はしない）。lock が空いても「止まった」とは言わず、結果がどうでも 2。HTTP は、段の入口で残っていた時間で切る。
 
 ### 7.4 `logs`
 
@@ -717,8 +719,8 @@ func CompletePath(env []string, dirs []string) []string
 - 読み: `state.OpenPrivate`。`-f` は、開いた fd から、200ms ごとに増えた分を書く（M3 は回転しないので、開き直さない）。SIGINT、SIGTERM で終わる。
 - **既定で出すもの 〔Y8 = (b)〕:** hub が自分で書いた行だけ。slog の text の行（`time=` で始まる）のうち、msg が `upstream output` の行を除き、msg が `reading a secret failed` の行からは `detail` の欄を落とす【読: `internal/hub/run.go` の `msgUpstreamOutput`、`msgSecretFailed` の行の `detail`】。`mcp-repo-relay: ` で始まる行は残す。ほかの形のない行（runtime の出力など）と、欄を読めない行は除く。欄は、引用された値も含めて1行を全部読んでから分ける。`-f` は、終わりの改行のない行を、分けられるまで持つ。`--raw` で全部。この絞り込みは、出る量を減らすもので、出したものに secret がないことは保証しない（§10.2）。
 - **実装での決め（PR #79）:**
-  - 既定で通すのは、`msg` の欄がちょうど1つの slog の行だけ（引用のない値の読み方は token の決まりに従い、どちらとも読める行は全体を落とす）。1 MiB（`maxLogLine`）を超える行は、終わりまで落とす。
-  - 選んだ log は stderr に `mcp-repo-relay: logs: the log of the hub of key <key>: "<path>"`、ほかの候補は `mcp-repo-relay: logs: another hub of the server has key <key>: "<path>"` の1行ずつ。log が1つも選ばれないときは、選んだ範囲の state dir を1つずつ（key、パス、`(no record)` か `(not created yet)`）出してから、`mcp-repo-relay: logs: no log of the server "<name>" was found` で 2。
+  - 既定で通すのは、`msg` の欄がちょうど1つの slog の行（引用のない値の読み方は token の決まりに従い、どちらとも読める行は全体を落とす）と、`mcp-repo-relay: ` で始まる行。1 MiB（`maxLogLine`）を超える行は、終わりまで落とす。
+  - 選んだ log は stderr に `mcp-repo-relay: logs: the log of the hub of key <key>: "<state dir>/hub.log"`、ほかの候補は `mcp-repo-relay: logs: another hub of the server has key <key>: "<state dir>"` の1行ずつ（パスは、選んだものは `hub.log`、ほかは state dir。どちらにも §7.1 の記録の注が付きうる）。log が1つも選ばれないときは、選んだ範囲の state dir を1つずつ（key、パス、`(no record)` か `(not created yet)`）出してから、`mcp-repo-relay: logs: no log of the server "<name>" was found` で 2。
   - `-f` は、開いた fd から 200ms ごとに読む。stdout が読まれなくても、SIGINT と SIGTERM で終わる。
 
 ### 7.5 `doctor`
@@ -735,12 +737,12 @@ func CompletePath(env []string, dirs []string) []string
 - 出力: stdout。§10.2 の決まり。何も消さない。
 - **実装での決め（PR #79）:**
   - 行の形は `ok   `、`warn `、`error` の5文字の後に空白と文。
-  - 4 の代わりの置き場所は、`hub.sock` が収まらない state dir なら、まだない dir と使えない dir も含めて、どれもパスで `CheckFallbackSocket`（§3.1）で確かめる（オーケストレーターの決め）。使えなければ `error`。収まる dir は `fits` の1行だけ。
+  - 4 の代わりの置き場所は、`hub.sock` が収まらない state dir なら、まだない dir と使えない dir も含めて、どれもパスで `CheckFallbackSocket`（§3.1）で確かめる（オーケストレーターの決め）。使えなければ `error`。収まる dir は `fits` の1行だけ（state dir そのものが使えなければ、その誤りの行だけで、`fits` の行は出さない）。
   - Docker に問い合わせる key は、今の定義の kind か、記録（`meta.json`、`leftovers` の項目）のどれかの kind が docker のもの（state dir がない、upstream が none、記録にコンテナがない場合も）。`docker` が見つからなければ、その key に `the containers of the key cannot be asked for: docker is not in PATH`（`warn`）。
   - 「記録のコンテナ」の行は `... it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used`。ほかは `the current Docker daemon does not show the container (another daemon may have it)`、`it cannot be told whether the container exists (...)`、`the container "<name>" is not in the records (...)`。
   - state home は、確かめの前に置いて並べる。置けない、使えないときは stderr だけに出して 1（§7.6 の「state home が使えない」）。repo root が分からないときも 1。
   - exec の `command` が見つからない行は、値を出さない（`upstream.command was not found in PATH, or is not an executable file`）。
-  - stdout か stderr に書けなければ 2。
+  - stdout か stderr に書けなければ 2（ただし、前提の誤りの 1 は、出力に失敗しても 1 のまま）。
   - 分かっている限り: `access(2)` は実 UID で見る。`CheckFallbackSocket` は記録 `socket-path` を書けるかを言わない。health の欄の名前は大文字小文字を区別せずに一致し、重なった欄も受ける（Go の `encoding/json`。形を偽る同じ UID の hub への備えは足さない。D33）。
 
 ### 7.6 終了コード（O の Y6。§13.2）
@@ -753,7 +755,7 @@ func CompletePath(env []string, dirs []string) []string
 
 - 対象が複数なら、2 > 0 で強いほうを返す。`doctor` の config の誤りは、1 でなく `error` の行（2）。
 - `ps` の `unknown` と、読めない config を 2 にしたのは、このメモの決め（§14）。
-- **実装での決め（PR #79、#80）:** 明示の空の名前（`stop ""` など）と `ps gh --help` は 1（§3.5 の注）。`ps`、`doctor` は、stdout か stderr に書けなければ 2。`stop` の対象が1つもないときは 0（§7.3 の注）。`stop` の「待つ間に lock が放された」も 0。
+- **実装での決め（PR #79、#80）:** 明示の空の名前（`stop ""` など）と `ps gh --help` は 1（§3.5 の注）。`ps`、`doctor`、`stop` は、stdout か stderr に書けなければ 2（`ps` と `doctor` の前提の誤りの 1 は、1 のまま）。`logs` は、診断の stderr に書けないことだけでは 2 にしない（log を写せなかったときは 2）。`logs` は、古い log を出せても、今の定義の問題か、候補の問題があれば 2。`stop` の対象が1つもないときは、定義の問題がなければ 0、あれば 2（§7.3 の注）。`stop` の「待つ間に lock が放された」も 0。
 
 ### 7.7 消すもの
 
@@ -772,7 +774,7 @@ func CompletePath(env []string, dirs []string) []string
 
 - relay の `git` の解決も補った PATH になる（M2-7）。末尾に足すので、狭い PATH に `/usr/bin/git` があれば、そちらが先（D20 の引き換えのまま）。
 - `PATH=`（空）や PATH がない環境: hub と relay 自身の解決は、もとから空と相対の要素を使わない【読: `internal/procenv/procenv.go` の `LookPath`】。補完の後は、子に渡す PATH が空でなくなる。exec の `[inject.env]` の `PATH`（D38）には補完を当てない。
-- **実装での決め（PR #73）:** 足すフォルダがないとき（テストの `completeDirs` が空のときを含む）は、ない PATH はないまま（§3.4 の注）。hub は、実際に足したときだけ `level=INFO msg="added directories at the end of PATH"` の行を出し、欄は `added=`。relay は行を出さない。`internal/cli` の `TestMain` は、どの役でも最初に `completeDirs` を空にし、補完のテストは専用の子の役で行う。分かっている限り: GUI から起動した host では試していない（M4）。
+- **実装での決め（PR #73）:** 足すフォルダがないとき（テストの `completeDirs` が空のときを含む）は、ない PATH はないまま（§3.4 の注）。hub は、実際に足したときだけ `level=INFO msg="added directories at the end of PATH"` の行を出し、欄は `added=`。relay は行を出さない。relay が起動した hub は、relay が補った環境を受けるので、ふつうは何も足さず、この行もない。この行は、`--state-dir` の結びつけより前に出ることがある。`internal/cli` の `TestMain` は、どの役でも最初に `completeDirs` を空にし、補完のテストは専用の子の役で行う。分かっている限り: GUI から起動した host では試していない（M4）。
 
 ### 8.3 テストの差し替えの口
 
@@ -879,6 +881,11 @@ func CompletePath(env []string, dirs []string) []string
 3. **眠りと idle（macOS。〔Y3 = (c)〕）:** `idle_timeout = "2m"` で hub を起動し、Mac を 10 分ほど眠らせる。起きた後、idle の行の時刻が、起きた時刻の直後（見張りの間隔、30 秒以内）であること。時刻を手で戻す確かめは、システムの設定の変更なので行わない。
 4. **GUI の host での PATH の補完:** M4（README §12 の M4）。host が起動した relay と hub で、補ったフォルダの `docker` が使われることを見る。`op://` を使う確かめは本物の `op` を呼ぶので、ユーザーの確認が要る（D18）。端末から実行した `doctor` は、host の環境を見ない。
 5. **`hub.log` の量:** M4（U3）。本物の host で使った後の大きさを記録し、回転を決める材料にする。
+
+- **P8 で手順書に入れた形（2026-12-09。`docs/manual-test.md` の §6）:** exec の 1 と 3 は #53〜#56（偽 upstream。いま行える）、docker の 1、2、4、5 は #57〜#60（M4）。オーケストレーターの決め（§15.3）。
+  - 1 の kill -9 は、記録か health の pid だけを根拠にしない。専用の state home に、自分で起動した hub（起動の行を見る）に限り、送る直前に、`meta.json` の `hub_pid`、health の `pid`、実行ファイル、fd 3 が、その state dir の `hub.lock` であることを照らし、開始時刻を目で確かめてから送る。kill の直後の手がかりは `meta.json` にあり、`leftovers` は次の結びつけた hub が起動してからできる。M3 の知らせには `docker rm -f` が出ないが、hub のログには、hub 自身の後始末の `docker rm -f did not confirm ...` の WARN が出うる（D97）。
+  - 3 の時間（2 分 30 秒、起きた後の 30 秒）は目安で、見張りの時刻と後始末の時間は保証されない（§4.4 の注）。idle の行は、listener を閉じた後、upstream を止めて記録を書く**前**に出る。今回の idle の行、lock の解放、`upstream.state=none` を、この順に見て、実時刻を書き留める。ログからは、どちらの時計で idle になったかは分からない。
+  - 4 は、`op://` のない定義で行い、補ったフォルダにだけある `docker` が relay を通して使えることを見る。relay が起動した hub は補った環境を受けるので、`hub.log` に `added directories at the end of PATH` の行は出ない（§8.2 の注）。5 の大きさは `doctor` で読む（きれいに止まった key は `ps` に出ない）。
 
 ### 11.7 macOS
 
@@ -1126,6 +1133,7 @@ func CompletePath(env []string, dirs []string) []string
 
 - M4: §11.6 の 1〜5。`hub.log` の量と回転（U3）。`doctor` の起動試験（U4）。`idle_timeout` の既定（30 分）が実際の使い方に合うか。
 - M5: 版の食い違い（M2-20）。`/_relay/stop` のない古い hub は、`stop` が「止められない」と pid を出すだけなので、配布の文書に案内を書く。macOS のランナー（N4）。state dir や記録を消すコマンドが要るか（§7.7）。
+- **手で行う確かめの配分（2026-12-09、オーケストレーターの決め）:** Mac の眠り（§11.6 の 3）と、exec の kill -9（§11.6 の 1 の exec）は、偽 upstream で、M3 の間に行える（手順書の #53〜#56）。本物の Docker と GUI の host などの #57〜#60（§11.6 の 1 の docker、2、4、5）は M4。上の「§11.6 の 1〜5」は、このうちの #57〜#60 の分。README §12 の M3 と M4 にも書いた。
 - **実装での決め（PR #73〜#80 の「分かっている限り」から。M3 の後の候補）:** README §12 の M4 に未決として書いた（P8）。`internal/state` の誤りの鎖に記録から読んだパスが残る（PR #76）。共有の Docker の実行が、leader を回収した後に、その process group に signal を送りうる（PR #79 の K1）。`/mcp` と知らないパスの debug のログが、送り手のメソッドとパスをそのまま写す（PR #78）。health と 202 の答えの欄の名前が大文字小文字を区別せずに一致し、重なった欄も受ける（PR #79、#80。形を偽る同じ UID の hub への備えは足さない。D33）。op のモックに子の終わりを見る口、host の確認のスクリプトの改善、`docs/design/m1-hub.md` の 413 の注（M2 からの持ち越し）。
 
 ## 16. README に入れる変更（P8 で入れる）
@@ -1175,7 +1183,8 @@ func CompletePath(env []string, dirs []string) []string
 | §12 の M4 | — | 足す: `hub.log` の量を測って回転を決める、`doctor` の起動試験、§11.6 の手順 | U3、U4 |
 | §14.1 | PATH の補完が入ったら、補うフォルダを差し替える | 差し替えの口の名前（`completeDirs`）と、`TestMain` が空にすること | O-3 の H1 |
 
-- **P8 で入れた（2026-12-09）:** どの行も README に入れた。D の番号は D76〜D98（README §10）。行ごとの入れた所と、実装に合わせて変えた点は、P8 の PR の本文。実装に合わせて変えた主な点: §8 の `ps` の `SERVER` は記録だけから（§7.2 の注）。`doctor` の案内が指す README の行の名前は「残った upstream（upstreams left behind）」（§7 の表の行）。§12 の M3 の「完了」と、P9 の自動テストの記録は、P9 が main に入った後に足す（保留）。
+- **P8 で入れた（2026-12-09）:** どの行も README に入れた。D の番号は D76〜D98（README §10）。行ごとの入れた所と、実装に合わせて変えた点は、P8 の PR の本文。実装に合わせて変えた主な点: §8 の `ps` の `SERVER` は記録だけから（§7.2 の注）。`doctor` の案内が指す README の行の名前は「残った upstream（upstreams left behind）」（§7 の表の行）。§12 の M3 の「完了」と、P9 の自動テストの記録は、P9 が main に入った後に足す（保留）。§12 の M4 の行の「§11.6 の手順」は、#57〜#60 の分だけを M4 に置いた（#53〜#56 は M3 の間に行える。§15.3 の注）。完了条件の「消し方の案内」は、README では「見分け方の案内」とした（M3 の知らせは消すコマンドを出さず、`doctor` だけが README §7 を指し、`ps` と `stop` は `doctor` を指す。§5.5 の本文は変えていない）。
+- **1回目のレビュー（Codex）の後の直し（2026-12-09）:** README と手順書を、コードに合わせて直した。新しい D のうち、D77、D79、D81、D82、D83、D84、D87、D88、D93、D97 の理由と言い方を直した（結論は変えていない）。このメモは、§3.1、§3.2、§3.3、§4.4、§5.2、§5.4、§7.1〜§7.6、§11.6、§15.3、§16 の注を直すか足した（本文は変えていない）。
 
 ## 17. 確かめたこと
 
