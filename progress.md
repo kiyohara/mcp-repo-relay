@@ -43,6 +43,14 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 14:40。JST。`date` で確かめた）: P7b（`m3-ops-stop`。`stop` コマンドの本体）の実装が終わり、draft PR #80 になった（head `bfe52b5`、tree `2f37c45`、親は `bd9765e`。3 コミット、どれも署名あり。6 ファイル、+1,959/−23。製品のコードは `internal/ops/stop.go` だけ。作者 `a2963f1f870d748c2`、worktree `.claude/worktrees/agent-a2963f1f870d748c2`。作者の文脈は、途中で圧縮が起き、いまは 11 万ほど）。Codex の1回目を出した（`a5977841aa24bf7fa`。問い A〜I）。CI は実行中。**
+
+- **P7b の作者が決めた点（Codex の答えを見て確定）:** (1) 割り当てられない dir は、知らせの行だけ（終了コードを変えない）。(2) 対象が 0 のときは、1行と終了コード 0。(3) Y4 の待ちの間に hub が終わったら、終わりの読みも行う。(4) POST の結果が分からないときは、lock だけを見て、「stopped」と言わず、常に 2。(5) Y4 の待ちの間に、使えない health か不正な lock を見たら、すぐ 2。(6) 404 と 409 は、`X-Relay-Error` の code も合うときだけ。202 にそのヘッダがあれば、結果は分からない。(7) Y4 の余裕 5 秒は、cli の値の写し。(8) `--all` の表示の名前は `meta.json` から。
+- **限り（作者）:** 重ねた stop と入れ替わりのテストは、偽の hub（テストの中の HTTP の server）だけ。本物の hub では確かめていない（`internal/cli/main_test.go` に口が要るため）。P7a の仮のテスト（`TestStopNotImplemented`）を消し、`TestOpsCommands` の stop の期待を替えた。
+- P9 への申し送り: 行の形は `mcp-repo-relay: stop: key <key> (server <name>): ` で始まる。終了コードは、対象ごとに 0 か 2 の最大。テストの部品は `stopClock`、`pidTable`、`fakeStopHub`、`stopSetup`、`stopEnv`。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 13:51。JST。`date` で確かめた）: PR #79（P7a）は、ユーザーの確認（「merge する」。`ps` の `SERVER` 欄の変更と、`stop` が P7b まで仮の答えであることを伝えたうえで）を得て、main に入った（`bd9765e`。main の中身は、合わせて確かめた tree `c79bc17` と、`progress.md` を除いて同じ。リモートのブランチと、合わせ用の worktree は消した）。**P7b（`m3-ops-stop`。`stop` コマンドの本体）のワーカーを起動した（`a2963f1f870d748c2`。依頼文は `.git/orch-notes/briefs/M3-P7b.md`）。** main の CI（`bd9765e`。run 48231540031）は成功（2026-12-09 の 13:56 に読んだ）。**
 
 - **M3 の残り:** P7b（実装中）→ P9（完了条件のテスト。T-idle と T-kill9）→ P8（README、手順書、メモの確定）。
