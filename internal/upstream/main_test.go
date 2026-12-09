@@ -58,9 +58,10 @@ const (
 // member of its process group behind that keeps its stdout open (the
 // upstream-test-linger role, witness "linger"), and exits with code 0.
 // testDockerMemberEnv, set to "1", makes a hanging subcommand leave such a
-// member too, before it takes its own witness. Both write the id of their
-// process group to <witness dir>/docker-<subcommand>.pgid, for the cleanup of
-// the test (killLeftGroup).
+// member too, before it takes its own witness. The member ends once the file
+// <witness dir>/linger.stop exists (stopLeftMember), or when its lifetime
+// runs out: no signal is sent to it, nor to the group, whose leader is
+// reaped already.
 const (
 	testDockerLeaveEnv  = "UPSTREAM_TEST_DOCKER_LEAVE"
 	testDockerMemberEnv = "UPSTREAM_TEST_DOCKER_MEMBER"
@@ -126,28 +127,24 @@ func runIfHangingDocker() {
 	case hangSet && slices.Contains(strings.Split(hang, ","), args[0]):
 		os.Exit(hangingDockerMain(args[0]))
 	case leaveSet && args[0] == leave:
-		os.Exit(leavingDockerMain(args[0]))
+		os.Exit(leavingDockerMain())
 	}
 	os.Exit(fakedocker.Main(args, os.Stdout, os.Stderr))
 }
 
-// leaveMember writes the id of this process group to
-// <witness dir>/docker-<subcommand>.pgid and starts the upstream-test-linger
-// role in this group, with this stdout and stderr; it is never waited for.
-func leaveMember(subcommand string) error {
+// leaveMember starts the upstream-test-linger role in this process group,
+// with this stdout and stderr, and with the stop file
+// <witness dir>/linger.stop (lingerStopPath); it is never waited for.
+func leaveMember() error {
 	dir := os.Getenv(testDockerWitnessEnv)
 	if dir == "" {
 		return fmt.Errorf("%s is not set", testDockerWitnessEnv)
-	}
-	pgid := filepath.Join(dir, "docker-"+subcommand+".pgid")
-	if err := os.WriteFile(pgid, []byte(strconv.Itoa(syscall.Getpgrp())), 0o600); err != nil {
-		return err
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	member := exec.Command(exe, testLingerArg, "-witness", dir)
+	member := exec.Command(exe, testLingerArg, "-witness", dir, "-stop-file", lingerStopPath(dir))
 	member.Env = []string{}
 	member.Stdout = os.Stdout
 	member.Stderr = os.Stderr
@@ -156,8 +153,8 @@ func leaveMember(subcommand string) error {
 
 // leavingDockerMain is a docker subcommand that prints a line, leaves a
 // member of its group that keeps stdout open, and exits with code 0.
-func leavingDockerMain(subcommand string) int {
-	if err := leaveMember(subcommand); err != nil {
+func leavingDockerMain() int {
+	if err := leaveMember(); err != nil {
 		fmt.Fprintln(os.Stderr, "leaving docker:", err)
 		return 1
 	}
@@ -171,7 +168,7 @@ func leavingDockerMain(subcommand string) int {
 func hangingDockerMain(subcommand string) int {
 	signal.Ignore(syscall.SIGTERM)
 	if os.Getenv(testDockerMemberEnv) == "1" {
-		if err := leaveMember(subcommand); err != nil {
+		if err := leaveMember(); err != nil {
 			fmt.Fprintln(os.Stderr, "hanging docker:", err)
 			return 1
 		}
@@ -349,13 +346,22 @@ func testChildMain(args []string) int {
 	}
 }
 
+// lingerStopPath is the stop file of the member that a docker of
+// testDockerLeaveEnv or testDockerMemberEnv leaves in dir.
+func lingerStopPath(dir string) string {
+	return filepath.Join(dir, "linger.stop")
+}
+
 // testLingerMain is the upstream-test-linger role: a process that outlives
 // its parent and keeps writing to the stdout it inherited. It takes its
-// witness lock, prints "linger pid=<pid>", and then "tick" every 20ms.
+// witness lock, prints "linger pid=<pid>", and then "tick" every 20ms. With
+// -stop-file it ends with status 0 once that file exists (looked at with each
+// tick); without it, only its lifetime or a signal ends it.
 func testLingerMain(args []string) int {
 	flags := flag.NewFlagSet(testLingerArg, flag.ContinueOnError)
 	ignoreTerm := flags.Bool("ignore-term", false, "ignore SIGTERM")
 	witnessDir := flags.String("witness", "", "directory of the witness lock files")
+	stopFile := flags.String("stop-file", "", "end with status 0 once this file exists")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -376,6 +382,11 @@ func testLingerMain(args []string) int {
 
 	deadline := time.Now().Add(testChildLifetime)
 	for time.Now().Before(deadline) {
+		if *stopFile != "" {
+			if _, err := os.Stat(*stopFile); err == nil {
+				return 0
+			}
+		}
 		_, _ = fmt.Println("tick")
 		time.Sleep(20 * time.Millisecond)
 	}

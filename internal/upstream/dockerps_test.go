@@ -7,9 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -124,7 +122,7 @@ func TestDockerPS(t *testing.T) {
 		// must not be used as the list.
 		t.Parallel()
 		dir := t.TempDir()
-		killLeftGroup(t, dir, "ps")
+		stopLeftMember(t, dir)
 		env := Env{testDockerLeaveEnv + "=ps", testDockerWitnessEnv + "=" + dir}
 		out, err := DockerPS(context.Background(), fakeupstream.Executable(t), env, 1024, args...)
 		if err == nil || out != nil {
@@ -135,7 +133,7 @@ func TestDockerPS(t *testing.T) {
 		}
 		// The case is the one meant: the member took its witness and still
 		// holds stdout (a slow start is waited for; the deadline only bounds
-		// a failure). The cleanup then ends its group.
+		// a failure). The cleanup then ends it through its stop file.
 		member := witnessPath(dir, "linger")
 		deadline := time.Now().Add(20 * time.Second)
 		for !alive(member) {
@@ -152,7 +150,9 @@ func TestDockerPS(t *testing.T) {
 		// group (not only its leader), and DockerPS returns.
 		t.Parallel()
 		dir := t.TempDir()
-		killLeftGroup(t, dir, "ps")
+		// Only if DockerPS failed to kill the group: the member ends through
+		// its stop file, and the hanging docker ps through its lifetime.
+		stopLeftMember(t, dir)
 		env := Env{testDockerHangEnv + "=ps", testDockerMemberEnv + "=1", testDockerWitnessEnv + "=" + dir}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -195,28 +195,20 @@ func TestDockerPS(t *testing.T) {
 	})
 }
 
-// killLeftGroup ends, in the cleanup of t, the process group that a docker of
-// testDockerLeaveEnv or testDockerMemberEnv left (its id is in
-// <dir>/docker-<subcommand>.pgid), if its member is still alive. The group
-// exists as long as the member does, so its id cannot have been reused.
-func killLeftGroup(t *testing.T, dir, subcommand string) {
+// stopLeftMember ends, in the cleanup of t, the member that a docker of
+// testDockerLeaveEnv or testDockerMemberEnv left with dir as its witness
+// directory: it writes the member's stop file and waits, with a bound, for
+// the member's witness lock to be released. No signal is sent: the leader of
+// the group is reaped already, and the member may have ended on its own. A
+// hanging docker that the code under test failed to kill is left to its
+// lifetime (the test has failed by then).
+func stopLeftMember(t *testing.T, dir string) {
 	t.Helper()
 	t.Cleanup(func() {
-		member := witnessPath(dir, "linger")
-		if !alive(member) {
+		if err := os.WriteFile(lingerStopPath(dir), nil, 0o600); err != nil {
+			t.Errorf("writing the stop file of the member: %v", err)
 			return
 		}
-		data, err := os.ReadFile(filepath.Join(dir, "docker-"+subcommand+".pgid"))
-		if err != nil {
-			t.Errorf("the member of the docker group is alive, but its group id cannot be read: %v", err)
-			return
-		}
-		pgid, err := strconv.Atoi(string(data))
-		if err != nil || pgid < 2 || pgid == syscall.Getpgrp() {
-			t.Errorf("the group id of the docker group is not usable: %q", data)
-			return
-		}
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		requireGone(t, "the member of the docker group", member)
+		requireGone(t, "the member of the docker group", witnessPath(dir, "linger"))
 	})
 }
