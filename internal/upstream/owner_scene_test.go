@@ -387,16 +387,17 @@ func TestOwnerSceneRuntime(t *testing.T) {
 // the dial. That check refuses.
 //
 // The impostor must be gone, not closing, when the check after the dial
-// reads the table. On Linux, /proc/self/net/tcp is a seq_file, read in parts
-// (docs/design/m2-owner-check.md §3.2.2); each part resumes at a position in
-// the hash bucket of the listeners, and the impostor's row comes right before
-// the child's in that bucket. If the impostor closes after its row was read
-// and before the next part, the read skips the child's row, the check sees
-// one listener that is not the child's, and it refuses with "changed"
-// instead. So impostor.Close closes the listener before it returns, and the
-// test is not parallel: a process that a parallel test forks holds a copy of
-// the listener until it calls exec, and the listener stays open until then
-// (see ownGroup).
+// reads the table. On Linux, /proc/self/net/tcp is a seq_file, read in
+// parts. If the impostor closes in the middle of the read, the read may keep
+// the impostor's row and miss the child's; the check then sees one listener
+// that is not the child's, and refuses with "changed" instead. (A test that
+// closed the impostor right after its row was read got "changed" every time;
+// why the child's row is the one missed, from the order of the rows inside
+// the kernel, has not been checked: see the note in
+// docs/design/m2-owner-check.md §3.2.2.) So impostor.Close closes the
+// listener before it returns, and the test is not parallel: a process that a
+// parallel test forks holds a copy of the listener until it calls exec, and
+// the listener stays open until then (see ownGroup).
 func TestOwnerSceneGLateHook(t *testing.T) {
 	h := newHarness(t)
 	spec := h.ownerSpec()
