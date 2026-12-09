@@ -132,6 +132,8 @@ func hubRole(args []string) int {
 		fmt.Fprintln(os.Stderr, "cli test hub: the ready gate could not be set up")
 		return 64
 	}
+	// The self-kill of hubKill9DirEnv (hub_self_kill_test.go).
+	watchSelfKill()
 	var stderr io.Writer = os.Stderr
 	if dir := os.Getenv(hubHoldDirEnv); dir != "" {
 		stderr = &holdWriter{w: os.Stderr, name: filepath.Join(dir, strconv.Itoa(os.Getpid())+".held")}
