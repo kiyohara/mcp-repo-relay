@@ -139,19 +139,19 @@ M3 のワーカーの worktree と手元のブランチは、全部消した（�
 
 - 予約名（D65）、`.golangci.yml`（足さない。B5）、macOS のランナー（足さない。darwin の vet と lint を Linux の CI に足した。D61）、socket のパス（D72、D75）、2026-07-28 のヘッダ（作らない。`server/discover` には `-32601`。D14）。
 
-**M3 で決めたこと（済み。設計メモ `docs/design/m3-lifecycle.md`。PR #70。下の3項目は、メモの §8、§4〜§7、§9.3）**
+**M3 で決め、実装したこと（済み。設計メモ `docs/design/m3-lifecycle.md` の §8、§4〜§7、§9.3 と、README §10 の D76〜D98。下の3項目は、M3 の前の問いの形のまま残してある。答え: PATH は cli の入口で、子に渡す環境だけを組み立てる（D92）。残った upstream は、消さずに知らせる（D76）。`hub.pid` は作らず、`meta.json` と `leftovers` を作る（D95）。`RespawnsPath` を足した）**
 
 - PATH の補完の実装の形（自身の環境を書き換えるか、子プロセスに渡す環境だけを組み立てるか。relay と hub のどちらが補うか）。補うフォルダはテストで差し替えられる形にする（D20）。いまの relay と hub は、PATH の空の要素と相対の要素を除くだけ。
 - idle での hub の終了、`ps`、`stop`、`logs`、`doctor`、異常な終了の後に残った upstream（key の label）の掃除（README §12 の M3）。`stop`、掃除、`doctor` は `hub.lock` を消さない。`hub.pid`、`meta.json` を作るか。
 - `state` に、`respawns` のパスを返す関数を足すか（いまは、relay の側にも名前を持っている）。
 
-**M3 のレビューの候補（M2 で、直さずに残した限界。メモ §16 と、PR #60、#62、#64 の Known limits）**
+**M3 のレビューの候補だったもの（M2 で、直さずに残した限界）。結果: state dir の中のファイルの読み方は、M3 で直した（`state.OpenPrivate`。メモ §9.2。PR #76）。中継の3点と、ready の直後に終わった hub は、M3 では扱わないと決めた（メモ §9.1 に、1つずつ理由）。下は、M3 の前の形のまま**
 
 - 中継: 起動の失敗のとき、reader が先に読んだ1行に error が返らない。4xx の batch に、別の POST の id が混ざると、その id に答えが2回返りうる。host が stdout を読まないまま signal が来ると、`DELETE` が送られない（直すなら `(*loop).stop` の順番）。
 - state dir の中のファイル（`hub.log`、`respawns`、`start-failed`、`socket-path`）が FIFO などのとき、読み取りが止まる（待たずに開き、通常のファイルであることを確かめる形に、そろえる）。
 - ready の直後に終わった hub は、起動の失敗として扱われる（Q4 の動き）。
 
-**M3 の前後で扱う候補（小さな作業。ユーザーに、いつ入れるかを聞いた）**
+**M3 の前後で扱う候補だったもの（小さな作業）。残りは、§2 の「M3 の後の候補」と「M4 の前に、ユーザーに聞くこと」に移した**
 
 - （2026-12-08）下の1つ目（テスト4本を関門に）は PR #71 で、3つ目の前半（メモ §15.2、§15.3 の印）は PR #69 で済んだ。残り: 子の終わりを見届ける口を op のモックに足す（PR #71 の Known limits）、`docs/design/m1-hub.md` の 413 の注、host の確認のスクリプト、手で確かめる #42〜#44。
 
