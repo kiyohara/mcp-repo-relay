@@ -138,6 +138,9 @@ type acceptance struct {
 
 	relay *acceptRelay
 	id    int // the id of the last request
+
+	// ops is the environment of the operation commands (opsEnv).
+	ops []string
 }
 
 // newAcceptance prepares a relay of kind (no process yet): the fixture of
@@ -169,11 +172,47 @@ func newAcceptance(t *testing.T, kind config.Kind, home int) *acceptance {
 	}
 	a.f.writeConfig(a.f.root, text+"\n[lifecycle]\nidle_timeout = \""+acceptIdleTimeout+"\"\n")
 	a.dir = a.f.dir(a.f.root)
+	a.ops = a.opsEnv()
 	// After the fixture's cleanup, so it runs before it: a hub that a failed
 	// test left is asked to stop by the stop command first, and the fixture's
 	// stopHubs finds the lock free.
 	t.Cleanup(a.stopLeftHub)
 	return a
+}
+
+// opsEnv returns the environment of the operation commands (ps, doctor,
+// stop): that of the relays, without the points of observation, and with a
+// PATH of the test's directories only: the fake git, the op mock, the fake
+// docker (docker only) and an empty directory. No directory of the system is
+// in it, so what doctor finds by name does not depend on the machine: for
+// exec, `docker` is found nowhere (a CI runner has a real one in /usr/bin).
+// The doubles' scripts use only builtins of sh and bash, so they need no
+// command from PATH.
+//
+// It checks, before anything runs, the PATH that the command uses after its
+// completion and cleaning: exactly these directories, `git` and `op` resolve
+// to the doubles, and `docker` to the fake (docker) or to nothing (exec).
+func (a *acceptance) opsEnv() []string {
+	a.t.Helper()
+	dirs := []string{a.f.git.BinDir(), a.f.op.BinDir()}
+	if a.kind == config.KindDocker {
+		dirs = append(dirs, a.f.docker.BinDir())
+	}
+	dirs = append(dirs, a.t.TempDir())
+	want := strings.Join(dirs, string(filepath.ListSeparator))
+	env := withPath(a.f.env(), want)
+	path := completedPath(env, completeDirs)
+	if path != want {
+		a.t.Fatalf("the PATH of the operation commands is %q, want only the test's directories %q", path, want)
+	}
+	a.f.git.RequireFirstInPath(a.t, path)
+	a.f.op.RequireFirstInPath(a.t, path)
+	if a.kind == config.KindDocker {
+		a.f.docker.RequireFirstInPath(a.t, path)
+	} else if found, ok := fakedocker.Resolve(path); ok {
+		a.t.Fatalf("docker resolves to %s on the PATH of the operation commands; want none", found)
+	}
+	return env
 }
 
 // startRelay starts the relay with the points of observation in its
@@ -420,7 +459,7 @@ func (a *acceptance) stoppedLine(pid int) string {
 // the end of the hub pid (exit code 0). It returns what stop wrote to stderr.
 func (a *acceptance) stopHub(pid int, args ...string) string {
 	a.t.Helper()
-	p := startOps(a.t, a.f.env(), a.f.root, append([]string{hubRoleArg, "stop"}, args...)...)
+	p := startOps(a.t, a.ops, a.f.root, append([]string{hubRoleArg, "stop"}, args...)...)
 	if code := p.wait(a.t); code != 0 {
 		a.t.Fatalf("stop %v = %d, want 0; stderr %q", args, code, p.stderr.String())
 	}
@@ -451,7 +490,7 @@ func (a *acceptance) stopLeftHub() {
 		return
 	}
 	a.t.Logf("a hub of the test still runs; asking it to stop with the stop command")
-	p := startOps(a.t, a.f.env(), a.f.root, hubRoleArg, "stop", "--all")
+	p := startOps(a.t, a.ops, a.f.root, hubRoleArg, "stop", "--all")
 	if code := p.wait(a.t); code != 0 {
 		a.t.Errorf("stop --all in the cleanup = %d; stderr %q", code, p.stderr.String())
 	}
@@ -1081,7 +1120,7 @@ func (a *acceptance) requirePS(m *state.Meta, notes []string) {
 	var p *opsProc
 	var code int
 	size := a.stableRun("ps", func() {
-		p = startOps(a.t, a.f.env(), a.t.TempDir(), hubRoleArg, "ps")
+		p = startOps(a.t, a.ops, a.t.TempDir(), hubRoleArg, "ps")
 		code = p.wait(a.t)
 	})
 	upstream := fmt.Sprintf("exec pid=%d", m.Upstream.PID)
@@ -1136,7 +1175,7 @@ func (a *acceptance) requireDoctor(warns []string) {
 	var p *opsProc
 	var code int
 	size := a.stableRun("doctor", func() {
-		p = startOps(a.t, a.f.env(), a.f.root, hubRoleArg, "doctor")
+		p = startOps(a.t, a.ops, a.f.root, hubRoleArg, "doctor")
 		code = p.wait(a.t)
 	})
 	who := "hub of key " + a.dir.Key + " (server " + relayName + "): "
