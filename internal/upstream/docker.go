@@ -274,6 +274,53 @@ func CheckDockerImage(ctx context.Context, s DockerSpec) error {
 	return nil
 }
 
+// DockerPS runs `docker ps <args>` for the operation commands (doctor;
+// docs/design/m3-lifecycle.md §5.4, §7.5) and returns its output: the docker
+// command at dockerPath (absolute; not looked up), with env as its whole
+// environment (nil: empty), in its own process group, for at most
+// DockerCommandTimeout and as long as ctx lasts; then the group gets SIGKILL,
+// as for the other short docker commands. It runs only the subcommand ps:
+// args come after it. stderr is discarded, and at most keep bytes of stdout
+// are kept.
+//
+// The error says, in fixed words and the exit code, why there is no output
+// to use: an invalid docker path, a command that could not be started (it
+// wraps the error of the start, without the path), a non-zero exit, the end
+// of the time limit, the end of ctx, an output that was not read to its end
+// (exit code 0, but stdout still held open when the wait gave up on it), or
+// an output longer than keep. It never
+// holds the output of docker.
+func DockerPS(ctx context.Context, dockerPath string, env Env, keep int, args ...string) ([]byte, error) {
+	switch {
+	case dockerPath == "":
+		return nil, errors.New("docker path is empty")
+	case !filepath.IsAbs(dockerPath):
+		return nil, errors.New("docker path is not absolute")
+	case keep < 1:
+		return nil, errors.New("the output limit is not positive")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("docker ps was canceled: %w", err)
+	}
+	cli := dockerCLI{path: dockerPath, env: env, kill: syscall.Kill, log: slog.New(slog.DiscardHandler)}
+	res := cli.run(ctx, DockerCommandTimeout, keep, append([]string{"ps"}, args...)...)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("docker ps was canceled: %w", err)
+	}
+	if !res.ok() {
+		return nil, res.failure("docker ps")
+	}
+	if res.waitErr != nil {
+		// Exit code 0, but stdout was not read to its end (something kept
+		// it open past WaitDelay): what was kept may be a part of the list.
+		return nil, errors.New("the output of docker ps was not read to its end")
+	}
+	if res.overflow {
+		return nil, fmt.Errorf("the output of docker ps is longer than %d bytes", keep)
+	}
+	return res.stdout, nil
+}
+
 // StartDocker starts the container of s with an attached `docker run`, finds
 // the published port with `docker port`, and returns once the upstream is
 // ready. ReadyTimeout covers both: the wait for the port and the wait for
@@ -744,6 +791,11 @@ type cliResult struct {
 	// says that there was more.
 	stdout   []byte
 	overflow bool
+	// waitErr is the error of the wait, for a command that ran to its end.
+	// With exit code 0 it is set only when stdout was not read to its end
+	// (exec.ErrWaitDelay: something else still held it when WaitDelay
+	// ended). Only DockerPS looks at it.
+	waitErr error
 }
 
 // ok reports whether the command ran to its end with exit code 0.
@@ -788,8 +840,9 @@ func (c dockerCLI) run(ctx context.Context, limit time.Duration, keep int, args 
 		return cliResult{code: -1, err: spawnError(err)}
 	}
 	waited := make(chan struct{})
+	var waitErr error
 	go func() {
-		_ = cmd.Wait() // the exit is read from ProcessState
+		waitErr = cmd.Wait() // the exit is read from ProcessState
 		close(waited)
 	}()
 	select {
@@ -799,7 +852,7 @@ func (c dockerCLI) run(ctx context.Context, limit time.Duration, keep int, args 
 		<-waited
 		return cliResult{code: -1, err: ctx.Err()}
 	}
-	res := cliResult{code: exitErrorFromState(cmd.ProcessState).Code}
+	res := cliResult{code: exitErrorFromState(cmd.ProcessState).Code, waitErr: waitErr}
 	if stdout != nil {
 		res.stdout, res.overflow = stdout.buf, stdout.overflow
 	}

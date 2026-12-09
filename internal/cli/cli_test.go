@@ -26,7 +26,9 @@ func TestVersion(t *testing.T) {
 // catches signals for the whole process: TestRelayArgs runs it in the relay
 // role.
 func TestDiagnosticsGoToStderr(t *testing.T) {
-	for _, args := range [][]string{nil, {"--help"}, {"ps"}, {"hub"}, {"hub", "--help"}} {
+	// Not "ps" (as before M3): it runs now, and in this process it would read
+	// the state home of the environment of the test.
+	for _, args := range [][]string{nil, {"--help"}, {"init"}, {"hub"}, {"hub", "--help"}} {
 		var stdout, stderr bytes.Buffer
 		Run(context.Background(), args, nil, &stdout, &stderr)
 		if stdout.Len() != 0 {
@@ -39,7 +41,7 @@ func TestDiagnosticsGoToStderr(t *testing.T) {
 }
 
 func TestUnimplementedFailsLoudly(t *testing.T) {
-	for _, args := range [][]string{nil, {"ps"}} {
+	for _, args := range [][]string{nil, {"init"}} {
 		var stdout, stderr bytes.Buffer
 		if code := Run(context.Background(), args, nil, &stdout, &stderr); code != ExitError {
 			t.Errorf("args %q: exit code = %d, want %d", args, code, ExitError)

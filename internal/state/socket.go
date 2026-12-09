@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
@@ -181,6 +182,80 @@ func (d *Dir) ChooseFallbackSocket(env []string, limit int) (string, error) {
 	}
 	return path, nil
 }
+
+// CheckFallbackSocket tells, for the operation commands (doctor), whether
+// [Dir.ChooseFallbackSocket] with env and limit would succeed, without
+// creating, writing or changing anything. It returns the path that
+// ChooseFallbackSocket would choose (also with an error) and makes the same
+// checks, in the same order, on the same pieces: the form and length of the
+// path, the check of [Open] for the directories above the fallback directory,
+// and, when that directory exists, the check after its creation and the
+// check that it is a private real directory of the current user. Where
+// ChooseFallbackSocket would create the missing directory (one Mkdir, of the
+// last name only), it checks instead that its parent exists, is a directory,
+// and lets the process add an entry (access(2) with write and search, which
+// looks at the real user id and is true for root, as Mkdir is).
+//
+// It does not tell whether the record socket-path could be written in Path:
+// d may name a state directory that does not exist yet (only d.Path is used),
+// and a relay creates it with [Open] before it chooses a fallback. It reads
+// env only, as ChooseFallbackSocket does. Its errors are those of this
+// package: show their class, not their text.
+func (d *Dir) CheckFallbackSocket(env []string, limit int) (string, error) {
+	dir := filepath.Join(fallbackSocketBase(env), fmt.Sprintf("%s-%d", appName, os.Geteuid()))
+	path := filepath.Join(dir, fallbackSocketName(d.Path))
+	if len(path) > limit {
+		return path, fmt.Errorf("the socket path %q is %d bytes, over the limit of %d; use a shorter XDG_STATE_HOME or TMPDIR", path, len(path), limit)
+	}
+	if err := checkRecordedSocket(path, limit); err != nil {
+		return path, fmt.Errorf("cannot use TMPDIR for the socket (%w); use another XDG_STATE_HOME or TMPDIR", err)
+	}
+	if err := checkNotReplaceable(dir, placeCheck{what: "check the socket directory"}); err != nil {
+		return path, err
+	}
+	_, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// ChooseFallbackSocket would make it with os.Mkdir, which needs the
+		// parent. A directory that it creates is private and passes the checks
+		// after the creation.
+		parent := filepath.Dir(dir)
+		parentInfo, err := os.Stat(parent)
+		if err != nil {
+			return path, pathError("check the parent of the socket directory", parent, err)
+		}
+		if !parentInfo.IsDir() {
+			return path, pathError("check the parent of the socket directory", parent, syscall.ENOTDIR)
+		}
+		if err := syscall.Access(parent, accessWrite|accessSearch); err != nil {
+			return path, pathError("check the parent of the socket directory", parent, err)
+		}
+		return path, nil
+	case err != nil:
+		return path, pathError("check the socket directory", dir, err)
+	}
+	// An existing name: ChooseFallbackSocket's Mkdir would end with EEXIST,
+	// and then come these checks, in its order: the directories above, and
+	// then a new look at the directory itself.
+	if err := checkNotReplaceable(dir, placeCheck{what: "check the socket directory", mustExist: true}); err != nil {
+		return path, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return path, pathError("check the socket directory", dir, err)
+	}
+	if err := checkPrivateRealDir(dir, info); err != nil {
+		return path, err
+	}
+	return path, nil
+}
+
+// The modes of access(2) that CheckFallbackSocket asks for (W_OK and X_OK,
+// the same values on Linux and macOS).
+const (
+	accessWrite  = 0x2
+	accessSearch = 0x1
+)
 
 // fallbackSocketPrefix keeps the hash of the fallback socket name apart
 // from other hashes of a path.
