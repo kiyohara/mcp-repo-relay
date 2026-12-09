@@ -43,6 +43,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 21:46。JST。`date` で確かめた）: PR #81（P8）の1回目の直しが push された（先頭 `e35da30`、tree `bb3cb35`。4 コミット、署名あり。3 ファイル、+191/−122。メモの元の文の削除は 0 行）。作者の報告では、MUST 22、SHOULD 5、NIT 2 を全部直し、Codex の読みがコードと違った所はない。Codex の2回目を出した（`a782506f0bc23d608`。手順書の shell を、zsh と macOS の目で読むことも頼んだ）。PR #82（P9）は、作者（`a7878d418bc690c6c`）が、1回目の指摘を直している。**
+
+- 手順書の `kill` は `killhub` を通す形になった（送る直前に、`meta.json` の `hub_pid`、health の pid、コマンドの名前、fd 3 が、その state dir の `hub.lock` であること、を2回照らし、開始時刻を目で確かめて `yes` を打ったときだけ送る）。手順書の helper は、まだ誰も実行していない下書き（文書にそう書いてある）。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 21:42。JST。`date` で確かめた）: PR #82（P9）の Codex の1回目が戻った（revise first。must-fix 3、should-fix 5、nit 3。どれもテストの側。`.git/orch-notes/M3-P9-codex-1.md`）。全部を直すと決め、同じ作者（`a7878d418bc690c6c`）に頼んだ。PR #81（P8）は、作者（`a1c445366b8d5956a`）が、1回目の指摘を直している。**
 
 - **P9 の扱いの要点:** M1 起動の直後に、upstream を終わらせる cleanup を登録する（途中で落ちても、偽物が残らない）。M2 relay の途中の失敗で、共有の `startRelayCmd` の cleanup が、Wait の後に Kill を送る → **共有の helper は変えず、受け入れのテストの中では、relay を、回収を後で始める形で起動する**（オーケストレーターの決め）。M3 `ps` と `doctor` は、stdout の全体と、空の stderr を比べる。ログは、行の完全一致と、世代ごとに。stop のテストは、fallback の socket の道を確実に通す。
