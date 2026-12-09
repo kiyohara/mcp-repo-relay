@@ -43,6 +43,15 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 13:51。JST。`date` で確かめた）: PR #79（P7a）は、ユーザーの確認（「merge する」。`ps` の `SERVER` 欄の変更と、`stop` が P7b まで仮の答えであることを伝えたうえで）を得て、main に入った（`bd9765e`。main の中身は、合わせて確かめた tree `c79bc17` と、`progress.md` を除いて同じ。リモートのブランチと、合わせ用の worktree は消した）。**P7b（`m3-ops-stop`。`stop` コマンドの本体）のワーカーを起動した（`a2963f1f870d748c2`。依頼文は `.git/orch-notes/briefs/M3-P7b.md`）。** main の CI（run 48231540031）は実行中（結果を読むまで、`progress.md` を push しない）。**
+
+- **M3 の残り:** P7b（実装中）→ P9（完了条件のテスト。T-idle と T-kill9）→ P8（README、手順書、メモの確定）。
+- **片づけ:** 最初の波の作者4人の worktree と手元のブランチを消した（変更がなく、head が main に入っていることを確かめた。続きの直しの見込みがなくなったため）。残る worktree: `agent-a08b97540150d6624`（P5a の作者）、`agent-a0333448fc3635db6`（P10 の直し）、`agent-a2cc529dabc23054f`（P7a の直し）、`agent-a2963f1f870d748c2`（P7b）、`agent-a06ae2f334eb18575`（host の確認のスクリプト）、`agent-a7716843ab9ebb7a2`（PR #71 の作者）。
+- **P8 への申し送り（たまっているもの。PR の本文の Notes にもある）:** メモ §3.1 に `CheckFallbackSocket`、canonical の往復の決まり、`List` の symlink、`ProbeLock` の分類。§3.2 に `hub` の公開の名前4つ（`StopPath`、`CodeKeyMismatch`、`StopStatus`、`StopAnswer`）。§3.3 に `DockerPS`。§3.4 に「足すものがなければ、ない PATH はないまま」。§4.4 の `claimIdle` の形。§5.2 に、`hub.lock` の型と持ち主、parse できない定義、`Started` は UTC。§5.3 に `dropped` の飽和。§7.1 に health の確かめの範囲と「使えない答え」と「答えがない」。§7.2 の `SERVER` は記録から。§7.4 に 1 MiB を超える行。README に `--state-dir`、`completeDirs`、残った upstream の節、運用コマンドの使い方。
+- **M3 の後の候補（たまっているもの）:** state の error の鎖に、記録から読んだパスが残る性質。共有の Docker の実行が、leader の回収の後に group に signal を送りうる隙間。知らないパスと `/mcp` の debug のログが、送り手のメソッドとパスをそのまま写す。op のモックに、子の終わりを見る口。host の確認のスクリプトの改善。`docs/design/m1-hub.md` の 413 の注。`CLAUDE.md` の署名の文（ユーザーに、承認の出方を聞いている）。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 10:03。JST。`date` で確かめた）: PR #79（P7a）は、差し戻しの直し（`89982d2`、tree `138fc15`。テストの後片づけの kill を、stop のファイルに替えた）まで済み、オーケストレーターが差分を読んで確かめた。**合わせた確かめ（main + `89982d2`。commit なしの merge）は、`check` と macOS の `--race`（15 パッケージ）が通った。PR の CI も成功。** レビューの記録を PR のコメントに残した（issuecomment-7536595862）。**ユーザーに merge を聞いている。** merge の後: main の tree が、合わせて確かめた tree（`c79bc17`）と、`progress.md` を除いて同じことを確かめる → 合わせ用の worktree（`orch-m3-p7a-integration`）を消す → P7b のワーカーを起動（依頼文は `.git/orch-notes/briefs/M3-P7b.md`。書いてある）。**
 
 （1つ前の記録。上が新しい）
