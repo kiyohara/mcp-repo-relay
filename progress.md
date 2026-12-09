@@ -43,6 +43,14 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 09:24。JST。`date` で確かめた）: PR #79（P7a）の Codex の2回目が戻った（revise first。`.git/orch-notes/M3-P7a-codex-1.md` の「Pass 2」の節に、項目ごとの場所と扱い）。1回目の 21 件のうち、多くは閉じた。残りを、直すもの（製品のコード F1〜F5、テスト T1〜T7）と、直さずに Known limits に書くもの（K1〜K6）に分け、同じワーカー（`a2cc529dabc23054f`。文脈は 36 万ほどで、圧縮が起きる見込み）に直しを頼んだ。直しの後は、オーケストレーターが差分を全部読んで確かめ（Codex の3回目は出さない）、合わせた確かめをもう一度流し、ユーザーに merge を聞く。**
+
+- **直すもの（要点）:** 明示の空の名前（`stop ""`、`doctor ""`）が対象を広げる後戻り。`docker ps` の欠けた一覧を正しい一覧として使いうる（`DockerPS` だけが、stdout が欠けたときに固定の失敗を返す）。fallback の確かめの順と、error のある対象。log が選ばれないときの「記録なし」の知らせ。`LAST REQUEST` の zero の時刻。テストの締め直し。
+- **直さないもの（オーケストレーターの決め。土台: 同じ UID の、形を偽る hub への備えと、共有の Docker の実行の作り替えは、この PR でしない）:** K1 Docker の時間切れの後始末が、leader の回収の後に、その group に signal を送りうる（M1 からの共有の実行の性質。`doctor` の `docker ps` が新しく通る。**M3 の後の候補**）。K2 `logs -f` の取り消しの後、止まっている書き込みそのものは取り消されない（プロセスが終わる前提）。K3 fallback の親の確かめは実 UID の `access(2)`。K4 health の欄の名前の大文字小文字と、時刻の構文の緩さ。K5 `ps` と `doctor` は、閉じた pipe で SIGPIPE で終わる。K6 `CheckFallbackSocket` は `socket-path` を書けるかは見ない。
+- **M3 の後の候補に足す:** 共有の Docker の実行（`dockerCLI.run`、`processGroup.signal`）が、leader を回収した後に group に signal を送りうる隙間。知らないパスと `/mcp` の debug のログが、送り手のメソッドとパスをそのまま写す。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 09:14。JST。`date` で確かめた）: PR #78（P10）は、CI 成功を読み、ユーザーの確認（「merge する」。2026-12-08 の 10 時すぎ）を得て、main に入った（`34a0120`。merge の実行は、セッションが止まっていたため、2026-12-09 の朝になった。merge の前に、head `702fe1c` と CI が変わっていないことを確かめ直した。main の中身は、PR の head と、`progress.md` を除いて同じ。リモートのブランチは消した）。main の CI（`34a0120`。run 48194248677）は成功（2026-12-09 の 09:20 に読んだ）。**
 
 **PR #79（P7a）の1回目の直しが push された（先頭 `7589525`、tree `4e6a13a`。8 コミット、どれも署名あり。22 ファイル、+2,422/−365。CI 成功。ワーカー `a2cc529dabc23054f`、worktree `.claude/worktrees/agent-a2cc529dabc23054f`、文脈は 36 万ほど）。Codex の2回目を出した（`ae8cb2ffdbbb84784`）。あわせて、main `34a0120` に `m3-ops-read` を commit なしで merge した worktree（`orch-m3-p7a-integration`。tree `3d95fad`）で、`check` と macOS の `--race` を流し、**通った**（09:19。`check` は lint 0 件、macOS は 15 パッケージ。stub の `op` の記録はない。PR #79 に、この後で直しが入ったら、もう一度流す）。次: 2回目の指摘を裁定 → 直し → 合わせた確かめの結果 → ユーザーに merge を聞く（`ps` の `SERVER` 欄の変更を伝える）→ P7b。**
