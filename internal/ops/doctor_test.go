@@ -218,6 +218,11 @@ func TestDoctorContainersUnknown(t *testing.T) {
 			if got := lines(out, "is the recorded container"); len(got) != 0 {
 				t.Errorf("the container is told as found: %q", got)
 			}
+			// The pointer to the README goes only with a container that
+			// docker shows: never on these lines.
+			if got := lines(out, "see the README"); len(got) != 0 {
+				t.Errorf("lines with the README = %q, want none", got)
+			}
 			noRemoval(t, out, f.docker)
 		})
 	}

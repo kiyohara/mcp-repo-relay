@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/ops"
+	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakegit"
@@ -213,12 +215,17 @@ type opsProc struct {
 	cmd            *exec.Cmd
 	stdout, stderr syncBuffer
 	reapOnce       sync.Once
-	done           chan struct{} // closed once the process has been reaped
+	// reaping is set before the one Wait starts: from then on the pid may be
+	// reaped at any moment, and no signal is sent to it.
+	reaping atomic.Bool
+	done    chan struct{} // closed once the process has been reaped
 }
 
 // startOps starts the test binary with args (a role and its arguments) in dir
-// with env. A process that is still there when the test ends is killed, and
-// only then reaped; its stderr is checked for race reports.
+// with env. A process that nobody has started to reap when the test ends is
+// killed, and only then reaped; one that is being reaped already (wait ran out
+// of time) gets no signal, and is waited for a while. Its stderr is checked
+// for race reports.
 func startOps(t *testing.T, env []string, dir string, args ...string) *opsProc {
 	t.Helper()
 	exe, err := os.Executable()
@@ -232,14 +239,19 @@ func startOps(t *testing.T, env []string, dir string, args ...string) *opsProc {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		// The cleanup runs after the test: nothing else calls reap now.
+		if !p.reaping.Load() {
+			// Nobody has started to reap it: the pid is still this
+			// process's (a zombie at worst), so the signal cannot reach
+			// another one.
+			_ = p.cmd.Process.Kill()
+		}
+		p.reap()
 		select {
 		case <-p.done:
-		default:
-			// Not reaped: the pid is still this process's (a zombie at
-			// worst), so the signal cannot reach another one.
-			_ = p.cmd.Process.Kill()
-			p.reap()
-			<-p.done
+		case <-time.After(60 * time.Second):
+			t.Errorf("the operation command did not end; it is left running")
+			return
 		}
 		raceexit.RequireNoReport(t, "stderr of the operation command", p.stderr.String())
 	})
@@ -249,6 +261,7 @@ func startOps(t *testing.T, env []string, dir string, args ...string) *opsProc {
 // reap starts the one Wait of p.
 func (p *opsProc) reap() {
 	p.reapOnce.Do(func() {
+		p.reaping.Store(true)
 		go func() {
 			_ = p.cmd.Wait()
 			close(p.done)
@@ -373,7 +386,7 @@ func writeOpsConfig(t *testing.T, root, content string) {
 // nor op (an empty directory, no PATH at all, an empty PATH; §11.5 (2)): it
 // finds both in the added directory, runs git once, and only looks op up. A
 // duplicated "PATH=" cannot reach a child through os/exec, which keeps the
-// last one only (TestCompletePath in internal/procenv has it).
+// last one only: TestOpsDuplicatedPath has it, in this process.
 func TestOpsCompletesPathCases(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -430,6 +443,95 @@ func TestOpsCompletesPathCases(t *testing.T) {
 	}
 }
 
+// TestOpsDuplicatedPath: an environment with two "PATH=" entries goes through
+// the steps of runOps (procenv.CompletePath with the added directories, then
+// procenv.CleanPath) into Options.Env, and doctor runs with it in this
+// process: one PATH is left, the last one completed; the doubles of that one
+// are found and run, and the decoys of the first one never run.
+func TestOpsDuplicatedPath(t *testing.T) {
+	t.Parallel()
+	root, err := state.ResolveRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOpsConfig(t, root, opsDockerOpConfig)
+	g := fakegit.New(t)
+	g.SetToplevel(root)
+	op := opmock.New(t)
+	docker := fakedocker.New(t)
+	decoys, record := decoyDir(t)
+	added := t.TempDir()
+	dirs := []string{added}
+	env := withPath(docker.Env(op.Env(g.Env([]string{"XDG_STATE_HOME=" + opsHome(t)}))),
+		decoys, g.BinDir()+":"+op.BinDir()+":"+docker.BinDir())
+
+	// The steps of runOps, on env instead of os.Environ().
+	clean, _ := procenv.CleanPath(procenv.CompletePath(env, dirs))
+	var paths []string
+	for _, kv := range clean {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths = append(paths, kv)
+		}
+	}
+	want := "PATH=" + g.BinDir() + ":" + op.BinDir() + ":" + docker.BinDir() + ":" + added
+	if len(paths) != 1 || paths[0] != want {
+		t.Fatalf("PATH entries after the steps = %q, want one %q", paths, want)
+	}
+	g.RequireFirstInPath(t, pathOf(clean))
+	op.RequireFirstInPath(t, pathOf(clean))
+	docker.RequireFirstInPath(t, pathOf(clean))
+
+	var stdout, stderr bytes.Buffer
+	code := ops.Doctor(context.Background(), ops.Options{Env: clean, Dir: root, Stdout: &stdout, Stderr: &stderr}, ops.DoctorRequest{})
+	out := stdout.String()
+	if code != opsDoubleDoctorCode {
+		t.Errorf("doctor = %d, want %d; stderr %q:\n%s", code, opsDoubleDoctorCode, stderr.String(), out)
+	}
+	requireDoublesFound(t, out, g, op, docker)
+	requireNoDecoyCalls(t, record)
+}
+
+// opsDoubleDoctorCode is the code of doctor for opsDockerOpConfig when git,
+// op and the fake docker are found: the fake has the image, and no state
+// directory exists yet.
+const opsDoubleDoctorCode = ExitOK
+
+// requireDoublesFound checks the lines of doctor that name the doubles first
+// in PATH, and what each was asked: git once, op never, docker the image of
+// the definition and nothing that removes.
+func requireDoublesFound(t *testing.T, out string, g *fakegit.Fake, op *opmock.Mock, docker *fakedocker.Fake) {
+	t.Helper()
+	for _, want := range []string{
+		"ok    git: \"" + g.Path() + "\"\n",
+		"ok    op: \"" + op.Path() + "\"\n",
+		"ok    docker: \"" + docker.Path() + "\"\n",
+		"ok    upstream gh: the image \"ghcr.io/example/fake-mcp-server:test\" is present\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor did not write %q:\n%s", want, out)
+		}
+	}
+	if n := len(g.Calls()); n != 1 {
+		t.Errorf("git was run %d times, want 1", n)
+	}
+	if calls := op.Calls(); len(calls) != 0 {
+		t.Errorf("op was run: %q", calls)
+	}
+	calls := docker.Calls()
+	inspected := false
+	for _, c := range calls {
+		switch {
+		case len(c) >= 2 && c[0] == "image" && c[1] == "inspect":
+			inspected = true
+		case len(c) > 0 && (c[0] == "rm" || c[0] == "stop" || c[0] == "kill" || c[0] == "run"):
+			t.Errorf("doctor ran docker %q", c)
+		}
+	}
+	if !inspected {
+		t.Errorf("docker calls = %q, want docker image inspect", calls)
+	}
+}
+
 // TestOpsCompletesPathAtTheEnd: the added directory comes after what PATH
 // has (§11.5 (1)): the doubles first in PATH (git, op, docker) are the ones
 // that doctor finds and runs; the decoys of the added directory never run.
@@ -456,18 +558,13 @@ func TestOpsCompletesPathAtTheEnd(t *testing.T) {
 	docker.RequireFirstInPath(t, path)
 
 	p := startOps(t, env, root, completingRoleArg, strings.Join(dirs, ":"), hubRoleArg, "doctor")
-	p.wait(t)
+	code := p.wait(t)
 	out := p.stdout.String()
-	if !strings.Contains(out, "ok    git: \""+g.Path()+"\"\n") || !strings.Contains(out, "ok    op: \""+op.Path()+"\"\n") {
-		t.Errorf("doctor did not find the doubles first in PATH:\n%s", out)
+	if code != opsDoubleDoctorCode {
+		t.Errorf("doctor = %d, want %d; stderr %q:\n%s", code, opsDoubleDoctorCode, p.stderr.String(), out)
 	}
+	requireDoublesFound(t, out, g, op, docker)
 	requireNoDecoyCalls(t, record)
-	if n := len(g.Calls()); n != 1 {
-		t.Errorf("git was run %d times, want 1", n)
-	}
-	if calls := op.Calls(); len(calls) != 0 {
-		t.Errorf("op was run: %q", calls)
-	}
 }
 
 // TestLogsCompletesPath: logs without --root finds git in the added

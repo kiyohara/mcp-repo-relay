@@ -217,6 +217,14 @@ func serveHealth(t *testing.T, d *state.Dir, code int, h hub.Health) {
 // of another form). An empty answer closes the connection without a byte.
 func serveRaw(t *testing.T, d *state.Dir, answer string) {
 	t.Helper()
+	serveRawHeld(t, d, answer, false)
+}
+
+// serveRawHeld is serveRaw; with hold, each connection is kept open after the
+// answer until the test ends (an answer that stops in the middle, rather than
+// one that is cut by the end of the connection).
+func serveRawHeld(t *testing.T, d *state.Dir, answer string, hold bool) {
+	t.Helper()
 	path := filepath.Join(d.Path, "hub.sock")
 	if len(path) > hub.SocketPathLimit() {
 		t.Fatalf("the socket path of the test is too long: %d bytes", len(path))
@@ -226,6 +234,7 @@ func serveRaw(t *testing.T, d *state.Dir, answer string) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
+	ended := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -247,10 +256,14 @@ func serveRaw(t *testing.T, d *state.Dir, answer string) {
 					}
 				}
 				_, _ = io.WriteString(c, answer)
+				if hold {
+					<-ended
+				}
 			}()
 		}
 	}()
 	t.Cleanup(func() {
+		close(ended)
 		_ = ln.Close()
 		wg.Wait()
 	})
@@ -382,6 +395,17 @@ func parsePS(t *testing.T, out string) psTable {
 		if starts[i] < 0 || (i > 0 && starts[i] <= starts[i-1]) {
 			t.Fatalf("the header %q does not have the columns in order", header)
 		}
+	}
+	// The whole line: the names at their places, and only spaces between.
+	var rebuilt strings.Builder
+	for i, name := range testPSHeader {
+		for rebuilt.Len() < starts[i] {
+			rebuilt.WriteByte(' ')
+		}
+		rebuilt.WriteString(name)
+	}
+	if starts[0] != 0 || rebuilt.String() != header {
+		t.Fatalf("the header %q is not the names of the columns, padded", header)
 	}
 	table := psTable{header: header, rows: map[string][]string{}, notes: map[string][]string{}}
 	current := ""

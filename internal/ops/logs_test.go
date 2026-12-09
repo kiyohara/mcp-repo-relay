@@ -546,9 +546,13 @@ func (c *cancelOnWrite) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// testLogChunk is the size of the chunks of copyLog, written out here.
+const testLogChunk = 32 << 10
+
 // TestLogsFollowCanceledWhileCopying: ctx is looked at between the chunks of
 // a copy, not only at the end of the log: a log of many chunks that is
-// canceled at the first write stops there (M7 of the first review).
+// canceled at the first write stops after that chunk (M7 of the first
+// review).
 func TestLogsFollowCanceledWhileCopying(t *testing.T) {
 	f := newLogsFixture(t)
 	line := "mcp-repo-relay: " + strings.Repeat("x", 100) + "\n"
@@ -563,8 +567,10 @@ func TestLogsFollowCanceledWhileCopying(t *testing.T) {
 		if code != ExitOK {
 			t.Errorf("raw %v: logs -f = %d, stderr %q", raw, code, stderr.String())
 		}
-		if w.n == 0 || w.n >= len(log)/2 {
-			t.Errorf("raw %v: logs -f wrote %d of %d bytes after it was canceled at the first write", raw, w.n, len(log))
+		// At most the chunk of the first write: the lines of one chunk are
+		// passed on together.
+		if w.n == 0 || w.n > testLogChunk {
+			t.Errorf("raw %v: logs -f wrote %d of %d bytes after it was canceled at the first write, want at most one chunk (%d)", raw, w.n, len(log), testLogChunk)
 		}
 	}
 }

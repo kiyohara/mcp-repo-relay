@@ -230,6 +230,9 @@ func TestPSHealthThatCannotBeUsed(t *testing.T) {
 		{"too long", httpAnswer(200, good(`,"pad":"`+strings.Repeat("x", maxHealthBody)+`"`))},
 		{"broken HTTP", marker + "\r\n\r\n"},
 		{"cut body", "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 400\r\n\r\n" + good("")[:40]},
+		// Bytes came, then nothing more, and the connection stays (held
+		// below): the time limit of the request ends it.
+		{"body stops", "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 400\r\n\r\n" + good("")[:40]},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := stateHome(t)
@@ -237,7 +240,7 @@ func TestPSHealthThatCannotBeUsed(t *testing.T) {
 			d := openDir(t, home, keyA)
 			writeMeta(t, d, newMeta("/r", "gh", "exec", 4242, execRunning(5000)))
 			holdLock(t, d)
-			serveRaw(t, d, c.answer)
+			serveRawHeld(t, d, c.answer, c.name == "body stops")
 			out, errOut, code := runPS(t, baseEnv(home))
 			if code != ExitIncomplete {
 				t.Errorf("ps = %d, want %d", code, ExitIncomplete)
