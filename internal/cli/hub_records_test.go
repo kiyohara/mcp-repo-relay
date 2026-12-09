@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -325,14 +327,18 @@ func (b *boundHub) endBound() (*hubProcess, int) {
 // (reapKilled). Its done is closed once it has been reaped.
 type unreapedHub struct {
 	*hubProcess
-	reaping chan struct{} // closed when the reaper has started
+	reapOnce sync.Once
+	// reaping is set before the one Wait starts: from then on the pid may be
+	// reaped at any moment, and no signal is sent to it (as opsProc).
+	reaping atomic.Bool
 }
 
 // startUnreaped starts a hub process as hubSetup.start does, but nobody
 // waits for it: the test that kills it reaps it (reapKilled) after the
 // signal, so that the signal reaches this process and its end says why it
-// ended. A process that is still there when the test ends is killed and
-// reaped.
+// ended. A process that nobody has started to reap when the test ends is
+// killed, and only then reaped; one that is being reaped already gets no
+// signal, and is waited for a while.
 func (b *boundHub) startUnreaped() *unreapedHub {
 	b.t.Helper()
 	args := append([]string{hubRoleArg, "hub", "--config", b.config, "--socket", b.sock}, b.hubArgs...)
@@ -348,7 +354,6 @@ func (b *boundHub) startUnreaped() *unreapedHub {
 	cmd.ExtraFiles = b.extraFiles
 	p := &unreapedHub{
 		hubProcess: &hubProcess{t: b.t, cmd: cmd, sock: b.sock, stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan struct{})},
-		reaping:    make(chan struct{}),
 	}
 	// Registered first, so it runs once the hub has been reaped and its
 	// stderr is complete (as in hubSetup.start).
@@ -358,21 +363,18 @@ func (b *boundHub) startUnreaped() *unreapedHub {
 		b.t.Fatal(err)
 	}
 	b.t.Cleanup(func() {
-		select {
-		case <-p.done:
-			return
-		default:
+		// The cleanup runs after the test: nothing else calls reap now.
+		if !p.reaping.Load() {
+			// Nobody has started to reap it: the pid is still this
+			// process's (a zombie at worst), so the signal cannot reach
+			// another one.
+			_ = cmd.Process.Kill()
 		}
-		_ = cmd.Process.Kill()
-		select {
-		case <-p.reaping:
-		default:
-			p.reap()
-		}
+		p.reap()
 		select {
 		case <-p.done:
 		case <-time.After(hubWait):
-			b.t.Errorf("the hub %d was not reaped in %s after SIGKILL", cmd.Process.Pid, hubWait)
+			b.t.Errorf("the hub %d was not reaped in %s", cmd.Process.Pid, hubWait)
 		}
 	})
 	return p
@@ -412,13 +414,15 @@ func (b *boundHub) startReadyUnreaped() *unreapedHub {
 	}
 }
 
-// reap starts the one Wait of the process.
+// reap starts the one Wait of the process; later calls do nothing.
 func (p *unreapedHub) reap() {
-	close(p.reaping)
-	go func() {
-		_ = p.cmd.Wait()
-		close(p.done)
-	}()
+	p.reapOnce.Do(func() {
+		p.reaping.Store(true)
+		go func() {
+			_ = p.cmd.Wait()
+			close(p.done)
+		}()
+	})
 }
 
 // reapKilled sends SIGKILL to p, and only then waits for it, within hubWait;
