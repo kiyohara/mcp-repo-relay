@@ -43,6 +43,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 15:15。JST。`date` で確かめた）: PR #80（P7b）の1回目の直しが push された（先頭 `6eaf0a5`、tree `9468374`。2 コミット、署名あり。4 ファイル、+720/−263。製品のコードは `internal/ops/stop.go` だけ）。オーケストレーターが、`stop.go` の変わった行を全部読み、扱いのとおりと確かめた。Codex の2回目を出した（`a0ed1810268a73171`）。CI は実行中。次: 2回目の指摘を裁定 → CI → ユーザーに merge を聞く → P9 のワーカーを起動。**
+
+- P9 の依頼文に足した: `internal/cli/hub_records_test.go` の `startUnreaped`／`startReadyUnreaped` の cleanup が、回収を始めた後でも kill を送りうる窓を、P9 が締める。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 14:49。JST。`date` で確かめた）: PR #80（P7b）の Codex の1回目が戻った（revise first。must-fix 5、should-fix 3、nit 1。`.git/orch-notes/M3-P7b-codex-1.md` に、項目ごとの場所と扱い。Codex の出力そのものは `M3-P7b-codex-1-raw.txt`（伏せていないパスを含む。写さない））。直すもの（製品 F1〜F5、テスト T1〜T3）と、直さずに Known limits に書くもの（K1〜K4）に分け、同じ作者（`a2963f1f870d748c2`）に頼んだ。直しの後、Codex の2回目を出す（期限の作りが変わるため）。次の P9 の依頼文は書いてある（`.git/orch-notes/briefs/M3-P9.md`）。**
 
 - **扱いの要点:** F1（いちばん大事）: 期限の後に届いた health の `ok` から、初めて POST を送れる。POST の後と 503 の枝は、成功の判定が期限の確かめより先にある → 各段階の入口で期限を1回だけ作り、pause と HTTP を残りの時間で切り、期限の後の観測から、送信にも成功にも進まない。F2: 終わりの読みの「残りか分からない」を出す。F3: 記録のない dir に「記録なし」。F4: 文の主語を `hub.lock was held` に。F5: `X-Relay-Error` を `Header.Values` で見る。T1: 本物の hub のテストを、signal の後に回収する形に。**直さない:** 202 の答えの、大文字小文字の違う／重なった `pid`（形を偽る hub への備えは足さない。D33。PR #79 と同じ扱い）。
