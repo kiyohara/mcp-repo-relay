@@ -43,6 +43,14 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+**いまここ（2026-12-09 の 21:42。JST。`date` で確かめた）: PR #82（P9）の Codex の1回目が戻った（revise first。must-fix 3、should-fix 5、nit 3。どれもテストの側。`.git/orch-notes/M3-P9-codex-1.md`）。全部を直すと決め、同じ作者（`a7878d418bc690c6c`）に頼んだ。PR #81（P8）は、作者（`a1c445366b8d5956a`）が、1回目の指摘を直している。**
+
+- **P9 の扱いの要点:** M1 起動の直後に、upstream を終わらせる cleanup を登録する（途中で落ちても、偽物が残らない）。M2 relay の途中の失敗で、共有の `startRelayCmd` の cleanup が、Wait の後に Kill を送る → **共有の helper は変えず、受け入れのテストの中では、relay を、回収を後で始める形で起動する**（オーケストレーターの決め）。M3 `ps` と `doctor` は、stdout の全体と、空の stderr を比べる。ログは、行の完全一致と、世代ごとに。stop のテストは、fallback の socket の道を確実に通す。
+- **M3 の後の候補に足す:** M2 からの、共有のテストの helper の、失敗の道の signal（`relay_test.go` の `startRelayCmd` の後片づけ、`relayFixture.stopHubs` の SIGTERM、`fakedocker.New` の後片づけ）。
+- 前景の hub は、いまの `hubConfig` のままでよい、と答えた。
+
+（1つ前の記録。上が新しい）
+
 **いまここ（2026-12-09 の 21:37。JST。`date` で確かめた）: P9（`m3-acceptance`）の実装が終わり、draft PR #82 になった（head `285585a`、tree `db8ade4`、親は `ad94948`。1 コミット、署名あり。4 ファイル、+825/−21。**製品のコードの変更はない。製品の誤りは見つからなかった**（作者の報告）。作者 `a7878d418bc690c6c`、worktree `.claude/worktrees/agent-a7878d418bc690c6c`。文脈の圧縮が1回）。Codex の1回目を出した（`a54135c2dd335e810`。問い A〜H）。PR #81（P8）は、同じ作者（`a1c445366b8d5956a`）が、1回目の指摘を直している。**
 
 - **P9 の中身:** `internal/cli/acceptance_test.go`（`TestAcceptIdle`、`TestAcceptKill9`、`TestAcceptStop`。exec と docker。どの経路にも「関係のないもの」を置く）、`hub_self_kill_test.go`（hub の役が、`CLI_TEST_HUB_KILL9_DIR/<pid>.kill9` ができたら、自分に SIGKILL を送る）、`main_test.go`（`hubRole` に `watchSelfKill()` の1行）、`hub_records_test.go`（`startUnreaped`／`startReadyUnreaped` の後片づけを、回収を始めた後は signal を送らない形に）。オーケストレーターが、差分の中の signal を送る所を全部見た（helper の `Process.Kill()` の2か所と、自分への SIGKILL だけ）。
