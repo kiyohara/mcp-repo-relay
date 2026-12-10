@@ -41,7 +41,7 @@ func TestMarker(t *testing.T) {
 			t.Errorf("titleMarker(%q) = %q, %v; want %v", title, got, ok, want)
 		}
 	}
-	if b := m.body("text");!strings.Contains(b, m.String()) {
+	if b := m.body("text"); !strings.Contains(b, m.String()) {
 		t.Errorf("Body = %q, want the marker in it", b)
 	}
 }
