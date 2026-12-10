@@ -93,6 +93,7 @@ macOS 固有の挙動は、コンテナでクロスビルドしたテスト用�
 - **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（README §10 の D20）。この Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届いて承認ダイアログが開く（コンテナと CI には `op` がないので気づけない）。テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath` か `Resolve` に渡して確かめる（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする。使い方は `docs/test-doubles.md` の §1.1。
 - **テストは、`git` を名前で実行する前に、解決先が偽の `git`（`internal/testutil/fakegit`）であることを確かめる**（`op`、`docker` と同じ。この Mac には本物の `git` がある）。relay は、repo root を決めるために `git` を実行する。テスト対象が使う PATH の値を、`fakegit` の `RequireFirstInPath` か `Resolve` に渡す。使い方は `docs/test-doubles.md` の §7。
 - テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする。`ghp_` で始まる値と16進40桁の値は、本物の upstream に送ると GitHub への通信を引き起こす（`docs/test-doubles.md` の §3）。本物の image に何かを送って確かめるときは、コンテナの外向きの通信を止める（同 §2.3）。
+- **立ち会いの回の例外（M4。`docs/design/m4-github-e2e.md` の J1、J2）。** 本物の github-mcp-server の image を、外向きの通信を止めずに動かしてよいのは、ユーザー本人が、自分の端末で、E2E のスクリプト（`scripts/manual/e2e/run.sh`）か、手順書（`docs/manual-test.md`）の、そうすると明記した項目を実行するときだけ。送る token は、E2E 用の PAT だけで、ダミーの token は送らない。エージェント（オーケストレーターとワーカー）は、これらを実行しない。
 - `internal/testutil`（テスト用の代役）を import するのは `_test.go` だけ。
 
 ## できないことに当たったとき
