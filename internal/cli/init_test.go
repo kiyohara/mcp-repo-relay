@@ -83,7 +83,7 @@ func TestInitCommand(t *testing.T) {
 	g.RequireFirstInPath(t, pathOf(env))
 
 	p := startOps(t, env, root, hubRoleArg, "init", "nope")
-	if code := p.wait(t); code != ExitError || p.stdout.String() != "" || !strings.HasPrefix(p.stderr.String(), `mcp-repo-relay: init: "nope" is not a preset; the presets are: `) {
+	if code := p.wait(t); code != ExitError || p.stdout.String() != "" || p.stderr.String() != "mcp-repo-relay: init: unknown preset; the presets are: "+strings.Join(preset.Names(), ", ")+"\n" {
 		t.Errorf("init nope = %d, stdout %q, stderr %q", code, p.stdout.String(), p.stderr.String())
 	}
 	if calls := g.Calls(); len(calls) != 0 {

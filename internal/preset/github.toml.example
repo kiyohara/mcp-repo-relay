@@ -6,8 +6,9 @@
 #   2. In github.toml, replace the op:// placeholder below with the reference
 #      to your token in 1Password.
 #   3. Add .config/mcp-repo-relay/github.toml to .gitignore: it names your
-#      vault and item. (git check-ignore -v .config/mcp-repo-relay/github.toml
-#      tells whether it is ignored already.)
+#      vault and item. (To see whether it is ignored already, run
+#      git check-ignore -v .config/mcp-repo-relay/github.toml in the root of
+#      the repository.)
 #
 # The token: a fine-grained personal access token, with access to the
 # repositories that you use it with only. Its permissions:
