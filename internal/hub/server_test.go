@@ -743,6 +743,61 @@ func TestRouting(t *testing.T) {
 		// One debug line per request: method, path, status, duration, the
 		// X-Relay-Error code. No query (startHub's cleanup also checks that
 		// no dummy token is in the log, and one was sent in a query above).
+		// The method and the path are fixed words, never the sender's bytes
+		// (docs/design/m4-github-e2e.md §0.7, K3): a method of net/http's
+		// constants or "other", a path the hub serves or "unknown".
+		const methodMarker, pathMarker = "XK3METHODMARKER", "xk3pathmarker"
+		for _, c := range []struct {
+			method, target string
+			status         int
+			wantMethod     string
+			wantPath       string
+		}{
+			{methodMarker, "/" + pathMarker, http.StatusNotFound, "other", "unknown"},
+			{methodMarker, MCPPath, http.StatusMethodNotAllowed, "other", MCPPath},
+			{"GET", MCPPath + "/" + pathMarker, http.StatusNotFound, "GET", "unknown"},
+			{"PUT", "/" + pathMarker + "?x=" + pathMarker, http.StatusNotFound, "PUT", "unknown"},
+		} {
+			r := h.raw(t, rawRequest(c.method, c.target, ""))
+			if r.Status != c.status {
+				t.Errorf("a request of the sender's own: status %d, want %d", r.Status, c.status)
+			}
+			// The line is written after the answer: wait for it before
+			// looking for the markers.
+			eventually(t, fmt.Sprintf("the debug line of %s %s %d", c.wantMethod, c.wantPath, c.status), func() bool {
+				for _, record := range h.Logs.records(t) {
+					if record["msg"] == "request" && record["method"] == c.wantMethod && record["path"] == c.wantPath &&
+						record["status"] == float64(c.status) {
+						return true
+					}
+				}
+				return false
+			})
+		}
+		knownMethods := map[any]bool{"other": true}
+		for _, method := range []string{
+			http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+			http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace,
+		} {
+			knownMethods[method] = true
+		}
+		knownPaths := map[any]bool{MCPPath: true, HealthPath: true, StopPath: true, "unknown": true}
+		for _, record := range h.Logs.records(t) {
+			if record["msg"] != "request" {
+				continue
+			}
+			if !knownMethods[record["method"]] || !knownPaths[record["path"]] {
+				t.Errorf("request log line with a method or a path that is not a fixed word: method %v, path %v",
+					record["method"], record["path"])
+			}
+		}
+		log := h.Logs.String()
+		for _, sent := range []string{methodMarker, pathMarker, "/x/all", "/readonly"} {
+			if strings.Contains(log, sent) {
+				t.Errorf("the log has %q, which the sender wrote", sent)
+			}
+		}
+
 		eventually(t, "the request log lines", func() bool {
 			var notFound, forwarded bool
 			for _, record := range h.Logs.records(t) {
@@ -756,7 +811,7 @@ func TestRouting(t *testing.T) {
 					t.Errorf("request log line of a complete response says aborted: %v", record)
 				}
 				switch {
-				case record["path"] == "/x/all" && record["method"] == "POST":
+				case record["path"] == "unknown" && record["method"] == "POST":
 					notFound = record["status"] == float64(404) && record["relay_error"] == CodeNotFound
 				case record["path"] == "/mcp" && record["method"] == "POST" && record["status"] == float64(200):
 					_, marked := record["relay_error"]
