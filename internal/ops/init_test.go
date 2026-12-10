@@ -205,10 +205,22 @@ func TestInitWrites(t *testing.T) {
 		t.Errorf("stdout = %q, want %q", out, want)
 	}
 	requireNoValue(t, "stdout", out)
-	// The mode of a file to commit: 0644, less what the umask takes away
-	// (only the bits of 0644, and the owner can read and write).
-	if info, err := os.Stat(f.final()); err != nil || info.Mode().Perm()&^0o644 != 0 || info.Mode().Perm()&0o600 != 0o600 {
-		t.Errorf("the mode of the template = %v, %v; want 0644 under the umask", info, err)
+	// The mode of a file to commit: 0644, less what the umask takes away. The
+	// reference is a file created asking for 0644 under the same umask.
+	reference := filepath.Join(t.TempDir(), "reference")
+	rf, err := os.OpenFile(reference, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rf.Close(); err != nil {
+		t.Fatal(err)
+	}
+	refInfo, err := os.Stat(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(f.final()); err != nil || info.Mode().Perm() != refInfo.Mode().Perm() {
+		t.Errorf("the mode of the template = %v, %v; want %v (0644 under the umask)", info, err, refInfo.Mode().Perm())
 	}
 	for _, dir := range []string{filepath.Join(f.root, ".config"), f.folder()} {
 		if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0o700 != 0o700 {
@@ -421,6 +433,31 @@ func TestInitLinkAtFinal(t *testing.T) {
 	}
 	if got := entries(t, f.folder()); !slices.Equal(got, []string{"github.toml.example", "orig"}) {
 		t.Errorf("the folder holds %q", got)
+	}
+}
+
+// TestInitFIFOAtFinal: a FIFO put at the final name between the look and the
+// open is opened without blocking (O_NONBLOCK: no writer will come), seen
+// not to be the file that the look saw, and refused (1: nothing was created).
+// Without O_NONBLOCK, the open waits for a writer, and the test does not end.
+func TestInitFIFOAtFinal(t *testing.T) {
+	f := newInitFixture(t)
+	f.mkdirs(t)
+	writeFile(t, f.final(), githubExample(t))
+	setSeam(t, &initBeforeFinalOpen, func() {
+		if err := os.Remove(f.final()); err != nil {
+			t.Error(err)
+		}
+		if err := syscall.Mkfifo(f.final(), 0o644); err != nil {
+			t.Error(err)
+		}
+	})
+	out, errOut, code := f.run(t, "github")
+	if want := `mcp-repo-relay: init: "` + f.final() + `" changed while init looked at it; init does not replace it: run init again` + "\n"; code != ExitError || out != "" || errOut != want {
+		t.Errorf("init = %d, stdout %q, stderr %q; want %d, %q", code, out, errOut, ExitError, want)
+	}
+	if info, err := os.Lstat(f.final()); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Errorf("the FIFO is not left as it was: %v, %v", info, err)
 	}
 }
 
@@ -716,14 +753,40 @@ func TestInitAfterLinkFails(t *testing.T) {
 			t.Errorf("init again = %d, stderr %q", code, errOut.String())
 		}
 	})
+	// A writer that takes less than it was given, and says no error: the
+	// count is looked at too.
+	t.Run("stdout short", func(t *testing.T) {
+		f := newInitFixture(t)
+		var errOut bytes.Buffer
+		code := Init(context.Background(), Options{Env: f.env, Dir: f.root, Stdout: shortWriter{}, Stderr: &errOut}, InitRequest{Preset: "github"})
+		if code != ExitIncomplete {
+			t.Errorf("init = %d, want %d", code, ExitIncomplete)
+		}
+		f.requireOnlyFinal(t)
+		if want := `mcp-repo-relay: init: "` + f.final() + `" was written, but the next steps could not be written to stdout` + "\n"; errOut.String() != want {
+			t.Errorf("stderr = %q, want %q", errOut.String(), want)
+		}
+		errOut.Reset()
+		code = Init(context.Background(), Options{Env: f.env, Dir: f.root, Stdout: shortWriter{}, Stderr: &errOut}, InitRequest{Preset: "github"})
+		if code != ExitIncomplete || !strings.Contains(errOut.String(), "is already present, but the next steps could not be written") {
+			t.Errorf("init again = %d, stderr %q", code, errOut.String())
+		}
+	})
 }
+
+// shortWriter takes half of what it is given, and returns no error (which
+// breaks the contract of io.Writer: init must not trust it).
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) { return len(p) / 2, nil }
 
 // TestInitPinsFolders: each folder is opened after it was looked at, and must
 // be the one that was looked at (memo §2.2, 2): a folder swapped for a link
 // between the look and the open is refused with 1 (the folders were there),
 // and nothing is written anywhere. Once opened, a folder is used through the
-// descriptor: a folder swapped for a link after it was opened does not move
-// the file there, and init does not say that it wrote (2).
+// descriptor: a folder swapped for a link, or for another folder, after it
+// was opened does not move the file there, and init does not say that it
+// wrote (2).
 func TestInitPinsFolders(t *testing.T) {
 	for _, rel := range []string{".config", filepath.Join(".config", "mcp-repo-relay")} {
 		t.Run("before open "+rel, func(t *testing.T) {
@@ -819,6 +882,34 @@ func TestInitPinsFolders(t *testing.T) {
 		}
 		if got := entries(t, moved); !slices.Equal(got, []string{"github.toml.example"}) {
 			t.Errorf("the opened folder holds %q, want the template only", got)
+		}
+	})
+	// The path that init would tell leads to another regular file (another
+	// inode), even with the content of the template: that is not the file
+	// that init wrote, and init does not say that it wrote (2). A check that
+	// only looks whether something is there would end with 0.
+	t.Run("after open, another file at the path", func(t *testing.T) {
+		f := newInitFixture(t)
+		f.mkdirs(t)
+		moved := filepath.Join(f.root, ".config", "moved")
+		setSeam(t, &initBeforeLink, func() {
+			if err := os.Rename(f.folder(), moved); err != nil {
+				t.Error(err)
+			}
+			if err := os.Mkdir(f.folder(), 0o755); err != nil {
+				t.Error(err)
+			}
+			writeFile(t, f.final(), githubExample(t))
+		})
+		out, errOut, code := f.run(t, "github")
+		if code != ExitIncomplete || out != "" || !strings.Contains(errOut, `but "`+f.final()+`" no longer leads to it`) {
+			t.Errorf("init = %d, stdout %q, stderr %q; want %d", code, out, errOut, ExitIncomplete)
+		}
+		if got := entries(t, moved); !slices.Equal(got, []string{"github.toml.example"}) {
+			t.Errorf("the opened folder holds %q, want the template only", got)
+		}
+		if got := entries(t, f.folder()); !slices.Equal(got, []string{"github.toml.example"}) {
+			t.Errorf("the new folder holds %q, want the other file only", got)
 		}
 	})
 }

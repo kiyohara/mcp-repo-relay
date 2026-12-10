@@ -59,8 +59,9 @@ var initFolders = []string{".config", "mcp-repo-relay"}
 // nothing but git rev-parse --show-toplevel.
 //
 // The way it writes (docs/design/m4-github-e2e.md §2.2): every step that
-// creates or looks at a folder is done on an *os.Root of the repo root, so
-// nothing is written outside of it. The folders .config and mcp-repo-relay
+// creates or looks at a folder is done on an *os.Root of the repo root, so,
+// in a repository that does not move while init runs, nothing is written
+// outside of it. The folders .config and mcp-repo-relay
 // are looked at with Lstat (a symbolic link, or what is not a folder, is
 // refused), created when missing, opened, and pinned: the opened folder must
 // be the one that Lstat saw. The file is written to a temporary name in the
@@ -72,10 +73,12 @@ var initFolders = []string{".config", "mcp-repo-relay"}
 // What init guards against is the state of the repository that does not move
 // (a symbolic link, a FIFO, a file of another content, put there before), and
 // other runs of init at the same time. It adds nothing against another
-// process of the same user that swaps the folders or the files while init
-// runs; then, too, it never writes outside the repo root, never replaces a
-// file, and, as far as it can notice, never says that it wrote when the path
-// it tells does not lead to the file (see write).
+// process of the same user that swaps or moves the folders or the files while
+// init runs. Then, the writes of init are made relative to the folder that it
+// opened: an opened folder that is moved, even out of the repository, takes
+// them with it (the root pins the folder, not its place). Even then, init
+// never replaces a file, and, as far as it can notice, never says that it
+// wrote when the path it tells does not lead to the file (see write).
 //
 // The exit codes are those of the operation commands (D87), with one rule
 // for 1: ExitError only when this run changed nothing. Once it has created a
@@ -87,14 +90,16 @@ var initFolders = []string{".config", "mcp-repo-relay"}
 //     folder that is there and is a symbolic link, not a folder, cannot be
 //     looked at or opened, or changed while it was opened, or a final name
 //     that holds another content or what is not a regular file (a symbolic
-//     link is refused even when it points to the same content), before
+//     link is refused even when it points to the same content), that changed
+//     while init looked at it, or that init cannot look at or read, before
 //     anything was created.
 //   - ExitIncomplete: not done: a folder could not be created, the temporary
 //     file could not be created, written, synced, closed or put in place
 //     (nothing is left under the final name), or a refusal after this run
 //     created something. Also when the file was put in place, but its
 //     temporary name could not be removed, the path that init tells no longer
-//     leads to it, or the next steps could not be written to o.Stdout.
+//     leads to it (or cannot be looked at again to check that), or the next
+//     steps could not be written to o.Stdout.
 func Init(ctx context.Context, o Options, r InitRequest) int {
 	data, ok := preset.Example(r.Preset)
 	if !ok {
@@ -263,6 +268,11 @@ func (w *initRun) openFolder(parent *os.Root, rel, name string) (*os.Root, int) 
 // TestRootOpenFollowsLinks) and O_NONBLOCK (a FIFO put there in between does
 // not block), and the opened file must be a regular file, and the one that
 // Lstat saw in d (os.SameFile): so the path that init tells leads to it.
+//
+// The refusals are of three kinds, told apart: what is there is not the file
+// of the preset (refuse: the only one that advises to remove it), what init
+// looked at changed while it looked (changed), and init could not look
+// (unchecked: the class of the error, and nothing about what is there).
 func (w *initRun) compare(d *os.Root, final string) (code int, found bool) {
 	path := w.path(final)
 	info, err := d.Lstat(final)
@@ -273,8 +283,16 @@ func (w *initRun) compare(d *os.Root, final string) (code int, found bool) {
 		errLine(w.o.Stderr, "init: %q is already there and %s; init does not replace it: remove it, and run init again", path, why)
 		return w.refusal(), true
 	}
+	changed := func() (int, bool) {
+		errLine(w.o.Stderr, "init: %q changed while init looked at it; init does not replace it: run init again", path)
+		return w.refusal(), true
+	}
+	unchecked := func(what string, err error) (int, bool) {
+		errLine(w.o.Stderr, "init: cannot %s %q (%s); init does not write there", what, path, errorClass(err))
+		return w.refusal(), true
+	}
 	if err != nil {
-		return refuse("cannot be looked at (" + errorClass(err) + ")")
+		return unchecked("look at", err)
 	}
 	if !info.Mode().IsRegular() {
 		if info.Mode()&fs.ModeSymlink != 0 {
@@ -290,19 +308,23 @@ func (w *initRun) compare(d *os.Root, final string) (code int, found bool) {
 	case errors.Is(err, syscall.ELOOP):
 		return refuse("is a symbolic link")
 	case errors.Is(err, fs.ErrNotExist):
-		return refuse("changed while it was looked at")
+		// Lstat saw it, and it is gone.
+		return changed()
 	case err != nil:
-		return refuse("cannot be read (" + errorClass(err) + ")")
+		return unchecked("open", err)
 	}
 	defer func() { _ = f.Close() }()
 	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return refuse("changed while it was looked at")
+	if err != nil {
+		return unchecked("look at the file opened at", err)
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return changed()
 	}
 	// One byte more than the template tells a longer file.
 	content, err := io.ReadAll(io.LimitReader(f, int64(len(w.data))+1))
 	if err != nil {
-		return refuse("cannot be read (" + errorClass(err) + ")")
+		return unchecked("read", err)
 	}
 	if !bytes.Equal(content, w.data) {
 		return refuse("holds another content")
@@ -385,7 +407,16 @@ func (w *initRun) write(d *os.Root, final string) int {
 	// This is a check to notice that, not a guarantee where the file is: it
 	// holds when the repository and the folders above it do not move while
 	// init runs.
-	if now, err := os.Lstat(w.path(final)); err != nil || !os.SameFile(now, written) {
+	//
+	// On these two ends the folders that init created are not told (w.placed
+	// is set): the file was put in place, and the list of the folders is for
+	// a run that put nothing anywhere.
+	now, err := os.Lstat(w.path(final))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		errLine(w.o.Stderr, "init: the file was put in the folder that init opened, but %q cannot be looked at again (%s) to check that it leads to the file; look at %q", w.path(final), errorClass(err), filepath.Join(w.root, initFolders[0]))
+		return ExitIncomplete
+	}
+	if err != nil || !os.SameFile(now, written) {
 		errLine(w.o.Stderr, "init: the file was put in the folder that init opened, but %q no longer leads to it: a folder on the way changed while init ran; look at %q", w.path(final), filepath.Join(w.root, initFolders[0]))
 		return ExitIncomplete
 	}
