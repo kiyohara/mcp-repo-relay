@@ -1,0 +1,187 @@
+package e2e
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// errRecords is the error of LoadRecords: a record that cannot be read or
+// that has a line this package does not write. It quotes nothing of the
+// file. The sweep stops on it (it cannot tell what is whose).
+var errRecords = errors.New("a record of an earlier run cannot be read")
+
+// maxRunFileBytes bounds what is read of one run.txt.
+const maxRunFileBytes = 1 << 20
+
+// Records are the records of the earlier runs of this worktree, as the sweep
+// reads them (docs/design/m4-github-e2e.md §3.9).
+type Records struct {
+	runs []runRecord
+	// recovered are the items whose recovery a run confirmed.
+	recovered map[Item]bool
+}
+
+// runRecord is what the sweep needs of one run.txt.
+type runRecord struct {
+	marker Marker
+	ended  bool
+	// announced counts, by kind, the creations announced before they were
+	// sent; settled counts the ones whose result is known (a number, or a
+	// creation that the server refused).
+	announced map[Kind]int
+	settled   map[Kind]int
+	created   []Item
+}
+
+// LoadRecords reads every <root>/<folder>/run.txt. A missing root is no
+// record at all. A folder without run.txt, and a run.txt without a marker,
+// created nothing (the marker is saved before the first creation) and are
+// skipped. A last line without its newline (a run killed while it wrote) is
+// ignored. Any other line that this package does not write is an error.
+func LoadRecords(root string) (*Records, error) {
+	rs := &Records{recovered: map[Item]bool{}}
+	entries, err := os.ReadDir(root)
+	if isNotExist(err) {
+		return rs, nil
+	}
+	if err != nil {
+		return nil, errRecords
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		data, err := readRunFile(filepath.Join(root, name, runFileName))
+		if isNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, errRecords
+		}
+		r, err := parseRun(data, rs.recovered)
+		if err != nil {
+			return nil, err
+		}
+		if !r.marker.IsZero() {
+			rs.runs = append(rs.runs, r)
+		}
+	}
+	return rs, nil
+}
+
+// readRunFile reads a run.txt without following a symbolic link in its last
+// name and without waiting on a FIFO, and only when it is a regular file.
+func readRunFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errRecords
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxRunFileBytes+1))
+	if err != nil || len(data) > maxRunFileBytes {
+		return nil, errRecords
+	}
+	return data, nil
+}
+
+// parseRun reads the lines of one run.txt. Recovered items go to recovered,
+// which is shared by all the runs.
+func parseRun(data []byte, recovered map[Item]bool) (runRecord, error) {
+	r := runRecord{announced: map[Kind]int{}, settled: map[Kind]int{}}
+	text := string(data)
+	if i := strings.LastIndexByte(text, '\n'); i < len(text)-1 {
+		// The last line was cut short: ignore it.
+		text = text[:i+1]
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		switch {
+		case f[0] == lineFormat && len(f) == 2 && f[1] == formatVersion:
+		case f[0] == lineMarker && len(f) == 2:
+			m, err := ParseMarker(f[1])
+			if err != nil || !r.marker.IsZero() {
+				return runRecord{}, errRecords
+			}
+			r.marker = m
+		case f[0] == lineCreating && len(f) == 2:
+			k, ok := parseKind(f[1])
+			if !ok || r.marker.IsZero() {
+				return runRecord{}, errRecords
+			}
+			r.announced[k]++
+		case f[0] == lineNotCreated && len(f) == 2:
+			k, ok := parseKind(f[1])
+			if !ok {
+				return runRecord{}, errRecords
+			}
+			r.settled[k]++
+		case (f[0] == lineCreated || f[0] == lineRecovered || f[0] == lineSwept) && len(f) == 3,
+			f[0] == lineUnrecovered && len(f) == 4:
+			it, ok := parseItem(f[1], f[2])
+			if !ok {
+				return runRecord{}, errRecords
+			}
+			switch f[0] {
+			case lineCreated:
+				r.created = append(r.created, it)
+				r.settled[it.Kind]++
+			case lineRecovered:
+				recovered[it] = true
+			case lineUnrecovered:
+				if _, ok := parseFailure(f[3]); !ok {
+					return runRecord{}, errRecords
+				}
+			}
+		case f[0] == lineEnd && len(f) == 3:
+			if _, ok := parseEnd(f[1]); !ok {
+				return runRecord{}, errRecords
+			}
+			r.ended = true
+		case f[0] == lineStage, f[0] == lineVersion, f[0] == lineCount, f[0] == lineVerdict, f[0] == lineCleanup:
+			// Kept for the reader; the sweep does not need them.
+		default:
+			return runRecord{}, errRecords
+		}
+	}
+	return r, nil
+}
+
+// parseItem reads a kind and a positive number.
+func parseItem(kind, number string) (Item, bool) {
+	k, ok := parseKind(kind)
+	if !ok {
+		return Item{}, false
+	}
+	n, err := strconv.Atoi(number)
+	if err != nil || n <= 0 || strconv.Itoa(n) != number {
+		return Item{}, false
+	}
+	return Item{Kind: k, Number: n}, true
+}
+
+// parseEnd reads the word of an end line.
+func parseEnd(s string) (End, bool) {
+	for _, e := range []End{EndNormal, EndInterrupted} {
+		if e.String() == s {
+			return e, true
+		}
+	}
+	return 0, false
+}

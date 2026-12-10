@@ -1,0 +1,438 @@
+package e2e
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The record of a run (docs/design/m4-github-e2e.md §3.10, J13 = k2) is a
+// folder <records root>/<UTC time>/ (bin/e2e-records/ in the worktree) with
+// two files:
+//
+//   - run.txt: lines of fields separated by tabs, appended as the run goes
+//     and synced to the disk after each line. The first field is a fixed
+//     word; the other fields are fixed words, numbers, times, the run
+//     marker, and version strings that pass a form (anything else is
+//     "unknown"). The marker is saved before the first creation, and each
+//     creation is announced before it is sent (§3.5).
+//   - summary.tsv: one line per call (row, tool, method, purpose, result,
+//     HTTP status, milliseconds, reason), written at the end.
+//
+// Nothing of an answer, of an error text or of the reference reaches these
+// files: their fields are typed values of this package (§3.10).
+const (
+	runFileName     = "run.txt"
+	summaryFileName = "summary.tsv"
+	recordDirMode   = 0o700
+	recordFileMode  = 0o600
+	recordTimeFmt   = "20060102T150405Z"
+	formatVersion   = "1"
+)
+
+// The first fields of the lines of run.txt.
+const (
+	lineFormat      = "format"
+	lineMarker      = "marker"
+	lineStage       = "stage"
+	lineCreating    = "creating"
+	lineCreated     = "created"
+	lineNotCreated  = "notcreated"
+	lineSwept       = "swept"
+	lineRecovered   = "recovered"
+	lineUnrecovered = "unrecovered"
+	lineVersion     = "version"
+	lineCount       = "count"
+	lineVerdict     = "verdict"
+	lineCleanup     = "cleanup"
+	lineEnd         = "end"
+)
+
+var (
+	// errJournal is the error of a record that could not be written. It
+	// quotes no path (the path is the user's).
+	errJournal = errors.New("the record of the run could not be written")
+	// errMarkerNotSaved: a creation was asked for before the marker was
+	// saved (or after a record write failed); nothing was created.
+	errMarkerNotSaved = errors.New("the run marker is not saved in the record; nothing is created")
+)
+
+// Journal is the record of one run.
+type Journal struct {
+	mu  sync.Mutex
+	dir string
+	f   *os.File
+	now func() time.Time
+	// sync makes a line durable; a test replaces it to make it fail.
+	sync func(*os.File) error
+
+	marker Marker
+	saved  bool
+	// broken is set when a write failed: nothing is created after it.
+	broken bool
+}
+
+// CreateJournal makes the record folder <root>/<now in UTC>/ (mode 0700;
+// root is made when missing) and its run.txt, and writes the first line.
+// It fails when the folder already exists.
+func CreateJournal(root string, now func() time.Time) (*Journal, error) {
+	if err := os.MkdirAll(root, recordDirMode); err != nil {
+		return nil, errJournal
+	}
+	dir := filepath.Join(root, now().UTC().Format(recordTimeFmt))
+	if err := os.Mkdir(dir, recordDirMode); err != nil {
+		return nil, errJournal
+	}
+	f, err := os.OpenFile(filepath.Join(dir, runFileName), os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, recordFileMode)
+	if err != nil {
+		return nil, errJournal
+	}
+	j := &Journal{dir: dir, f: f, now: now, sync: (*os.File).Sync}
+	if err := j.append(lineFormat, formatVersion); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return j, nil
+}
+
+// Dir returns the record folder.
+func (j *Journal) Dir() string { return j.dir }
+
+// Close closes run.txt.
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.f == nil {
+		return nil
+	}
+	err := j.f.Close()
+	j.f = nil
+	if err != nil {
+		return errJournal
+	}
+	return nil
+}
+
+// append writes one line and syncs it. A failure marks the journal broken.
+func (j *Journal) append(fields ...string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.appendLocked(fields...)
+}
+
+func (j *Journal) appendLocked(fields ...string) error {
+	if j.f == nil || j.broken {
+		return errJournal
+	}
+	line := strings.Join(fields, "\t") + "\n"
+	if _, err := j.f.WriteString(line); err != nil {
+		j.broken = true
+		return errJournal
+	}
+	if err := j.sync(j.f); err != nil {
+		j.broken = true
+		return errJournal
+	}
+	return nil
+}
+
+// SaveMarker saves the marker of the run. It is called once, before the
+// first creation; a creation is sent only after it returned nil (§3.5).
+func (j *Journal) SaveMarker(m Marker) error {
+	if m.IsZero() {
+		return errMarkerNotSaved
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.saved {
+		if sameMarker(j.marker, m) {
+			return nil
+		}
+		return errMarkerNotSaved
+	}
+	if err := j.appendLocked(lineMarker, m.String()); err != nil {
+		return err
+	}
+	j.marker, j.saved = m, true
+	return nil
+}
+
+// Marker returns the saved marker, and false when none is saved.
+func (j *Journal) Marker() (Marker, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.marker, j.saved
+}
+
+// announce writes that an item of kind k is about to be created with the
+// saved marker. It fails, and nothing may be created, unless the marker is
+// saved and the line is durable.
+func (j *Journal) announce(k Kind) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !j.saved {
+		return errMarkerNotSaved
+	}
+	if err := j.appendLocked(lineCreating, k.String()); err != nil {
+		return errMarkerNotSaved
+	}
+	return nil
+}
+
+func (j *Journal) created(it Item) error {
+	return j.append(lineCreated, it.Kind.String(), strconv.Itoa(it.Number))
+}
+
+func (j *Journal) notCreated(k Kind) error { return j.append(lineNotCreated, k.String()) }
+
+// swept writes that the sweep took on it, an item of an earlier run.
+func (j *Journal) swept(it Item) error {
+	return j.append(lineSwept, it.Kind.String(), strconv.Itoa(it.Number))
+}
+
+func (j *Journal) recovered(it Item) error {
+	return j.append(lineRecovered, it.Kind.String(), strconv.Itoa(it.Number))
+}
+
+func (j *Journal) unrecovered(it Item, r RecoveryFailure) error {
+	return j.append(lineUnrecovered, it.Kind.String(), strconv.Itoa(it.Number), r.String())
+}
+
+// Stage is a stage of a run whose start time run.txt keeps (J13 = k2).
+type Stage int
+
+// The stages, in the order of §3.4.
+const (
+	StagePreflight Stage = iota + 1
+	StageToolList
+	StageProbe
+	StageSweep
+	StageCalls
+	StageRecovery
+	StageExtras
+	StageCleanup
+)
+
+var stageNames = map[Stage]string{
+	StagePreflight: "preflight",
+	StageToolList:  "tools-list",
+	StageProbe:     "probe",
+	StageSweep:     "sweep",
+	StageCalls:     "calls",
+	StageRecovery:  "recovery",
+	StageExtras:    "extras",
+	StageCleanup:   "cleanup",
+}
+
+// String returns the fixed word of the stage.
+func (s Stage) String() string {
+	if n, ok := stageNames[s]; ok {
+		return n
+	}
+	return "unknown"
+}
+
+// Stage writes that stage st starts now.
+func (j *Journal) Stage(st Stage) error {
+	return j.append(lineStage, st.String(), j.now().UTC().Format(time.RFC3339))
+}
+
+// Versions are the versions of a run (§3.10). Each is kept only when it has
+// the form of a version (a digest for the image); otherwise run.txt says
+// "unknown".
+type Versions struct {
+	Relay        string
+	ImageDigest  string
+	DockerServer string
+	Op           string
+}
+
+var (
+	versionPattern = regexp.MustCompile(`^v?[0-9]{1,6}(\.[0-9]{1,6}){1,3}([-+][0-9A-Za-z.-]{1,32})?$`)
+	digestPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+)
+
+// versionField returns v when it matches p, and "unknown" otherwise.
+func versionField(v string, p *regexp.Regexp) string {
+	if p.MatchString(v) {
+		return v
+	}
+	return "unknown"
+}
+
+// WriteVersions writes the versions.
+func (j *Journal) WriteVersions(v Versions) error {
+	for _, kv := range [][2]string{
+		{"relay", versionField(v.Relay, versionPattern)},
+		{"image", versionField(v.ImageDigest, digestPattern)},
+		{"docker-server", versionField(v.DockerServer, versionPattern)},
+		{"op", versionField(v.Op, versionPattern)},
+	} {
+		if err := j.append(lineVersion, kv[0], kv[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Counts are the counts of a run that the harness knows from outside the
+// calls (§3.10). A negative value is written as "unknown".
+type Counts struct {
+	// Approvals is the number of approval dialogs the user says they saw.
+	Approvals int
+	// Hubs is the number of hubs that the run saw (expected 1).
+	Hubs int
+	// HubLogBytes is the size of hub.log before the cleanup.
+	HubLogBytes int64
+	// UncalledMethods is the number of methods in the schema that the table
+	// does not call (ToolListCheck.UncalledMethods).
+	UncalledMethods int
+}
+
+// WriteCounts writes the counts, and the counts that the rows give: the
+// calls, the 403s that no permission fixes, and the rows skipped for a
+// dependency (J12: run.txt counts them).
+func (j *Journal) WriteCounts(c Counts, rows []RowResult) error {
+	calls, unfixable, skipped := 0, 0, 0
+	for _, r := range rows {
+		switch {
+		case r.Outcome == OutcomeNotRun && r.Reason == ReasonDependency:
+			skipped++
+		case r.Outcome == OutcomeUnfixable403:
+			unfixable++
+		}
+		if r.Outcome != OutcomeNotRun && r.Step != StepToolList {
+			calls++
+		}
+	}
+	for _, kv := range []struct {
+		name string
+		n    int64
+	}{
+		{"approvals", int64(c.Approvals)},
+		{"hubs", int64(c.Hubs)},
+		{"hub-log-bytes", c.HubLogBytes},
+		{"uncalled-methods", int64(c.UncalledMethods)},
+		{"calls", int64(calls)},
+		{"unfixable-403", int64(unfixable)},
+		{"not-run-dependency", int64(skipped)},
+	} {
+		v := "unknown"
+		if kv.n >= 0 {
+			v = strconv.FormatInt(kv.n, 10)
+		}
+		if err := j.append(lineCount, kv.name, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeVerdict writes the verdict of the run.
+func (j *Journal) writeVerdict(v Verdict) error { return j.append(lineVerdict, v.String()) }
+
+// Cleanup is the fixed class of the cleanup of the hub and the temporary
+// folder (§3.9, J13 = k2).
+type Cleanup int
+
+const (
+	// CleanupDone means that every check of §3.9 passed and the temporary
+	// folder was removed.
+	CleanupDone Cleanup = iota + 1
+	// CleanupKept means that the checks passed and the folder was kept
+	// (--keep).
+	CleanupKept
+	// CleanupNotConfirmed means that a check did not pass; the folder was
+	// left.
+	CleanupNotConfirmed
+)
+
+// String returns the fixed word of the class.
+func (c Cleanup) String() string {
+	switch c {
+	case CleanupDone:
+		return "done"
+	case CleanupKept:
+		return "kept"
+	case CleanupNotConfirmed:
+		return "not-confirmed"
+	}
+	return "unknown"
+}
+
+// WriteCleanup writes the class of the cleanup.
+func (j *Journal) WriteCleanup(c Cleanup) error { return j.append(lineCleanup, c.String()) }
+
+// End is how a run ended.
+type End int
+
+const (
+	// EndNormal is a run that went to its end.
+	EndNormal End = iota + 1
+	// EndInterrupted is a run that ended early (the first Ctrl-C, a refused
+	// approval, a hub that did not start). It is still an ended run for the
+	// sweep (§3.9).
+	EndInterrupted
+)
+
+// String returns the fixed word.
+func (e End) String() string {
+	switch e {
+	case EndNormal:
+		return "normal"
+	case EndInterrupted:
+		return "interrupted"
+	}
+	return "unknown"
+}
+
+// WriteEnd writes the end line. Only a run with an end line is one whose
+// items the sweep may close without the user naming it (§3.9).
+func (j *Journal) WriteEnd(e End) error {
+	return j.append(lineEnd, e.String(), j.now().UTC().Format(time.RFC3339))
+}
+
+// WriteSummary writes summary.tsv: a header and one line per row.
+func (j *Journal) WriteSummary(rows []RowResult) error {
+	var b strings.Builder
+	b.WriteString(summaryHeader)
+	for _, r := range rows {
+		b.WriteString(summaryLine(r))
+	}
+	path := filepath.Join(j.dir, summaryFileName)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, recordFileMode)
+	if err != nil {
+		return errJournal
+	}
+	_, werr := f.WriteString(b.String())
+	serr := j.sync(f)
+	cerr := f.Close()
+	if werr != nil || serr != nil || cerr != nil {
+		return errJournal
+	}
+	return nil
+}
+
+// summaryHeader is the first line of summary.tsv.
+const summaryHeader = "row\ttool\tmethod\tpurpose\tresult\thttp_status\tduration_ms\treason\n"
+
+// summaryLine returns the line of r. Every field is a constant of the table,
+// a fixed word or a number.
+func summaryLine(r RowResult) string {
+	status := "none"
+	if r.Status != StatusNone {
+		status = strconv.Itoa(r.Status)
+	}
+	return fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+		r.Step.Row(), r.Step.Tool(), r.Step.Method(), r.Purpose, r.Outcome, status, r.Duration.Milliseconds(), r.Reason)
+}
+
+// isNotExist reports whether err is a missing file.
+func isNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }
