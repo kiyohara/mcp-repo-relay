@@ -25,9 +25,10 @@ var (
 	// item could not be confirmed (the run is not a success).
 	errLabelUnrecovered = errors.New("the label of the new item is not there; its recovery could not be confirmed")
 	// errCreatedTwice: the session already announced a creation of this
-	// kind. A run creates one issue and one pull request (§3.5; a second run
-	// of a group is another session, §3.8): with a second one, "exactly one
-	// item with the marker" would not tell which creation it was.
+	// kind. A run creates one issue and one pull request (§3.5; the second
+	// run of a group is another run, with a new hub, §3.8): with a second
+	// one, "exactly one item with the marker" would not tell which creation
+	// it was.
 	errCreatedTwice = errors.New("the run already created an item of this kind; it creates one of each")
 )
 
@@ -156,7 +157,8 @@ func (s *Session) create(ctx context.Context, step StepID, k Kind, build func(Ma
 	s.created[k] = true
 	s.mu.Unlock()
 	if twice {
-		s.tracker.skip(step, ReasonPrecondition)
+		// The row already has the result of the first creation: a misuse
+		// of the entry adds no row.
 		return Item{}, Marker{}, errCreatedTwice
 	}
 	if err := s.journal.announce(k); err != nil {

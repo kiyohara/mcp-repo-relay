@@ -336,6 +336,7 @@ func TestCreateOnce(t *testing.T) {
 			tt.first(h)
 			before := len(h.fake.Calls())
 			runBefore := h.readFile(runFileName)
+			rowsBefore := h.s.Rows()
 			v, err := h.s.CreateIssue(context.Background())
 			if !errors.Is(err, errCreatedTwice) || v != nil {
 				t.Fatalf("second CreateIssue = %v, %v; want nil, errCreatedTwice", v, err)
@@ -345,6 +346,9 @@ func TestCreateOnce(t *testing.T) {
 			}
 			if run := h.readFile(runFileName); run != runBefore {
 				t.Error("the second creation changed run.txt")
+			}
+			if rows := h.s.Rows(); !slices.Equal(rows, rowsBefore) {
+				t.Errorf("the second creation changed the rows: %d, were %d", len(rows), len(rowsBefore))
 			}
 			if _, err := h.s.CreatePull(context.Background()); err != nil {
 				t.Errorf("CreatePull after an issue = %v, want a pull request", err)

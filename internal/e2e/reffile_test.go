@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -29,12 +30,11 @@ func writeRef(t *testing.T, dir, content string, perm os.FileMode) string {
 // text shows neither the reference nor the path.
 func requireRefStep(t *testing.T, err error, step, path string) {
 	t.Helper()
-	var re *RefFileError
-	if !errors.As(err, &re) || re.Step != step {
-		t.Fatalf("error = %v, want the step %q", err, step)
-	}
 	// A failure prints neither the text of the error nor the input: they
-	// may hold the reference or the path (B-4).
+	// may hold the reference or the path (B-4). It names the step only.
+	if got := refStep(err); got != strconv.Quote(step) {
+		t.Fatalf("error step = %s, want the step %q", got, step)
+	}
 	msg := err.Error()
 	if msg != "the reference file is not usable: "+step {
 		t.Error("the error text is not the fixed text of its step")
@@ -43,6 +43,20 @@ func requireRefStep(t *testing.T, err error, step, path string) {
 		if s != "" && strings.Contains(msg, s) {
 			t.Errorf("the error text shows forbidden string %d", i)
 		}
+	}
+}
+
+// refStep returns what a test may print of err: its step when it is a
+// RefFileError, "none" for nil, and "other" for any other error.
+func refStep(err error) string {
+	var re *RefFileError
+	switch {
+	case err == nil:
+		return "none"
+	case errors.As(err, &re):
+		return strconv.Quote(re.Step)
+	default:
+		return "other"
 	}
 }
 
@@ -55,12 +69,12 @@ func TestReadRefFile(t *testing.T) {
 			p := writeRef(t, t.TempDir(), content, 0o600)
 			got, err := ReadRefFile(p, worktree)
 			if err != nil || got != strings.TrimSuffix(content, "\n") {
-				t.Errorf("ReadRefFile of content %d: not read back as it was (error %v)", i, err)
+				t.Errorf("ReadRefFile of content %d: not read back as it was (error step %s)", i, refStep(err))
 			}
 		}
 		p := writeRef(t, t.TempDir(), testRef, 0o400)
 		if _, err := ReadRefFile(p, worktree); err != nil {
-			t.Errorf("mode 0400: %v", err)
+			t.Errorf("mode 0400: error step %s", refStep(err))
 		}
 	})
 	t.Run("symbolic link", func(t *testing.T) {
@@ -197,7 +211,7 @@ func TestCheckOutside(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := CheckOutside(sibling, root); err != nil {
-		t.Errorf("a sibling with the root as a prefix of its name: %v", err)
+		t.Errorf("a sibling with the root as a prefix of its name: error step %s", refStep(err))
 	}
 	for _, p := range []string{root, inside, filepath.Join(root, "a", "..", "a")} {
 		if err := CheckOutside(p, root); err == nil {
