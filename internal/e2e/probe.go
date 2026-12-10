@@ -4,21 +4,24 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"strconv"
 )
 
 // ProbeResult is the result of row 1a.
 type ProbeResult int
 
 const (
-	// ProbePassed means that the get of the missing number was a 404, and
-	// the merge was refused with -32602 "unknown tool". Only this opens the
-	// writes.
+	// ProbePassed means that the get of the missing number was a 404 of that
+	// number, and the merge of the same number was refused with -32602
+	// unknown tool "merge_pull_request". Only this, after tools/list passed,
+	// opens the writes.
 	ProbePassed ProbeResult = iota + 1
-	// ProbeNotRun means that the premise was not there (the get was not a
-	// 404, or no number could be drawn); merge_pull_request was not called.
+	// ProbeNotRun means that the premise was not there (tools/list did not
+	// pass, the probe already ran, the get was not that 404, or no number
+	// could be drawn); merge_pull_request was not called.
 	ProbeNotRun
 	// ProbeFailed means that merge_pull_request was not refused as expected
-	// (a tool error, another code, a result, no answer).
+	// (a tool error, another code or message, a result, no answer).
 	ProbeFailed
 )
 
@@ -43,49 +46,65 @@ const (
 	probeSpan = 100000
 )
 
-// ProbeAllowlist runs row 1a (§3.6): it draws a number from rnd, checks with
+// ProbeAllowlist runs row 1a (§3.6), once per session and only after
+// tools/list passed: it draws a number from rnd, checks with
 // pull_request_read get that the E2E repository has no pull request of that
-// number (a 404), and only then calls merge_pull_request with it. It passes
-// only when the merge is refused with the JSON-RPC error -32602 "unknown
-// tool". Any other result stops the run: the writes stay closed, so nothing
-// after it writes (the sweep's closes included).
+// number (a 404 of the fixed form, of that very number), and only then calls
+// merge_pull_request with that same number. This is the only place that
+// sends merge_pull_request. It passes only when the merge is refused with
+// the JSON-RPC error -32602 unknown tool "merge_pull_request".
+//
+// Any other result, and any second call, fails the gate for the rest of the
+// session: no write is sent after it, the recovery's and the sweep's
+// included.
 func (s *Session) ProbeAllowlist(ctx context.Context, rnd io.Reader) ProbeResult {
-	res := s.probe(ctx, rnd)
 	s.mu.Lock()
-	s.probePassed = res == ProbePassed
+	allowed := !s.probeRan && s.toolListRan && s.toolListPassed && !s.gateFailed && !s.finished
+	s.probeRan = true
 	s.mu.Unlock()
-	if res != ProbePassed {
-		s.Stop()
+	if !allowed {
+		s.tracker.skip(StepProbeGet, ReasonPrecondition)
+		s.tracker.skip(StepProbeMerge, ReasonPrecondition)
+		s.failGate()
+		return ProbeNotRun
 	}
+	res := s.probe(ctx, rnd)
+	if res != ProbePassed {
+		s.failGate()
+		return res
+	}
+	s.mu.Lock()
+	s.probePassed = true
+	s.mu.Unlock()
 	return res
 }
 
 func (s *Session) probe(ctx context.Context, rnd io.Reader) ProbeResult {
 	var b [4]byte
 	if _, err := io.ReadFull(rnd, b[:]); err != nil {
-		s.tracker.Skip(StepProbeGet, ReasonPrecondition)
-		s.tracker.Skip(StepProbeMerge, ReasonPrecondition)
+		s.tracker.skip(StepProbeGet, ReasonPrecondition)
+		s.tracker.skip(StepProbeMerge, ReasonPrecondition)
 		return ProbeNotRun
 	}
-	number := probeBase + int(binary.BigEndian.Uint32(b[:])%probeSpan)
-	extra := map[string]any{pullNumberArg: number}
+	missing := Item{Kind: KindPull, Number: probeBase + int(binary.BigEndian.Uint32(b[:])%probeSpan)}
 
-	a, err := args(StepProbeGet, nil, extra)
+	a, err := args(StepProbeGet, &missing, nil)
 	if err != nil {
 		return ProbeNotRun
 	}
 	r, o, err := s.call(ctx, StepProbeGet, PurposeTest, a)
-	if err != nil || o != OutcomeExpectedRejection || !r.IsError || extractStatus(r.Text) != 404 {
-		s.tracker.Skip(StepProbeMerge, ReasonPrecondition)
+	te, ok := readToolError(r.Text)
+	if err != nil || o != OutcomeExpectedRejection || !r.IsError || !ok || !te.notFound || te.path != "/pulls/"+strconv.Itoa(missing.Number) {
+		s.tracker.skip(StepProbeMerge, ReasonPrecondition)
 		return ProbeNotRun
 	}
 
-	a, err = args(StepProbeMerge, nil, extra)
+	a, err = args(StepProbeMerge, &missing, nil)
 	if err != nil {
 		return ProbeFailed
 	}
 	r, o, err = s.call(ctx, StepProbeMerge, PurposeTest, a)
-	if err != nil || o != OutcomeExpectedRejection || r.RPCError == nil || !isUnknownToolError(r.RPCError) {
+	if err != nil || o != OutcomeExpectedRejection || !isMergeRefusal(r.RPCError) {
 		return ProbeFailed
 	}
 	return ProbePassed

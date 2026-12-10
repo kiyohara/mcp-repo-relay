@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,8 @@ import (
 
 // secretish are the strings that must never reach a record: the
 // reference-shaped and token-shaped strings that the fake puts into its
-// answers and errors, and the words that start a token (§3.10).
+// answers and errors, and the words that start a token (§3.10). A failure
+// names one by its index, never by its text.
 var secretish = []string{refLike, dummyToken, "op://", "github_pat_", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "Secret Vault", "Hidden Item", "someone/elsewhere"}
 
 // TestRecordHasAllowedFieldsOnly runs a whole session on a fake whose every
@@ -29,9 +31,11 @@ func TestRecordHasAllowedFieldsOnly(t *testing.T) {
 	h.fake.override = func(c fakeCall) (Reply, error, bool) {
 		switch {
 		case c.tool == "pull_request_read" && c.method() == "get_diff":
-			return Reply{IsError: true, Text: "403 Forbidden " + refLike}, nil, true
+			return ghError("get diff", "/pulls/1", 403, permissionMessage), nil, true
 		case c.tool == "pull_request_read" && c.method() == "get_check_runs":
-			return Reply{IsError: true, Text: dummyToken + " x: 403 Forbidden"}, nil, true
+			return ghError("get check runs", "/commits/x/check-runs", 403, permissionMessage), nil, true
+		case c.tool == "pull_request_read" && c.method() == "get_status":
+			return Reply{IsError: true, Text: "403 Forbidden " + refLike}, nil, true
 		case c.tool == "pull_request_read" && c.method() == "get_files":
 			return Reply{RPCError: &RPCError{Code: -32000, Message: refLike + " " + dummyToken}}, nil, true
 		case c.tool == "pull_request_read" && c.method() == "get_commits":
@@ -40,25 +44,26 @@ func TestRecordHasAllowedFieldsOnly(t *testing.T) {
 		return Reply{}, nil, false
 	}
 	ctx := context.Background()
-	tools := append(tableTools(), ToolSchema{Name: dummyToken})
-	tools[2].Methods = append(tools[2].Methods, refLike)
-	h.s.CheckToolList(tools[:len(tools)-1]) // passes, with an uncalled method named like a reference
-	h.s.ProbeAllowlist(ctx, strings.NewReader("\x00\x00\x00\x07"))
+	tools := tableTools()
+	tools[2].methods = append(tools[2].methods, refLike)
+	tools[3].enums["x"] = []string{dummyToken}
+	if c := h.s.CheckToolList(toolListJSON(tools, nil)); !c.Passed {
+		t.Fatal("tools/list with an uncalled method did not pass")
+	}
+	h.s.ProbeAllowlist(ctx, probeRand())
 	h.s.Sweep(ctx, h.records(), nil)
-	if err := h.s.SaveMarker(testMarker(t, 2)); err != nil {
+	if _, err := h.s.SaveMarker(strings.NewReader("\x02\x02\x02\x02")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.s.CreateIssue(ctx, refLike, dummyToken); err != nil {
+	if _, err := h.s.CreateIssue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pv, err := h.s.CreatePull(ctx, refLike, dummyToken)
+	pv, err := h.s.CreatePull(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, st := range GroupSteps(GroupPull) {
-		if st.info().numberArg != "" && !st.IsWrite() {
-			_, _, _ = h.s.Call(ctx, st, &pv, map[string]any{"note": refLike})
-		}
+	for _, r := range []PullRead{PullGet, PullGetDiff, PullGetStatus, PullGetFiles, PullGetCommits, PullGetReviews, PullGetComments, PullGetCheckRuns} {
+		_, _ = h.s.ReadPull(ctx, pv, r)
 	}
 	h.s.RecoverAll(ctx)
 	v, err := h.s.Finish(Versions{
@@ -76,9 +81,9 @@ func TestRecordHasAllowedFieldsOnly(t *testing.T) {
 
 	run := h.readFile(runFileName)
 	summary := h.readFile(summaryFileName)
-	for _, s := range secretish {
+	for i, s := range secretish {
 		if strings.Contains(run, s) || strings.Contains(summary, s) {
-			t.Errorf("a record holds %q", s)
+			t.Errorf("a record holds secretish[%d]", i)
 		}
 	}
 	for _, want := range []string{"version\trelay\tv1.2.3\n", "version\tdocker-server\tunknown\n", "version\top\tunknown\n", "count\tapprovals\t1\n", "verdict\tfailed\n", "cleanup\tdone\n"} {
@@ -88,11 +93,14 @@ func TestRecordHasAllowedFieldsOnly(t *testing.T) {
 	}
 	checkRunFields(t, run)
 	checkSummaryFields(t, summary)
-	if !strings.Contains(summary, "13\tpull_request_read\tget_check_runs\ttest\tunfixable-403\t403\t") {
-		t.Errorf("summary.tsv has no unfixable 403 for get_check_runs:\n%s", summary)
-	}
-	if !strings.Contains(summary, "13\tpull_request_read\tget_diff\ttest\tpermission-403\t403\t") {
-		t.Errorf("summary.tsv has no permission 403 for get_diff:\n%s", summary)
+	for _, want := range []string{
+		"13\tpull_request_read\tget_check_runs\ttest\tunfixable-403\t403\t",
+		"13\tpull_request_read\tget_diff\ttest\tpermission-403\t403\t",
+		"13\tpull_request_read\tget_status\ttest\tunexpected\tnone\t",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary.tsv has no line that starts %q", want)
+		}
 	}
 }
 
@@ -104,17 +112,18 @@ var (
 )
 
 // checkRunFields checks that every field of run.txt is a fixed word, a
-// number, a time, a marker or a version of the allowed form.
+// number, a time, a marker or a version of the allowed form. A failure
+// names the line and the field by number only.
 func checkRunFields(t *testing.T, run string) {
 	t.Helper()
-	for _, line := range strings.Split(strings.TrimSuffix(run, "\n"), "\n") {
+	for n, line := range strings.Split(strings.TrimSuffix(run, "\n"), "\n") {
 		f := strings.Split(line, "\t")
 		for i, field := range f {
 			ok := fieldWord.MatchString(field) || fieldNumber.MatchString(field) || fieldTime.MatchString(field) ||
 				markerPattern.MatchString(field) ||
 				(f[0] == lineVersion && i == 2 && (versionPattern.MatchString(field) || digestPattern.MatchString(field)))
 			if !ok {
-				t.Errorf("run.txt field %q of line %q is not of an allowed form", field, line)
+				t.Errorf("run.txt line %d field %d is not of an allowed form", n+1, i+1)
 			}
 		}
 	}
@@ -130,38 +139,46 @@ func checkSummaryFields(t *testing.T, summary string) {
 	}
 	lines := strings.Split(strings.TrimSuffix(summary, "\n"), "\n")
 	if lines[0]+"\n" != summaryHeader {
-		t.Errorf("summary.tsv header = %q", lines[0])
+		t.Error("summary.tsv has another header")
 	}
-	for _, line := range lines[1:] {
+	for n, line := range lines[1:] {
 		f := strings.Split(line, "\t")
 		if len(f) != 8 {
-			t.Errorf("summary.tsv line %q has %d fields, want 8", line, len(f))
+			t.Errorf("summary.tsv line %d has %d fields, want 8", n+2, len(f))
 			continue
 		}
 		if !known[f[0]+"\t"+f[1]+"\t"+f[2]] {
-			t.Errorf("summary.tsv line %q names no step of the table", line)
+			t.Errorf("summary.tsv line %d names no step of the table", n+2)
 		}
-		for _, field := range f[3:] {
+		for i, field := range f[3:] {
 			if !fieldWord.MatchString(field) {
-				t.Errorf("summary.tsv field %q of line %q is not a fixed word or a number", field, line)
+				t.Errorf("summary.tsv line %d field %d is not a fixed word or a number", n+2, i+4)
 			}
 		}
 	}
 }
 
-// TestSummaryLine: the form of a line of summary.tsv.
+// TestSummaryLine: the form of a line of summary.tsv; a status that is not
+// three digits from 100 to 599 is none (B-4).
 func TestSummaryLine(t *testing.T) {
-	got := summaryLine(RowResult{Step: StepPullGetCheckRuns, Purpose: PurposeTest, Outcome: OutcomeUnfixable403, Status: 403, Duration: 1500 * 1e6})
-	if want := "13\tpull_request_read\tget_check_runs\ttest\tunfixable-403\t403\t1500\t-\n"; got != want {
-		t.Errorf("summaryLine = %q, want %q", got, want)
-	}
-	got = summaryLine(RowResult{Step: StepJobLogsByJob, Purpose: PurposeTest, Outcome: OutcomeNotRun, Reason: ReasonDependency})
-	if want := "5\tget_job_logs\tjob_id\ttest\tnot-run\tnone\t0\tdependency\n"; got != want {
-		t.Errorf("summaryLine = %q, want %q", got, want)
-	}
-	got = summaryLine(RowResult{Step: StepSweepListIssues, Purpose: PurposeRecovery, Outcome: OutcomeOK})
-	if want := "0\tlist_issues\t-\trecovery\tok\tnone\t0\t-\n"; got != want {
-		t.Errorf("summaryLine = %q, want %q", got, want)
+	for _, tt := range []struct {
+		r    RowResult
+		want string
+	}{
+		{RowResult{Step: StepPullGetCheckRuns, Purpose: PurposeTest, Outcome: OutcomeUnfixable403, Status: 403, Duration: 1500 * time.Millisecond},
+			"13\tpull_request_read\tget_check_runs\ttest\tunfixable-403\t403\t1500\t-\n"},
+		{RowResult{Step: StepJobLogsByJob, Purpose: PurposeTest, Outcome: OutcomeNotRun, Reason: ReasonDependency},
+			"5\tget_job_logs\tjob_id\ttest\tnot-run\tnone\t0\tdependency\n"},
+		{RowResult{Step: StepSweepListIssues, Purpose: PurposeRecovery, Outcome: OutcomeOK},
+			"0\tlist_issues\t-\trecovery\tok\tnone\t0\t-\n"},
+		{RowResult{Step: StepIssueGet, Purpose: PurposeTest, Outcome: OutcomeUnexpected, Status: 4030},
+			"7\tissue_read\tget\ttest\tunexpected\tnone\t0\t-\n"},
+		{RowResult{Step: StepIssueGet, Purpose: PurposeTest, Outcome: OutcomeUnexpected, Status: 42, Duration: -time.Second},
+			"7\tissue_read\tget\ttest\tunexpected\tnone\t0\t-\n"},
+	} {
+		if got := summaryLine(tt.r); got != tt.want {
+			t.Errorf("summaryLine = %q, want %q", got, tt.want)
+		}
 	}
 }
 
@@ -189,29 +206,38 @@ func TestLoadRecords(t *testing.T) {
 	if len(rs.runs) != 2 {
 		t.Fatalf("runs = %d, want 2", len(rs.runs))
 	}
-	if r := rs.runs[0]; !sameMarker(r.marker, m) || !r.ended || len(r.created) != 1 {
-		t.Errorf("run a = %+v", r)
+	if r := rs.runs[0]; !sameMarker(r.marker, m) || !r.ended || r.settled[KindIssue] != 1 {
+		t.Error("run a: want its marker, ended, one issue settled")
+	}
+	if ri := rs.items[Item{KindIssue, 5}]; ri == nil || !sameMarker(ri.marker, m) || ri.recovered {
+		t.Error("issue #5: want it with the marker of run a, not recovered")
 	}
 	if r := rs.runs[1]; !sameMarker(r.marker, m2) || r.ended || r.announced[KindIssue] != 1 || r.settled[KindIssue] != 0 {
-		t.Errorf("run d = %+v, want an announced issue without its number", r)
+		t.Error("run d: want an announced issue without its number, not ended")
 	}
 
 	if rs, err := LoadRecords(filepath.Join(root, "missing")); err != nil || len(rs.runs) != 0 {
-		t.Errorf("LoadRecords(missing) = %v, %v; want no records", rs, err)
+		t.Errorf("LoadRecords(missing) = %v; want no records", err)
 	}
 
-	for _, bad := range [][]string{
+	for i, bad := range [][]string{
 		{"marker\t[mcp-repo-relay-e2e run x]"},
 		{"marker\t" + m.String(), "created\tissue\t0"},
 		{"marker\t" + m.String(), "created\tcommit\t5"},
 		{"marker\t" + m.String(), "note\t" + refLike},
 		{"marker\t" + m.String(), "marker\t" + m2.String()},
 		{"marker\t" + m.String(), "end\tmaybe\t2026-12-01T00:00:00Z"},
+		{"marker\t" + m.String(), "end\tnormal\tgarbage"},
+		{"marker\t" + m.String(), "end\tnormal"},
+		{"created\tissue\t5"},
+		{"swept\tissue\t5"},
+		{"swept\tissue\t5\tnot-a-marker"},
+		{"unrecovered\tissue\t5\tmaybe"},
 	} {
 		dir := filepath.Join(t.TempDir(), "records")
 		writeRecord(t, dir, "x", bad...)
 		if _, err := LoadRecords(dir); !errors.Is(err, errRecords) {
-			t.Errorf("LoadRecords(%q) = %v, want errRecords", bad, err)
+			t.Errorf("LoadRecords of bad record %d = %v, want errRecords", i, err)
 		}
 	}
 
@@ -232,6 +258,82 @@ func TestLoadRecords(t *testing.T) {
 	}
 }
 
+// TestRecordsLatestStateWins: for each item, the latest line about it, in
+// the order of the folders and of the lines, decides whether it is
+// recovered (A-5); a run without a marker (a sweep only) counts.
+func TestRecordsLatestStateWins(t *testing.T) {
+	m := testMarker(t, 1)
+	m2 := testMarker(t, 2)
+	for _, tt := range []struct {
+		name      string
+		recs      [][]string
+		recovered bool
+		conflict  bool
+	}{
+		{"recovered", [][]string{beforeEnd(endedRun(m, Item{KindIssue, 5}), "recovered\tissue\t5")}, true, false},
+		{"unrecovered after recovered", [][]string{beforeEnd(endedRun(m, Item{KindIssue, 5}), "recovered\tissue\t5", "unrecovered\tissue\t5\tnot-closed")}, false, false},
+		{"recovered after unrecovered", [][]string{beforeEnd(endedRun(m, Item{KindIssue, 5}), "unrecovered\tissue\t5\tno-label", "recovered\tissue\t5")}, true, false},
+		{"unrecovered in a later run", [][]string{
+			beforeEnd(endedRun(m, Item{KindIssue, 5}), "recovered\tissue\t5"),
+			{"unrecovered\tissue\t5\tnot-closed", endLine},
+		}, false, false},
+		{"swept in a later run", [][]string{
+			beforeEnd(endedRun(m, Item{KindIssue, 5}), "recovered\tissue\t5"),
+			{"swept\tissue\t5\t" + m.String(), endLine},
+		}, false, false},
+		{"swept by a run without a marker only", [][]string{{"swept\tissue\t5\t" + m.String(), endLine}}, false, false},
+		{"two markers", [][]string{
+			endedRun(m, Item{KindIssue, 5}),
+			{"swept\tissue\t5\t" + m2.String(), endLine},
+		}, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "records")
+			for i, lines := range tt.recs {
+				writeRecord(t, root, "r"+itoa(i), lines...)
+			}
+			rs, err := LoadRecords(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ri := rs.items[Item{KindIssue, 5}]
+			if ri == nil {
+				t.Fatal("issue #5 is not in the records")
+			}
+			if ri.recovered != tt.recovered || ri.conflict != tt.conflict {
+				t.Errorf("issue #5: recovered %v, conflict %v; want %v, %v", ri.recovered, ri.conflict, tt.recovered, tt.conflict)
+			}
+		})
+	}
+}
+
+// TestRecordsEndMustBeLast: a run is ended only when a well-formed end line
+// is its last line (B-3).
+func TestRecordsEndMustBeLast(t *testing.T) {
+	m := testMarker(t, 1)
+	for _, tt := range []struct {
+		name  string
+		lines []string
+		ended bool
+	}{
+		{"end last", endedRun(m), true},
+		{"line after the end", append(endedRun(m), "stage\tcalls\t2026-12-01T09:11:00Z"), false},
+		{"no end", openRun(m), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "records")
+			writeRecord(t, root, "x", tt.lines...)
+			rs, err := LoadRecords(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rs.runs) != 1 || rs.runs[0].ended != tt.ended {
+				t.Errorf("ended = %v, want %v", len(rs.runs) == 1 && rs.runs[0].ended, tt.ended)
+			}
+		})
+	}
+}
+
 // TestCreateJournalRefusesAnExistingFolder: two runs never share a folder.
 func TestCreateJournalRefusesAnExistingFolder(t *testing.T) {
 	root := t.TempDir()
@@ -248,5 +350,48 @@ func TestCreateJournalRefusesAnExistingFolder(t *testing.T) {
 	info, err := os.Stat(j.Dir())
 	if err != nil || info.Mode().Perm() != recordDirMode {
 		t.Errorf("record folder mode = %v, %v; want %v", info.Mode().Perm(), err, recordDirMode)
+	}
+}
+
+// TestCreateJournalSyncsFolders: the new folder and the records root are
+// synced before the journal is returned, so that the marker of a creation is
+// in a folder that is on the disk (B-3).
+func TestCreateJournalSyncsFolders(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "records")
+	var synced []string
+	j, err := createJournal(root, newClock().now, func(f *os.File) error {
+		synced = append(synced, f.Name())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = j.Close() }()
+	for _, want := range []string{filepath.Join(j.Dir(), runFileName), j.Dir(), root} {
+		if !slices.Contains(synced, want) {
+			t.Errorf("%s was not synced", filepath.Base(want))
+		}
+	}
+	if _, err := createJournal(filepath.Join(t.TempDir(), "r2"), newClock().now, func(f *os.File) error {
+		if info, err := f.Stat(); err == nil && info.IsDir() {
+			return errors.New("no sync")
+		}
+		return nil
+	}); err == nil {
+		t.Error("createJournal succeeded although a folder could not be synced")
+	}
+}
+
+// TestJournalEndsAtTheEndLine: nothing is appended after the end line.
+func TestJournalEndsAtTheEndLine(t *testing.T) {
+	h := newHarness(t)
+	if err := h.j.writeEnd(EndNormal); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.j.stage(StageCalls); err == nil {
+		t.Error("a line was appended after the end line")
+	}
+	if err := h.j.saveMarker(testMarker(t, 1)); err == nil {
+		t.Error("a marker was saved after the end line")
 	}
 }

@@ -30,14 +30,15 @@ var errMarkerForm = errors.New("not a run marker")
 // It starts the title, and is in the body, of every issue and pull request
 // that one run creates, and it is saved in the record of the run before the
 // first one is created (§3.5). The zero Marker is not a marker; only
-// [NewMarker] and [ParseMarker] make one.
+// [Session.SaveMarker] makes the marker of a run, and [ParseMarker] reads
+// one that the user names to the sweep.
 type Marker struct {
 	s string
 }
 
-// NewMarker returns the marker of a run that starts at now, with random
+// newMarker returns the marker of a run that starts at now, with random
 // bytes read from rnd (crypto/rand.Reader in the harness).
-func NewMarker(now time.Time, rnd io.Reader) (Marker, error) {
+func newMarker(now time.Time, rnd io.Reader) (Marker, error) {
 	b := make([]byte, markerRandomBytes)
 	if _, err := io.ReadFull(rnd, b); err != nil {
 		return Marker{}, errors.New("cannot read random bytes for the run marker")
@@ -60,13 +61,13 @@ func (m Marker) String() string { return m.s }
 // IsZero reports whether m is the zero Marker.
 func (m Marker) IsZero() bool { return m.s == "" }
 
-// Title returns a title that starts with the marker: the marker, a space and
-// rest.
-func (m Marker) Title(rest string) string { return m.s + " " + rest }
+// title returns a title that starts with the marker: the marker, a space and
+// rest. Only this package builds the texts that go to GitHub.
+func (m Marker) title(rest string) string { return m.s + " " + rest }
 
-// Body returns a body that holds the marker: text, an empty line and the
+// body returns a body that holds the marker: text, an empty line and the
 // marker.
-func (m Marker) Body(text string) string { return text + "\n\n" + m.s }
+func (m Marker) body(text string) string { return text + "\n\n" + m.s }
 
 // titleMarker returns the marker at the start of title: the text up to and
 // including the first "]", when the title starts with the common prefix and

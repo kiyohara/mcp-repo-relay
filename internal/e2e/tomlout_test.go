@@ -34,7 +34,9 @@ func TestBuildConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ref := range []string{
+	// A failure names a reference by its index, and a line by its number:
+	// the test prints nothing that is shaped like a reference (B-4).
+	for n, ref := range []string{
 		testRef,
 		`op://a"b/c"d/e`,
 		`op://a\b/c\\d/e\`,
@@ -48,20 +50,20 @@ func TestBuildConfig(t *testing.T) {
 	} {
 		out, err := BuildConfig([]byte(testTemplate), ref)
 		if err != nil {
-			t.Errorf("BuildConfig(%q): %v", ref, err)
+			t.Errorf("BuildConfig of reference %d failed", n)
 			continue
 		}
 		got, err := config.Parse(out, "out")
 		if err != nil {
-			t.Errorf("the definition for %q does not parse", ref)
+			t.Errorf("the definition for reference %d does not parse", n)
 			continue
 		}
 		if got.Secrets["GITHUB_TOKEN"] != ref {
-			t.Errorf("reference read back = %q, want %q", got.Secrets["GITHUB_TOKEN"], ref)
+			t.Errorf("reference %d is not read back as it was", n)
 		}
 		got.Secrets = base.Secrets
 		if got.Upstream.Image != base.Upstream.Image || len(got.Headers) != len(base.Headers) {
-			t.Errorf("the rest of the definition changed for %q", ref)
+			t.Errorf("the rest of the definition changed for reference %d", n)
 		}
 		tl, ol := strings.Split(testTemplate, "\n"), strings.Split(string(out), "\n")
 		if len(tl) != len(ol) {
@@ -70,12 +72,12 @@ func TestBuildConfig(t *testing.T) {
 		for i := range tl {
 			if strings.HasPrefix(tl[i], "GITHUB_TOKEN") {
 				if !strings.HasSuffix(ol[i], " # placeholder") || !strings.HasPrefix(ol[i], "GITHUB_TOKEN = \"") {
-					t.Errorf("the entry line is %q", ol[i])
+					t.Errorf("reference %d: the entry line (line %d) is not in its form", n, i+1)
 				}
 				continue
 			}
 			if tl[i] != ol[i] {
-				t.Errorf("line %d changed: %q, was %q", i+1, ol[i], tl[i])
+				t.Errorf("reference %d: line %d changed", n, i+1)
 			}
 		}
 	}
@@ -100,7 +102,7 @@ func TestBuildConfigRefusesOtherTemplates(t *testing.T) {
 			continue
 		}
 		if strings.Contains(err.Error(), "Vault") || strings.Contains(err.Error(), "op://") {
-			t.Errorf("%s: error %q shows the reference", name, err)
+			t.Errorf("%s: the error shows the reference", name)
 		}
 	}
 	// A reference that does not survive the round trip is refused.

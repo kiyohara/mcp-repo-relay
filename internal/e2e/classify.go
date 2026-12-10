@@ -1,8 +1,6 @@
 package e2e
 
 import (
-	"regexp"
-	"strings"
 	"sync"
 	"time"
 )
@@ -17,16 +15,18 @@ const (
 	// OutcomeExpectedRejection is an error that the table expects (the -32602
 	// of the probe, the 404 of a missing artifact).
 	OutcomeExpectedRejection
-	// OutcomePermission403 is a tool error whose text shows HTTP 403, on a
-	// call whose 403 a permission of the PAT can fix. Only a group with one
-	// of these is run again with more permissions.
+	// OutcomePermission403 is a tool error of the fixed form with HTTP 403
+	// and the message of a missing permission of the PAT, on a call whose 403
+	// a permission can fix. Only a group with one of these is run again with
+	// more permissions.
 	OutcomePermission403
-	// OutcomeUnfixable403 is the 403 of a call that no permission of a
-	// fine-grained PAT fixes (get_check_runs).
+	// OutcomeUnfixable403 is the permission 403 of a call that no permission
+	// of a fine-grained PAT fixes (get_check_runs).
 	OutcomeUnfixable403
 	// OutcomeUnexpected is every other failure: no answer, a JSON-RPC error,
-	// a tool error without a readable 403, another HTTP status. It never
-	// changes the permissions.
+	// a tool error that is not of the fixed form, a 403 of a rate limit or of
+	// another message, another HTTP status. It never changes the
+	// permissions.
 	OutcomeUnexpected
 	// OutcomeNotRun is a call that was not made (see NotRunReason).
 	OutcomeNotRun
@@ -110,65 +110,42 @@ func (p Purpose) String() string {
 // StatusNone is the HTTP status of a result that shows none.
 const StatusNone = 0
 
-// statusPattern finds an HTTP status in the text of a tool error: three
-// digits, not glued to a word on the left, followed by a space and a
-// capitalized word ("403 Forbidden", "404 Not Found"), the form in which
-// go-github quotes a response [guess: the form of the errors of v2.3.0 is
-// not checked; S1 records what comes].
-var statusPattern = regexp.MustCompile(`(?:^|[^0-9A-Za-z_])([1-5][0-9][0-9]) [A-Z][a-z]`)
-
-// extractStatus returns the HTTP status that text shows, or StatusNone when
-// it shows none, or when it shows several different ones. Only the three
-// digits leave this function; nothing else of text does.
-func extractStatus(text string) int {
-	status := StatusNone
-	for _, m := range statusPattern.FindAllStringSubmatch(text, -1) {
-		n := int(m[1][0]-'0')*100 + int(m[1][1]-'0')*10 + int(m[1][2]-'0')
-		switch status {
-		case StatusNone:
-			status = n
-		case n:
-		default:
-			return StatusNone
-		}
-	}
-	return status
-}
+// validStatus reports whether n is a status that a record may hold: none, or
+// three digits from 100 to 599.
+func validStatus(n int) bool { return n == StatusNone || (n >= 100 && n <= 599) }
 
 // classify returns the class and the HTTP status of the answer to a call of
-// step s. err is the error of the Caller (no answer).
+// step s. err is the error of the Caller (no answer). The status is read only
+// from a tool error of the fixed form (answers.go).
 func classify(s StepID, r Reply, err error) (Outcome, int) {
 	info := s.info()
 	switch {
 	case err != nil:
 		return OutcomeUnexpected, StatusNone
 	case r.RPCError != nil:
-		if info.expectUnknownTool && isUnknownToolError(r.RPCError) {
+		if info.expectUnknownTool && isMergeRefusal(r.RPCError) {
 			return OutcomeExpectedRejection, StatusNone
 		}
 		return OutcomeUnexpected, StatusNone
 	case r.IsError:
-		status := extractStatus(r.Text)
-		switch {
-		case status == 403 && info.unfixable403:
-			return OutcomeUnfixable403, status
-		case status == 403:
-			return OutcomePermission403, status
-		case status == 404 && info.expect404:
-			return OutcomeExpectedRejection, status
+		te, ok := readToolError(r.Text)
+		if !ok {
+			return OutcomeUnexpected, StatusNone
 		}
-		return OutcomeUnexpected, status
+		switch {
+		case te.permission && info.unfixable403:
+			return OutcomeUnfixable403, te.status
+		case te.permission:
+			return OutcomePermission403, te.status
+		case te.notFound && info.expect404:
+			return OutcomeExpectedRejection, te.status
+		}
+		return OutcomeUnexpected, te.status
 	case info.expectUnknownTool:
 		// The probe's tool answered: it was not refused.
 		return OutcomeUnexpected, StatusNone
 	}
 	return OutcomeOK, StatusNone
-}
-
-// isUnknownToolError reports whether e is the refusal of a tool that is not
-// in the list: code -32602 with "unknown tool" in the message (§3.6).
-func isUnknownToolError(e *RPCError) bool {
-	return e.Code == codeInvalidParams && strings.Contains(e.Message, "unknown tool")
 }
 
 // RowResult is one line of summary.tsv: what one call was, why it was made,
@@ -183,32 +160,32 @@ type RowResult struct {
 	Duration time.Duration
 }
 
-// Tracker keeps the results of the calls of a run, in order, and tells
+// tracker keeps the results of the calls of a run, in order, and tells
 // whether a step may run (its premises were ok). It is safe for concurrent
-// use (the read calls go out from two relays at once).
-type Tracker struct {
+// use (the read calls go out from two relays at once). Only this package
+// adds to it: a caller cannot make a premise ok.
+type tracker struct {
 	mu      sync.Mutex
 	rows    []RowResult
 	last    map[StepID]Outcome
 	blocked map[StepID]NotRunReason
 }
 
-// NewTracker returns an empty tracker.
-func NewTracker() *Tracker {
-	return &Tracker{last: map[StepID]Outcome{}, blocked: map[StepID]NotRunReason{}}
+func newTracker() *tracker {
+	return &tracker{last: map[StepID]Outcome{}, blocked: map[StepID]NotRunReason{}}
 }
 
-// Add appends r.
-func (t *Tracker) Add(r RowResult) {
+// add appends r.
+func (t *tracker) add(r RowResult) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.rows = append(t.rows, r)
 	t.last[r.Step] = r.Outcome
 }
 
-// Ready reports whether every step that s needs has an ok result (§3.5: a
-// row whose premise is not ok is not run).
-func (t *Tracker) Ready(s StepID) bool {
+// ready reports whether every step that s needs has an ok result and s is not
+// blocked (§3.5: a row whose premise is not ok is not run).
+func (t *tracker) ready(s StepID) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !s.valid() {
@@ -225,22 +202,20 @@ func (t *Tracker) Ready(s StepID) bool {
 	return true
 }
 
-// Block marks s as not to run, for reason: a premise that is not a result of
-// a step (no finished workflow run for row 4; a label that row 6 did not
-// see). A later Ready(s) is false.
-func (t *Tracker) Block(s StepID, reason NotRunReason) {
+// block marks s as not to run, for reason. A later ready(s) is false.
+func (t *tracker) block(s StepID, reason NotRunReason) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.blocked[s] = reason
 }
 
-// Skip adds a not-run row for s.
-func (t *Tracker) Skip(s StepID, reason NotRunReason) {
-	t.Add(RowResult{Step: s, Purpose: PurposeTest, Outcome: OutcomeNotRun, Reason: reason, Status: StatusNone})
+// skip adds a not-run row for s.
+func (t *tracker) skip(s StepID, reason NotRunReason) {
+	t.add(RowResult{Step: s, Purpose: PurposeTest, Outcome: OutcomeNotRun, Reason: reason, Status: StatusNone})
 }
 
-// Rows returns a copy of the results, in order.
-func (t *Tracker) Rows() []RowResult {
+// snapshot returns a copy of the results, in order.
+func (t *tracker) snapshot() []RowResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]RowResult(nil), t.rows...)

@@ -23,15 +23,21 @@ const (
 	// BlockUnknownMarker means that the marker is not one saved in the
 	// records of this worktree (another worktree, another Mac).
 	BlockUnknownMarker
-	// BlockRunNotEnded means that the marker's run has no end line (it may
-	// still run) and the user did not name it.
+	// BlockRunNotEnded means that the marker's run has no end line as its
+	// last line (it may still run) and the user did not name it.
 	BlockRunNotEnded
-	// BlockMarkerMismatch means that the record has this number with another
-	// marker.
+	// BlockMarkerMismatch means that the records give the item another
+	// marker than its title, or two different markers.
 	BlockMarkerMismatch
 	// BlockMarkerSearch means that a creation of a run has no number in its
 	// record, and its marker does not find exactly one item.
 	BlockMarkerSearch
+	// BlockGateClosed means that the sweep was asked for before the gate
+	// passed (or after it failed): it reads nothing and closes nothing.
+	BlockGateClosed
+	// BlockRecordWrite means that the record could not take the line that
+	// names an item before it is touched; nothing more is touched.
+	BlockRecordWrite
 )
 
 var blockNames = map[BlockReason]string{
@@ -42,6 +48,8 @@ var blockNames = map[BlockReason]string{
 	BlockRunNotEnded:    "run-not-ended",
 	BlockMarkerMismatch: "marker-mismatch",
 	BlockMarkerSearch:   "marker-search",
+	BlockGateClosed:     "gate-closed",
+	BlockRecordWrite:    "record-write",
 }
 
 // String returns the fixed word of the reason.
@@ -67,7 +75,7 @@ type SweepBlock struct {
 // SweepResult is the result of a sweep.
 type SweepResult struct {
 	// Blocked are the candidates that the sweep may not close. When there
-	// is one, nothing was written.
+	// is one (other than BlockRecordWrite), nothing was written.
 	Blocked []SweepBlock
 	// Recovered and Unrecovered are the candidates that the sweep recovered,
 	// and those whose recovery it could not confirm.
@@ -75,7 +83,7 @@ type SweepResult struct {
 	Unrecovered []Item
 }
 
-// Stopped reports whether the sweep stopped without writing.
+// Stopped reports whether the sweep stopped (the run is halted).
 func (r SweepResult) Stopped() bool { return len(r.Blocked) > 0 }
 
 // sweepPageSize and sweepMaxPages bound the lists of the sweep. A list
@@ -88,36 +96,44 @@ const (
 // candidate is an item that the sweep looks at.
 type candidate struct {
 	item Item
-	// want is the marker that the record has for the item (zero for an item
+	// want is the marker that the records give the item (zero for an item
 	// that only a list found).
 	want Marker
+	// recorded is true for an item of the records: it is checked and
+	// recovered even when it is closed (a close without the label is put
+	// right). An item that only a list found and that the get shows closed
+	// is left alone.
+	recorded bool
 }
 
 // Sweep runs row 0, the sweep of what earlier runs left (§3.9):
 //
-//  1. It gathers the candidates: the items that the records have without a
-//     confirmed recovery, the items that a record's marker finds when the
-//     record has a creation without its number, the open issues with
-//     Label, and the open pull requests to BaseBranch whose head ref is
-//     HeadBranch or whose title starts with the marker prefix. Every list is
-//     read to its end.
+//  1. It gathers the candidates: the items that the records name whose
+//     latest state is not recovered; the items that a record's marker finds
+//     when the record has a creation without its number; the open issues
+//     with Label; and the open pull requests, of any base, whose head ref is
+//     HeadBranch, whose title starts with the marker prefix, or that have
+//     Label. Every list is read to its end. Two different markers for one
+//     item in the records stop the sweep.
 //  2. It reads every candidate again (get) and checks it: the E2E
 //     repository (for a pull request, head and base in it, refs HeadBranch
 //     and BaseBranch), a marker at the start of the title that is exactly a
 //     marker of a record, a run that has ended (or that the user named in
-//     named), and for an item of a record, that record's marker.
+//     named), and for an item of the records, their marker. Whether a
+//     candidate of a list is still open is read from this get, not from the
+//     list.
 //  3. When one candidate fails, it closes nothing: it returns every failure
 //     and halts the run (no write at all after it).
-//  4. Only when every candidate passed does it start the first write: it
-//     recovers each one (§3.9: pending review, label, close, three
-//     re-reads).
+//  4. Only when every candidate passed does it start the first write: for
+//     each one, it writes the item and its marker to the record, then
+//     recovers it (§3.9: pending review, label, close, three re-reads).
 //
-// It runs after rows 1 and 1a; before that the writes are closed and it
-// does nothing but report a halt.
+// It runs after rows 1 and 1a; before that, or after the gate failed, it
+// reads nothing and halts the run.
 func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) SweepResult {
 	var res SweepResult
-	if !s.writesOpen(PurposeRecovery) {
-		res.Blocked = append(res.Blocked, SweepBlock{Reason: BlockListUnreadable})
+	if recs == nil || !s.writesOpen(PurposeRecovery) {
+		res.Blocked = append(res.Blocked, SweepBlock{Reason: BlockGateClosed})
 		s.halt()
 		return res
 	}
@@ -137,31 +153,46 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 
 	cands := map[Item]candidate{}
 	add := func(c candidate) {
-		if old, ok := cands[c.item]; ok && !old.want.IsZero() {
-			return
+		old, ok := cands[c.item]
+		switch {
+		case !ok:
+			cands[c.item] = c
+		case !c.want.IsZero() && !old.want.IsZero() && !sameMarker(c.want, old.want):
+			res.Blocked = append(res.Blocked, SweepBlock{Item: c.item, Reason: BlockMarkerMismatch})
+		case !c.want.IsZero():
+			cands[c.item] = c
 		}
-		cands[c.item] = c
 	}
 
 	// 1. The candidates of the records.
-	for _, r := range recs.runs {
-		for _, it := range r.created {
-			if !recs.recovered[it] {
-				add(candidate{item: it, want: r.marker})
-			}
+	items := make([]Item, 0, len(recs.items))
+	for it := range recs.items {
+		items = append(items, it)
+	}
+	sortItems(items)
+	for _, it := range items {
+		ri := recs.items[it]
+		switch {
+		case ri.conflict:
+			res.Blocked = append(res.Blocked, SweepBlock{Item: it, Reason: BlockMarkerMismatch})
+		case !ri.recovered:
+			add(candidate{item: it, want: ri.marker, recorded: true})
 		}
+	}
+	for _, r := range recs.runs {
 		for _, k := range []Kind{KindIssue, KindPull} {
 			if r.announced[k] <= r.settled[k] {
 				continue
 			}
-			it, err := s.findByMarker(ctx, k, r.marker)
-			if err != nil {
+			it, hits, err := s.findByMarker(ctx, k, r.marker)
+			if err != nil || hits != 1 {
 				res.Blocked = append(res.Blocked, SweepBlock{Item: Item{Kind: k}, Reason: BlockMarkerSearch, TitleMarker: r.marker.String()})
 				continue
 			}
-			if !recs.recovered[it] {
-				add(candidate{item: it, want: r.marker})
+			if ri, ok := recs.items[it]; ok && ri.recovered && sameMarker(ri.marker, r.marker) {
+				continue
 			}
+			add(candidate{item: it, want: r.marker, recorded: true})
 		}
 	}
 
@@ -178,7 +209,7 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 		res.Blocked = append(res.Blocked, SweepBlock{Item: Item{Kind: KindPull}, Reason: BlockListUnreadable})
 	}
 	for _, p := range pulls {
-		if p.headRef == HeadBranch || strings.HasPrefix(p.title, markerPrefix) {
+		if p.headRef == HeadBranch || strings.HasPrefix(p.title, markerPrefix) || p.labeled {
 			add(candidate{item: Item{Kind: KindPull, Number: p.number}})
 		}
 	}
@@ -190,13 +221,16 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 	}
 	sortItems(order)
 	closable := map[Item]Marker{}
+	var touch []Item
 	for _, it := range order {
-		m, block := s.checkCandidate(ctx, cands[it], recorded, ended)
-		if block != nil {
+		m, skip, block := s.checkCandidate(ctx, cands[it], recorded, ended)
+		switch {
+		case block != nil:
 			res.Blocked = append(res.Blocked, *block)
-			continue
+		case !skip:
+			closable[it] = m
+			touch = append(touch, it)
 		}
-		closable[it] = m
 	}
 
 	// 3. One failure: nothing is closed.
@@ -205,11 +239,15 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 		return res
 	}
 
-	// 4. Every candidate passed: recover them.
-	for _, it := range order {
+	// 4. Every candidate passed: write each to the record, then recover it.
+	for _, it := range touch {
 		m := closable[it]
+		if err := s.journal.swept(it, m); err != nil {
+			res.Blocked = append(res.Blocked, SweepBlock{Item: it, Reason: BlockRecordWrite})
+			s.halt()
+			return res
+		}
 		s.track(it, m)
-		_ = s.journal.swept(it)
 		if f := s.recoverItem(ctx, it, m); f == FailureNone {
 			res.Recovered = append(res.Recovered, it)
 		} else {
@@ -220,8 +258,9 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 }
 
 // checkCandidate reads c again and returns the marker of its title when the
-// sweep may close it, or the reason why not.
-func (s *Session) checkCandidate(ctx context.Context, c candidate, recorded, ended []Marker) (Marker, *SweepBlock) {
+// sweep may close it, skip when it is a candidate of a list that is closed
+// now (left alone), or the reason why it may not be closed.
+func (s *Session) checkCandidate(ctx context.Context, c candidate, recorded, ended []Marker) (Marker, bool, *SweepBlock) {
 	step := StepSweepIssueGet
 	if c.item.Kind == KindPull {
 		step = StepSweepPullGet
@@ -231,28 +270,31 @@ func (s *Session) checkCandidate(ctx context.Context, c candidate, recorded, end
 	}
 	a, err := args(step, &c.item, nil)
 	if err != nil {
-		return Marker{}, block(BlockUnverified, Marker{})
+		return Marker{}, false, block(BlockUnverified, Marker{})
 	}
 	r, o, err := s.call(ctx, step, PurposeRecovery, a)
 	if err != nil || o != OutcomeOK {
-		return Marker{}, block(BlockUnverified, Marker{})
+		return Marker{}, false, block(BlockUnverified, Marker{})
 	}
 	v, err := readItem(c.item, r.Text)
 	if err != nil {
-		return Marker{}, block(BlockUnverified, Marker{})
+		return Marker{}, false, block(BlockUnverified, Marker{})
+	}
+	if v.closed && !c.recorded {
+		return Marker{}, true, nil
 	}
 	m, ok := titleMarker(v.title)
 	switch {
 	case !ok:
-		return Marker{}, block(BlockNoMarker, Marker{})
+		return Marker{}, false, block(BlockNoMarker, Marker{})
 	case !hasMarker(recorded, m):
-		return Marker{}, block(BlockUnknownMarker, m)
+		return Marker{}, false, block(BlockUnknownMarker, m)
 	case !hasMarker(ended, m):
-		return Marker{}, block(BlockRunNotEnded, m)
+		return Marker{}, false, block(BlockRunNotEnded, m)
 	case !c.want.IsZero() && !sameMarker(m, c.want):
-		return Marker{}, block(BlockMarkerMismatch, m)
+		return Marker{}, false, block(BlockMarkerMismatch, m)
 	}
-	return m, nil
+	return m, false, nil
 }
 
 // hasMarker reports whether list has m (sameMarker: the whole text).
@@ -265,14 +307,18 @@ func hasMarker(list []Marker, m Marker) bool {
 	return false
 }
 
-// listOpenIssues reads every page of the open issues with Label.
+// listOpenIssues reads every page of the open issues with Label. A page
+// that repeats a number or a cursor, or a list longer than the bound, is
+// not read to its end.
 func (s *Session) listOpenIssues(ctx context.Context) ([]int, bool) {
 	var all []int
+	seen := map[int]bool{}
+	cursors := map[string]bool{}
 	cursor := ""
 	for page := 0; page < sweepMaxPages; page++ {
-		extra := map[string]any{"state": "OPEN", "labels": []string{Label}, "perPage": sweepPageSize}
+		extra := map[string]any{argState: issueStateOpen, argLabels: []string{Label}, argPerPage: sweepPageSize}
 		if cursor != "" {
-			extra["after"] = cursor
+			extra[argAfter] = cursor
 		}
 		a, err := args(StepSweepListIssues, nil, extra)
 		if err != nil {
@@ -286,20 +332,33 @@ func (s *Session) listOpenIssues(ctx context.Context) ([]int, bool) {
 		if err != nil {
 			return nil, false
 		}
+		for _, n := range numbers {
+			if seen[n] {
+				return nil, false
+			}
+			seen[n] = true
+		}
 		all = append(all, numbers...)
 		if !more {
 			return all, true
 		}
+		if cursors[next] {
+			return nil, false
+		}
+		cursors[next] = true
 		cursor = next
 	}
 	return nil, false
 }
 
-// listOpenPulls reads every page of the open pull requests to BaseBranch.
+// listOpenPulls reads every page of the open pull requests, of any base. The
+// list ends at an empty page; a page that repeats a number, or a list longer
+// than the bound, is not read to its end.
 func (s *Session) listOpenPulls(ctx context.Context) ([]listedPull, bool) {
 	var all []listedPull
+	seen := map[int]bool{}
 	for page := 1; page <= sweepMaxPages; page++ {
-		a, err := args(StepSweepListPulls, nil, map[string]any{"state": "open", "base": BaseBranch, "perPage": sweepPageSize, "page": page})
+		a, err := args(StepSweepListPulls, nil, map[string]any{argState: pullStateOpen, argPerPage: sweepPageSize, argPage: page})
 		if err != nil {
 			return nil, false
 		}
@@ -311,10 +370,16 @@ func (s *Session) listOpenPulls(ctx context.Context) ([]listedPull, bool) {
 		if err != nil {
 			return nil, false
 		}
-		all = append(all, pulls...)
-		if len(pulls) < sweepPageSize {
+		if len(pulls) == 0 {
 			return all, true
 		}
+		for _, p := range pulls {
+			if seen[p.number] {
+				return nil, false
+			}
+			seen[p.number] = true
+		}
+		all = append(all, pulls...)
 	}
 	return nil, false
 }

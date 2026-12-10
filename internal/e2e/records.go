@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // errRecords is the error of LoadRecords: a record that cannot be read or
@@ -22,30 +23,48 @@ const maxRunFileBytes = 1 << 20
 // Records are the records of the earlier runs of this worktree, as the sweep
 // reads them (docs/design/m4-github-e2e.md §3.9).
 type Records struct {
+	// runs are the runs that saved a marker, in the order of their folders
+	// (their start times).
 	runs []runRecord
-	// recovered are the items whose recovery a run confirmed.
-	recovered map[Item]bool
+	// items are the items that a record names (created by a run, or taken
+	// on by a sweep), with what the records say of them.
+	items map[Item]*recordedItem
 }
 
-// runRecord is what the sweep needs of one run.txt.
+// recordedItem is what the records say of one item.
+type recordedItem struct {
+	// marker is the marker that the records give the item (of the run that
+	// created it, or written by the sweep that took it on).
+	marker Marker
+	// conflict is set when two records give the item different markers:
+	// the sweep does not choose one, it stops.
+	conflict bool
+	// recovered is the latest state: true after a "recovered" line, false
+	// after a "created", "swept" or "unrecovered" line that comes later.
+	recovered bool
+}
+
+// runRecord is what the sweep needs of one run.txt with a marker.
 type runRecord struct {
 	marker Marker
-	ended  bool
+	// ended is true when the last line is a well-formed end line.
+	ended bool
 	// announced counts, by kind, the creations announced before they were
 	// sent; settled counts the ones whose result is known (a number, or a
-	// creation that the server refused).
+	// creation that a complete search showed was not made).
 	announced map[Kind]int
 	settled   map[Kind]int
-	created   []Item
 }
 
-// LoadRecords reads every <root>/<folder>/run.txt. A missing root is no
-// record at all. A folder without run.txt, and a run.txt without a marker,
-// created nothing (the marker is saved before the first creation) and are
-// skipped. A last line without its newline (a run killed while it wrote) is
-// ignored. Any other line that this package does not write is an error.
+// LoadRecords reads every <root>/<folder>/run.txt, in the order of the
+// folders (their start times). A missing root is no record at all. A folder
+// without run.txt is skipped. A run without a marker created nothing, but its
+// sweep lines still count. A last line without its newline (a run killed
+// while it wrote) is ignored. Any other line that this package does not
+// write is an error. For each item, the latest line about it wins: a
+// "recovered" line is undone by a later "swept" or "unrecovered" line.
 func LoadRecords(root string) (*Records, error) {
-	rs := &Records{recovered: map[Item]bool{}}
+	rs := &Records{items: map[Item]*recordedItem{}}
 	entries, err := os.ReadDir(root)
 	if isNotExist(err) {
 		return rs, nil
@@ -68,7 +87,7 @@ func LoadRecords(root string) (*Records, error) {
 		if err != nil {
 			return nil, errRecords
 		}
-		r, err := parseRun(data, rs.recovered)
+		r, err := rs.parseRun(data)
 		if err != nil {
 			return nil, err
 		}
@@ -98,19 +117,42 @@ func readRunFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// parseRun reads the lines of one run.txt. Recovered items go to recovered,
-// which is shared by all the runs.
-func parseRun(data []byte, recovered map[Item]bool) (runRecord, error) {
+// note records that the records give it the marker m and that it is taken
+// (not recovered) as of this line.
+func (rs *Records) note(it Item, m Marker) {
+	ri, ok := rs.items[it]
+	if !ok {
+		rs.items[it] = &recordedItem{marker: m}
+		return
+	}
+	if !sameMarker(ri.marker, m) {
+		ri.conflict = true
+	}
+	ri.recovered = false
+}
+
+// setRecovered records the latest recovery state of it, when the records
+// name it.
+func (rs *Records) setRecovered(it Item, recovered bool) {
+	if ri, ok := rs.items[it]; ok {
+		ri.recovered = recovered
+	}
+}
+
+// parseRun reads the lines of one run.txt into rs and returns the run.
+func (rs *Records) parseRun(data []byte) (runRecord, error) {
 	r := runRecord{announced: map[Kind]int{}, settled: map[Kind]int{}}
 	text := string(data)
 	if i := strings.LastIndexByte(text, '\n'); i < len(text)-1 {
 		// The last line was cut short: ignore it.
 		text = text[:i+1]
 	}
+	lastWasEnd := false
 	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		if line == "" {
 			continue
 		}
+		lastWasEnd = false
 		f := strings.Split(line, "\t")
 		switch {
 		case f[0] == lineFormat && len(f) == 2 && f[1] == formatVersion:
@@ -120,46 +162,59 @@ func parseRun(data []byte, recovered map[Item]bool) (runRecord, error) {
 				return runRecord{}, errRecords
 			}
 			r.marker = m
-		case f[0] == lineCreating && len(f) == 2:
+		case f[0] == lineCreating && len(f) == 2, f[0] == lineNotCreated && len(f) == 2:
 			k, ok := parseKind(f[1])
 			if !ok || r.marker.IsZero() {
 				return runRecord{}, errRecords
 			}
-			r.announced[k]++
-		case f[0] == lineNotCreated && len(f) == 2:
-			k, ok := parseKind(f[1])
-			if !ok {
+			if f[0] == lineCreating {
+				r.announced[k]++
+			} else {
+				r.settled[k]++
+			}
+		case f[0] == lineCreated && len(f) == 3:
+			it, ok := parseItem(f[1], f[2])
+			if !ok || r.marker.IsZero() {
 				return runRecord{}, errRecords
 			}
-			r.settled[k]++
-		case (f[0] == lineCreated || f[0] == lineRecovered || f[0] == lineSwept) && len(f) == 3,
-			f[0] == lineUnrecovered && len(f) == 4:
+			r.settled[it.Kind]++
+			rs.note(it, r.marker)
+		case f[0] == lineSwept && len(f) == 4:
+			it, ok := parseItem(f[1], f[2])
+			m, err := ParseMarker(f[3])
+			if !ok || err != nil {
+				return runRecord{}, errRecords
+			}
+			rs.note(it, m)
+		case f[0] == lineRecovered && len(f) == 3:
 			it, ok := parseItem(f[1], f[2])
 			if !ok {
 				return runRecord{}, errRecords
 			}
-			switch f[0] {
-			case lineCreated:
-				r.created = append(r.created, it)
-				r.settled[it.Kind]++
-			case lineRecovered:
-				recovered[it] = true
-			case lineUnrecovered:
-				if _, ok := parseFailure(f[3]); !ok {
-					return runRecord{}, errRecords
-				}
+			rs.setRecovered(it, true)
+		case f[0] == lineUnrecovered && len(f) == 4:
+			it, ok := parseItem(f[1], f[2])
+			if _, fok := parseFailure(f[3]); !ok || !fok {
+				return runRecord{}, errRecords
 			}
+			rs.setRecovered(it, false)
 		case f[0] == lineEnd && len(f) == 3:
 			if _, ok := parseEnd(f[1]); !ok {
 				return runRecord{}, errRecords
 			}
-			r.ended = true
+			if _, err := time.Parse(time.RFC3339, f[2]); err != nil {
+				return runRecord{}, errRecords
+			}
+			lastWasEnd = true
 		case f[0] == lineStage, f[0] == lineVersion, f[0] == lineCount, f[0] == lineVerdict, f[0] == lineCleanup:
 			// Kept for the reader; the sweep does not need them.
 		default:
 			return runRecord{}, errRecords
 		}
 	}
+	// An end line counts only as the last line: lines after it mean that
+	// something still wrote to the record.
+	r.ended = lastWasEnd
 	return r, nil
 }
 

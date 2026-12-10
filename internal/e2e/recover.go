@@ -23,10 +23,12 @@ const (
 	// closed.
 	FailureNotClosed
 	// FailurePendingReview means that the re-read of the reviews of the pull
-	// request did not show that no pending review is left.
+	// request did not show, to the last page, that no pending review is
+	// left.
 	FailurePendingReview
 	// FailureNotAttempted means that the run ended before it recovered the
-	// item.
+	// item, or that its writes were closed (the gate failed, or the sweep
+	// halted the run).
 	FailureNotAttempted
 )
 
@@ -65,6 +67,14 @@ func getStep(k Kind) StepID {
 	return StepRecoverIssueGet
 }
 
+// reviewPageSize and reviewMaxPages bound the reads of the reviews. The
+// reviews are read to an empty page; a list longer than the bound is not
+// read to its end, and the recovery is not confirmed.
+const (
+	reviewPageSize = 100
+	reviewMaxPages = 10
+)
+
 // recoverItem recovers it, an item whose title starts with marker m, and
 // records the result (§3.9):
 //
@@ -72,19 +82,28 @@ func getStep(k Kind) StepID {
 //     repository with m at the start of its title, nothing is written
 //     (FailureUnverified);
 //  2. for a pull request, delete a pending review that is left (or whose
-//     absence cannot be read);
+//     absence cannot be read to the last page);
 //  3. put Label back when the labels do not show it (or cannot be read); a
 //     failure here does not stop the close;
 //  4. close it when it is open (row 22 for a pull request, 23 for an issue);
 //  5. read again, separately, the labels, the state and (for a pull request)
-//     the reviews. The recovery is confirmed only when all three show what
-//     they must: Label, closed, no pending review. A close that went through
-//     on an item whose label could not be put back is not a recovery.
+//     every page of the reviews. The recovery is confirmed only when all
+//     three show what they must: Label, closed, no pending review. A close
+//     that went through on an item whose label could not be put back is not
+//     a recovery.
 //
-// The items of this run are taken off the pending list; an item whose
-// recovery is not confirmed goes to the unrecovered list.
+// When the writes of the recovery are closed (the gate failed, the sweep
+// halted the run, or the run ended), nothing is read or written, and the
+// item stays unrecovered.
+//
+// The item is taken off the pending list; when its recovery is not
+// confirmed, it goes to the unrecovered list. The last line of the record
+// about it is the result.
 func (s *Session) recoverItem(ctx context.Context, it Item, m Marker) RecoveryFailure {
-	f := s.recoverSteps(ctx, it, m)
+	f := FailureNotAttempted
+	if s.writesOpen(PurposeRecovery) {
+		f = s.recoverSteps(ctx, it, m)
+	}
 	s.mu.Lock()
 	delete(s.pending, it)
 	if f == FailureNone {
@@ -93,6 +112,9 @@ func (s *Session) recoverItem(ctx context.Context, it Item, m Marker) RecoveryFa
 		s.unrecovered[it] = true
 	}
 	s.mu.Unlock()
+	if s.isFinished() {
+		return f
+	}
 	if f == FailureNone {
 		_ = s.journal.recovered(it)
 	} else {
@@ -102,8 +124,8 @@ func (s *Session) recoverItem(ctx context.Context, it Item, m Marker) RecoveryFa
 }
 
 func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryFailure {
-	_, view, err := s.verify(ctx, getStep(it.Kind), PurposeRecovery, it, m, false)
-	if err != nil {
+	view, confirmed := s.verify(ctx, getStep(it.Kind), PurposeRecovery, it, m, false)
+	if !confirmed {
 		return FailureUnverified
 	}
 
@@ -113,13 +135,13 @@ func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryF
 		}
 	}
 	if has, err := s.hasLabel(ctx, it); err != nil || !has {
-		s.write(ctx, StepRecoverLabel, it, map[string]any{"labels": []string{Label}})
+		s.write(ctx, StepRecoverLabel, it, map[string]any{argLabels: []string{Label}})
 	}
 	if !view.closed {
 		if it.Kind == KindPull {
-			s.write(ctx, StepPullClose, it, map[string]any{"state": "closed"})
+			s.write(ctx, StepPullClose, it, map[string]any{argState: stateClosed})
 		} else {
-			s.write(ctx, StepIssueClose, it, map[string]any{"state": "closed", "state_reason": stateReasonCompleted})
+			s.write(ctx, StepIssueClose, it, map[string]any{argState: stateClosed, argStateReason: stateReasonCompleted})
 		}
 	}
 
@@ -127,7 +149,7 @@ func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryF
 	if has, err := s.hasLabel(ctx, it); err != nil || !has {
 		return FailureNoLabel
 	}
-	if _, view, err := s.verify(ctx, getStep(it.Kind), PurposeRecovery, it, m, false); err != nil || !view.closed {
+	if view, confirmed := s.verify(ctx, getStep(it.Kind), PurposeRecovery, it, m, false); !confirmed || !view.closed {
 		return FailureNotClosed
 	}
 	if it.Kind == KindPull {
@@ -162,30 +184,52 @@ func (s *Session) hasLabel(ctx context.Context, it Item) (bool, error) {
 	return readLabels(r.Text)
 }
 
-// pendingReviews reads the reviews of the pull request it (get_reviews) and
-// returns how many are pending.
+// pendingReviews reads every page of the reviews of the pull request it
+// (get_reviews), to the first empty page, and returns how many are pending.
+// A page that cannot be read, a review state that the harness does not know,
+// and a list longer than the bound are errors: "no pending review" is said
+// only when every page was read.
 func (s *Session) pendingReviews(ctx context.Context, it Item) (int, error) {
-	a, err := args(StepRecoverGetReviews, &it, nil)
-	if err != nil {
-		return 0, err
+	pending := 0
+	for page := 1; page <= reviewMaxPages; page++ {
+		a, err := args(StepRecoverGetReviews, &it, map[string]any{argPerPage: reviewPageSize, argPage: page})
+		if err != nil {
+			return 0, err
+		}
+		r, o, err := s.call(ctx, StepRecoverGetReviews, PurposeRecovery, a)
+		if err != nil || o != OutcomeOK {
+			return 0, errUnreadable
+		}
+		n, p, err := readReviewPage(r.Text)
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			return pending, nil
+		}
+		pending += p
 	}
-	r, o, err := s.call(ctx, StepRecoverGetReviews, PurposeRecovery, a)
-	if err != nil || o != OutcomeOK {
-		return 0, errUnreadable
-	}
-	return readPendingReviews(r.Text)
+	return 0, errUnreadable
 }
 
-// Recover recovers v, an item that this run created, at once: the label of
-// row 6 was not there, or row 12 failed (§3.5), or the run ends.
-func (s *Session) Recover(ctx context.Context, v Verified) RecoveryFailure {
-	return s.recoverItem(ctx, v.item, v.marker)
+// Recover recovers v at once (§3.5, §3.9): v must be an item that this
+// session holds. After it, v is not held any more (whatever the result), and
+// every entry refuses it.
+func (s *Session) Recover(ctx context.Context, v *Verified) (RecoveryFailure, error) {
+	it, err := s.held(v)
+	if err != nil {
+		return FailureNotAttempted, err
+	}
+	return s.recoverItem(ctx, it, v.marker), nil
 }
 
 // RecoverAll recovers every item that this run created (or the sweep took
 // on) and whose recovery is not confirmed yet, issues first, in the order of
 // their numbers. It returns the items whose recovery is still not confirmed.
 func (s *Session) RecoverAll(ctx context.Context) []Item {
+	if s.isFinished() {
+		return s.Unrecovered()
+	}
 	for _, it := range s.Unrecovered() {
 		s.mu.Lock()
 		want := s.markers[it]

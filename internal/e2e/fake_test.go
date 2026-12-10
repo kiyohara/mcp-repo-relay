@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,11 +22,13 @@ import (
 //
 // The forms of its answers are the forms that answers.go reads, which are
 // themselves a guess about v2.3.0 (answers.go): these tests check the rules
-// of the harness, not the form of the real server.
+// of the harness, not the form of the real server. It honors the paging
+// (page and perPage, after), the base and the labels of the lists, and the
+// updates of a title, a body, a draft, a state and the labels.
 
 // dummyToken is a token-shaped word that the tests put into answers and
-// errors, to see that it never reaches a record (CLAUDE.md: a dummy token
-// starts with github_pat_dummy).
+// errors, to see that it never reaches a record or a returned error
+// (CLAUDE.md: a dummy token starts with github_pat_dummy).
 const dummyToken = "github_pat_dummy_e2e_record_probe"
 
 // refLike is a reference-shaped string that the tests put into answers and
@@ -46,15 +49,26 @@ var writeTools = []string{
 	"merge_pull_request",
 }
 
+// fakeComment is a review comment.
+type fakeComment struct {
+	id   int64
+	body string
+}
+
 // fakeItem is an issue or a pull request of the fake repository.
 type fakeItem struct {
-	kind    Kind
-	number  int
-	title   string
-	body    string
-	closed  bool
-	labels  []string
-	pending int
+	kind   Kind
+	number int
+	title  string
+	body   string
+	closed bool
+	draft  bool
+	labels []string
+	// reviews are the states of the reviews that are not pending; pending
+	// is the number of pending reviews (listed after them).
+	reviews  []string
+	pending  int
+	comments []fakeComment
 
 	// For a pull request: the head and the base (defaults: the E2E
 	// repository, HeadBranch and BaseBranch).
@@ -75,21 +89,22 @@ func (c fakeCall) method() string { m, _ := c.args["method"].(string); return m 
 
 // fakeGitHub is the fake.
 type fakeGitHub struct {
-	mu    sync.Mutex
-	items map[Item]*fakeItem
-	next  int
-	calls []fakeCall
+	mu        sync.Mutex
+	items     map[Item]*fakeItem
+	next      int
+	commentID int64
+	calls     []fakeCall
 
 	// override, when set, may answer a call instead of the fake: it returns
-	// handled=true to use its answer.
+	// handled=true to use its answer. It runs without f.mu held.
 	override func(c fakeCall) (r Reply, err error, handled bool)
-	// noise is added to every answer and every error text (a field of the
-	// answers, a sentence of the errors).
+	// noise is added to every answer that is an object (a field of its
+	// own), and to the bodies.
 	noise string
 }
 
 func newFake() *fakeGitHub {
-	return &fakeGitHub{items: map[Item]*fakeItem{}, next: 100}
+	return &fakeGitHub{items: map[Item]*fakeItem{}, next: 100, commentID: 5000}
 }
 
 // add puts an item into the fake repository and returns it.
@@ -163,6 +178,11 @@ func (f *fakeGitHub) CallTool(_ context.Context, name string, args map[string]an
 			return r, err
 		}
 	}
+	return f.answerLocked(c)
+}
+
+// answerLocked answers c as the fake would, taking f.mu.
+func (f *fakeGitHub) answerLocked(c fakeCall) (Reply, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.answer(c)
@@ -177,10 +197,14 @@ func cloneArgs(a map[string]any) map[string]any {
 	return out
 }
 
-// toolError returns a tool error whose text shows status, with the noise.
-func (f *fakeGitHub) toolError(status string) Reply {
-	return Reply{IsError: true, Text: "failed: GET https://api.github.com/repos/x/y: " + status + " " + f.noise}
+// ghError returns a tool error of the fixed form of answers.go: the message
+// of the tool, the request, the status and the message of GitHub.
+func ghError(verb, path string, status int, message string) Reply {
+	return Reply{IsError: true, Text: "failed to " + verb + ": GET https://api.github.com/repos/" + fullName + path + ": " + strconv.Itoa(status) + " " + message + " []"}
 }
+
+// notFound is the 404 of path.
+func notFound(path string) Reply { return ghError("get resource", path, 404, notFoundMessage) }
 
 func (f *fakeGitHub) ok(v any) Reply {
 	b, err := json.Marshal(v)
@@ -195,43 +219,83 @@ func number(a map[string]any, key string) int {
 	switch n := a[key].(type) {
 	case int:
 		return n
+	case int64:
+		return int(n)
 	case float64:
 		return int(n)
 	}
 	return 0
 }
 
+// page returns the elements of list on the page of the arguments (page from
+// 1, perPage; defaults 1 and 30).
+func page[T any](a map[string]any, list []T) []T {
+	p, per := number(a, argPage), number(a, argPerPage)
+	if p <= 0 {
+		p = 1
+	}
+	if per <= 0 {
+		per = 30
+	}
+	start := (p - 1) * per
+	if start >= len(list) {
+		return []T{}
+	}
+	return list[start:min(start+per, len(list))]
+}
+
 func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 	if c.args["owner"] != Owner || c.args["repo"] != Repo {
-		if c.tool != "search_issues" && c.tool != "search_pull_requests" {
-			return f.toolError("404 Not Found"), nil
-		}
+		return Reply{IsError: true, Text: "the fake has no other repository"}, nil
 	}
 	switch c.tool {
 	case "merge_pull_request":
-		return Reply{RPCError: &RPCError{Code: -32602, Message: `unknown tool "merge_pull_request" ` + f.noise}}, nil
+		return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}}, nil
 	case "list_issues":
-		list := []map[string]any{}
+		var all []map[string]any
 		for _, it := range f.sorted(KindIssue) {
 			if !it.closed && slices.Contains(it.labels, Label) {
-				list = append(list, map[string]any{"number": it.number, "title": it.title})
+				all = append(all, map[string]any{"number": it.number, "title": it.title})
 			}
 		}
-		return f.ok(map[string]any{"issues": list, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}, "noise": f.noise}), nil
-	case "list_pull_requests":
+		start := 0
+		if after, ok := c.args[argAfter].(string); ok {
+			n, err := strconv.Atoi(strings.TrimPrefix(after, "c"))
+			if err != nil {
+				return Reply{IsError: true, Text: "bad cursor"}, nil
+			}
+			start = n
+		}
+		per := number(c.args, argPerPage)
+		if per <= 0 {
+			per = 30
+		}
+		end := min(start+per, len(all))
 		list := []map[string]any{}
+		if start < len(all) {
+			list = all[start:end]
+		}
+		more := end < len(all)
+		cursor := ""
+		if more {
+			cursor = "c" + strconv.Itoa(end)
+		}
+		return f.ok(map[string]any{"issues": list, "pageInfo": map[string]any{"hasNextPage": more, "endCursor": cursor}, "noise": f.noise}), nil
+	case "list_pull_requests":
+		var all []map[string]any
+		base, hasBase := c.args[argBase].(string)
 		for _, it := range f.sorted(KindPull) {
-			if !it.closed && it.baseRef == BaseBranch {
-				list = append(list, f.pullJSON(it))
+			if !it.closed && (!hasBase || it.baseRef == base) {
+				all = append(all, f.pullJSON(it))
 			}
 		}
-		return f.ok(list), nil
+		return f.ok(page(c.args, all)), nil
 	case "search_issues", "search_pull_requests":
 		k := KindIssue
 		if c.tool == "search_pull_requests" {
 			k = KindPull
 		}
-		q, _ := c.args["query"].(string)
+		q, _ := c.args[argQuery].(string)
 		phrase := quoted.FindStringSubmatch(q)
 		items := []map[string]any{}
 		for _, it := range f.sorted(k) {
@@ -239,11 +303,12 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 				items = append(items, map[string]any{"number": it.number, "title": it.title})
 			}
 		}
-		return f.ok(map[string]any{"total_count": len(items), "items": items}), nil
+		return f.ok(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items, "noise": f.noise}), nil
 	case "issue_read":
-		it := f.anyKind(number(c.args, issueNumberArg))
+		n := number(c.args, issueNumberArg)
+		it := f.anyKind(n)
 		if it == nil {
-			return f.toolError("404 Not Found"), nil
+			return notFound("/issues/" + strconv.Itoa(n)), nil
 		}
 		switch c.method() {
 		case "get":
@@ -253,64 +318,130 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 		}
 		return f.ok(map[string]any{"noise": f.noise}), nil
 	case "pull_request_read":
-		it := f.items[Item{Kind: KindPull, Number: number(c.args, pullNumberArg)}]
+		n := number(c.args, pullNumberArg)
+		it := f.items[Item{Kind: KindPull, Number: n}]
 		if it == nil {
-			return f.toolError("404 Not Found"), nil
+			return notFound("/pulls/" + strconv.Itoa(n)), nil
 		}
 		switch c.method() {
 		case "get":
 			return f.ok(f.itemJSON(it)), nil
 		case "get_reviews":
-			reviews := []map[string]any{{"state": "COMMENTED", "body": f.noise}}
+			var reviews []map[string]any
+			for _, s := range it.reviews {
+				reviews = append(reviews, map[string]any{"state": s, "body": f.noise})
+			}
 			for i := 0; i < it.pending; i++ {
 				reviews = append(reviews, map[string]any{"state": "PENDING"})
 			}
-			return f.ok(reviews), nil
+			return f.ok(page(c.args, reviews)), nil
+		case "get_review_comments":
+			list := []map[string]any{}
+			for _, cm := range it.comments {
+				list = append(list, map[string]any{"id": cm.id, "body": cm.body})
+			}
+			return f.ok(list), nil
 		}
 		return f.ok(map[string]any{"noise": f.noise}), nil
 	case "issue_write":
 		switch c.method() {
 		case "create":
-			it := f.addLocked(&fakeItem{kind: KindIssue, title: str(c.args["title"]), body: str(c.args["body"]), labels: strs(c.args["labels"])})
+			it := f.addLocked(&fakeItem{kind: KindIssue, title: str(c.args[argTitle]), body: str(c.args[argBody]), labels: strs(c.args[argLabels])})
 			return f.ok(map[string]any{"id": "x", "url": htmlURL(Item{Kind: KindIssue, Number: it.number})}), nil
 		case "update":
-			it := f.anyKind(number(c.args, issueNumberArg))
+			n := number(c.args, issueNumberArg)
+			it := f.anyKind(n)
 			if it == nil {
-				return f.toolError("404 Not Found"), nil
+				return notFound("/issues/" + strconv.Itoa(n)), nil
 			}
-			if l, ok := c.args["labels"]; ok {
+			if l, ok := c.args[argLabels]; ok {
 				it.labels = strs(l)
 			}
-			if c.args["state"] == "closed" {
+			if b, ok := c.args[argBody]; ok {
+				it.body = str(b)
+			}
+			if c.args[argState] == stateClosed {
 				it.closed = true
 			}
 			return f.ok(map[string]any{"id": "x", "url": htmlURL(Item{Kind: it.kind, Number: it.number})}), nil
 		}
 	case "create_pull_request":
-		it := f.addLocked(&fakeItem{kind: KindPull, title: str(c.args["title"]), body: str(c.args["body"]),
-			headRepo: fullName, headRef: str(c.args["head"]), baseRepo: fullName, baseRef: str(c.args["base"])})
+		it := f.addLocked(&fakeItem{kind: KindPull, title: str(c.args[argTitle]), body: str(c.args[argBody]),
+			headRepo: fullName, headRef: str(c.args[argHead]), baseRepo: fullName, baseRef: str(c.args[argBase])})
 		return f.ok(map[string]any{"id": "x", "url": htmlURL(Item{Kind: KindPull, Number: it.number})}), nil
 	case "update_pull_request":
-		it := f.items[Item{Kind: KindPull, Number: number(c.args, pullNumberArg)}]
+		n := number(c.args, pullNumberArg)
+		it := f.items[Item{Kind: KindPull, Number: n}]
 		if it == nil {
-			return f.toolError("404 Not Found"), nil
+			return notFound("/pulls/" + strconv.Itoa(n)), nil
 		}
-		if c.args["state"] == "closed" {
+		if t, ok := c.args[argTitle]; ok {
+			it.title = str(t)
+		}
+		if b, ok := c.args[argBody]; ok {
+			it.body = str(b)
+		}
+		if d, ok := c.args[argDraft].(bool); ok {
+			it.draft = d
+		}
+		if c.args[argState] == stateClosed {
 			it.closed = true
 		}
 		return f.ok(map[string]any{"url": htmlURL(Item{Kind: KindPull, Number: it.number})}), nil
 	case "pull_request_review_write":
-		it := f.items[Item{Kind: KindPull, Number: number(c.args, pullNumberArg)}]
+		n := number(c.args, pullNumberArg)
+		it := f.items[Item{Kind: KindPull, Number: n}]
 		if it == nil {
-			return f.toolError("404 Not Found"), nil
+			return notFound("/pulls/" + strconv.Itoa(n)), nil
 		}
 		switch c.method() {
 		case "create":
 			it.pending++
+		case "submit_pending":
+			if it.pending == 0 {
+				return ghError("submit review", "/pulls/"+strconv.Itoa(n)+"/reviews", 422, "Unprocessable Entity"), nil
+			}
+			it.pending--
+			it.reviews = append(it.reviews, "COMMENTED")
 		case "delete_pending":
 			it.pending = 0
 		}
 		return f.ok(map[string]any{"noise": f.noise}), nil
+	case "add_comment_to_pending_review":
+		n := number(c.args, pullNumberArg)
+		it := f.items[Item{Kind: KindPull, Number: n}]
+		if it == nil || it.pending == 0 {
+			return notFound("/pulls/" + strconv.Itoa(n) + "/comments"), nil
+		}
+		f.commentID++
+		it.comments = append(it.comments, fakeComment{id: f.commentID, body: str(c.args[argBody])})
+		return f.ok(map[string]any{"noise": f.noise}), nil
+	case "add_reply_to_pull_request_comment":
+		n := number(c.args, pullNumberArg)
+		it := f.items[Item{Kind: KindPull, Number: n}]
+		id, _ := c.args[argCommentID].(int64)
+		if it == nil || !slices.ContainsFunc(it.comments, func(cm fakeComment) bool { return cm.id == id }) {
+			return notFound("/pulls/" + strconv.Itoa(n) + "/comments"), nil
+		}
+		return f.ok(map[string]any{"noise": f.noise}), nil
+	case "actions_list":
+		switch c.method() {
+		case "list_workflows":
+			return f.ok(map[string]any{"workflows": []map[string]any{{"id": 11, "path": e2eWorkflowFile}, {"id": 12, "path": ".github/workflows/other.yml"}}}), nil
+		case "list_workflow_runs":
+			return f.ok(map[string]any{"workflow_runs": []map[string]any{{"id": 21, "status": "completed"}, {"id": 22, "status": "in_progress"}}}), nil
+		case "list_workflow_jobs":
+			return f.ok(map[string]any{"jobs": []map[string]any{{"id": 31}}}), nil
+		case "list_workflow_run_artifacts":
+			return f.ok(map[string]any{"artifacts": []map[string]any{}}), nil
+		}
+	case "actions_get":
+		if c.method() == "download_workflow_run_artifact" {
+			return notFound("/actions/artifacts/" + str(c.args[argResourceID])), nil
+		}
+		return f.ok(map[string]any{"id": 1, "noise": f.noise}), nil
+	case "get_job_logs":
+		return f.ok(map[string]any{"logs": f.noise}), nil
 	}
 	return f.ok(map[string]any{"noise": f.noise}), nil
 }
@@ -368,6 +499,7 @@ func (f *fakeGitHub) itemJSON(it *fakeItem) map[string]any {
 	if it.kind == KindPull {
 		m["head"] = map[string]any{"ref": it.headRef, "repo": map[string]any{"full_name": it.headRepo}}
 		m["base"] = map[string]any{"ref": it.baseRef, "repo": map[string]any{"full_name": it.baseRepo}}
+		m["draft"] = it.draft
 	}
 	return m
 }
@@ -376,6 +508,7 @@ func (f *fakeGitHub) pullJSON(it *fakeItem) map[string]any {
 	return map[string]any{
 		"number": it.number,
 		"title":  it.title,
+		"labels": labelList(it.labels),
 		"head":   map[string]any{"ref": it.headRef, "repo": map[string]any{"full_name": it.headRepo}},
 		"base":   map[string]any{"ref": it.baseRef, "repo": map[string]any{"full_name": it.baseRepo}},
 	}
@@ -423,7 +556,7 @@ func (c *fakeClock) now() time.Time {
 // testMarker returns a marker made from seed.
 func testMarker(t *testing.T, seed byte) Marker {
 	t.Helper()
-	m, err := NewMarker(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), bytes.NewReader([]byte{seed, seed, seed, seed}))
+	m, err := newMarker(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), bytes.NewReader([]byte{seed, seed, seed, seed}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +575,7 @@ type harness struct {
 
 // newHarness returns a session on a new fake. Its records root is below
 // t.TempDir(); recs are the lines of earlier runs to write there first (one
-// folder each).
+// folder each, in order).
 func newHarness(t *testing.T, recs ...[]string) *harness {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "e2e-records")
@@ -485,33 +618,77 @@ func (h *harness) records() *Records {
 	return rs
 }
 
-// tableTools returns a tools/list that has exactly what the table needs.
-func tableTools() []ToolSchema {
-	var out []ToolSchema
-	for _, name := range AllowedTools {
-		ts := ToolSchema{Name: name}
-		for st := StepID(0); st < numSteps; st++ {
-			if info := st.info(); info.tool == name && info.methodArg && !slices.Contains(ts.Methods, info.method) {
-				ts.Methods = append(ts.Methods, info.method)
-			}
-		}
+// fakeTool is a tool of a tools/list of the tests.
+type fakeTool struct {
+	name    string
+	methods []string
+	enums   map[string][]string
+}
+
+// tableTools returns the tools that the table needs, with the methods that
+// it calls and the state_reason values of issue_write.
+func tableTools() []fakeTool {
+	var out []fakeTool
+	called := calledMethods()
+	for _, name := range allowedTools {
+		ft := fakeTool{name: name, methods: slices.Clone(called[name]), enums: map[string][]string{}}
 		if name == "issue_write" {
-			ts.StateReasons = []string{"completed", "not_planned"}
+			ft.enums[argStateReason] = []string{stateReasonCompleted, "not_planned"}
 		}
-		out = append(out, ts)
+		out = append(out, ft)
 	}
 	return out
 }
 
+// toolListJSON returns the result of tools/list of tools; extra fields are
+// added at the top.
+func toolListJSON(tools []fakeTool, extra map[string]any) []byte {
+	list := []map[string]any{}
+	for _, t := range tools {
+		props := map[string]any{"owner": map[string]any{"type": "string"}}
+		if len(t.methods) > 0 {
+			props["method"] = map[string]any{"type": "string", "enum": t.methods}
+		}
+		for arg, values := range t.enums {
+			props[arg] = map[string]any{"type": "string", "enum": values}
+		}
+		list = append(list, map[string]any{"name": t.name, "inputSchema": map[string]any{"type": "object", "properties": props}})
+	}
+	res := map[string]any{"tools": list}
+	for k, v := range extra {
+		res[k] = v
+	}
+	b, err := json.Marshal(res)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// probeRand is the random input of the probe of the tests: the number
+// 900007.
+func probeRand() *bytes.Reader { return bytes.NewReader([]byte{0, 0, 0, 7}) }
+
 // openGate passes rows 1 and 1a.
 func (h *harness) openGate() {
 	h.t.Helper()
-	if c := h.s.CheckToolList(tableTools()); !c.Passed {
+	if c := h.s.CheckToolList(toolListJSON(tableTools(), nil)); !c.Passed {
 		h.t.Fatalf("CheckToolList = %+v, want passed", c)
 	}
-	if r := h.s.ProbeAllowlist(context.Background(), bytes.NewReader([]byte{0, 0, 0, 7})); r != ProbePassed {
+	if r := h.s.ProbeAllowlist(context.Background(), probeRand()); r != ProbePassed {
 		h.t.Fatalf("ProbeAllowlist = %v, want passed", r)
 	}
+}
+
+// start passes the gate and saves the marker of the run.
+func (h *harness) start() Marker {
+	h.t.Helper()
+	h.openGate()
+	m, err := h.s.SaveMarker(bytes.NewReader([]byte{1, 2, 3, 4}))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return m
 }
 
 // readFile returns the content of name in the record folder of this run.
@@ -524,8 +701,8 @@ func (h *harness) readFile(name string) string {
 	return string(b)
 }
 
-// requireNoWrites fails the test if the fake saw a write after the first
-// from calls (an index into the calls).
+// requireNoWritesSince fails the test if the fake saw a write at or after
+// the call from (an index into the calls).
 func (h *harness) requireNoWritesSince(from int) {
 	h.t.Helper()
 	for i, c := range h.fake.Calls() {
@@ -534,3 +711,6 @@ func (h *harness) requireNoWritesSince(from int) {
 		}
 	}
 }
+
+// ready reports whether the premises of st are ok in the session.
+func (h *harness) ready(st StepID) bool { return h.s.tracker.ready(st) }

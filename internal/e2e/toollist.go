@@ -6,10 +6,10 @@ import (
 	"sort"
 )
 
-// AllowedTools are the 16 tools of the GitHub preset, in the order of
+// allowedTools are the 16 tools of the GitHub preset, in the order of
 // X-MCP-Tools (README §5.2). tools/list must show exactly these
 // (docs/design/m4-github-e2e.md §3.6).
-var AllowedTools = []string{
+var allowedTools = []string{
 	"list_pull_requests",
 	"search_pull_requests",
 	"pull_request_read",
@@ -28,41 +28,79 @@ var AllowedTools = []string{
 	"get_job_logs",
 }
 
-// stateReasonCompleted is the value of state_reason with which row 23 closes
-// the issue; tools/list must list it [guess: §3.5].
-const stateReasonCompleted = "completed"
+// The values of enum arguments that the table sends [guess: the names of
+// the values, as the names of the arguments in steps.go].
+const (
+	stateReasonCompleted = "completed"
+	reviewEventComment   = "COMMENT"
+	reviewSideRight      = "RIGHT"
+	reviewSubjectLine    = "LINE"
+	issueStateOpen       = "OPEN"
+	pullStateOpen        = "open"
+	stateClosed          = "closed"
+)
 
-// ToolSchema is what the harness reads of one tool of tools/list: its name,
-// the values of the enum of its method argument, and the values of the enum
-// of its state_reason argument.
-type ToolSchema struct {
-	Name         string
-	Methods      []string
-	StateReasons []string
+// sentValues are the values of the enum arguments (other than method) that
+// the table sends, by tool and argument. tools/list must list
+// state_reason completed (row 23); the other values of every enum are only
+// counted (§3.5).
+var sentValues = map[string]map[string][]string{
+	"list_issues":                   {argState: {issueStateOpen}},
+	"list_pull_requests":            {argState: {pullStateOpen}},
+	"update_pull_request":           {argState: {stateClosed}},
+	"issue_write":                   {argState: {stateClosed}, argStateReason: {stateReasonCompleted}},
+	"pull_request_review_write":     {argEvent: {reviewEventComment}},
+	"add_comment_to_pending_review": {argSide: {reviewSideRight}, argSubjectType: {reviewSubjectLine}},
 }
 
-// ParseToolList reads the result of tools/list: {"tools": [{"name": ...,
+// toolSchema is what the harness reads of one tool of tools/list: its name,
+// the values of the enum of its method argument, and the values of the
+// enums of its other arguments.
+type toolSchema struct {
+	name    string
+	methods []string
+	enums   map[string][]string
+}
+
+// parseToolList reads the result of tools/list: {"tools": [{"name": ...,
 // "inputSchema": {"properties": {"method": {"enum": [...]}, ...}}}]}. A
-// property without an enum gives no values.
-func ParseToolList(raw []byte) ([]ToolSchema, error) {
+// result with a nextCursor is refused: the list is not all there, and row 1
+// cannot pass on a part of it. A property without an enum gives no values.
+func parseToolList(raw []byte) ([]toolSchema, error) {
 	var res struct {
-		Tools []struct {
-			Name        string `json:"name"`
+		Tools *[]struct {
+			Name        *string `json:"name"`
 			InputSchema struct {
 				Properties map[string]struct {
 					Enum []any `json:"enum"`
 				} `json:"properties"`
 			} `json:"inputSchema"`
 		} `json:"tools"`
+		NextCursor *json.RawMessage `json:"nextCursor"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil || res.Tools == nil {
 		return nil, errUnreadable
 	}
-	out := make([]ToolSchema, 0, len(res.Tools))
-	for _, t := range res.Tools {
-		ts := ToolSchema{Name: t.Name}
-		ts.Methods = enumStrings(t.InputSchema.Properties["method"].Enum)
-		ts.StateReasons = enumStrings(t.InputSchema.Properties["state_reason"].Enum)
+	if res.NextCursor != nil {
+		var cursor string
+		if err := json.Unmarshal(*res.NextCursor, &cursor); err != nil || cursor != "" {
+			return nil, errUnreadable
+		}
+	}
+	out := make([]toolSchema, 0, len(*res.Tools))
+	for _, t := range *res.Tools {
+		if t.Name == nil {
+			return nil, errUnreadable
+		}
+		ts := toolSchema{name: *t.Name, enums: map[string][]string{}}
+		for prop, p := range t.InputSchema.Properties {
+			values := enumStrings(p.Enum)
+			if prop == "method" {
+				ts.methods = values
+			} else if len(values) > 0 {
+				ts.enums[prop] = values
+			}
+		}
 		out = append(out, ts)
 	}
 	return out, nil
@@ -81,10 +119,13 @@ func enumStrings(enum []any) []string {
 
 // ToolListCheck is the result of row 1.
 type ToolListCheck struct {
-	// Passed is true when the names are exactly AllowedTools, every method
-	// that the table calls is in the schema, and issue_write lists the
-	// state_reason of row 23.
+	// Passed is true when the list was read whole, the names are exactly the
+	// 16 tools, every method that the table calls is in the schema, and
+	// issue_write lists the state_reason of row 23.
 	Passed bool
+	// Unreadable is true when the result could not be read (or had a next
+	// page).
+	Unreadable bool
 
 	// The counts, for run.txt. Only counts and the names of this package
 	// go to the record (§3.10).
@@ -92,6 +133,7 @@ type ToolListCheck struct {
 	UnexpectedTools    int
 	MissingMethods     int
 	UncalledMethods    int
+	UncalledArgValues  int
 	MissingStateReason bool
 
 	// MissingToolNames and MissingMethodNames are names of the table (the
@@ -104,52 +146,74 @@ type ToolListCheck struct {
 	UncalledMethodNames []string
 }
 
-// CheckToolList checks tools against the table (row 1 of §3.5), records the
-// result and, when it passed, opens the first of the two locks of the
-// writes. It sends nothing.
-func (s *Session) CheckToolList(tools []ToolSchema) ToolListCheck {
-	c := checkToolList(tools)
+// CheckToolList reads raw, the result of tools/list, and checks it against
+// the table (row 1 of §3.5). It records the result and, when it passed,
+// opens the first of the two locks of the writes. It sends nothing. It runs
+// once per session: a second call, and a check that does not pass, fail the
+// gate for the rest of the session.
+func (s *Session) CheckToolList(raw []byte) ToolListCheck {
+	s.mu.Lock()
+	first := !s.toolListRan && !s.finished
+	s.toolListRan = true
+	s.mu.Unlock()
+
+	var c ToolListCheck
+	if tools, err := parseToolList(raw); err != nil {
+		c.Unreadable = true
+	} else {
+		c = checkToolList(tools)
+	}
+	if !first {
+		c.Passed = false
+	}
 	o := OutcomeOK
 	if !c.Passed {
 		o = OutcomeUnexpected
-		s.Stop()
+		s.failGate()
 	}
-	s.tracker.Add(RowResult{Step: StepToolList, Purpose: PurposeTest, Outcome: o, Status: StatusNone})
-	s.mu.Lock()
-	s.toolListPassed = c.Passed
-	s.mu.Unlock()
+	s.tracker.add(RowResult{Step: StepToolList, Purpose: PurposeTest, Outcome: o, Status: StatusNone})
+	if c.Passed {
+		s.mu.Lock()
+		s.toolListPassed = !s.gateFailed
+		s.mu.Unlock()
+	}
 	return c
 }
 
-// checkToolList is the pure part of CheckToolList.
-func checkToolList(tools []ToolSchema) ToolListCheck {
-	var c ToolListCheck
-	byName := map[string]ToolSchema{}
-	for _, t := range tools {
-		if !slices.Contains(AllowedTools, t.Name) {
-			c.UnexpectedToolNames = append(c.UnexpectedToolNames, t.Name)
-			continue
+// calledMethods returns the methods that the table calls, by tool.
+func calledMethods() map[string][]string {
+	called := map[string][]string{}
+	for st := StepID(0); st < numSteps; st++ {
+		info := st.info()
+		if info.methodArg && slices.Contains(allowedTools, info.tool) && !slices.Contains(called[info.tool], info.method) {
+			called[info.tool] = append(called[info.tool], info.method)
 		}
-		if _, dup := byName[t.Name]; dup {
-			c.UnexpectedToolNames = append(c.UnexpectedToolNames, t.Name)
-			continue
-		}
-		byName[t.Name] = t
 	}
-	for _, name := range AllowedTools {
+	return called
+}
+
+// checkToolList is the pure part of CheckToolList.
+func checkToolList(tools []toolSchema) ToolListCheck {
+	var c ToolListCheck
+	byName := map[string]toolSchema{}
+	for _, t := range tools {
+		if !slices.Contains(allowedTools, t.name) {
+			c.UnexpectedToolNames = append(c.UnexpectedToolNames, t.name)
+			continue
+		}
+		if _, dup := byName[t.name]; dup {
+			c.UnexpectedToolNames = append(c.UnexpectedToolNames, t.name)
+			continue
+		}
+		byName[t.name] = t
+	}
+	for _, name := range allowedTools {
 		if _, ok := byName[name]; !ok {
 			c.MissingToolNames = append(c.MissingToolNames, name)
 		}
 	}
 
-	// The methods that the table calls, by tool.
-	called := map[string][]string{}
-	for st := StepID(0); st < numSteps; st++ {
-		info := st.info()
-		if info.methodArg && slices.Contains(AllowedTools, info.tool) && !slices.Contains(called[info.tool], info.method) {
-			called[info.tool] = append(called[info.tool], info.method)
-		}
-	}
+	called := calledMethods()
 	tnames := make([]string, 0, len(called))
 	for name := range called {
 		tnames = append(tnames, name)
@@ -158,23 +222,30 @@ func checkToolList(tools []ToolSchema) ToolListCheck {
 	for _, name := range tnames {
 		t, ok := byName[name]
 		for _, m := range called[name] {
-			if !ok || !slices.Contains(t.Methods, m) {
+			if !ok || !slices.Contains(t.methods, m) {
 				c.MissingMethodNames = append(c.MissingMethodNames, name+"."+m)
 			}
 		}
 	}
-	for _, name := range AllowedTools {
+	for _, name := range allowedTools {
 		t, ok := byName[name]
 		if !ok {
 			continue
 		}
-		for _, m := range t.Methods {
+		for _, m := range t.methods {
 			if !slices.Contains(called[name], m) {
 				c.UncalledMethodNames = append(c.UncalledMethodNames, name+"."+m)
 			}
 		}
+		for arg, values := range t.enums {
+			for _, v := range values {
+				if !slices.Contains(sentValues[name][arg], v) {
+					c.UncalledArgValues++
+				}
+			}
+		}
 	}
-	if t, ok := byName["issue_write"]; !ok || !slices.Contains(t.StateReasons, stateReasonCompleted) {
+	if t, ok := byName["issue_write"]; !ok || !slices.Contains(t.enums[argStateReason], stateReasonCompleted) {
 		c.MissingStateReason = true
 	}
 

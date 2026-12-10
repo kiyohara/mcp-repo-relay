@@ -7,15 +7,15 @@ type Group int
 
 const (
 	// GroupNone is the group of the calls that belong to no group: the
-	// sweep, tools/list, the allowlist probe and the recovery.
+	// sweep, tools/list, the allowlist probe and the reads of the recovery.
 	GroupNone Group = iota
 	// GroupRead is row 2.
 	GroupRead
 	// GroupActions is rows 3 to 5.
 	GroupActions
-	// GroupIssue is rows 6 to 10 (and 23, the recovery).
+	// GroupIssue is rows 6 to 10 and 23.
 	GroupIssue
-	// GroupPull is rows 11 to 15 (and 22, the recovery).
+	// GroupPull is rows 11 to 15 and 22.
 	GroupPull
 	// GroupReview is rows 16 to 21. It depends on GroupPull.
 	GroupReview
@@ -74,7 +74,8 @@ func Groups(only ...Group) []Group {
 // StepID names one call of the table of §3.5: a row, a tool and a method.
 // The records name a call by its StepID only, so the names of tools and
 // methods in a record are the constants of this table, never a string of an
-// answer (§3.10).
+// answer (§3.10). A step is sent only by the entry of this package that owns
+// it; no exported function takes a StepID to send.
 type StepID int
 
 // The steps, in the order of the table.
@@ -189,15 +190,15 @@ type stepInfo struct {
 	method    string
 	methodArg bool
 	// numberArg is the name of the argument that takes the number of the
-	// item, or "" when the call takes none. target is the kind of item.
-	// The names are those of v2.3.0 as far as the investigation memo has them
-	// [guess: not checked against the schema; tools/list shows them in S1].
+	// item, or "" when the call takes none. target is the kind of item (0:
+	// either; the labels of a pull request go through issue_write).
 	numberArg string
 	target    Kind
+	// extras are the only other arguments that the call may have. Every
+	// other name is refused when the arguments are built.
+	extras []string
 	// write is true for a call that changes something on GitHub.
 	write bool
-	// search is true for a call whose query argument is built by SearchQuery.
-	search bool
 	// group is the dependency group, and deps the steps that must be ok
 	// before this one runs (§3.5).
 	group Group
@@ -210,45 +211,73 @@ type stepInfo struct {
 	unfixable403      bool
 }
 
+// The names of the arguments. [guess] The names are those of v2.3.0 as far
+// as docs/investigation/m0-github-mcp-server.md has them, and otherwise
+// the names that the GitHub API and the other tools of the server use; none
+// was checked against the schema. tools/list shows them in S1, before any
+// write (P2b, the read-only stage of S1); P6 changes this table only.
 const (
 	issueNumberArg = "issue_number"
 	pullNumberArg  = "pullNumber"
+
+	argQuery       = "query"
+	argState       = "state"
+	argStateReason = "state_reason"
+	argLabels      = "labels"
+	argPerPage     = "perPage"
+	argPage        = "page"
+	argAfter       = "after"
+	argTitle       = "title"
+	argBody        = "body"
+	argHead        = "head"
+	argBase        = "base"
+	argDraft       = "draft"
+	argEvent       = "event"
+	argResourceID  = "resource_id"
+	argJobID       = "job_id"
+	argRunID       = "run_id"
+	argFailedOnly  = "failed_only"
+	argPath        = "path"
+	argLine        = "line"
+	argSide        = "side"
+	argSubjectType = "subjectType"
+	argCommentID   = "commentId"
 )
 
 // steps is the table. Its strings are constants of the harness.
 var steps = [numSteps]stepInfo{
-	StepSweepListIssues:   {row: "0", tool: "list_issues"},
-	StepSweepListPulls:    {row: "0", tool: "list_pull_requests"},
+	StepSweepListIssues:   {row: "0", tool: "list_issues", extras: []string{argState, argLabels, argPerPage, argAfter}},
+	StepSweepListPulls:    {row: "0", tool: "list_pull_requests", extras: []string{argState, argPerPage, argPage}},
 	StepSweepIssueGet:     {row: "0", tool: "issue_read", method: "get", methodArg: true, numberArg: issueNumberArg, target: KindIssue},
 	StepSweepPullGet:      {row: "0", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull},
-	StepSweepSearchIssues: {row: "0", tool: "search_issues", search: true},
-	StepSweepSearchPulls:  {row: "0", tool: "search_pull_requests", search: true},
+	StepSweepSearchIssues: {row: "0", tool: "search_issues", extras: []string{argQuery, argPerPage}},
+	StepSweepSearchPulls:  {row: "0", tool: "search_pull_requests", extras: []string{argQuery, argPerPage}},
 
 	StepToolList: {row: "1", tool: "tools/list"},
 
-	StepProbeGet:   {row: "1a", tool: "pull_request_read", method: "get", methodArg: true, expect404: true},
-	StepProbeMerge: {row: "1a", tool: "merge_pull_request", expectUnknownTool: true},
+	StepProbeGet:   {row: "1a", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull, expect404: true},
+	StepProbeMerge: {row: "1a", tool: "merge_pull_request", numberArg: pullNumberArg, target: KindPull, expectUnknownTool: true},
 
-	StepReadListPulls:    {row: "2", tool: "list_pull_requests", group: GroupRead},
-	StepReadSearchPulls:  {row: "2", tool: "search_pull_requests", search: true, group: GroupRead},
-	StepReadSearchIssues: {row: "2", tool: "search_issues", search: true, group: GroupRead},
+	StepReadListPulls:    {row: "2", tool: "list_pull_requests", extras: []string{argState, argPerPage}, group: GroupRead},
+	StepReadSearchPulls:  {row: "2", tool: "search_pull_requests", extras: []string{argQuery, argPerPage}, group: GroupRead},
+	StepReadSearchIssues: {row: "2", tool: "search_issues", extras: []string{argQuery, argPerPage}, group: GroupRead},
 
-	StepActionsListWorkflows: {row: "3", tool: "actions_list", method: "list_workflows", methodArg: true, group: GroupActions},
-	StepActionsListRuns:      {row: "3", tool: "actions_list", method: "list_workflow_runs", methodArg: true, group: GroupActions},
-	StepActionsListJobs:      {row: "3", tool: "actions_list", method: "list_workflow_jobs", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListRuns}},
-	StepActionsListArtifacts: {row: "3", tool: "actions_list", method: "list_workflow_run_artifacts", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListRuns}},
+	StepActionsListWorkflows: {row: "3", tool: "actions_list", method: "list_workflows", methodArg: true, extras: []string{argPerPage}, group: GroupActions},
+	StepActionsListRuns:      {row: "3", tool: "actions_list", method: "list_workflow_runs", methodArg: true, extras: []string{argResourceID, argPerPage}, group: GroupActions, deps: []StepID{StepActionsListWorkflows}},
+	StepActionsListJobs:      {row: "3", tool: "actions_list", method: "list_workflow_jobs", methodArg: true, extras: []string{argResourceID, argPerPage}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
+	StepActionsListArtifacts: {row: "3", tool: "actions_list", method: "list_workflow_run_artifacts", methodArg: true, extras: []string{argResourceID, argPerPage}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
 
-	StepActionsGetWorkflow:      {row: "4", tool: "actions_get", method: "get_workflow", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListWorkflows}},
-	StepActionsGetRun:           {row: "4", tool: "actions_get", method: "get_workflow_run", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListRuns}},
-	StepActionsGetJob:           {row: "4", tool: "actions_get", method: "get_workflow_job", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListJobs}},
-	StepActionsGetRunUsage:      {row: "4", tool: "actions_get", method: "get_workflow_run_usage", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListRuns}},
-	StepActionsGetRunLogsURL:    {row: "4", tool: "actions_get", method: "get_workflow_run_logs_url", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListRuns}},
-	StepActionsDownloadArtifact: {row: "4", tool: "actions_get", method: "download_workflow_run_artifact", methodArg: true, group: GroupActions, deps: []StepID{StepActionsListArtifacts}, expect404: true},
+	StepActionsGetWorkflow:      {row: "4", tool: "actions_get", method: "get_workflow", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListWorkflows}},
+	StepActionsGetRun:           {row: "4", tool: "actions_get", method: "get_workflow_run", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
+	StepActionsGetJob:           {row: "4", tool: "actions_get", method: "get_workflow_job", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListJobs}},
+	StepActionsGetRunUsage:      {row: "4", tool: "actions_get", method: "get_workflow_run_usage", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
+	StepActionsGetRunLogsURL:    {row: "4", tool: "actions_get", method: "get_workflow_run_logs_url", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
+	StepActionsDownloadArtifact: {row: "4", tool: "actions_get", method: "download_workflow_run_artifact", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListArtifacts}, expect404: true},
 
-	StepJobLogsByJob:      {row: "5", tool: "get_job_logs", method: "job_id", group: GroupActions, deps: []StepID{StepActionsListJobs}},
-	StepJobLogsFailedOnly: {row: "5", tool: "get_job_logs", method: "run_id_failed_only", group: GroupActions, deps: []StepID{StepActionsListRuns}},
+	StepJobLogsByJob:      {row: "5", tool: "get_job_logs", method: "job_id", extras: []string{argJobID}, group: GroupActions, deps: []StepID{StepActionsListJobs}},
+	StepJobLogsFailedOnly: {row: "5", tool: "get_job_logs", method: "run_id_failed_only", extras: []string{argRunID, argFailedOnly}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
 
-	StepIssueCreate:       {row: "6", tool: "issue_write", method: "create", methodArg: true, write: true, group: GroupIssue},
+	StepIssueCreate:       {row: "6", tool: "issue_write", method: "create", methodArg: true, extras: []string{argTitle, argBody, argLabels}, write: true, group: GroupIssue},
 	StepIssueConfirmLabel: {row: "6", tool: "issue_read", method: "get", methodArg: true, numberArg: issueNumberArg, target: KindIssue, group: GroupIssue, deps: []StepID{StepIssueCreate}},
 
 	StepIssueGet:          {row: "7", tool: "issue_read", method: "get", methodArg: true, numberArg: issueNumberArg, target: KindIssue, group: GroupIssue, deps: issueDeps},
@@ -256,13 +285,13 @@ var steps = [numSteps]stepInfo{
 	StepIssueGetSubIssues: {row: "7", tool: "issue_read", method: "get_sub_issues", methodArg: true, numberArg: issueNumberArg, target: KindIssue, group: GroupIssue, deps: issueDeps},
 	StepIssueGetLabels:    {row: "7", tool: "issue_read", method: "get_labels", methodArg: true, numberArg: issueNumberArg, target: KindIssue, group: GroupIssue, deps: issueDeps},
 	StepIssueGetParent:    {row: "7", tool: "issue_read", method: "get_parent", methodArg: true, numberArg: issueNumberArg, target: KindIssue, group: GroupIssue, deps: issueDeps},
-	StepIssueAddComment:   {row: "8", tool: "add_issue_comment", numberArg: issueNumberArg, target: KindIssue, write: true, group: GroupIssue, deps: issueDeps},
-	StepIssueUpdateBody:   {row: "9", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, target: KindIssue, write: true, group: GroupIssue, deps: issueDeps},
-	StepIssueSearch:       {row: "10", tool: "search_issues", search: true, group: GroupIssue, deps: issueDeps},
+	StepIssueAddComment:   {row: "8", tool: "add_issue_comment", numberArg: issueNumberArg, target: KindIssue, extras: []string{argBody}, write: true, group: GroupIssue, deps: issueDeps},
+	StepIssueUpdateBody:   {row: "9", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, target: KindIssue, extras: []string{argBody}, write: true, group: GroupIssue, deps: issueDeps},
+	StepIssueSearch:       {row: "10", tool: "search_issues", extras: []string{argQuery, argPerPage}, group: GroupIssue, deps: issueDeps},
 
-	StepPullCreate: {row: "11", tool: "create_pull_request", write: true, group: GroupPull},
+	StepPullCreate: {row: "11", tool: "create_pull_request", extras: []string{argTitle, argBody, argHead, argBase}, write: true, group: GroupPull},
 	StepPullVerify: {row: "11", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: []StepID{StepPullCreate}},
-	StepPullLabel:  {row: "12", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, target: KindPull, write: true, group: GroupPull, deps: []StepID{StepPullCreate, StepPullVerify}},
+	StepPullLabel:  {row: "12", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, extras: []string{argLabels}, write: true, group: GroupPull, deps: []StepID{StepPullCreate, StepPullVerify}},
 
 	StepPullGet:          {row: "13", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: pullDeps},
 	StepPullGetDiff:      {row: "13", tool: "pull_request_read", method: "get_diff", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: pullDeps},
@@ -273,26 +302,26 @@ var steps = [numSteps]stepInfo{
 	StepPullGetComments:  {row: "13", tool: "pull_request_read", method: "get_comments", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: pullDeps},
 	StepPullGetCheckRuns: {row: "13", tool: "pull_request_read", method: "get_check_runs", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: pullDeps, unfixable403: true},
 
-	StepPullUpdateTitleBody: {row: "14", tool: "update_pull_request", method: "title_body", numberArg: pullNumberArg, target: KindPull, write: true, group: GroupPull, deps: pullDeps},
-	StepPullDraft:           {row: "15", tool: "update_pull_request", method: "draft", numberArg: pullNumberArg, target: KindPull, write: true, group: GroupPull, deps: pullDeps},
+	StepPullUpdateTitleBody: {row: "14", tool: "update_pull_request", method: "title_body", numberArg: pullNumberArg, target: KindPull, extras: []string{argTitle, argBody}, write: true, group: GroupPull, deps: pullDeps},
+	StepPullDraft:           {row: "15", tool: "update_pull_request", method: "draft", numberArg: pullNumberArg, target: KindPull, extras: []string{argDraft}, write: true, group: GroupPull, deps: pullDeps},
 
 	StepReviewCreate:        {row: "16", tool: "pull_request_review_write", method: "create", methodArg: true, numberArg: pullNumberArg, target: KindPull, write: true, group: GroupReview, deps: pullDeps},
-	StepReviewAddComment:    {row: "17", tool: "add_comment_to_pending_review", numberArg: pullNumberArg, target: KindPull, write: true, group: GroupReview, deps: []StepID{StepReviewCreate}},
-	StepReviewSubmit:        {row: "18", tool: "pull_request_review_write", method: "submit_pending", methodArg: true, numberArg: pullNumberArg, target: KindPull, write: true, group: GroupReview, deps: []StepID{StepReviewAddComment}},
+	StepReviewAddComment:    {row: "17", tool: "add_comment_to_pending_review", numberArg: pullNumberArg, target: KindPull, extras: []string{argPath, argLine, argSide, argSubjectType, argBody}, write: true, group: GroupReview, deps: []StepID{StepReviewCreate}},
+	StepReviewSubmit:        {row: "18", tool: "pull_request_review_write", method: "submit_pending", methodArg: true, numberArg: pullNumberArg, target: KindPull, extras: []string{argEvent, argBody}, write: true, group: GroupReview, deps: []StepID{StepReviewAddComment}},
 	StepReviewGetComments:   {row: "19", tool: "pull_request_read", method: "get_review_comments", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupReview, deps: []StepID{StepReviewSubmit}},
-	StepReviewReply:         {row: "20", tool: "add_reply_to_pull_request_comment", numberArg: pullNumberArg, target: KindPull, write: true, group: GroupReview, deps: []StepID{StepReviewGetComments}},
+	StepReviewReply:         {row: "20", tool: "add_reply_to_pull_request_comment", numberArg: pullNumberArg, target: KindPull, extras: []string{argCommentID, argBody}, write: true, group: GroupReview, deps: []StepID{StepReviewGetComments}},
 	StepReviewPendingCreate: {row: "21", tool: "pull_request_review_write", method: "create", methodArg: true, numberArg: pullNumberArg, target: KindPull, write: true, group: GroupReview, deps: pullDeps},
 	StepReviewPendingDelete: {row: "21", tool: "pull_request_review_write", method: "delete_pending", methodArg: true, numberArg: pullNumberArg, target: KindPull, write: true, group: GroupReview, deps: []StepID{StepReviewPendingCreate}},
 
-	StepPullClose:  {row: "22", tool: "update_pull_request", method: "state", numberArg: pullNumberArg, target: KindPull, write: true},
-	StepIssueClose: {row: "23", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, target: KindIssue, write: true},
+	StepPullClose:  {row: "22", tool: "update_pull_request", method: "state", numberArg: pullNumberArg, target: KindPull, extras: []string{argState}, write: true, group: GroupPull},
+	StepIssueClose: {row: "23", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, target: KindIssue, extras: []string{argState, argStateReason}, write: true, group: GroupIssue},
 
 	StepRecoverDeletePending: {row: "R", tool: "pull_request_review_write", method: "delete_pending", methodArg: true, numberArg: pullNumberArg, target: KindPull, write: true},
-	StepRecoverLabel:         {row: "R", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, write: true},
+	StepRecoverLabel:         {row: "R", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, extras: []string{argLabels}, write: true},
 	StepRecoverGetLabels:     {row: "R", tool: "issue_read", method: "get_labels", methodArg: true, numberArg: issueNumberArg},
 	StepRecoverIssueGet:      {row: "R", tool: "issue_read", method: "get", methodArg: true, numberArg: issueNumberArg, target: KindIssue},
 	StepRecoverPullGet:       {row: "R", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull},
-	StepRecoverGetReviews:    {row: "R", tool: "pull_request_read", method: "get_reviews", methodArg: true, numberArg: pullNumberArg, target: KindPull},
+	StepRecoverGetReviews:    {row: "R", tool: "pull_request_read", method: "get_reviews", methodArg: true, numberArg: pullNumberArg, target: KindPull, extras: []string{argPerPage, argPage}},
 }
 
 // The premises of the rows of a group: the issue rows need the issue,
@@ -346,8 +375,8 @@ func (s StepID) Group() Group {
 // IsWrite reports whether the step changes something on GitHub.
 func (s StepID) IsWrite() bool { return s.valid() && s.info().write }
 
-// GroupSteps returns the steps of g, in the order of the table.
-func GroupSteps(g Group) []StepID {
+// groupSteps returns the steps of g, in the order of the table.
+func groupSteps(g Group) []StepID {
 	var out []StepID
 	for s := StepID(0); s < numSteps; s++ {
 		if g != GroupNone && steps[s].group == g {

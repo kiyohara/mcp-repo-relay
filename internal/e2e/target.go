@@ -1,9 +1,6 @@
 package e2e
 
-import (
-	"fmt"
-	"strconv"
-)
+import "strconv"
 
 // The one repository that the E2E touches (README §14.4, CLAUDE.md, and
 // docs/design/m4-github-e2e.md §3.4). Every argument that names a repository,
@@ -67,7 +64,7 @@ func parseKind(s string) (Kind, bool) {
 
 // Item is an issue or a pull request of the E2E repository, by its number.
 // The number alone is not a proof that the item is one the E2E may write:
-// see [Session.Verify].
+// see [Verified].
 type Item struct {
 	Kind   Kind
 	Number int
@@ -82,27 +79,32 @@ func repoArgs() map[string]any {
 	return map[string]any{"owner": Owner, "repo": Repo}
 }
 
-// SearchQuery returns the query of search_issues and search_pull_requests:
-// the repo: qualifier of the E2E repository, always, then the terms
+// searchPageSize is the page of every search. A search whose hits do not
+// all fit in one page is not complete, and the harness does not read it as
+// a result (answers.go).
+const searchPageSize = 100
+
+// searchQuery returns the query of search_issues or search_pull_requests,
+// the only form that the harness sends: the repo: qualifier of the E2E
+// repository, the kind of item, and a quoted phrase in the title
 // (docs/design/m4-github-e2e.md §3.5). An unqualified search would pull the
 // content of other repositories into the harness when the PAT is too wide.
-func SearchQuery(terms string) string {
-	if terms == "" {
-		return "repo:" + fullName
-	}
-	return "repo:" + fullName + " " + terms
-}
-
-// markerSearchTerms returns the terms that find the items whose title holds
-// the marker m: the kind, and m as a quoted phrase in the title. Open and
-// closed items are both found (no is:open).
-func markerSearchTerms(k Kind, m Marker) string {
+// Open and closed items are both found (no is:open).
+func searchQuery(k Kind, phrase string) string {
 	is := "is:issue"
 	if k == KindPull {
 		is = "is:pr"
 	}
-	return fmt.Sprintf("%s in:title %q", is, m.String())
+	return "repo:" + fullName + " " + is + " in:title " + phrase
 }
+
+// quotedPhrase returns s, a marker and fixed words of this package (no
+// quote), as a phrase of a search.
+func quotedPhrase(s string) string { return `"` + s + `"` }
+
+// markerQuery returns the query that finds the items of kind k whose title
+// holds the marker m.
+func markerQuery(k Kind, m Marker) string { return searchQuery(k, quotedPhrase(m.String())) }
 
 // htmlURL returns the html_url that an issue or a pull request of the E2E
 // repository has: https://github.com/<owner>/<repo>/issues/<n> or

@@ -21,13 +21,17 @@ import (
 //     and synced to the disk after each line. The first field is a fixed
 //     word; the other fields are fixed words, numbers, times, the run
 //     marker, and version strings that pass a form (anything else is
-//     "unknown"). The marker is saved before the first creation, and each
-//     creation is announced before it is sent (§3.5).
+//     "unknown"). The marker is saved before the first creation, each
+//     creation is announced before it is sent (§3.5), and an item that the
+//     sweep takes on is written, with its marker, before it is touched.
+//     The end line is the last line; nothing is appended after it.
 //   - summary.tsv: one line per call (row, tool, method, purpose, result,
 //     HTTP status, milliseconds, reason), written at the end.
 //
 // Nothing of an answer, of an error text or of the reference reaches these
-// files: their fields are typed values of this package (§3.10).
+// files: their fields are typed values of this package (§3.10). Only this
+// package writes them: the session writes the lines as the run goes, and
+// Finish writes the end.
 const (
 	runFileName     = "run.txt"
 	summaryFileName = "summary.tsv"
@@ -70,19 +74,26 @@ type Journal struct {
 	dir string
 	f   *os.File
 	now func() time.Time
-	// sync makes a line durable; a test replaces it to make it fail.
+	// sync makes a file durable; a test replaces it to make it fail.
 	sync func(*os.File) error
 
 	marker Marker
 	saved  bool
-	// broken is set when a write failed: nothing is created after it.
+	// broken is set when a write failed, and ended when the end line was
+	// written: no line is appended after either.
 	broken bool
+	ended  bool
 }
 
 // CreateJournal makes the record folder <root>/<now in UTC>/ (mode 0700;
-// root is made when missing) and its run.txt, and writes the first line.
-// It fails when the folder already exists.
+// root is made when missing) and its run.txt, writes the first line, and
+// syncs the file, the folder and root, so that the folder is on the disk
+// before anything is created. It fails when the folder already exists.
 func CreateJournal(root string, now func() time.Time) (*Journal, error) {
+	return createJournal(root, now, (*os.File).Sync)
+}
+
+func createJournal(root string, now func() time.Time, sync func(*os.File) error) (*Journal, error) {
 	if err := os.MkdirAll(root, recordDirMode); err != nil {
 		return nil, errJournal
 	}
@@ -94,18 +105,38 @@ func CreateJournal(root string, now func() time.Time) (*Journal, error) {
 	if err != nil {
 		return nil, errJournal
 	}
-	j := &Journal{dir: dir, f: f, now: now, sync: (*os.File).Sync}
+	j := &Journal{dir: dir, f: f, now: now, sync: sync}
 	if err := j.append(lineFormat, formatVersion); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
+	for _, d := range []string{dir, root} {
+		if err := syncDir(d, sync); err != nil {
+			_ = f.Close()
+			return nil, errJournal
+		}
+	}
 	return j, nil
+}
+
+// syncDir syncs the folder d, so that a name made in it is durable.
+func syncDir(d string, sync func(*os.File) error) error {
+	f, err := os.Open(d)
+	if err != nil {
+		return err
+	}
+	serr := sync(f)
+	cerr := f.Close()
+	if serr != nil {
+		return serr
+	}
+	return cerr
 }
 
 // Dir returns the record folder.
 func (j *Journal) Dir() string { return j.dir }
 
-// Close closes run.txt.
+// Close closes run.txt. Nothing is appended after it.
 func (j *Journal) Close() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -128,7 +159,7 @@ func (j *Journal) append(fields ...string) error {
 }
 
 func (j *Journal) appendLocked(fields ...string) error {
-	if j.f == nil || j.broken {
+	if j.f == nil || j.broken || j.ended {
 		return errJournal
 	}
 	line := strings.Join(fields, "\t") + "\n"
@@ -143,9 +174,9 @@ func (j *Journal) appendLocked(fields ...string) error {
 	return nil
 }
 
-// SaveMarker saves the marker of the run. It is called once, before the
+// saveMarker saves the marker of the run. It is called once, before the
 // first creation; a creation is sent only after it returned nil (§3.5).
-func (j *Journal) SaveMarker(m Marker) error {
+func (j *Journal) saveMarker(m Marker) error {
 	if m.IsZero() {
 		return errMarkerNotSaved
 	}
@@ -164,8 +195,8 @@ func (j *Journal) SaveMarker(m Marker) error {
 	return nil
 }
 
-// Marker returns the saved marker, and false when none is saved.
-func (j *Journal) Marker() (Marker, bool) {
+// savedMarker returns the saved marker, and false when none is saved.
+func (j *Journal) savedMarker() (Marker, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.marker, j.saved
@@ -192,9 +223,10 @@ func (j *Journal) created(it Item) error {
 
 func (j *Journal) notCreated(k Kind) error { return j.append(lineNotCreated, k.String()) }
 
-// swept writes that the sweep took on it, an item of an earlier run.
-func (j *Journal) swept(it Item) error {
-	return j.append(lineSwept, it.Kind.String(), strconv.Itoa(it.Number))
+// swept writes that the sweep takes on it, an item of the run of marker m,
+// before it touches it.
+func (j *Journal) swept(it Item, m Marker) error {
+	return j.append(lineSwept, it.Kind.String(), strconv.Itoa(it.Number), m.String())
 }
 
 func (j *Journal) recovered(it Item) error {
@@ -239,8 +271,11 @@ func (s Stage) String() string {
 	return "unknown"
 }
 
-// Stage writes that stage st starts now.
-func (j *Journal) Stage(st Stage) error {
+// stage writes that stage st starts now.
+func (j *Journal) stage(st Stage) error {
+	if _, ok := stageNames[st]; !ok {
+		return errJournal
+	}
 	return j.append(lineStage, st.String(), j.now().UTC().Format(time.RFC3339))
 }
 
@@ -267,8 +302,8 @@ func versionField(v string, p *regexp.Regexp) string {
 	return "unknown"
 }
 
-// WriteVersions writes the versions.
-func (j *Journal) WriteVersions(v Versions) error {
+// writeVersions writes the versions.
+func (j *Journal) writeVersions(v Versions) error {
 	for _, kv := range [][2]string{
 		{"relay", versionField(v.Relay, versionPattern)},
 		{"image", versionField(v.ImageDigest, digestPattern)},
@@ -291,15 +326,17 @@ type Counts struct {
 	Hubs int
 	// HubLogBytes is the size of hub.log before the cleanup.
 	HubLogBytes int64
-	// UncalledMethods is the number of methods in the schema that the table
-	// does not call (ToolListCheck.UncalledMethods).
-	UncalledMethods int
+	// UncalledMethods and UncalledArgValues are the numbers of methods, and
+	// of values of the other enum arguments, in the schema that the table
+	// does not use (ToolListCheck).
+	UncalledMethods   int
+	UncalledArgValues int
 }
 
-// WriteCounts writes the counts, and the counts that the rows give: the
+// writeCounts writes the counts, and the counts that the rows give: the
 // calls, the 403s that no permission fixes, and the rows skipped for a
 // dependency (J12: run.txt counts them).
-func (j *Journal) WriteCounts(c Counts, rows []RowResult) error {
+func (j *Journal) writeCounts(c Counts, rows []RowResult) error {
 	calls, unfixable, skipped := 0, 0, 0
 	for _, r := range rows {
 		switch {
@@ -320,6 +357,7 @@ func (j *Journal) WriteCounts(c Counts, rows []RowResult) error {
 		{"hubs", int64(c.Hubs)},
 		{"hub-log-bytes", c.HubLogBytes},
 		{"uncalled-methods", int64(c.UncalledMethods)},
+		{"uncalled-arg-values", int64(c.UncalledArgValues)},
 		{"calls", int64(calls)},
 		{"unfixable-403", int64(unfixable)},
 		{"not-run-dependency", int64(skipped)},
@@ -367,8 +405,8 @@ func (c Cleanup) String() string {
 	return "unknown"
 }
 
-// WriteCleanup writes the class of the cleanup.
-func (j *Journal) WriteCleanup(c Cleanup) error { return j.append(lineCleanup, c.String()) }
+// writeCleanup writes the class of the cleanup.
+func (j *Journal) writeCleanup(c Cleanup) error { return j.append(lineCleanup, c.String()) }
 
 // End is how a run ended.
 type End int
@@ -393,14 +431,24 @@ func (e End) String() string {
 	return "unknown"
 }
 
-// WriteEnd writes the end line. Only a run with an end line is one whose
-// items the sweep may close without the user naming it (§3.9).
-func (j *Journal) WriteEnd(e End) error {
-	return j.append(lineEnd, e.String(), j.now().UTC().Format(time.RFC3339))
+// writeEnd writes the end line, the last line of run.txt. Only a run with an
+// end line is one whose items the sweep may close without the user naming
+// it (§3.9).
+func (j *Journal) writeEnd(e End) error {
+	if e != EndNormal && e != EndInterrupted {
+		return errJournal
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.appendLocked(lineEnd, e.String(), j.now().UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	j.ended = true
+	return nil
 }
 
-// WriteSummary writes summary.tsv: a header and one line per row.
-func (j *Journal) WriteSummary(rows []RowResult) error {
+// writeSummary writes summary.tsv: a header and one line per row.
+func (j *Journal) writeSummary(rows []RowResult) error {
 	var b strings.Builder
 	b.WriteString(summaryHeader)
 	for _, r := range rows {
@@ -424,14 +472,19 @@ func (j *Journal) WriteSummary(rows []RowResult) error {
 const summaryHeader = "row\ttool\tmethod\tpurpose\tresult\thttp_status\tduration_ms\treason\n"
 
 // summaryLine returns the line of r. Every field is a constant of the table,
-// a fixed word or a number.
+// a fixed word or a number; a status that is not three digits from 100 to
+// 599 is written as none.
 func summaryLine(r RowResult) string {
 	status := "none"
-	if r.Status != StatusNone {
+	if r.Status != StatusNone && validStatus(r.Status) {
 		status = strconv.Itoa(r.Status)
 	}
+	ms := r.Duration.Milliseconds()
+	if ms < 0 {
+		ms = 0
+	}
 	return fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
-		r.Step.Row(), r.Step.Tool(), r.Step.Method(), r.Purpose, r.Outcome, status, r.Duration.Milliseconds(), r.Reason)
+		r.Step.Row(), r.Step.Tool(), r.Step.Method(), r.Purpose, r.Outcome, status, ms, r.Reason)
 }
 
 // isNotExist reports whether err is a missing file.

@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"context"
+	"errors"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,8 +17,11 @@ func endedRun(m Marker, created ...Item) []string {
 	for _, it := range created {
 		lines = append(lines, "creating\t"+it.Kind.String(), "created\t"+it.Kind.String()+"\t"+itoa(it.Number))
 	}
-	return append(lines, "end\tnormal\t2026-12-01T09:10:00Z")
+	return append(lines, endLine)
 }
+
+// endLine is a well-formed end line.
+const endLine = "end\tnormal\t2026-12-01T09:10:00Z"
 
 // openRun is endedRun without the end line (a run that was killed, or still
 // runs).
@@ -25,21 +30,29 @@ func openRun(m Marker, created ...Item) []string {
 	return lines[:len(lines)-1]
 }
 
+// beforeEnd inserts lines before the end line of run.
+func beforeEnd(run []string, lines ...string) []string {
+	out := slices.Clone(run[:len(run)-1])
+	out = append(out, lines...)
+	return append(out, run[len(run)-1])
+}
+
 func itoa(n int) string { return strconv.Itoa(n) }
 
 // leftIssue and leftPull add, to the fake, an open item of an earlier run
 // with marker m.
 func leftIssue(f *fakeGitHub, n int, m Marker) *fakeItem {
-	return f.add(&fakeItem{kind: KindIssue, number: n, title: m.Title("left issue"), labels: []string{Label}})
+	return f.add(&fakeItem{kind: KindIssue, number: n, title: m.title("left issue"), labels: []string{Label}})
 }
 
 func leftPull(f *fakeGitHub, n int, m Marker) *fakeItem {
-	return f.add(&fakeItem{kind: KindPull, number: n, title: m.Title("left pr"), labels: []string{Label}, pending: 1})
+	return f.add(&fakeItem{kind: KindPull, number: n, title: m.title("left pr"), labels: []string{Label}, pending: 1})
 }
 
 // TestSweepClosesOnlyRecordedEndedMarkers: what an ended run of the records
 // left open is recovered: the pending review deleted, closed, and confirmed
-// by the three re-reads.
+// by the three re-reads; the record names each item with its marker before
+// it is touched.
 func TestSweepClosesOnlyRecordedEndedMarkers(t *testing.T) {
 	m := testMarker(t, 1)
 	h := newHarness(t, endedRun(m, Item{KindIssue, 5}, Item{KindPull, 6}))
@@ -61,6 +74,14 @@ func TestSweepClosesOnlyRecordedEndedMarkers(t *testing.T) {
 	}
 	if got := h.s.Unrecovered(); len(got) != 0 {
 		t.Errorf("Unrecovered = %v, want none", got)
+	}
+	run := h.readFile(runFileName)
+	for _, it := range []Item{{KindIssue, 5}, {KindPull, 6}} {
+		swept := strings.Index(run, "swept\t"+it.Kind.String()+"\t"+itoa(it.Number)+"\t"+m.String()+"\n")
+		rec := strings.Index(run, "recovered\t"+it.Kind.String()+"\t"+itoa(it.Number)+"\n")
+		if swept < 0 || rec < swept {
+			t.Errorf("run.txt: swept line of %v at %d, recovered at %d; want the swept line first", it, swept, rec)
+		}
 	}
 }
 
@@ -103,6 +124,12 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 			reason: BlockRunNotEnded,
 		},
 		{
+			name:   "run with lines after its end line",
+			recs:   [][]string{append(endedRun(other, Item{KindIssue, 7}), "stage\tcalls\t2026-12-01T09:11:00Z")},
+			setup:  func(f *fakeGitHub) { leftIssue(f, 7, other) },
+			reason: BlockRunNotEnded,
+		},
+		{
 			name: "e2e issue without a marker",
 			setup: func(f *fakeGitHub) {
 				f.add(&fakeItem{kind: KindIssue, number: 7, title: "made by hand", labels: []string{Label}})
@@ -110,11 +137,32 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 			reason: BlockNoMarker,
 		},
 		{
-			name: "pr of the same head and base without a marker",
+			name: "pr of the fixture head without a marker",
 			setup: func(f *fakeGitHub) {
 				f.add(&fakeItem{kind: KindPull, number: 7, title: "someone's pr"})
 			},
 			reason: BlockNoMarker,
+		},
+		{
+			name: "pr of the fixture head to another base",
+			setup: func(f *fakeGitHub) {
+				f.add(&fakeItem{kind: KindPull, number: 7, title: "someone's pr", baseRef: "release"})
+			},
+			reason: BlockUnverified,
+		},
+		{
+			name: "labeled pr of another head and base",
+			setup: func(f *fakeGitHub) {
+				f.add(&fakeItem{kind: KindPull, number: 7, title: ours.title("x"), labels: []string{Label}, headRef: "feature", baseRef: "develop"})
+			},
+			reason: BlockUnverified,
+		},
+		{
+			name: "pr with a marker prefix, another head, no label",
+			setup: func(f *fakeGitHub) {
+				f.add(&fakeItem{kind: KindPull, number: 7, title: ours.title("x"), headRef: "feature", baseRef: "develop"})
+			},
+			reason: BlockUnverified,
 		},
 		{
 			name: "pr from a fork with a head of the same name",
@@ -153,6 +201,15 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 			setup:  func(f *fakeGitHub) { leftIssue(f, 7, ours) },
 			reason: BlockMarkerMismatch,
 		},
+		{
+			name: "two records with two markers for one number",
+			recs: [][]string{
+				endedRun(other, Item{KindIssue, 7}),
+				{"swept\tissue\t7\t" + ours.String(), "unrecovered\tissue\t7\tnot-closed", endLine},
+			},
+			setup:  func(f *fakeGitHub) { leftIssue(f, 7, other) },
+			reason: BlockMarkerMismatch,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -182,7 +239,7 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 				t.Error("the closable issue #5 was closed although another candidate stopped the sweep")
 			}
 			// Halted: no write of any purpose after it.
-			if _, err := h.s.CreateIssue(context.Background(), "x", "y"); err == nil {
+			if _, err := h.s.CreateIssue(context.Background()); err == nil {
 				t.Error("CreateIssue after a stopped sweep succeeded")
 			}
 			h.s.RecoverAll(context.Background())
@@ -230,6 +287,102 @@ func TestSweepReadsEveryCandidateBeforeTheFirstClose(t *testing.T) {
 	}
 }
 
+// TestSweepListsEveryPage: a candidate that stops the sweep on a later page
+// of a list stops it (A-3, A-4): the lists are read to their end.
+func TestSweepListsEveryPage(t *testing.T) {
+	ours := testMarker(t, 1)
+	t.Run("issues", func(t *testing.T) {
+		h := newHarness(t, endedRun(ours))
+		for n := 1; n <= sweepPageSize; n++ {
+			leftIssue(h.fake, n, ours) // closable on their own
+		}
+		h.fake.add(&fakeItem{kind: KindIssue, number: 500, title: "made by hand", labels: []string{Label}})
+		h.openGate()
+		before := len(h.fake.Calls())
+		res := h.s.Sweep(context.Background(), h.records(), nil)
+		if !res.Stopped() || !slices.ContainsFunc(res.Blocked, func(b SweepBlock) bool { return b.Item.Number == 500 }) {
+			t.Fatalf("Sweep = %d blocked, want #500 on the second page blocked", len(res.Blocked))
+		}
+		h.requireNoWritesSince(before)
+	})
+	t.Run("pulls", func(t *testing.T) {
+		h := newHarness(t, endedRun(ours, Item{KindIssue, 5}))
+		leftIssue(h.fake, 5, ours)
+		for n := 1000; n < 1000+sweepPageSize; n++ {
+			h.fake.add(&fakeItem{kind: KindPull, number: n, title: "someone's work", headRef: "work", baseRef: "main"})
+		}
+		h.fake.add(&fakeItem{kind: KindPull, number: 2000, title: "someone's pr"}) // fixture head, no marker
+		h.openGate()
+		before := len(h.fake.Calls())
+		res := h.s.Sweep(context.Background(), h.records(), nil)
+		if !res.Stopped() || !slices.ContainsFunc(res.Blocked, func(b SweepBlock) bool { return b.Item.Number == 2000 }) {
+			t.Fatalf("Sweep = %d blocked, want #2000 on the second page blocked", len(res.Blocked))
+		}
+		h.requireNoWritesSince(before)
+	})
+}
+
+// TestSweepListsUnreadable: a list that cannot be read to its end stops the
+// sweep: an answer of another form, null, a page that repeats, a cursor that
+// repeats.
+func TestSweepListsUnreadable(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		tool     string
+		answer   func(c fakeCall) Reply
+		wantKind Kind
+	}{
+		{"pulls of another form", "list_pull_requests", func(fakeCall) Reply { return Reply{Text: `{"unexpected": true}`} }, KindPull},
+		{"pulls null", "list_pull_requests", func(fakeCall) Reply { return Reply{Text: `null`} }, KindPull},
+		{"pulls without labels", "list_pull_requests", func(fakeCall) Reply {
+			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"}}]`}
+		}, KindPull},
+		{"pulls repeat", "list_pull_requests", func(fakeCall) Reply {
+			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"},"labels":[]}]`}
+		}, KindPull},
+		{"issues null", "list_issues", func(fakeCall) Reply { return Reply{Text: `{"issues":null,"pageInfo":{"hasNextPage":false}}`} }, KindIssue},
+		{"issues without page info", "list_issues", func(fakeCall) Reply { return Reply{Text: `{"issues":[]}`} }, KindIssue},
+		{"issues cursor repeats", "list_issues", func(fakeCall) Reply {
+			return Reply{Text: `{"issues":[],"pageInfo":{"hasNextPage":true,"endCursor":"same"}}`}
+		}, KindIssue},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.fake.override = func(c fakeCall) (Reply, error, bool) {
+				if c.tool == tt.tool {
+					return tt.answer(c), nil, true
+				}
+				return Reply{}, nil, false
+			}
+			h.openGate()
+			res := h.s.Sweep(context.Background(), h.records(), nil)
+			if !slices.Contains(res.Blocked, SweepBlock{Item: Item{Kind: tt.wantKind}, Reason: BlockListUnreadable}) {
+				t.Fatalf("Blocked = %+v, want the list of %v unreadable", res.Blocked, tt.wantKind)
+			}
+		})
+	}
+}
+
+// TestSweepLeavesClosedListCandidates: a candidate that only a list found
+// and that its get shows closed is left alone: the list may be stale.
+func TestSweepLeavesClosedListCandidates(t *testing.T) {
+	h := newHarness(t)
+	h.fake.add(&fakeItem{kind: KindIssue, number: 7, title: "made by hand", closed: true})
+	h.fake.override = func(c fakeCall) (Reply, error, bool) {
+		if c.tool == "list_issues" {
+			return Reply{Text: `{"issues":[{"number":7}],"pageInfo":{"hasNextPage":false,"endCursor":""}}`}, nil, true
+		}
+		return Reply{}, nil, false
+	}
+	h.openGate()
+	before := len(h.fake.Calls())
+	res := h.s.Sweep(context.Background(), h.records(), nil)
+	if res.Stopped() || len(res.Recovered)+len(res.Unrecovered) != 0 {
+		t.Fatalf("Sweep = %+v, want nothing touched", res)
+	}
+	h.requireNoWritesSince(before)
+}
+
 // TestSweepNamedRun: a run without an end line is closed only when the user
 // names its marker (--sweep-only), and a named marker that no record has
 // changes nothing.
@@ -253,10 +406,8 @@ func TestSweepNamedRun(t *testing.T) {
 // but has no label is labeled and confirmed (§3.9).
 func TestSweepRepairsClosedWithoutLabel(t *testing.T) {
 	m := testMarker(t, 1)
-	run := endedRun(m, Item{KindIssue, 5})
-	run = append(run[:len(run)-1], "unrecovered\tissue\t5\tno-label", run[len(run)-1])
-	h := newHarness(t, run)
-	h.fake.add(&fakeItem{kind: KindIssue, number: 5, title: m.Title("x"), closed: true})
+	h := newHarness(t, beforeEnd(endedRun(m, Item{KindIssue, 5}), "unrecovered\tissue\t5\tno-label"))
+	h.fake.add(&fakeItem{kind: KindIssue, number: 5, title: m.title("x"), closed: true})
 	h.openGate()
 
 	res := h.s.Sweep(context.Background(), h.records(), nil)
@@ -275,14 +426,32 @@ func TestSweepRepairsClosedWithoutLabel(t *testing.T) {
 	}
 }
 
-// TestSweepSkipsRecoveredItems: an item whose recovery a record confirmed is
-// not a candidate of the records any more.
+// TestSweepLatestStateWins: a "recovered" line is undone by a later sweep
+// that took the item on again and could not recover it (A-5); the third
+// run repairs it.
+func TestSweepLatestStateWins(t *testing.T) {
+	m := testMarker(t, 1)
+	first := beforeEnd(endedRun(m, Item{KindIssue, 5}), "recovered\tissue\t5")
+	second := []string{"swept\tissue\t5\t" + m.String(), "unrecovered\tissue\t5\tno-label", "end\tinterrupted\t2026-12-02T09:10:00Z"}
+	h := newHarness(t, first, second)
+	h.fake.add(&fakeItem{kind: KindIssue, number: 5, title: m.title("x"), closed: true})
+	h.openGate()
+
+	res := h.s.Sweep(context.Background(), h.records(), nil)
+	if res.Stopped() || !slices.Equal(res.Recovered, []Item{{KindIssue, 5}}) {
+		t.Fatalf("Sweep = %+v, want #5 recovered", res)
+	}
+	if !slices.Contains(h.fake.item(KindIssue, 5).labels, Label) {
+		t.Error("issue #5 was not labeled")
+	}
+}
+
+// TestSweepSkipsRecoveredItems: an item whose recovery a record confirmed
+// last is not a candidate of the records any more.
 func TestSweepSkipsRecoveredItems(t *testing.T) {
 	m := testMarker(t, 1)
-	run := endedRun(m, Item{KindIssue, 5})
-	run = append(run[:len(run)-1], "recovered\tissue\t5", run[len(run)-1])
-	h := newHarness(t, run)
-	h.fake.add(&fakeItem{kind: KindIssue, number: 5, title: m.Title("x"), closed: true, labels: []string{Label}})
+	h := newHarness(t, beforeEnd(endedRun(m, Item{KindIssue, 5}), "recovered\tissue\t5"))
+	h.fake.add(&fakeItem{kind: KindIssue, number: 5, title: m.title("x"), closed: true, labels: []string{Label}})
 	h.openGate()
 	before := len(h.fake.Calls())
 
@@ -294,26 +463,68 @@ func TestSweepSkipsRecoveredItems(t *testing.T) {
 }
 
 // TestSweepFindsAnnouncedCreationByMarker: a creation that the record
-// announced without its number is found by the marker (exactly one), and
-// stops the sweep otherwise.
+// announced without its number is found by the marker (exactly one, by a
+// complete search), and stops the sweep otherwise. The number it found is
+// written with the marker before it is touched, so that a later run finds
+// it in the records.
 func TestSweepFindsAnnouncedCreationByMarker(t *testing.T) {
 	m := testMarker(t, 1)
 	lost := []string{"marker\t" + m.String(), "creating\tissue", "end\tinterrupted\t2026-12-01T09:10:00Z"}
 
 	t.Run("one", func(t *testing.T) {
 		h := newHarness(t, lost)
-		h.fake.add(&fakeItem{kind: KindIssue, number: 9, title: m.Title("x")}) // no label: not in the list
+		h.fake.add(&fakeItem{kind: KindIssue, number: 9, title: m.title("x")}) // no label: not in the list
 		h.openGate()
 		res := h.s.Sweep(context.Background(), h.records(), nil)
 		if res.Stopped() || !slices.Equal(res.Recovered, []Item{{KindIssue, 9}}) {
 			t.Fatalf("Sweep = %+v, want #9 recovered", res)
 		}
+		if !strings.Contains(h.readFile(runFileName), "swept\tissue\t9\t"+m.String()+"\n") {
+			t.Error("run.txt does not name #9 with its marker")
+		}
 	})
-	for _, n := range []int{0, 2} {
-		t.Run(itoa(n), func(t *testing.T) {
+	t.Run("restart after a failed repair", func(t *testing.T) {
+		h := newHarness(t, lost)
+		h.fake.add(&fakeItem{kind: KindIssue, number: 9, title: m.title("x")})
+		h.fake.override = func(c fakeCall) (Reply, error, bool) {
+			if c.tool == "issue_write" && c.method() == "update" && c.args[argState] == nil {
+				return ghError("update issue", "/issues/9", 403, permissionMessage), nil, true
+			}
+			return Reply{}, nil, false
+		}
+		h.openGate()
+		res := h.s.Sweep(context.Background(), h.records(), nil)
+		if !slices.Equal(res.Unrecovered, []Item{{KindIssue, 9}}) {
+			t.Fatalf("Sweep = %+v, want #9 unrecovered", res)
+		}
+		if _, err := h.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal); err != nil {
+			t.Fatal(err)
+		}
+		rs, err := LoadRecords(h.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ri := rs.items[Item{KindIssue, 9}]; ri == nil || ri.recovered || !sameMarker(ri.marker, m) {
+			t.Fatalf("records of #9 = %+v, want it named with its marker and not recovered", ri)
+		}
+	})
+	for _, tt := range []struct {
+		name string
+		n    int
+		bad  bool
+	}{{"none", 0, false}, {"two", 2, false}, {"incomplete", 1, true}} {
+		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t, lost)
-			for i := 0; i < n; i++ {
-				h.fake.add(&fakeItem{kind: KindIssue, number: 9 + i, title: m.Title("x")})
+			for i := 0; i < tt.n; i++ {
+				h.fake.add(&fakeItem{kind: KindIssue, number: 9 + i, title: m.title("x")})
+			}
+			if tt.bad {
+				h.fake.override = func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "search_issues" {
+						return Reply{Text: `{"total_count":2,"incomplete_results":false,"items":[{"number":9,"title":"` + m.String() + ` x"}]}`}, nil, true
+					}
+					return Reply{}, nil, false
+				}
 			}
 			h.openGate()
 			before := len(h.fake.Calls())
@@ -326,18 +537,36 @@ func TestSweepFindsAnnouncedCreationByMarker(t *testing.T) {
 	}
 }
 
-// TestSweepListUnreadable: a list that cannot be read stops the sweep.
-func TestSweepListUnreadable(t *testing.T) {
-	h := newHarness(t)
-	h.fake.override = func(c fakeCall) (Reply, error, bool) {
-		if c.tool == "list_pull_requests" {
-			return Reply{Text: `{"unexpected": true}`}, nil, true
-		}
-		return Reply{}, nil, false
-	}
-	h.openGate()
+// TestSweepNeedsTheGate: before rows 1 and 1a, or after the gate failed,
+// the sweep reads nothing and halts the run.
+func TestSweepNeedsTheGate(t *testing.T) {
+	m := testMarker(t, 1)
+	h := newHarness(t, endedRun(m, Item{KindIssue, 5}))
+	leftIssue(h.fake, 5, m)
 	res := h.s.Sweep(context.Background(), h.records(), nil)
-	if !res.Stopped() || res.Blocked[0].Reason != BlockListUnreadable {
-		t.Fatalf("Sweep = %+v, want a stop for the list", res)
+	if !slices.Contains(res.Blocked, SweepBlock{Reason: BlockGateClosed}) {
+		t.Fatalf("Blocked = %+v, want the gate closed", res.Blocked)
+	}
+	if n := len(h.fake.Calls()); n != 0 {
+		t.Errorf("calls = %d, want 0", n)
+	}
+}
+
+// TestSweepRecordWriteFails: when the record cannot take the line that names
+// an item, the item is not touched, and the run halts.
+func TestSweepRecordWriteFails(t *testing.T) {
+	m := testMarker(t, 1)
+	h := newHarness(t, endedRun(m, Item{KindIssue, 5}))
+	leftIssue(h.fake, 5, m)
+	h.openGate()
+	h.j.sync = func(*os.File) error { return errors.New("disk full") }
+	before := len(h.fake.Calls())
+	res := h.s.Sweep(context.Background(), h.records(), nil)
+	if !slices.Contains(res.Blocked, SweepBlock{Item: Item{KindIssue, 5}, Reason: BlockRecordWrite}) {
+		t.Fatalf("Blocked = %+v, want the record write of #5", res.Blocked)
+	}
+	h.requireNoWritesSince(before)
+	if h.fake.item(KindIssue, 5).closed {
+		t.Error("issue #5 was closed")
 	}
 }
