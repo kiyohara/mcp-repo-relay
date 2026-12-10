@@ -25,7 +25,7 @@ func TestRecordHasAllowedFieldsOnly(t *testing.T) {
 	m := testMarker(t, 1)
 	h := newHarness(t, endedRun(m, Item{KindIssue, 5}))
 	leftIssue(h.fake, 5, m)
-	h.fake.noise = refLike + " " + dummyToken + " ghp_dummy someone/elsewhere"
+	h.fake.noise = refLike + " " + dummyToken + " github_pat_dummy_noise someone/elsewhere"
 	h.fake.override = func(c fakeCall) (Reply, error, bool) {
 		switch {
 		case c.tool == "pull_request_read" && c.method() == "get_diff":
