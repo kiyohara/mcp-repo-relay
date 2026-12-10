@@ -1,0 +1,62 @@
+# mcp-repo-relay server definition: github (the GitHub preset).
+# Never write a raw token here: a secret is an op:// reference.
+#
+# This file is a template, meant to be committed. To use it:
+#   1. Copy it to github.toml in this folder (.config/mcp-repo-relay/).
+#   2. In github.toml, replace the op:// placeholder below with the reference
+#      to your token in 1Password.
+#   3. Add .config/mcp-repo-relay/github.toml to .gitignore: it names your
+#      vault and item. (git check-ignore -v .config/mcp-repo-relay/github.toml
+#      tells whether it is ignored already.)
+#
+# The token: a fine-grained personal access token, with access to the
+# repositories that you use it with only. Its permissions:
+#   - Metadata: Read (required)
+#   - Issues: Read and write
+#   - Pull requests: Read and write
+#   - Actions: Read
+#   - Commit statuses: Read
+#   - Contents: start with No access; add Read only when a tool answers 403.
+#   - Do not grant Actions: write, Contents: write, Administration, Secrets or
+#     Workflows.
+# Checks cannot be chosen for a fine-grained token (only a GitHub App can have
+# it), so the tools that read check runs may answer 403.
+
+[upstream]
+kind       = "docker"
+image      = "ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6" # v2.3.0
+args       = ["http"]     # no flags or env that narrow the tools: the headers below choose them
+port       = 8082
+ready_path = "/.well-known/oauth-protected-resource"
+
+[secrets]
+# Resolved once when the hub starts, and kept in the memory of the hub only.
+GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
+
+[inject.headers]
+# Headers that the hub adds to each request to the upstream. ${secrets.X}
+# refers to a secret.
+"Authorization" = "Bearer ${secrets.GITHUB_TOKEN}"
+# The allowlist of tools. Left out on purpose: merge_pull_request, the tools
+# that push the content of files to a branch, create_release,
+# actions_run_trigger, and the tools that change a repository, branch
+# protection, secrets or the settings of an organization.
+"X-MCP-Tools"   = "list_pull_requests,search_pull_requests,pull_request_read,create_pull_request,update_pull_request,issue_read,list_issues,search_issues,issue_write,add_issue_comment,add_reply_to_pull_request_comment,pull_request_review_write,add_comment_to_pending_review,actions_get,actions_list,get_job_logs"
+# For read-only use, add this header. Do not start the server with
+# GITHUB_READ_ONLY=1 instead: that is a limit set at start, and mixed with the
+# headers it takes tools away without a word.
+# "X-MCP-Readonly" = "true"
+# Do not add X-MCP-Toolsets: it is joined with X-MCP-Tools, and would bring in
+# write tools that are not in the allowlist.
+
+# [inject.env]
+# Environment variables for the process (the container) of the upstream, for
+# an upstream that needs a secret in its environment.
+# GITHUB_HOST = "github.example.com"
+
+# To run github-mcp-server as a local command instead (replaces [upstream]):
+# kind    = "exec"
+# command = "github-mcp-server"
+# args    = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]
+# (--listen-host 127.0.0.1 is required: without it, the server listens on
+# every interface, and the hub refuses it.)
