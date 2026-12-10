@@ -1,9 +1,9 @@
 package e2e
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
+	"go/build"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
@@ -23,10 +23,17 @@ import (
 // go command, and checks:
 //
 //  1. a file whose build constraint names the e2e tag is in internal/e2e;
-//  2. every *_e2e_test.go in internal/e2e cannot be built without the e2e
-//     tag;
+//  2. every *_e2e_test.go in internal/e2e names the e2e tag in its
+//     constraint and cannot be built without it;
 //  3. no file of internal/e2e that can be built without the e2e tag (tests
-//     included) imports os/exec.
+//     included) imports os/exec;
+//  4. no file has two //go:build lines (go/build refuses it).
+//
+// The constraint of a file is read as go/build reads it (buildConstraint):
+// a //go:build line in the header, before the first text that is not a
+// comment, wins over the // +build lines; a // +build line counts only when
+// a blank line follows it before the package clause. TestGateMatchesGoBuild
+// checks this reader against go/build on made-up files.
 //
 // It shows file names, build tags and direct imports only. A call through
 // another package (a function that starts a process) is not seen; the files
@@ -43,7 +50,13 @@ type gateFile struct {
 	rel     string // slash-separated, relative to the root
 	expr    constraint.Expr
 	imports []string
+	// twoGoBuild is set when the header has two //go:build lines.
+	twoGoBuild bool
 }
+
+// errTwoGoBuild is the error of buildConstraint for a header with two
+// //go:build lines.
+var errTwoGoBuild = errors.New("more than one //go:build line")
 
 // gateViolations checks the tree at root and returns the violations, one
 // line each, and the number of files it read.
@@ -81,6 +94,10 @@ func gateViolations(root string) ([]string, int, error) {
 
 	var out []string
 	for _, f := range files {
+		if f.twoGoBuild {
+			out = append(out, f.rel+": has more than one //go:build line")
+			continue
+		}
 		inDir := strings.HasPrefix(f.rel, e2eDir+"/")
 		if mentionsTag(f.expr, e2eTag) && !inDir {
 			out = append(out, f.rel+": has the e2e build tag outside "+e2eDir)
@@ -89,8 +106,8 @@ func gateViolations(root string) ([]string, int, error) {
 			continue
 		}
 		required := requiresTag(f.expr, e2eTag)
-		if strings.HasSuffix(f.rel, "_e2e_test.go") && !required {
-			out = append(out, f.rel+": can be built without the e2e build tag")
+		if strings.HasSuffix(f.rel, "_e2e_test.go") && (!required || !mentionsTag(f.expr, e2eTag)) {
+			out = append(out, f.rel+": does not name and require the e2e build tag")
 		}
 		if !required && slices.Contains(f.imports, "os/exec") {
 			out = append(out, f.rel+": imports os/exec and can be built without the e2e build tag")
@@ -107,26 +124,11 @@ func readGateFile(path string) (gateFile, error) {
 		return gateFile{}, err
 	}
 	var f gateFile
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		if !strings.HasPrefix(line, "//") {
-			break // the constraints are before the package clause
-		}
-		if constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) {
-			e, err := constraint.Parse(line)
-			if err != nil {
-				return gateFile{}, err
-			}
-			if f.expr == nil {
-				f.expr = e
-			} else {
-				f.expr = &constraint.AndExpr{X: f.expr, Y: e}
-			}
-		}
+	f.expr, err = buildConstraint(data)
+	if errors.Is(err, errTwoGoBuild) {
+		f.twoGoBuild = true
+	} else if err != nil {
+		return gateFile{}, err
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), path, data, parser.ImportsOnly)
 	if err != nil {
@@ -140,6 +142,82 @@ func readGateFile(path string) (gateFile, error) {
 		f.imports = append(f.imports, p)
 	}
 	return f, nil
+}
+
+// buildConstraint returns the build constraint of the Go file data (nil for
+// none), read the way go/build reads it (parseFileHeader and shouldBuild in
+// go/build/build.go): the header is the run of blank lines and comments
+// before the first other text; a //go:build line anywhere in it is the
+// constraint, and then the // +build lines are ignored; otherwise the
+// // +build lines before the last blank line of the header are ANDed.
+func buildConstraint(data []byte) (constraint.Expr, error) {
+	end := 0
+	ended := false
+	inStar := false
+	goBuild := ""
+	p := data
+Lines:
+	for len(p) > 0 {
+		line := p
+		if i := bytes.IndexByte(line, '\n'); i >= 0 {
+			line, p = line[:i], p[i+1:]
+		} else {
+			p = p[len(p):]
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 && !ended {
+			end = len(data) - len(p)
+			continue
+		}
+		if !bytes.HasPrefix(line, []byte("//")) {
+			ended = true
+		}
+		if !inStar && constraint.IsGoBuild(string(line)) {
+			if goBuild != "" {
+				return nil, errTwoGoBuild
+			}
+			goBuild = string(line)
+		}
+		for len(line) > 0 {
+			if inStar {
+				if i := bytes.Index(line, []byte("*/")); i >= 0 {
+					inStar = false
+					line = bytes.TrimSpace(line[i+2:])
+					continue
+				}
+				continue Lines
+			}
+			if bytes.HasPrefix(line, []byte("//")) {
+				continue Lines
+			}
+			if bytes.HasPrefix(line, []byte("/*")) {
+				inStar = true
+				line = bytes.TrimSpace(line[2:])
+				continue
+			}
+			break Lines
+		}
+	}
+	if goBuild != "" {
+		return constraint.Parse(goBuild)
+	}
+	var expr constraint.Expr
+	for _, line := range strings.Split(string(data[:end]), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "//") || !constraint.IsPlusBuild(line) {
+			continue
+		}
+		e, err := constraint.Parse(line)
+		if err != nil {
+			return nil, err
+		}
+		if expr == nil {
+			expr = e
+		} else {
+			expr = &constraint.AndExpr{X: expr, Y: e}
+		}
+	}
+	return expr, nil
 }
 
 // mentionsTag reports whether e names tag.
@@ -247,56 +325,77 @@ func TestGate(t *testing.T) {
 	}
 }
 
+// gateCases are made-up files for TestGateDetects and
+// TestGateMatchesGoBuild.
+const (
+	plain     = "package x\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint\n"
+	tagged    = "//go:build e2e\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"
+	untagExec = "package x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"
+)
+
+// gateCases are the files that the cases plant, by name.
+var gateCases = []struct {
+	name  string
+	files map[string]string
+	want  string
+}{
+	{"clean", nil, ""},
+	{"tag outside", map[string]string{"internal/other/y_test.go": tagged}, "internal/other/y_test.go: has the e2e build tag outside"},
+	{"negated tag outside", map[string]string{"internal/other/z.go": "//go:build !e2e\n\npackage x\n"}, "internal/other/z.go: has the e2e build tag outside"},
+	{"old syntax outside", map[string]string{"cmd/a.go": "// +build e2e\n\npackage x\n"}, "cmd/a.go: has the e2e build tag outside"},
+	{"e2e test without tag", map[string]string{"internal/e2e/run2_e2e_test.go": plain}, "internal/e2e/run2_e2e_test.go: does not name"},
+	{"e2e test with an or", map[string]string{"internal/e2e/run3_e2e_test.go": "//go:build e2e || linux\n\npackage x\n"}, "internal/e2e/run3_e2e_test.go: does not name"},
+	{"e2e test with the tag negated", map[string]string{"internal/e2e/run4_e2e_test.go": "//go:build !e2e\n\npackage x\n"}, "internal/e2e/run4_e2e_test.go: does not name"},
+	{"e2e test that never builds, without the tag", map[string]string{"internal/e2e/run5_e2e_test.go": "//go:build linux && !linux\n\npackage x\n"}, "internal/e2e/run5_e2e_test.go: does not name"},
+	{"old syntax without the blank line", map[string]string{"internal/e2e/run6_e2e_test.go": "// +build e2e\npackage x\n"}, "internal/e2e/run6_e2e_test.go: does not name"},
+	{"new syntax wins over the old", map[string]string{"internal/e2e/run7_e2e_test.go": "//go:build linux\n// +build e2e\n\npackage x\n"}, "internal/e2e/run7_e2e_test.go: does not name"},
+	{"tag after the package clause", map[string]string{"internal/e2e/run8_e2e_test.go": "package x\n\n//go:build e2e\n"}, "internal/e2e/run8_e2e_test.go: does not name"},
+	{"two go:build lines", map[string]string{"internal/e2e/run9_e2e_test.go": "//go:build e2e\n//go:build e2e\n\npackage x\n"}, "internal/e2e/run9_e2e_test.go: has more than one"},
+	{"tag after a block comment", map[string]string{"internal/e2e/runa_e2e_test.go": "/* notice */\n//go:build e2e\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, ""},
+	{"new syntax over a negated old one", map[string]string{"internal/e2e/runb_e2e_test.go": "//go:build e2e\n// +build !e2e\n\npackage x\n"}, ""},
+	{"os/exec without tag", map[string]string{"internal/e2e/bad.go": untagExec}, "internal/e2e/bad.go: imports os/exec"},
+	{"os/exec in a test without tag", map[string]string{"internal/e2e/bad_test.go": untagExec}, "internal/e2e/bad_test.go: imports os/exec"},
+	{"os/exec in a subfolder", map[string]string{"internal/e2e/sub/bad.go": untagExec}, "internal/e2e/sub/bad.go: imports os/exec"},
+	{"os/exec under another tag", map[string]string{"internal/e2e/linux.go": "//go:build linux\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, "internal/e2e/linux.go: imports os/exec"},
+	{"os/exec with the old tag after the package doc", map[string]string{"internal/e2e/doc.go": "// Package x.\n// +build e2e\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, "internal/e2e/doc.go: imports os/exec"},
+}
+
+// gateClean are the files of every case.
+var gateClean = map[string]string{
+	"go.mod":                          "module example.com/x\n",
+	"internal/e2e/core.go":            plain,
+	"internal/e2e/core_test.go":       plain,
+	"internal/e2e/run_e2e_test.go":    tagged,
+	"internal/e2e/start_e2e.go":       tagged,
+	"internal/e2e/both_e2e_test.go":   "//go:build e2e && darwin\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n",
+	"internal/other/x.go":             plain,
+	"internal/other/testdata/skip.go": tagged, // testdata is not Go code of the module
+}
+
+// plant writes the files of the maps below root.
+func plant(t *testing.T, root string, maps ...map[string]string) {
+	t.Helper()
+	for _, files := range maps {
+		for rel, content := range files {
+			p := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // TestGateDetects checks the check itself on made-up trees: there is no
 // file with the e2e tag yet (P2b adds them), so without these cases a check
 // that sees nothing would pass.
 func TestGateDetects(t *testing.T) {
-	const (
-		plain     = "package x\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint\n"
-		tagged    = "//go:build e2e\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"
-		untagExec = "package x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"
-	)
-	clean := map[string]string{
-		"go.mod":                          "module example.com/x\n",
-		"internal/e2e/core.go":            plain,
-		"internal/e2e/core_test.go":       plain,
-		"internal/e2e/run_e2e_test.go":    tagged,
-		"internal/e2e/start_e2e.go":       tagged,
-		"internal/e2e/both_e2e_test.go":   "//go:build e2e && darwin\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n",
-		"internal/other/x.go":             plain,
-		"internal/other/testdata/skip.go": tagged, // testdata is not Go code of the module
-	}
-	tests := []struct {
-		name  string
-		files map[string]string
-		want  string
-	}{
-		{"clean", nil, ""},
-		{"tag outside", map[string]string{"internal/other/y_test.go": tagged}, "internal/other/y_test.go: has the e2e build tag outside"},
-		{"negated tag outside", map[string]string{"internal/other/z.go": "//go:build !e2e\n\npackage x\n"}, "internal/other/z.go: has the e2e build tag outside"},
-		{"old syntax outside", map[string]string{"cmd/a.go": "// +build e2e\n\npackage x\n"}, "cmd/a.go: has the e2e build tag outside"},
-		{"e2e test without tag", map[string]string{"internal/e2e/run2_e2e_test.go": plain}, "internal/e2e/run2_e2e_test.go: can be built without"},
-		{"e2e test with an or", map[string]string{"internal/e2e/run3_e2e_test.go": "//go:build e2e || linux\n\npackage x\n"}, "internal/e2e/run3_e2e_test.go: can be built without"},
-		{"e2e test with the tag negated", map[string]string{"internal/e2e/run4_e2e_test.go": "//go:build !e2e\n\npackage x\n"}, "internal/e2e/run4_e2e_test.go: can be built without"},
-		{"os/exec without tag", map[string]string{"internal/e2e/bad.go": untagExec}, "internal/e2e/bad.go: imports os/exec"},
-		{"os/exec in a test without tag", map[string]string{"internal/e2e/bad_test.go": untagExec}, "internal/e2e/bad_test.go: imports os/exec"},
-		{"os/exec in a subfolder", map[string]string{"internal/e2e/sub/bad.go": untagExec}, "internal/e2e/sub/bad.go: imports os/exec"},
-		{"os/exec under another tag", map[string]string{"internal/e2e/linux.go": "//go:build linux\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, "internal/e2e/linux.go: imports os/exec"},
-	}
-	for _, tt := range tests {
+	for _, tt := range gateCases {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
-			for _, files := range []map[string]string{clean, tt.files} {
-				for rel, content := range files {
-					p := filepath.Join(root, filepath.FromSlash(rel))
-					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
+			plant(t, root, gateClean, tt.files)
 			got, _, err := gateViolations(root)
 			if err != nil {
 				t.Fatal(err)
@@ -311,5 +410,55 @@ func TestGateDetects(t *testing.T) {
 				t.Errorf("violations = %q, want one that starts with %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestGateMatchesGoBuild checks buildConstraint against go/build: for every
+// made-up file, with and without the e2e tag, on linux and darwin, the
+// constraint that the reader returns says what go/build's MatchFile says.
+func TestGateMatchesGoBuild(t *testing.T) {
+	root := t.TempDir()
+	all := []map[string]string{gateClean}
+	for _, tt := range gateCases {
+		all = append(all, tt.files)
+	}
+	plant(t, root, all...)
+	n := 0
+	for _, files := range all {
+		for rel := range files {
+			if !strings.HasSuffix(rel, ".go") {
+				continue
+			}
+			path := filepath.Join(root, filepath.FromSlash(rel))
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expr, err := buildConstraint(data)
+			for _, goos := range []string{"linux", "darwin"} {
+				for _, tags := range [][]string{nil, {e2eTag}} {
+					ctxt := build.Default
+					ctxt.GOOS, ctxt.GOARCH, ctxt.BuildTags, ctxt.CgoEnabled = goos, "amd64", tags, false
+					want, merr := ctxt.MatchFile(filepath.Dir(path), filepath.Base(path))
+					if (err != nil) != (merr != nil) {
+						t.Errorf("%s: reader error %v, go/build error %v", rel, err, merr)
+						continue
+					}
+					if err != nil {
+						continue
+					}
+					got := expr == nil || expr.Eval(func(tag string) bool {
+						return tag == goos || tag == "amd64" || tag == "gc" || tag == "unix" || slices.Contains(tags, tag) || strings.HasPrefix(tag, "go1.")
+					})
+					if got != want {
+						t.Errorf("%s on %s with %v: reader says %v, go/build says %v", rel, goos, tags, got, want)
+					}
+					n++
+				}
+			}
+		}
+	}
+	if n < 40 {
+		t.Errorf("compared %d cases, want every made-up file", n)
 	}
 }

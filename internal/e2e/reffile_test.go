@@ -33,13 +33,15 @@ func requireRefStep(t *testing.T, err error, step, path string) {
 	if !errors.As(err, &re) || re.Step != step {
 		t.Fatalf("error = %v, want the step %q", err, step)
 	}
+	// A failure prints neither the text of the error nor the input: they
+	// may hold the reference or the path (B-4).
 	msg := err.Error()
 	if msg != "the reference file is not usable: "+step {
-		t.Errorf("error text = %q", msg)
+		t.Error("the error text is not the fixed text of its step")
 	}
-	for _, s := range []string{"op://", "Vault", path, filepath.Base(path)} {
+	for i, s := range []string{"op://", "Vault", path, filepath.Base(path)} {
 		if s != "" && strings.Contains(msg, s) {
-			t.Errorf("error text %q shows %q", msg, s)
+			t.Errorf("the error text shows forbidden string %d", i)
 		}
 	}
 }
@@ -49,11 +51,11 @@ func TestReadRefFile(t *testing.T) {
 	outside := t.TempDir()
 
 	t.Run("ok", func(t *testing.T) {
-		for _, content := range []string{testRef, testRef + "\n", `op://v/i"q/f\b`} {
+		for i, content := range []string{testRef, testRef + "\n", `op://v/i"q/f\b`} {
 			p := writeRef(t, t.TempDir(), content, 0o600)
 			got, err := ReadRefFile(p, worktree)
 			if err != nil || got != strings.TrimSuffix(content, "\n") {
-				t.Errorf("ReadRefFile(%q) = %q, %v", content, got, err)
+				t.Errorf("ReadRefFile of content %d: not read back as it was (error %v)", i, err)
 			}
 		}
 		p := writeRef(t, t.TempDir(), testRef, 0o400)
@@ -89,7 +91,7 @@ func TestReadRefFile(t *testing.T) {
 		requireRefStep(t, err, "not-regular", p)
 	})
 	t.Run("mode", func(t *testing.T) {
-		for _, perm := range []os.FileMode{0o640, 0o604, 0o644} {
+		for _, perm := range []os.FileMode{0o640, 0o604, 0o644, 0o700, 0o500, 0o640 | os.ModeSetuid} {
 			p := writeRef(t, t.TempDir(), testRef, perm)
 			_, err := ReadRefFile(p, worktree)
 			requireRefStep(t, err, "mode", p)
@@ -123,6 +125,46 @@ func TestReadRefFile(t *testing.T) {
 		lp := filepath.Join(link, "ref.txt")
 		_, err = ReadRefFile(lp, worktree)
 		requireRefStep(t, err, "inside-worktree", lp)
+	})
+	t.Run("link and dot-dot", func(t *testing.T) {
+		// outside/l -> worktree/deep/inner; outside/l/../ref.txt opens
+		// worktree/deep/ref.txt, as realpath(3) resolves it. A decoy at
+		// outside/ref.txt is what a lexical clean would look at (A-8).
+		dir := t.TempDir()
+		inner := filepath.Join(worktree, "deep", "inner")
+		if err := os.MkdirAll(inner, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeRef(t, filepath.Join(worktree, "deep"), testRef, 0o600)
+		writeRef(t, dir, testRef, 0o600)
+		if err := os.Symlink(inner, filepath.Join(dir, "l")); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "l") + string(filepath.Separator) + ".." + string(filepath.Separator) + "ref.txt"
+		_, err := ReadRefFile(p, worktree)
+		requireRefStep(t, err, "inside-worktree", p)
+
+		// The same with a relative path, from the folder of the link.
+		t.Chdir(dir)
+		_, err = ReadRefFile("l/../ref.txt", worktree)
+		requireRefStep(t, err, "inside-worktree", "l/../ref.txt")
+	})
+	t.Run("worktree under another case", func(t *testing.T) {
+		upper := strings.ToUpper(worktree)
+		a, errA := os.Stat(upper)
+		b, errB := os.Stat(worktree)
+		if upper == worktree || errA != nil || errB != nil || !os.SameFile(a, b) {
+			t.Skip("the file system tells the cases apart")
+		}
+		sub := filepath.Join(worktree, "case")
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := writeRef(t, sub, testRef, 0o600)
+		_, err := ReadRefFile(strings.ToUpper(p[:len(worktree)])+p[len(worktree):], worktree)
+		requireRefStep(t, err, "inside-worktree", p)
+		_, err = ReadRefFile(p, upper)
+		requireRefStep(t, err, "inside-worktree", p)
 	})
 	t.Run("not one line", func(t *testing.T) {
 		p := writeRef(t, t.TempDir(), testRef+"\n"+testRef+"\n", 0o600)
@@ -161,6 +203,18 @@ func TestCheckOutside(t *testing.T) {
 		if err := CheckOutside(p, root); err == nil {
 			t.Errorf("CheckOutside(%q) succeeded", p)
 		}
+	}
+	// A link from outside into the root, followed by "..": realpath(3)
+	// goes to the parent of the link's target, inside the root.
+	out := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(inside, "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(inside, "b"), filepath.Join(out, "l")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckOutside(filepath.Join(out, "l")+string(filepath.Separator)+"..", root); err == nil {
+		t.Error("CheckOutside(link/..) into the root succeeded")
 	}
 	if err := CheckOutside(filepath.Join(root, "missing"), root); err == nil {
 		t.Error("a path that cannot be resolved passed")
