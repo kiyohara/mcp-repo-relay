@@ -757,7 +757,13 @@ func TestRouting(t *testing.T) {
 			{methodMarker, MCPPath, http.StatusMethodNotAllowed, "other", MCPPath},
 			{"GET", MCPPath + "/" + pathMarker, http.StatusNotFound, "GET", "unknown"},
 			{"PUT", "/" + pathMarker + "?x=" + pathMarker, http.StatusNotFound, "PUT", "unknown"},
+			// Methods are case-sensitive: "get" is not GET (405 on /mcp).
+			{"get", MCPPath, http.StatusMethodNotAllowed, "other", MCPPath},
 		} {
+			// Only the lines after this request count: earlier requests of
+			// this test (PROPFIND /mcp, GET on unknown paths) have lines with
+			// the same words.
+			offset := len(h.Logs.String())
 			r := h.raw(t, rawRequest(c.method, c.target, ""))
 			if r.Status != c.status {
 				t.Errorf("a request of the sender's own: status %d, want %d", r.Status, c.status)
@@ -765,7 +771,7 @@ func TestRouting(t *testing.T) {
 			// The line is written after the answer: wait for it before
 			// looking for the markers.
 			eventually(t, fmt.Sprintf("the debug line of %s %s %d", c.wantMethod, c.wantPath, c.status), func() bool {
-				for _, record := range h.Logs.records(t) {
+				for _, record := range h.Logs.recordsFrom(t, offset) {
 					if record["msg"] == "request" && record["method"] == c.wantMethod && record["path"] == c.wantPath &&
 						record["status"] == float64(c.status) {
 						return true

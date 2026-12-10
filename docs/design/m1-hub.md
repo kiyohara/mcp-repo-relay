@@ -872,7 +872,7 @@ unix socket で受ける。**`http.ServeMux` は使わず**、`r.URL.Path` の�
 - `http.Server` は `ReadHeaderTimeout`（10s）だけを設定する。本文の上限は、`http.Server` ではなく、下の「本文は最後まで受け取ってから渡す」の 64 MiB（D51）。
 - **`http.Server` と `ReverseProxy` の `ErrorLog` は、文言を捨てて、固定の1行を `ServerOptions.Logger` に warn で出す writer にする**（メッセージは `net/http reported an error; details withheld`、属性は `source`（`proxy` か `server`）と、捨てた文言の長さ `bytes`）。既定の標準 `log`（stderr）には出さない。`ReverseProxy` の `ErrorLog` には、upstream の壊れた応答を引用した文言（`httputil: ReverseProxy read error during body copy: malformed MIME header: ...`）が来るため（D34。PR #9 のレビューが、注入した `Authorization` が出ることを再現した）。前の版の「`slog.NewLogLogger` で向ける」は採らない。
 - リクエストごとのログ（debug）: メソッド、hub 側のパス、ステータス、時間、`X-Relay-Error` の code（応答が途中で切れたら `aborted`）。**ヘッダの値、query、本文は出さない**（README §7）。パスはクライアントが決めるもので、404 になったパスも出る（upstream のバイト列ではないので D34 に当たらない）。`status` は「書こうとした値」で、送れたとは限らない。
-  - **注（2026-12-10。M4 の P5）:** メソッドとパスは、送り手のバイト列を写さない固定の語になった（`docs/design/m4-github-e2e.md` §0.7 の K3）。メソッドは `net/http` の9つのメソッドの名前か `other`（M3 で `/_relay/stop` にだけ入っていた決まりを、全部のパスに広げた）。パスは、hub が受けるパスの名前（`/mcp`、`/_relay/health`、`/_relay/stop` を受ける hub の `/_relay/stop`）か `unknown`。hub は、この語で振り分けるので、受けるパスとログの語は同じ所から決まる。404 になったパスは `unknown` と出る。
+  - **注（2026-12-10。M4 の P5）:** メソッドとパスは、送り手のバイト列を写さない固定の語になった（`docs/design/m4-github-e2e.md` §0.7 の K3）。メソッドは `net/http` の9つのメソッドの名前か `other`（M3 で `/_relay/stop` にだけ入っていた決まりを、全部のパスに広げた）。パスは、hub が受けるパスの名前（`/mcp`、`/_relay/health`、`/_relay/stop` を受ける hub の `/_relay/stop`）か `unknown`。hub は、この語で振り分けるので、受けるパスとログの語は同じ所から決まる。hub の振り分けで 404 になったパスは `unknown` と出る（`/mcp` を転送して upstream が返した 404 は `/mcp` と出る）。
 
 **本文は解釈しない。** JSON-RPC の解釈（D14 の `server/discover` を含む）は hub に入れない。`Mcp-` で始まるヘッダを通すので、M2 で「relay が 2026-07-28 のヘッダを作る」と決まっても、hub は変えずに済む。
 
@@ -967,7 +967,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
 
 **`Activity()` の `last` は、リクエストが来た時刻**（main のコード。終わった時刻では動かない）。そのため、長い SSE（たとえば2時間）が閉じた直後に `Activity()` を見ると、`inFlight` は 0 で、`last` は2時間前になる。M3 が `inFlight == 0 && now - last > idle_timeout` で判定すると、長い応答が終わった直後に idle と見なしうる。**M1 では実装を変えない**（使うのは M3）。直し方（`forward` の後始末で `last` も更新し「来た時刻か終わった時刻の遅いほう」にする、または M3 の側で終わった時刻を数える）は、**M3 の idle 判定を設計するときに決める**（§11.2）。
 
-**注（2026-12-10。M4 の P5）:** M3 で、前者の形に決まり、入った（PR #75。D94。`docs/design/m3-lifecycle.md` §4.2）。`Activity()` の `last` は、数える要求ごとの、来た時刻と終わった時刻の遅いほうの、いちばん遅いもの（壁時計）になり、長い応答の終わりでも動く。idle の判定の基準は ready の時刻との遅いほうで、壁時計と monotonic の時計の両方で数える（D84）。
+**注（2026-12-10。M4 の P5）:** M3 で、前者の形に決まり、入った（PR #75。D94。`docs/design/m3-lifecycle.md` §4.2）。`Activity()` の `last` は、数える要求の、来たことと終わったことのうち、monotonic の時計の読みでいちばん新しい出来事の、壁時計の時刻になり、長い応答の終わりでも動く（壁時計の時刻そのものは、時計が戻されれば前より早くなりうる。`internal/hub/server.go` の `later`）。idle の判定の基準は ready の時刻との遅いほうで、壁時計と monotonic の時計の両方で数える（D84）。
 
 `hub.Run` の止め方（どちらも、この順番を守る。逆だと、止めた直後の port に転送しうる）:
 

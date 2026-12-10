@@ -491,7 +491,7 @@ L1 で得るもの:
 - relay が起動の途中で終わっても（host の起動の待ちの打ち切り。Codex は既定 10 秒（C3））、hub は lock を持ったまま起動を続ける。次の relay は lock が取れないので、もう1つ hub を起動せず、その hub の ready を待って使う。**承認ダイアログが二重に出ない**（L2 では二重に出うる。§14.4）。
 - stale の判定が、socket への接続の成否に頼らずに済む（lock が取れれば、socket は必ず stale。消してよい）。
 - M3 の `stop` と `ps` は、lock を `LOCK_NB` で試すだけで「生きているか」が分かる（終了コードに頼らない方法。README §12 の M2 の申し送り。S9）。
-  - **注（2026-12-10。M4 の P5）:** M3 で入った。運用コマンドは、lock のファイルを作らずに試す（`state.ProbeLock`。PR #76）。`ps` と `doctor` は PR #79、`stop` は PR #80 で、`stop` は、hub が `/_relay/stop` を受けた後に lock が空くことで終わりを見る（D93、D96）。
+  - **注（2026-12-10。M4 の P5）:** M3 で入った。運用コマンドは、lock のファイルを作らずに試す（`state.ProbeLock`。PR #76）。`ps` と `doctor` は PR #79、`stop` は PR #80 で入った。`stop` が、`/_relay/stop` を受けた hub（202 の答えの pid）の終わりを確かめたとするのは、2つの場合: lock が空いたとき（D93、D96）と、health に別の pid が答え、202 の答えの pid がもうないとき（`internal/ops/stop.go` の `watchStop`）。
 
 **決まり: `hub.lock` は誰も消さない**（relay、hub、M3 の `stop`、掃除、`doctor`）。消すと、hub が fd 3 で古いファイルの lock を持っている間に、次の relay が同じパスに新しいファイルを開いて lock を取れてしまい、L1 の保証（承認が二重に出ない、取れたら stale）が崩れる（PR #37 のレビューの実測: Linux と macOS で、消した後に新しい relay が lock を取れた）。state dir ごと消すのは、lock が取れたとき（hub がいないとき）だけ。
 
@@ -1549,7 +1549,7 @@ README は、この PR では変えない。入れる PR は、時期で3つに�
 - 掃除: kill -9 の後に残る exec のプロセスとコンテナ（label `mcp-repo-relay.key=<key>`、`mcp-repo-relay.server=<name>`）。M2 の relay は socket だけを消す。
   - **注（2026-12-10。M4 の P5）:** M3 は、残ったものを消さず、知らせるだけにした（D76。§5.6 の注）。消すコマンドも出さない（D97）。
 - **`stop`、掃除、`doctor` は `hub.lock` を消さない**（§5.1 の決まり）。state dir ごと消すのは、lock が `LOCK_NB` で取れたとき（hub がいないとき）だけ。`start-failed` と起動し直しの記録（`respawns`。B2 の K1b）も state dir にあり、state dir ごと消すときは同じ条件で消える。ただし `respawns` だけは、利用者が数え直すために、hub が動いていても消してよい（§8 の直し方の案内）。M3 の掃除と `doctor` も、`respawns` だけを消すなら lock を見なくてよい。
-  - **注（2026-12-10。M4 の P5）:** M3 の運用コマンドは、何も消さない（消すコマンドを作らない。lock のファイルも作らずに見る。`docs/design/m3-lifecycle.md` §0.4 の M2-4、§7.7）。`respawns` も読まない（§8 の「引き換え」の注）。利用者が手で消すのは `leftovers` だけ（D90）。
+  - **注（2026-12-10。M4 の P5）:** M3 の運用コマンドは、何も消さない（消すコマンドを作らない。lock のファイルも作らずに見る。`docs/design/m3-lifecycle.md` §0.4 の M2-4、§7.7）。`respawns` も読まない（§8 の「引き換え」の注）。M3 の記録（`meta.json` と `leftovers`）のうち、利用者が手で消すのは `leftovers` だけで、`meta.json` は消させない（D90）。`respawns` は、上のとおり、起動し直しの数を戻すために、利用者が手で消してよい（relay の stderr の案内のまま）。
 - 切り離した hub が SIGHUP を受けたらどうするか（D43。端末からは来ない。M1 のメモ §10.1 の U8）。
   - **注（2026-12-10。M4 の P5）:** M3 で、扱いを変えないと決まった（切り離した hub も SIGHUP で止まる。D86。`docs/design/m3-lifecycle.md` §6.2）。
 - watchdog（M1 のメモ §11.2）。`hub.log` の大きさ。PATH の補完（relay の `git` の解決にも効く）。
