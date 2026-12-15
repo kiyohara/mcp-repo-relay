@@ -19,10 +19,19 @@ type Caller interface {
 // Its strings come from the server (and through it from GitHub). They are
 // read in answers.go and classify.go, and never written to a record, a log
 // or an error of this package (docs/design/m4-github-e2e.md §3.10).
+//
+// The Caller (the adapter of P2b) fills it from the JSON-RPC envelope as it
+// came: RPCError when the envelope has an "error" member, HasResult when it
+// has a "result" member, whatever their values ({} and an empty content
+// included). An envelope with both sets both; the package then reads it as
+// no answer it knows.
 type Reply struct {
-	// RPCError is the JSON-RPC error of the answer, or nil when the answer is
-	// a result.
+	// RPCError is the JSON-RPC error of the answer, or nil when the answer
+	// has none.
 	RPCError *RPCError
+	// HasResult tells that the answer has a result member, even an empty
+	// one. IsError and Text come from it.
+	HasResult bool
 	// IsError is the isError flag of the result: the tool ran and failed.
 	IsError bool
 	// Text is the text content of the result, its parts joined in order.

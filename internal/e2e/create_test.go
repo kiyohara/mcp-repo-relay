@@ -445,37 +445,74 @@ func TestOneSessionPerJournal(t *testing.T) {
 	}
 }
 
-// TestPermissionRefusalThenNextRun: a creation refused with the permission
-// 403 is recorded as not made; the group is skipped, the run ends
-// permission-403, and the sweep of the next run passes (C-7).
+// TestPermissionRefusalThenNextRun follows the memo §3.8: in run 1 the
+// creation of the pull request is refused with the permission 403; it is
+// recorded as not made, its group and the group that depends on it are
+// skipped, and the run ends permission-403. Run 2 (a new journal and
+// session, as --only makes it) runs that group alone: its sweep passes
+// without a search for run 1's creation, and the creation passes (C-7).
 func TestPermissionRefusalThenNextRun(t *testing.T) {
+	ctx := context.Background()
 	h := newHarness(t)
 	h.start()
-	createOverride(h, KindIssue, false, ghError("create issue", "/issues", 403, permissionMessage), nil)
-	if _, err := h.s.CreateIssue(context.Background()); !errors.Is(err, errCreateFailed) {
-		t.Fatalf("CreateIssue = %v, want errCreateFailed", err)
+	if res := h.s.Sweep(ctx, nil); res.Stopped() {
+		t.Fatalf("Sweep of run 1 stopped: %+v", res.Blocked)
+	}
+	p := partsOf(KindPull)
+	createOverride(h, KindPull, false, ghError(p.verb, p.path, 403, permissionMessage), nil)
+	if _, err := h.s.CreatePull(ctx); !errors.Is(err, errCreateFailed) {
+		t.Fatalf("CreatePull = %v, want errCreateFailed", err)
 	}
 	h.fake.override = nil
-	if h.ready(StepIssueGet) {
-		t.Error("a row of the issue group is ready after the refusal")
+	for _, st := range []StepID{StepPullVerify, StepPullLabel, StepPullGet, StepReviewCreate} {
+		if h.ready(st) {
+			t.Errorf("step %v is ready after the refusal", st)
+		}
+	}
+	h.s.SkipGroup(GroupPull, ReasonDependency)
+	h.s.SkipGroup(GroupReview, ReasonDependency)
+	if !strings.Contains(h.readFile(runFileName), "notcreated\tpr\n") {
+		t.Error("run.txt does not record the pull request as not made")
 	}
 	v, err := h.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal)
 	if err != nil || v != VerdictPermission403 {
-		t.Fatalf("Finish = %v, %v; want permission-403", v, err)
+		t.Fatalf("Finish of run 1 = %v, %v; want permission-403", v, err)
+	}
+	if len(h.fake.sorted(KindPull)) != 0 {
+		t.Fatal("run 1 made a pull request")
 	}
 
+	// Run 2: the pull request group only (the user added the permission).
 	h2 := h.next()
-	h2.openGate()
-	before := len(h2.fake.Calls())
-	if res := h2.s.Sweep(context.Background(), nil); res.Stopped() {
-		t.Fatalf("Sweep of the next run stopped: %+v", res.Blocked)
+	h2.start()
+	for _, g := range []Group{GroupRead, GroupActions, GroupIssue, GroupReview} {
+		h2.s.SkipGroup(g, ReasonNotSelected)
 	}
-	for _, c := range h2.fake.Calls()[before:] {
-		if c.tool == "search_issues" || c.tool == "search_pull_requests" {
-			t.Errorf("the next run searched by a marker (%s)", c.tool)
-		}
+	before := len(h2.fake.Calls())
+	if res := h2.s.Sweep(ctx, nil); res.Stopped() {
+		t.Fatalf("Sweep of run 2 stopped: %+v", res.Blocked)
+	}
+	if searchedSince(h2.fake, before) {
+		t.Error("run 2 searched for the creation of run 1, which was recorded as not made")
 	}
 	h2.requireNoWritesSince(before)
+	pv, err := h2.s.CreatePull(ctx)
+	if err != nil {
+		t.Fatalf("CreatePull of run 2 = %v", err)
+	}
+	if !h2.ready(StepPullGet) {
+		t.Error("the pull request group is not ready after the creation")
+	}
+	if o, err := h2.s.ReadPull(ctx, pv, PullGet); err != nil || o != OutcomeOK {
+		t.Errorf("ReadPull = %v, %v; want ok", o, err)
+	}
+	if f, err := h2.s.Recover(ctx, pv); err != nil || f != FailureNone {
+		t.Fatalf("Recover = %v, %v", f, err)
+	}
+	v, err = h2.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal)
+	if err != nil || v != VerdictSuccess {
+		t.Fatalf("Finish of run 2 = %v, %v; want success", v, err)
+	}
 }
 
 // TestCreatePull: head and base are the constants; the title has the marker.

@@ -220,13 +220,15 @@ func TestLoadRecords(t *testing.T) {
 		t.Errorf("loadRecords(missing) = %v; want no records", err)
 	}
 
-	// A record of format 1 (the old swept line of three fields) is refused,
-	// not read as format 2.
+	// A record of format 1, in the lines that the journal of that format
+	// wrote (its swept line already had the marker), is refused, not read
+	// as format 2.
 	old := filepath.Join(t.TempDir(), "records")
 	if err := os.MkdirAll(filepath.Join(old, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(old, "x", runFileName), []byte("format\t1\nswept\tissue\t5\n"), 0o600); err != nil {
+	v1 := "format\t1\nmarker\t" + m.String() + "\ncreating\tissue\nswept\tissue\t5\t" + m2.String() + "\n" + endLine + "\n"
+	if err := os.WriteFile(filepath.Join(old, "x", runFileName), []byte(v1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadRecords(old); !errors.Is(err, errRecords) {
@@ -366,7 +368,7 @@ func TestRecordsLatestStateWins(t *testing.T) {
 			if ri == nil {
 				t.Fatal("issue #5 is not in the records")
 			}
-			if ri.recovered != tt.recovered || ri.conflict != tt.conflict {
+			if ri.recovered != tt.recovered || (ri.conflict != 0) != tt.conflict {
 				t.Errorf("issue #5: recovered %v, conflict %v; want %v, %v", ri.recovered, ri.conflict, tt.recovered, tt.conflict)
 			}
 		})

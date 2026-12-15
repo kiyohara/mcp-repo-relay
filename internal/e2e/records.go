@@ -31,6 +31,8 @@ type recordSet struct {
 	// items are the items that a record names (created by a run, taken on
 	// by a sweep, or settled), with what the records say of them.
 	items map[Item]*recordedItem
+	// numbers are the numbers that the records give a marker and a kind.
+	numbers map[markerKind]int
 }
 
 // runOf returns the run whose marker is m, and how many runs have it.
@@ -51,9 +53,13 @@ type recordedItem struct {
 	// marker is the marker that the records give the item (of the run that
 	// created it, or written by the sweep that took it on).
 	marker Marker
-	// conflict is set when two records give the item different markers:
-	// the sweep does not choose one, it stops.
-	conflict bool
+	// conflict is set when the records disagree about the item: two markers
+	// for it (BlockMarkerMismatch), its number also named as the other kind
+	// (BlockKindMismatch; issues and pull requests share the numbers), or
+	// its marker and kind also given to another number (BlockNumberMismatch;
+	// a run creates one item of a kind). The sweep and the settling do not
+	// choose, they stop.
+	conflict BlockReason
 	// recovered is the latest state: true after a "recovered" line, false
 	// after a "created", "swept" or "unrecovered" line that comes later.
 	recovered bool
@@ -62,6 +68,8 @@ type recordedItem struct {
 // runRecord is what the sweep needs of one run.txt with a marker.
 type runRecord struct {
 	marker Marker
+	// folder is the name of the record folder of the run (its start time).
+	folder string
 	// ended is true when the last line is a well-formed end line.
 	ended bool
 	// announced counts, by kind, the creations announced before they were
@@ -84,7 +92,7 @@ func (r *runRecord) unsettled(k Kind) bool { return r.announced[k] > r.settled[k
 // "unrecovered" line. A settled line settles the creation of the runs before
 // it that have its marker (parseSettled).
 func loadRecords(root string) (*recordSet, error) {
-	rs := &recordSet{items: map[Item]*recordedItem{}}
+	rs := &recordSet{items: map[Item]*recordedItem{}, numbers: map[markerKind]int{}}
 	entries, err := os.ReadDir(root)
 	if isNotExist(err) {
 		return rs, nil
@@ -111,6 +119,7 @@ func loadRecords(root string) (*recordSet, error) {
 		if err != nil {
 			return nil, err
 		}
+		r.folder = name
 		if !r.marker.IsZero() {
 			rs.runs = append(rs.runs, r)
 		}
@@ -142,13 +151,63 @@ func readRunFile(path string) ([]byte, error) {
 func (rs *recordSet) note(it Item, m Marker) {
 	ri, ok := rs.items[it]
 	if !ok {
-		rs.items[it] = &recordedItem{marker: m}
-		return
-	}
-	if !sameMarker(ri.marker, m) {
-		ri.conflict = true
+		ri = &recordedItem{marker: m}
+		rs.items[it] = ri
+	} else if !sameMarker(ri.marker, m) {
+		ri.setConflict(BlockMarkerMismatch)
 	}
 	ri.recovered = false
+	// One number is one item, of one kind.
+	if oi, ok := rs.items[Item{Kind: otherKind(it.Kind), Number: it.Number}]; ok {
+		ri.setConflict(BlockKindMismatch)
+		oi.setConflict(BlockKindMismatch)
+	}
+	// One marker and kind have one number.
+	key := markerKind{marker: m.String(), kind: it.Kind}
+	if n, ok := rs.numbers[key]; ok && n != it.Number {
+		ri.setConflict(BlockNumberMismatch)
+		if oi, ok := rs.items[Item{Kind: it.Kind, Number: n}]; ok {
+			oi.setConflict(BlockNumberMismatch)
+		}
+		return
+	}
+	rs.numbers[key] = it.Number
+}
+
+// setConflict keeps the first disagreement found about the item.
+func (ri *recordedItem) setConflict(r BlockReason) {
+	if ri.conflict == 0 {
+		ri.conflict = r
+	}
+}
+
+// markerKind is a marker and a kind: the key of the one number that the
+// records give them.
+type markerKind struct {
+	marker string
+	kind   Kind
+}
+
+// numberOf returns the number that the records give the marker m and the
+// kind k.
+func (rs *recordSet) numberOf(m Marker, k Kind) (int, bool) {
+	n, ok := rs.numbers[markerKind{marker: m.String(), kind: k}]
+	return n, ok
+}
+
+// kindConflict reports whether the records name the number of it as the
+// other kind.
+func (rs *recordSet) kindConflict(it Item) bool {
+	_, ok := rs.items[Item{Kind: otherKind(it.Kind), Number: it.Number}]
+	return ok
+}
+
+// otherKind returns the kind that is not k.
+func otherKind(k Kind) Kind {
+	if k == KindIssue {
+		return KindPull
+	}
+	return KindIssue
 }
 
 // setRecovered records the latest recovery state of it, when the records

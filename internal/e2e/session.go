@@ -98,6 +98,11 @@ type shared struct {
 	pending     map[Item]bool
 	unrecovered map[Item]bool
 	markers     map[Item]Marker
+	// settledOpen are the items that SettleCreation named and that no
+	// sweep of this run has checked and taken on yet. They are not pending
+	// (RecoverAll does not touch them: only the sweep, after its checks,
+	// does), but they count as not recovered until the sweep takes them on.
+	settledOpen map[Item]bool
 
 	// reviewComment is the id of the comment of row 17, read by row 19, for
 	// row 20.
@@ -122,6 +127,7 @@ func NewSession(c Caller, j *Journal, now func() time.Time) (*Session, error) {
 			pending:       map[Item]bool{},
 			unrecovered:   map[Item]bool{},
 			markers:       map[Item]Marker{},
+			settledOpen:   map[Item]bool{},
 			reviewComment: map[Item]int64{},
 		},
 		caller: c,
@@ -204,25 +210,37 @@ func (s *Session) verdictInput() verdictInput {
 		ToolListPassed: s.toolListPassed && !s.gateFailed,
 		ProbePassed:    s.probePassed && !s.gateFailed,
 		Stopped:        s.stopped || s.halted,
-		// recoverItem takes an item off pending before it puts it on
-		// unrecovered, so an item is counted once.
-		Unrecovered: len(s.unrecovered) + len(s.pending),
-		Rows:        s.tracker.snapshot(),
+		Unrecovered:    len(s.unrecoveredLocked()),
+		Rows:           s.tracker.snapshot(),
 	}
 }
 
-// Unrecovered returns the items whose recovery is not confirmed, created or
-// swept in this run, issues first, by number.
+// Unrecovered returns the items whose recovery is not confirmed, issues
+// first, by number: created or swept in this run, and settled by
+// SettleCreation in this run but not taken on by a sweep yet.
 func (s *Session) Unrecovered() []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.unrecoveredLocked()
+}
+
+// unrecoveredLocked returns the items of Unrecovered, each once. The caller
+// holds s.mu.
+func (s *Session) unrecoveredLocked() []Item {
+	return s.itemsLocked(s.unrecovered, s.pending, s.settledOpen)
+}
+
+// itemsLocked returns the items of the sets, each once, sorted. The caller
+// holds s.mu.
+func (s *Session) itemsLocked(sets ...map[Item]bool) []Item {
+	seen := map[Item]bool{}
 	var out []Item
-	for it := range s.unrecovered {
-		out = append(out, it)
-	}
-	for it := range s.pending {
-		if !s.unrecovered[it] {
-			out = append(out, it)
+	for _, m := range sets {
+		for it, ok := range m {
+			if ok && !seen[it] {
+				seen[it] = true
+				out = append(out, it)
+			}
 		}
 	}
 	sortItems(out)

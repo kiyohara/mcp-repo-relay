@@ -30,7 +30,8 @@ var (
 	// errSettleRefused: the creation named is not one that may be settled:
 	// the marker is not of exactly one earlier run, that run has no
 	// creation of the kind without its result, the kind or the number is
-	// not valid, or the records name the item with another marker.
+	// not valid, or the records name the item with another marker or as
+	// the other kind, or give the creation another number.
 	errSettleRefused = errors.New("the creation cannot be settled: no earlier run of the marker has a creation of the kind without its result, or the records name the item with another marker")
 	// errSettleUnverified: the get of the item named did not show the E2E
 	// repository and the marker of the run in its title.
@@ -60,6 +61,11 @@ func (s *Session) SettleCreation(ctx context.Context, m Marker, k Kind, n int) e
 	if s.journal.settled(k, want, &it) != nil {
 		return errSettleRecord
 	}
+	// Until a sweep of this run checks the item and takes it on, the run
+	// does not pass (Finish), and RecoverAll does not touch it.
+	s.mu.Lock()
+	s.settledOpen[it] = true
+	s.mu.Unlock()
 	return nil
 }
 
@@ -80,8 +86,12 @@ func (s *Session) SettleCreationNone(m Marker, k Kind) error {
 
 // settleable reads the records and returns the marker of the run that may be
 // settled (the value of the records, not the one passed): exactly one run of
-// the records has m; it is not this run; it has a creation of kind k without
-// its result; and the records do not name the item it with another marker.
+// the records has m; it is not this run, and its folder comes before the one
+// of this run (the records read a settled line only for the runs before it,
+// so a later run is refused rather than settled in name only); it has a
+// creation of kind k without its result; and the records do not name the
+// item it with another marker, as the other kind, or in a disagreement,
+// nor give m and k another number (one item of a kind per run).
 func (s *Session) settleable(m Marker, k Kind, it *Item) (Marker, error) {
 	if !s.writesOpen(PurposeRecovery) {
 		return Marker{}, errWritesClosed
@@ -97,11 +107,17 @@ func (s *Session) settleable(m Marker, k Kind, it *Item) (Marker, error) {
 		return Marker{}, errRecords
 	}
 	r, count := recs.runOf(m)
-	if count != 1 || !r.unsettled(k) {
+	if count != 1 || !r.unsettled(k) || r.folder >= s.journal.folder() {
 		return Marker{}, errSettleRefused
 	}
 	if it != nil {
-		if ri, ok := recs.items[*it]; ok && (ri.conflict || !sameMarker(ri.marker, r.marker)) {
+		if ri, ok := recs.items[*it]; ok && (ri.conflict != 0 || !sameMarker(ri.marker, r.marker)) {
+			return Marker{}, errSettleRefused
+		}
+		if recs.kindConflict(*it) {
+			return Marker{}, errSettleRefused
+		}
+		if n, ok := recs.numberOf(r.marker, k); ok && n != it.Number {
 			return Marker{}, errSettleRefused
 		}
 	}

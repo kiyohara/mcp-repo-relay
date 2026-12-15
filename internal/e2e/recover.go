@@ -12,9 +12,11 @@ type RecoveryFailure int
 const (
 	// FailureNone means that the recovery was confirmed.
 	FailureNone RecoveryFailure = iota
-	// FailureUnverified means that the get did not show the item as one of
-	// the run in the E2E repository (or could not be read). Nothing was
-	// written to it.
+	// FailureUnverified means that a get did not show the item as one of
+	// the run in the E2E repository (or could not be read). When it is the
+	// first get, nothing was written to the item; when it is the last one
+	// (the re-read after the writes), the label, the review deletion or the
+	// close may have been sent to it.
 	FailureUnverified
 	// FailureNoLabel means that the re-read of the labels did not show
 	// Label.
@@ -236,11 +238,16 @@ func (s *Session) Recover(ctx context.Context, v *Verified) (RecoveryFailure, er
 // RecoverAll recovers every item that this run created (or the sweep took
 // on) and whose recovery is not confirmed yet, issues first, in the order of
 // their numbers. It returns the items whose recovery is still not confirmed.
+// An item that SettleCreation named is not one of them until a sweep checks
+// it and takes it on: RecoverAll does not touch it, and returns it.
 func (s *Session) RecoverAll(ctx context.Context) []Item {
 	if s.isFinished() {
 		return s.Unrecovered()
 	}
-	for _, it := range s.Unrecovered() {
+	s.mu.Lock()
+	items := s.itemsLocked(s.unrecovered, s.pending)
+	s.mu.Unlock()
+	for _, it := range items {
 		s.mu.Lock()
 		want := s.markers[it]
 		s.mu.Unlock()
@@ -249,12 +256,14 @@ func (s *Session) RecoverAll(ctx context.Context) []Item {
 	return s.Unrecovered()
 }
 
-// track puts it, whose title starts with m, on the pending list.
+// track puts it, whose title starts with m, on the pending list (and takes
+// it off the items settled but not taken on).
 func (s *Session) track(it Item, m Marker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending[it] = true
 	s.markers[it] = m
+	delete(s.settledOpen, it)
 }
 
 // sortItems sorts items by kind (issues first) and number.

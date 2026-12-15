@@ -41,9 +41,11 @@ const (
 	recordDirMode   = 0o700
 	recordFileMode  = 0o600
 	recordTimeFmt   = "20060102T150405Z"
-	// formatVersion is the form of run.txt. 2 has the marker in the swept
-	// line and the settled line. A record of another version is refused (no
-	// record of version 1 was made outside the tests: no real run has run).
+	// formatVersion is the form of run.txt. 2 adds the settled line (1 had
+	// the same swept line, with the marker, but no settled line, so its
+	// creations without a result were read otherwise). A record of another
+	// version is refused (no record of version 1 was made outside the
+	// tests: no real run has run).
 	formatVersion = "2"
 )
 
@@ -162,6 +164,10 @@ func (j *Journal) bind() bool {
 // recordsRoot returns the folder of the records of every run (the parent of
 // the folder of this run).
 func (j *Journal) recordsRoot() string { return j.root }
+
+// folder returns the name of the folder of this run in recordsRoot (its
+// start time: the records are read in the order of these names).
+func (j *Journal) folder() string { return filepath.Base(j.dir) }
 
 // syncDir syncs the folder d, so that a name made in it is durable.
 func syncDir(d string, sync func(*os.File) error) error {

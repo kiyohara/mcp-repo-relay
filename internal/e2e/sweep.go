@@ -50,6 +50,15 @@ const (
 	// (another marker, another repository, an answer that cannot be read):
 	// the sweep touches nothing more.
 	BlockRecoveryUnverified
+	// BlockKindMismatch means that one number is named both as an issue and
+	// as a pull request (by the records, or by the lists): issues and pull
+	// requests share the numbers, so one of the two is wrong.
+	BlockKindMismatch
+	// BlockNumberMismatch means that one marker and kind are given two
+	// numbers (by the records, or by a candidate whose title shows a marker
+	// and kind that the records, or another candidate, give another number):
+	// a run creates one item of a kind.
+	BlockNumberMismatch
 )
 
 var blockNames = map[BlockReason]string{
@@ -66,6 +75,8 @@ var blockNames = map[BlockReason]string{
 	BlockRecordsUnreadable:  "records-unreadable",
 	BlockMarkerReused:       "marker-reused",
 	BlockRecoveryUnverified: "recovery-unverified",
+	BlockKindMismatch:       "kind-mismatch",
+	BlockNumberMismatch:     "number-mismatch",
 }
 
 // String returns the fixed word of the reason.
@@ -91,7 +102,10 @@ type SweepBlock struct {
 // SweepResult is the result of a sweep.
 type SweepResult struct {
 	// Blocked are the candidates that the sweep may not close. When there
-	// is one (other than BlockRecordWrite), nothing was written.
+	// is one, nothing more was written after it: with BlockRecordWrite and
+	// BlockRecoveryUnverified, the items before it were taken on (and the one
+	// of BlockRecoveryUnverified was written to); with any other reason,
+	// nothing was written at all.
 	Blocked []SweepBlock
 	// Recovered and Unrecovered are the candidates that the sweep recovered,
 	// and those whose recovery it could not confirm.
@@ -187,8 +201,11 @@ func (s *Session) Sweep(ctx context.Context, named []Marker) SweepResult {
 			ended = append(ended, r.marker)
 		}
 	}
+	own, saved := s.journal.savedMarker()
 	for _, m := range named {
-		if hasMarker(recorded, m) {
+		// The run of this session is never over: its own marker is not
+		// taken as ended, even when it is named.
+		if hasMarker(recorded, m) && (!saved || !sameMarker(own, m)) {
 			ended = append(ended, m)
 		}
 	}
@@ -230,8 +247,8 @@ func (s *Session) Sweep(ctx context.Context, named []Marker) SweepResult {
 	for _, it := range items {
 		ri := recs.items[it]
 		switch {
-		case ri.conflict:
-			res.Blocked = append(res.Blocked, SweepBlock{Item: it, Reason: BlockMarkerMismatch})
+		case ri.conflict != 0:
+			res.Blocked = append(res.Blocked, SweepBlock{Item: it, Reason: ri.conflict})
 		case !ri.recovered:
 			add(candidate{item: it, want: ri.marker, recorded: true})
 		}
@@ -280,6 +297,12 @@ func (s *Session) Sweep(ctx context.Context, named []Marker) SweepResult {
 	closable := map[Item]Marker{}
 	var touch []Item
 	for _, it := range order {
+		// One number is one item: issues and pull requests share the
+		// numbers, so a number named as both kinds is not closed.
+		if _, both := cands[Item{Kind: otherKind(it.Kind), Number: it.Number}]; both || recs.kindConflict(it) {
+			res.Blocked = append(res.Blocked, SweepBlock{Item: it, Reason: BlockKindMismatch})
+			continue
+		}
 		m, skip, block := s.checkCandidate(ctx, cands[it], recorded, ended)
 		switch {
 		case block != nil:
@@ -289,6 +312,7 @@ func (s *Session) Sweep(ctx context.Context, named []Marker) SweepResult {
 			touch = append(touch, it)
 		}
 	}
+	res.Blocked = append(res.Blocked, oneNumberEach(recs, touch, closable)...)
 
 	// 3. One failure: nothing is closed.
 	if len(res.Blocked) > 0 {
@@ -349,10 +373,16 @@ func (s *Session) checkCandidate(ctx context.Context, c candidate, recorded, end
 	if err != nil {
 		return Marker{}, false, block(BlockUnverified, Marker{})
 	}
+	m, ok := titleMarker(v.title)
 	if v.closed && !c.recorded {
+		// A closed item that only a list showed is left, but one that the
+		// records name (recovered) must still show their marker: if it does
+		// not, the records and the server disagree, and nothing is closed.
+		if !c.want.IsZero() && (!ok || !sameMarker(m, c.want)) {
+			return Marker{}, false, block(BlockMarkerMismatch, c.want)
+		}
 		return Marker{}, true, nil
 	}
-	m, ok := titleMarker(v.title)
 	if !ok {
 		return Marker{}, false, block(BlockNoMarker, Marker{})
 	}
@@ -368,6 +398,39 @@ func (s *Session) checkCandidate(ctx context.Context, c candidate, recorded, end
 	// The marker that goes on is the one of the records that the title
 	// matched, not the text of the answer.
 	return saved, false, nil
+}
+
+// oneNumberEach checks that the candidates that passed give each marker and
+// kind one number: the one of the records (created, settled or swept), when
+// they give one, and otherwise the same for every candidate. A run creates
+// one item of a kind, so a second number for its marker is not its item,
+// even when the title shows the marker; every candidate in such a clash is
+// blocked, and the sweep closes nothing.
+func oneNumberEach(recs *recordSet, touch []Item, closable map[Item]Marker) []SweepBlock {
+	var out []SweepBlock
+	blocked := map[Item]bool{}
+	block := func(it Item, m Marker) {
+		if !blocked[it] {
+			blocked[it] = true
+			out = append(out, SweepBlock{Item: it, Reason: BlockNumberMismatch, TitleMarker: m.String()})
+		}
+	}
+	first := map[markerKind]Item{}
+	for _, it := range touch {
+		m := closable[it]
+		if n, ok := recs.numberOf(m, it.Kind); ok && n != it.Number {
+			block(it, m)
+			continue
+		}
+		key := markerKind{marker: m.String(), kind: it.Kind}
+		if o, ok := first[key]; ok {
+			block(o, m)
+			block(it, m)
+			continue
+		}
+		first[key] = it
+	}
+	return out
 }
 
 // hasMarker reports whether list has m (sameMarker: the whole text).

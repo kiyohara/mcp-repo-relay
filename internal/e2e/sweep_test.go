@@ -214,7 +214,8 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 			name: "two records with two markers for one number",
 			recs: [][]string{
 				endedRun(other, Item{KindIssue, 7}),
-				{"swept\tissue\t7\t" + ours.String(), "unrecovered\tissue\t7\tnot-closed", endLine},
+				// A third marker: ours already has #5 (one number each).
+				{"swept\tissue\t7\t" + testMarker(t, 3).String(), "unrecovered\tissue\t7\tnot-closed", endLine},
 			},
 			setup:  func(f *fakeGitHub) { leftIssue(f, 7, other) },
 			reason: BlockMarkerMismatch,
@@ -264,9 +265,10 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 // after the last get of a candidate.
 func TestSweepReadsEveryCandidateBeforeTheFirstClose(t *testing.T) {
 	m := testMarker(t, 1)
-	h := newHarness(t, endedRun(m, Item{KindIssue, 5}, Item{KindIssue, 8}, Item{KindPull, 6}))
+	m2 := testMarker(t, 2)
+	h := newHarness(t, endedRun(m, Item{KindIssue, 5}, Item{KindPull, 6}), endedRun(m2, Item{KindIssue, 8}))
 	leftIssue(h.fake, 5, m)
-	leftIssue(h.fake, 8, m)
+	leftIssue(h.fake, 8, m2)
 	leftPull(h.fake, 6, m)
 	h.openGate()
 	before := len(h.fake.Calls())

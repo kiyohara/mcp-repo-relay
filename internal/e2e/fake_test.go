@@ -219,7 +219,7 @@ func ghError(verb, path string, status int, message string) Reply {
 
 // httpError is ghError with the HTTP method given.
 func httpError(method, verb, path string, status int, message string) Reply {
-	return Reply{IsError: true, Text: "failed to " + verb + ": " + method + " https://api.github.com/repos/" + fullName + path + ": " + strconv.Itoa(status) + " " + message + " []"}
+	return Reply{HasResult: true, IsError: true, Text: "failed to " + verb + ": " + method + " https://api.github.com/repos/" + fullName + path + ": " + strconv.Itoa(status) + " " + message + " []"}
 }
 
 // unknownCall is the answer of the fake to a tool or a method that the table
@@ -253,7 +253,7 @@ func (f *fakeGitHub) ok(v any) Reply {
 	if err != nil {
 		panic(err)
 	}
-	return Reply{Text: string(b)}
+	return Reply{HasResult: true, Text: string(b)}
 }
 
 // number reads a number argument.
@@ -349,15 +349,24 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 		if c.tool == "search_pull_requests" {
 			k = KindPull
 		}
+		// Like GitHub, the fake finds this repository's items only with
+		// its repo: qualifier, and the kind of the is: qualifier, so a
+		// query without them finds none of them. total_count counts every
+		// hit; items are the page of the arguments.
 		q, _ := c.args[argQuery].(string)
 		phrase := quoted.FindStringSubmatch(q)
-		items := []map[string]any{}
+		is := " is:issue "
+		if k == KindPull {
+			is = " is:pr "
+		}
+		qualified := strings.HasPrefix(q, "repo:"+fullName+" ") && strings.Contains(q, is) && strings.Contains(q, " in:title ")
+		all := []map[string]any{}
 		for _, it := range f.sorted(k) {
-			if len(phrase) == 2 && strings.Contains(it.title, phrase[1]) {
-				items = append(items, map[string]any{"number": it.number, "title": it.title})
+			if qualified && len(phrase) == 2 && strings.Contains(it.title, phrase[1]) {
+				all = append(all, map[string]any{"number": it.number, "title": it.title})
 			}
 		}
-		return f.ok(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items, "noise": f.noise}), nil
+		return f.ok(map[string]any{"total_count": len(all), "incomplete_results": false, "items": page(c.args, all), "noise": f.noise}), nil
 	case "issue_read":
 		n := number(c.args, issueNumberArg)
 		it := f.anyKind(n)

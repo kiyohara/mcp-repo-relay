@@ -55,11 +55,14 @@ type verdictInput struct {
 	// ToolListPassed and ProbePassed are the results of rows 1 and 1a.
 	ToolListPassed bool
 	ProbePassed    bool
-	// Stopped is true when the run stopped before its first write (the sweep
-	// found something it may not close, a marker could not be saved, ...).
+	// Stopped is true when the run stopped (the session's Stop, or a halt):
+	// before its first write (the sweep found something it may not close, a
+	// marker could not be saved, ...), or after writes (a creation whose
+	// result is not known, a recovery of the sweep that found another item).
 	Stopped bool
-	// Unrecovered is the number of created items whose recovery was not
-	// confirmed (all three re-reads of §3.9).
+	// Unrecovered is the number of items whose recovery was not confirmed
+	// (all three re-reads of §3.9): created or swept, and settled by number
+	// but not taken on by a sweep yet.
 	Unrecovered int
 	// Rows are the results of the calls.
 	Rows []RowResult

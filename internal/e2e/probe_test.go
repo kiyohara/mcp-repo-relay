@@ -91,7 +91,17 @@ func TestProbe(t *testing.T) {
 			// one answer (C-2).
 			name: "merge refusal with a result besides",
 			merge: func() (Reply, error) {
-				return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, Text: `{"merged": true}`}, nil
+				return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, HasResult: true, Text: `{"merged": true}`}, nil
+			},
+			want:   ProbeFailed,
+			merges: 1,
+		},
+		{
+			// The result besides the refusal is empty ({"content": [],
+			// "isError": false}): it is there all the same (D-3).
+			name: "merge refusal with an empty result besides",
+			merge: func() (Reply, error) {
+				return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, HasResult: true}, nil
 			},
 			want:   ProbeFailed,
 			merges: 1,
@@ -99,7 +109,7 @@ func TestProbe(t *testing.T) {
 		{
 			name: "merge refusal with a tool error besides",
 			merge: func() (Reply, error) {
-				return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, IsError: true, Text: "failed"}, nil
+				return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, HasResult: true, IsError: true, Text: "failed"}, nil
 			},
 			want:   ProbeFailed,
 			merges: 1,

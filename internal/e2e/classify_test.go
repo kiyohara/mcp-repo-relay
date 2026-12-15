@@ -73,6 +73,7 @@ func TestClassify(t *testing.T) {
 		{"unexpected 404", StepIssueGet, notFound("/issues/1"), nil, OutcomeUnexpected, 404},
 		{"rpc error", StepIssueGet, Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}}, nil, OutcomeUnexpected, StatusNone},
 		{"probe refused", StepProbeMerge, Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}}, nil, OutcomeExpectedRejection, StatusNone},
+		{"probe refused with an empty result", StepProbeMerge, Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, HasResult: true}, nil, OutcomeUnexpected, StatusNone},
 		{"probe refused for another tool", StepProbeMerge, Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: `unknown tool "x"`}}, nil, OutcomeUnexpected, StatusNone},
 		{"probe other code", StepProbeMerge, Reply{RPCError: &RPCError{Code: -32601, Message: mergeRefusal}}, nil, OutcomeUnexpected, StatusNone},
 		{"probe tool error", StepProbeMerge, ghError("merge", "/pulls/900007/merge", 405, "Method Not Allowed"), nil, OutcomeUnexpected, 405},

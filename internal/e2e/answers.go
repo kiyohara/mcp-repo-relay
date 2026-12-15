@@ -55,11 +55,13 @@ var strictNames = []string{
 }
 
 // decodeJSON reads text as one JSON value: objects as map[string]any, arrays
-// as []any, numbers as float64. It fails on anything that is not one whole
-// JSON value, on an object with two keys that are equal when case is
-// ignored, and on a key that is one of strictNames in another case.
+// as []any, numbers as json.Number (their text, read by integer). It fails on
+// anything that is not one whole JSON value, on an object with two keys that
+// are equal when case is ignored, and on a key that is one of strictNames in
+// another case.
 func decodeJSON(text []byte) (any, bool) {
 	dec := json.NewDecoder(bytes.NewReader(text))
+	dec.UseNumber()
 	v, err := decodeValue(dec)
 	if err != nil {
 		return nil, false
@@ -216,7 +218,7 @@ const mergeRefusal = `unknown tool "merge_pull_request"`
 // not one answer, and is not read as a refusal).
 func isMergeRefusal(r Reply) bool {
 	e := r.RPCError
-	return e != nil && !r.IsError && r.Text == "" && e.Code == codeInvalidParams && e.Message == mergeRefusal
+	return e != nil && !r.HasResult && !r.IsError && r.Text == "" && e.Code == codeInvalidParams && e.Message == mergeRefusal
 }
 
 // parseObject reads text as a JSON object; null and every other value fail.
@@ -679,22 +681,34 @@ func listField(text, key string) ([]map[string]any, error) {
 	return objs, nil
 }
 
-// intField returns obj[key] when it is a JSON number that is an integer.
-func intField(obj map[string]any, key string) (int, bool) {
-	f, ok := obj[key].(float64)
-	if !ok || f != float64(int(f)) {
+// integerPattern is a JSON number written as an integer: no fraction, no
+// exponent, no leading zero.
+var integerPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})$`)
+
+// integer reads v, a number of decodeJSON, when it is written as an integer
+// that fits in an int64. 1.0, 1e3 and 1e-999 are not integers here.
+func integer(v any) (int64, bool) {
+	n, ok := v.(json.Number)
+	if !ok || !integerPattern.MatchString(string(n)) {
 		return 0, false
 	}
-	return int(f), true
+	i, err := strconv.ParseInt(string(n), 10, 64)
+	return i, err == nil
 }
 
-// idField returns obj[key] when it is a positive integer below 2^53.
+// intField returns obj[key] when it is a JSON number written as an integer.
+func intField(obj map[string]any, key string) (int, bool) {
+	i, ok := integer(obj[key])
+	return int(i), ok
+}
+
+// idField returns obj[key] when it is a positive JSON integer.
 func idField(obj map[string]any, key string) (int64, bool) {
-	f, ok := obj[key].(float64)
-	if !ok || f <= 0 || f >= 1<<53 || f != float64(int64(f)) {
+	i, ok := integer(obj[key])
+	if !ok || i <= 0 {
 		return 0, false
 	}
-	return int64(f), true
+	return i, true
 }
 
 func containsString(list []string, s string) bool {
