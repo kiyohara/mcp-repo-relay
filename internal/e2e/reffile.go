@@ -73,7 +73,7 @@ func ReadRefFile(path, worktree string) (string, error) {
 		return "", refFileError("mode")
 	}
 
-	resolved, err := resolvePath(path)
+	resolved, err := resolveRefPath(path)
 	if err != nil {
 		return "", refFileError("resolve")
 	}
@@ -128,6 +128,12 @@ func checkOutsideResolved(resolved, worktree string) error {
 	}
 	return nil
 }
+
+// resolveRefPath is the resolution of step 2 of ReadRefFile: resolvePath. A
+// test replaces it to make the resolved path name another file than the one
+// opened (a name changed between the open and the resolution), which only
+// the check on the open file (os.SameFile) refuses.
+var resolveRefPath = resolvePath
 
 // resolvePath makes p absolute and resolves its symbolic links, as
 // state.ResolveRoot does: p is not cleaned before the links are resolved,

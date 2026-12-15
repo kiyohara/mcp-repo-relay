@@ -38,7 +38,7 @@ func TestRecoverAll(t *testing.T) {
 			t.Errorf("%v #%d: closed=%v pending=%d", it.kind, it.number, it.closed, it.pending)
 		}
 	}
-	if v := Judge(h.s.VerdictInput()); v != VerdictSuccess {
+	if v := judge(h.s.verdictInput()); v != VerdictSuccess {
 		t.Errorf("verdict = %v, want success", v)
 	}
 	run := h.readFile(runFileName)
@@ -65,10 +65,16 @@ func TestRecoverAll(t *testing.T) {
 // last page) are each read back. When one of them is not, the item is
 // unrecovered, run.txt says so, and the run does not succeed (§3.9).
 func TestRecoveryNeedsThreeConfirmations(t *testing.T) {
+	// reviews answers text on the first page of the reviews and an empty
+	// list after it, so that the list ends: what fails is the page itself,
+	// not a list that never ends.
 	reviews := func(text string) func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
 		return func(_ *harness, _ int) func(c fakeCall) (Reply, error, bool) {
 			return func(c fakeCall) (Reply, error, bool) {
 				if c.tool == "pull_request_read" && c.method() == "get_reviews" {
+					if number(c.args, argPage) > 1 {
+						return Reply{Text: `[]`}, nil, true
+					}
 					return Reply{Text: text}, nil, true
 				}
 				return Reply{}, nil, false
@@ -172,6 +178,24 @@ func TestRecoveryNeedsThreeConfirmations(t *testing.T) {
 			},
 			failure: FailurePendingReview,
 		},
+		{
+			// The get after the close lists the labels without Label,
+			// while get_labels has it: the two reads disagree (C-4).
+			name: "get lists the labels without the label",
+			override: func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "pull_request_read" && c.method() == "get" {
+						if it := h.fake.item(KindPull, pull); it.closed {
+							m := h.fake.itemJSON(it)
+							m["labels"] = []map[string]any{}
+							return h.fake.ok(m), nil, true
+						}
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailureNoLabel,
+		},
 		{name: "reviews null", override: reviews(`null`), failure: FailurePendingReview},
 		{name: "review of an empty state", override: reviews(`[{"state":""}]`), failure: FailurePendingReview},
 		{name: "review of an unknown state", override: reviews(`[{"state":"DRAFT"}]`), failure: FailurePendingReview},
@@ -208,7 +232,7 @@ func TestRecoveryNeedsThreeConfirmations(t *testing.T) {
 				t.Error("run.txt does not record the unrecovered pull request")
 			}
 			h.s.RecoverAll(context.Background())
-			if v := Judge(h.s.VerdictInput()); v != VerdictUnrecovered || v.ExitCode() == 0 {
+			if v := judge(h.s.verdictInput()); v != VerdictUnrecovered || v.ExitCode() == 0 {
 				t.Errorf("verdict = %v (exit %d), want unrecovered", v, v.ExitCode())
 			}
 		})

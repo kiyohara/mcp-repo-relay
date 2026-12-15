@@ -75,17 +75,53 @@ func TestCheckToolList(t *testing.T) {
 }
 
 // TestParseToolListRefusesOtherForms: a result that is not the whole list
-// in the form of tools/list is refused; a next page is a part only (B-1).
+// in the form of tools/list is refused; a next page is a part only (B-1). A
+// nextCursor of any value, a key twice, a key in another case and an enum
+// value that is not a string are refused too: a reader could take them two
+// ways.
 func TestParseToolListRefusesOtherForms(t *testing.T) {
 	for _, raw := range []string{"", "[]", "null", `{"tools": {}}`, `{"tools": null}`, `{}`, "not json", `{"tools": [{"inputSchema": {}}]}`,
-		`{"tools": [], "nextCursor": "page-2"}`, `{"tools": [], "nextCursor": 2}`} {
+		`{"tools": [], "nextCursor": "page-2"}`, `{"tools": [], "nextCursor": 2}`,
+		`{"tools": [], "nextCursor": ""}`, `{"tools": [], "nextCursor": null}`, `{"tools": [], "NextCursor": "page-2"}`,
+		`{"tools": [], "tools": []}`, `{"Tools": []}`, `{"tools": []} {}`,
+		`{"tools": [{"name": "a", "name": "b"}]}`,
+		`{"tools": [{"name": "issue_write", "inputSchema": {"properties": {"method": {"enum": ["create", 1]}}}}]}`,
+		`{"tools": [{"name": "issue_write", "inputSchema": {"properties": {"method": {"enum": "create"}}}}]}`,
+		`{"tools": [{"name": "issue_write", "inputSchema": {"properties": {"method": {"Enum": ["create"]}}}}]}`,
+		`{"tools": [{"name": "issue_write", "inputSchema": {"properties": {"method": {"enum": ["create"], "enum": []}}}}]}`,
+		`{"tools": [{"name": "issue_write", "inputSchema": {"properties": {"method": "create"}}}]}`,
+	} {
 		if _, err := parseToolList([]byte(raw)); err == nil {
 			t.Errorf("parseToolList(%q) succeeded", raw)
 		}
 	}
-	for _, raw := range []string{`{"tools": []}`, `{"tools": [], "nextCursor": ""}`} {
+	for _, raw := range []string{`{"tools": []}`, `{"tools": [{"name": "a", "inputSchema": {"type": "object"}}]}`} {
 		if _, err := parseToolList([]byte(raw)); err != nil {
 			t.Errorf("parseToolList(%q) = %v", raw, err)
+		}
+	}
+}
+
+// TestDecodeJSONRefusesAmbiguity: the reader of every answer refuses what
+// could be read two ways (C should-fix).
+func TestDecodeJSONRefusesAmbiguity(t *testing.T) {
+	for _, raw := range []string{
+		`{"state": "open", "state": "closed"}`,
+		`{"state": "open", "State": "closed"}`,
+		`{"State": "closed"}`,
+		`{"labels": [], "LABELS": [{"name": "e2e"}]}`,
+		`{"pageInfo": {"hasNextPage": false, "HasNextPage": true}}`,
+		`{"head": {"ref": "a", "Ref": "b"}}`,
+		`{"number": 1} {"number": 2}`,
+		`{"number": 1`,
+	} {
+		if _, ok := decodeJSON([]byte(raw)); ok {
+			t.Errorf("decodeJSON(%q) succeeded", raw)
+		}
+	}
+	for _, raw := range []string{`{"state": "open", "other": 1, "Other2": 2}`, `[{"name": "e2e"}]`, `"text"`} {
+		if _, ok := decodeJSON([]byte(raw)); !ok {
+			t.Errorf("decodeJSON(%q) failed", raw)
 		}
 	}
 }

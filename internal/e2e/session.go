@@ -31,6 +31,10 @@ var (
 	// errNoAnswer: the call was sent and no answer came back. The error of
 	// the Caller is not returned (it may quote anything).
 	errNoAnswer = errors.New("the call got no answer")
+	// errJournalInUse: NewSession was given a journal that CreateJournal
+	// did not make, that is closed, or that another session took. One
+	// journal has one session: a second relay is reached through Via.
+	errJournalInUse = errors.New("the record of the run is not usable for a new session: one record has one session")
 )
 
 // Session is one run of the E2E as this package sees it: the calls, their
@@ -43,6 +47,23 @@ var (
 // row, with the arguments that the row allows. Nothing exported takes a
 // step, a map of arguments, a query, a title or a body: the marker in the
 // titles, the texts and the searches are built here.
+//
+// The contract of the caller (doc.go has the whole of it). A Session holds
+// against any answer of the server, against a crash at any point, and
+// against a caller that calls its entries in a wrong order, twice, or with an
+// old value. It does not hold against a caller that works against it:
+//
+//   - one caller sends the writes: the entries are not called from the
+//     Caller, from the clock given to NewSession, or from another goroutine
+//     while a write of the run is out;
+//   - Finish is called after every call of the run has returned;
+//   - a Session, a Journal and a Verified are used only as the pointers that
+//     this package returned: not copied, not overwritten, not the zero value
+//     (a zero Session panics);
+//   - the clock and the random source are the real ones (time.Now and
+//     crypto/rand.Reader), and the records root is the one of the worktree;
+//   - SettleCreationNone is called only when the user confirmed that the
+//     creation made nothing.
 type Session struct {
 	*shared
 	caller Caller
@@ -81,16 +102,18 @@ type shared struct {
 	// reviewComment is the id of the comment of row 17, read by row 19, for
 	// row 20.
 	reviewComment map[Item]int64
-
-	// created are the kinds whose creation the run announced: one of each
-	// per run (create.go).
-	created map[Kind]bool
 }
 
 // NewSession returns a session that calls through c, keeps its record in j,
 // and takes the time from now (the durations of the calls and the times of
-// the stages).
-func NewSession(c Caller, j *Journal, now func() time.Time) *Session {
+// the stages). j must be a journal that CreateJournal made and that no
+// session took: one record has one session (errJournalInUse), so the gate,
+// the creations and the items of a run are in one place. A second relay of
+// the same run is reached through Via.
+func NewSession(c Caller, j *Journal, now func() time.Time) (*Session, error) {
+	if c == nil || now == nil || !j.bind() {
+		return nil, errJournalInUse
+	}
 	return &Session{
 		shared: &shared{
 			journal:       j,
@@ -100,10 +123,9 @@ func NewSession(c Caller, j *Journal, now func() time.Time) *Session {
 			unrecovered:   map[Item]bool{},
 			markers:       map[Item]Marker{},
 			reviewComment: map[Item]int64{},
-			created:       map[Kind]bool{},
 		},
 		caller: c,
-	}
+	}, nil
 }
 
 // Via returns a view of s that sends its calls through c.
@@ -174,11 +196,11 @@ func (s *Session) writesOpen(p Purpose) bool {
 	return p == PurposeRecovery || !s.stopped
 }
 
-// VerdictInput returns what [Judge] needs, from the state of the session.
-func (s *Session) VerdictInput() VerdictInput {
+// verdictInput returns what judge needs, from the state of the session.
+func (s *Session) verdictInput() verdictInput {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return VerdictInput{
+	return verdictInput{
 		ToolListPassed: s.toolListPassed && !s.gateFailed,
 		ProbePassed:    s.probePassed && !s.gateFailed,
 		Stopped:        s.stopped || s.halted,
@@ -272,14 +294,16 @@ func args(step StepID, it *Item, extra map[string]any) (map[string]any, error) {
 	return a, nil
 }
 
-// Verified is an item that this session created (or the sweep took on) and
-// whose get answer, read in this run, showed the E2E repository (and for a
-// pull request, the head and base of §3.9) and the marker of the run in its
-// title. Only this package makes one. It is bound to the session that made
-// it, and only while the session holds the item: after its recovery, or in
-// another session, it is refused. A write on a number takes one, so a number
-// from a list, a search or a create answer is never written to before it is
-// read again (§3.4).
+// Verified is an item that this session created (CreateIssue, CreatePull)
+// and whose get answer, read in this run, showed the E2E repository (and for
+// a pull request, the head and base of §3.9) and the marker of the run in
+// its title. Only those two entries make one: an item that the sweep or the
+// settling of a creation takes on is recovered inside the package, and no
+// Verified is made for it. It is bound to the session that made it, and only
+// while the session holds the item: after its recovery, or in another
+// session, it is refused. A write on a number of a row takes one, so a
+// number from a list, a search or a create answer is never written to before
+// it is read again (§3.4).
 type Verified struct {
 	owner  *shared
 	item   Item
@@ -367,16 +391,26 @@ func (s *Session) test(ctx context.Context, step StepID, v *Verified, extra map[
 
 // Finish ends the record of the run: the items still pending (never
 // recovered) as unrecovered, the versions, the counts, the class of the
-// cleanup and summary.tsv; then the verdict, which is a success only when
-// all of these were written; then the end line. The journal is closed, and
-// the session takes no more calls. It returns the verdict of the run (Judge)
-// and the first error of the record.
+// cleanup and summary.tsv (the file and its folder synced); then the
+// verdict, which is a success only when all of these were written; then the
+// end line. The journal is closed, and the session takes no more calls. It
+// returns the verdict of the run and the first error of the record. The
+// verdict of the record counts only with the end line after it (journal.go).
+//
+// The arguments are checked first: with a cleanup or an end that is not one
+// of the constants, nothing is written, the run is not ended, and the error
+// is errBadArgs. Finish is called once, after every call of the run has
+// returned (the contract of Session).
 func (s *Session) Finish(v Versions, c Counts, cleanup Cleanup, end End) (Verdict, error) {
+	if !cleanup.valid() || !end.valid() {
+		return VerdictFailed, errBadArgs
+	}
 	s.mu.Lock()
 	if s.finished {
 		s.mu.Unlock()
 		return VerdictFailed, errFinished
 	}
+	s.finished = true
 	var pending []Item
 	for it := range s.pending {
 		pending = append(pending, it)
@@ -384,7 +418,7 @@ func (s *Session) Finish(v Versions, c Counts, cleanup Cleanup, end End) (Verdic
 	s.mu.Unlock()
 	sortItems(pending)
 
-	verdict := Judge(s.VerdictInput())
+	verdict := judge(s.verdictInput())
 	rows := s.tracker.snapshot()
 	var first error
 	keep := func(err error) {
@@ -405,9 +439,6 @@ func (s *Session) Finish(v Versions, c Counts, cleanup Cleanup, end End) (Verdic
 	keep(s.journal.writeVerdict(verdict))
 	keep(s.journal.writeEnd(end))
 	keep(s.journal.Close())
-	s.mu.Lock()
-	s.finished = true
-	s.mu.Unlock()
 	if first != nil && verdict == VerdictSuccess {
 		verdict = VerdictFailed
 	}

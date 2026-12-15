@@ -180,6 +180,21 @@ func TestReadRefFile(t *testing.T) {
 		_, err = ReadRefFile(p, upper)
 		requireRefStep(t, err, "inside-worktree", p)
 	})
+	t.Run("resolved path names another file", func(t *testing.T) {
+		// The name resolves, outside the worktree, to a file that is not
+		// the one opened (as when a name changes between the open and the
+		// resolution): the ancestor check passes, and only the check on the
+		// open file refuses it (A-8).
+		opened := writeRef(t, t.TempDir(), testRef, 0o600)
+		decoy := writeRef(t, t.TempDir(), testRef, 0o600)
+		t.Cleanup(func() { resolveRefPath = resolvePath })
+		resolveRefPath = func(string) (string, error) { return decoy, nil }
+		if err := CheckOutside(decoy, worktree); err != nil {
+			t.Fatalf("the decoy is not outside the worktree: %v", err)
+		}
+		_, err := ReadRefFile(opened, worktree)
+		requireRefStep(t, err, "resolve", opened)
+	})
 	t.Run("not one line", func(t *testing.T) {
 		p := writeRef(t, t.TempDir(), testRef+"\n"+testRef+"\n", 0o600)
 		_, err := ReadRefFile(p, worktree)

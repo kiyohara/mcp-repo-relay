@@ -11,8 +11,10 @@ import (
 // Each entry sends the calls of its row only, with the arguments that the
 // row allows; the texts that go to GitHub are the constants below and the
 // run marker, built here. Each returns the class of the call; its error is
-// nil when the call was sent and answered (whatever the class), and one of
-// the fixed errors of session.go when it was not sent.
+// nil when the call was sent and answered (whatever the class), errNoAnswer
+// when the call was sent and no answer came back (the row is an unexpected
+// failure), and one of the other fixed errors of session.go when it was not
+// sent.
 
 // The texts that the E2E writes. They hold nothing but these words and the
 // run marker.

@@ -1,7 +1,7 @@
 package e2e
 
 // Verdict is the result of a whole run (docs/design/m4-github-e2e.md §3.8).
-// It is decided in one place, Judge.
+// It is decided in one place, judge, which Session.Finish calls.
 type Verdict int
 
 const (
@@ -49,8 +49,9 @@ func (v Verdict) ExitCode() int {
 	return 1
 }
 
-// VerdictInput is what Judge looks at.
-type VerdictInput struct {
+// verdictInput is what judge looks at. Only the session makes one, from its
+// own state: the verdict of a run comes from Session.Finish alone.
+type verdictInput struct {
 	// ToolListPassed and ProbePassed are the results of rows 1 and 1a.
 	ToolListPassed bool
 	ProbePassed    bool
@@ -64,14 +65,14 @@ type VerdictInput struct {
 	Rows []RowResult
 }
 
-// Judge returns the verdict of a run (§3.8). In this order: a run with an
+// judge returns the verdict of a run (§3.8). In this order: a run with an
 // unrecovered item is unrecovered, whatever else happened; a run whose
 // tools/list or probe did not pass, or that stopped, is stopped; a run with an
 // unexpected failure has failed; a run with a permission 403 is
 // permission-403; and only then is the run a success. A 403 that no
 // permission fixes and a row skipped for a dependency do not by themselves
 // fail the run; run.txt counts them (J12).
-func Judge(in VerdictInput) Verdict {
+func judge(in verdictInput) Verdict {
 	if in.Unrecovered > 0 {
 		return VerdictUnrecovered
 	}

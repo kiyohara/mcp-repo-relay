@@ -123,7 +123,9 @@ func classify(s StepID, r Reply, err error) (Outcome, int) {
 	case err != nil:
 		return OutcomeUnexpected, StatusNone
 	case r.RPCError != nil:
-		if info.expectUnknownTool && isMergeRefusal(r.RPCError) {
+		// An answer with a JSON-RPC error and a result besides it is not
+		// one answer: it is unexpected, whatever its parts say.
+		if info.expectUnknownTool && isMergeRefusal(r) {
 			return OutcomeExpectedRejection, StatusNone
 		}
 		return OutcomeUnexpected, StatusNone

@@ -291,7 +291,7 @@ var steps = [numSteps]stepInfo{
 
 	StepPullCreate: {row: "11", tool: "create_pull_request", extras: []string{argTitle, argBody, argHead, argBase}, write: true, group: GroupPull},
 	StepPullVerify: {row: "11", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: []StepID{StepPullCreate}},
-	StepPullLabel:  {row: "12", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, extras: []string{argLabels}, write: true, group: GroupPull, deps: []StepID{StepPullCreate, StepPullVerify}},
+	StepPullLabel:  {row: "12", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, target: KindPull, extras: []string{argLabels}, write: true, group: GroupPull, deps: []StepID{StepPullCreate, StepPullVerify}},
 
 	StepPullGet:          {row: "13", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: pullDeps},
 	StepPullGetDiff:      {row: "13", tool: "pull_request_read", method: "get_diff", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: pullDeps},

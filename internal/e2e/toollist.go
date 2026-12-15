@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"slices"
 	"sort"
 )
@@ -63,38 +62,44 @@ type toolSchema struct {
 }
 
 // parseToolList reads the result of tools/list: {"tools": [{"name": ...,
-// "inputSchema": {"properties": {"method": {"enum": [...]}, ...}}}]}. A
-// result with a nextCursor is refused: the list is not all there, and row 1
-// cannot pass on a part of it. A property without an enum gives no values.
+// "inputSchema": {"properties": {"method": {"enum": [...]}, ...}}}]}, with
+// decodeJSON (no key twice, no key in another case). A result with a
+// nextCursor, of any value (null and "" too), is refused: the list may not be
+// all there, and row 1 cannot pass on a part of it. A property without an
+// enum gives no values; an enum with a value that is not a string, and a
+// field of another type, are refused.
 func parseToolList(raw []byte) ([]toolSchema, error) {
-	var res struct {
-		Tools *[]struct {
-			Name        *string `json:"name"`
-			InputSchema struct {
-				Properties map[string]struct {
-					Enum []any `json:"enum"`
-				} `json:"properties"`
-			} `json:"inputSchema"`
-		} `json:"tools"`
-		NextCursor *json.RawMessage `json:"nextCursor"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil || res.Tools == nil {
+	v, ok := decodeJSON(raw)
+	if !ok {
 		return nil, errUnreadable
 	}
-	if res.NextCursor != nil {
-		var cursor string
-		if err := json.Unmarshal(*res.NextCursor, &cursor); err != nil || cursor != "" {
-			return nil, errUnreadable
-		}
+	res, ok := v.(map[string]any)
+	if !ok {
+		return nil, errUnreadable
 	}
-	out := make([]toolSchema, 0, len(*res.Tools))
-	for _, t := range *res.Tools {
-		if t.Name == nil {
+	if _, has := res["nextCursor"]; has {
+		return nil, errUnreadable
+	}
+	tools, ok := objects(res["tools"])
+	if !ok {
+		return nil, errUnreadable
+	}
+	out := make([]toolSchema, 0, len(tools))
+	for _, t := range tools {
+		name, ok := t["name"].(string)
+		if !ok {
 			return nil, errUnreadable
 		}
-		ts := toolSchema{name: *t.Name, enums: map[string][]string{}}
-		for prop, p := range t.InputSchema.Properties {
-			values := enumStrings(p.Enum)
+		ts := toolSchema{name: name, enums: map[string][]string{}}
+		props, err := schemaProperties(t)
+		if err != nil {
+			return nil, err
+		}
+		for prop, p := range props {
+			values, err := enumStrings(p)
+			if err != nil {
+				return nil, err
+			}
 			if prop == "method" {
 				ts.methods = values
 			} else if len(values) > 0 {
@@ -106,15 +111,57 @@ func parseToolList(raw []byte) ([]toolSchema, error) {
 	return out, nil
 }
 
-// enumStrings returns the strings of an enum, in order.
-func enumStrings(enum []any) []string {
-	var out []string
-	for _, v := range enum {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
-		}
+// schemaProperties returns the properties of the input schema of the tool
+// t: none when there is no schema or no properties; an error when either is
+// not an object, or when a property is not an object.
+func schemaProperties(t map[string]any) (map[string]map[string]any, error) {
+	raw, has := t["inputSchema"]
+	if !has {
+		return nil, nil
 	}
-	return out
+	schema, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errUnreadable
+	}
+	raw, has = schema["properties"]
+	if !has {
+		return nil, nil
+	}
+	props, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errUnreadable
+	}
+	out := make(map[string]map[string]any, len(props))
+	for name, p := range props {
+		obj, ok := p.(map[string]any)
+		if !ok {
+			return nil, errUnreadable
+		}
+		out[name] = obj
+	}
+	return out, nil
+}
+
+// enumStrings returns the values of the enum of the property p, in order:
+// none without an enum, and an error when the enum is not a list of strings.
+func enumStrings(p map[string]any) ([]string, error) {
+	raw, has := p["enum"]
+	if !has {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, errUnreadable
+	}
+	out := make([]string, 0, len(list))
+	for _, v := range list {
+		s, ok := v.(string)
+		if !ok {
+			return nil, errUnreadable
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
 
 // ToolListCheck is the result of row 1.

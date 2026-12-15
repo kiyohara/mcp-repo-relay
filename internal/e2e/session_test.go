@@ -286,7 +286,7 @@ func TestFinishEndsTheSession(t *testing.T) {
 		t.Error("CreateIssue after Finish succeeded")
 	}
 	h.s.RecoverAll(ctx)
-	if r := h.s.Sweep(ctx, h.records(), nil); !r.Stopped() {
+	if r := h.s.Sweep(ctx, nil); !r.Stopped() {
 		t.Error("Sweep after Finish was not refused")
 	}
 	if err := h.s.Stage(StageCalls); !errors.Is(err, errFinished) {
@@ -330,12 +330,17 @@ func TestExportedAPI(t *testing.T) {
 			"CreatePendingReview", "CreatePull", "CreateReview", "DeletePendingReview", "Finish",
 			"GetReviewComments", "ListPulls", "ProbeAllowlist", "ReadIssue", "ReadPull", "RecordDir", "Recover",
 			"RecoverAll", "ReplyToReviewComment", "Rows", "SaveMarker", "SearchIssueByMarker",
-			"SearchIssuesNoHit", "SearchPullsNoHit", "SetPullDraft", "SkipGroup", "Stage", "Stop", "Stopped",
-			"SubmitReview", "Sweep", "Unrecovered", "UpdateIssueBody", "UpdatePullTitleBody", "VerdictInput", "Via",
+			"SearchIssuesNoHit", "SearchPullsNoHit", "SetPullDraft", "SettleCreation", "SettleCreationNone",
+			"SkipGroup", "Stage", "Stop", "Stopped",
+			"SubmitReview", "Sweep", "Unrecovered", "UpdateIssueBody", "UpdatePullTitleBody", "Via",
 		},
 		"Journal": {"Close", "Dir"},
 	}
 	forbidden := []reflect.Type{reflect.TypeOf(StepID(0)), reflect.TypeOf(Reply{}), reflect.TypeOf(""), reflect.TypeOf(Marker{})}
+	// The settling entries take the marker of an earlier run, as the user
+	// named it: it is only compared with the records, and what is written
+	// and searched is the marker of the records (settleable).
+	takesMarker := []string{"SettleCreation", "SettleCreationNone"}
 	for name, typ := range map[string]reflect.Type{"Session": reflect.TypeOf(&Session{}), "Journal": reflect.TypeOf(&Journal{})} {
 		var got []string
 		for i := 0; i < typ.NumMethod(); i++ {
@@ -343,6 +348,9 @@ func TestExportedAPI(t *testing.T) {
 			got = append(got, m.Name)
 			for k := 1; k < m.Type.NumIn(); k++ {
 				in := m.Type.In(k)
+				if in == reflect.TypeOf(Marker{}) && slices.Contains(takesMarker, m.Name) {
+					continue
+				}
 				if in.Kind() == reflect.Map || slices.Contains(forbidden, in) {
 					t.Errorf("%s.%s takes a %v", name, m.Name, in)
 				}

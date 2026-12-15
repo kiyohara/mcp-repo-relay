@@ -7,15 +7,16 @@ import (
 )
 
 var (
-	// errCreateFailed: the creation was answered with an error, and a
-	// complete search by the marker found no item: nothing was created (the
-	// record says so).
+	// errCreateFailed: the creation was refused in the fixed form of a
+	// refusal that shows that nothing was made, and a complete search by
+	// the marker found no item: nothing was created (the record says so).
 	errCreateFailed = errors.New("the creation was refused and the marker finds no item: nothing was created")
 	// errCreateUnresolved: the creation was not answered with a number, and
-	// the marker did not settle it (no answer and no item, two items, or a
-	// search that could not be read). The run stops; the creation stays
-	// announced in the record, and the sweep of a later run looks for it
-	// again (§3.5).
+	// the marker did not settle it (no item after an answer that does not
+	// show that nothing was made, two items, or a search that could not be
+	// read). The run stops; the creation stays announced in the record, and
+	// a later run settles it: its sweep finds the item by the marker, or the
+	// user names the creation (SettleCreation, SettleCreationNone).
 	errCreateUnresolved = errors.New("the result of the creation is not known: the marker did not find exactly one item")
 	// errLabelRecovered: the label of a new item was not there (row 6) or
 	// could not be put (row 12); the item was recovered at once, and its
@@ -24,11 +25,11 @@ var (
 	// errLabelUnrecovered: as errLabelRecovered, but the recovery of the
 	// item could not be confirmed (the run is not a success).
 	errLabelUnrecovered = errors.New("the label of the new item is not there; its recovery could not be confirmed")
-	// errCreatedTwice: the session already announced a creation of this
-	// kind. A run creates one issue and one pull request (§3.5; the second
-	// run of a group is another run, with a new hub, §3.8): with a second
-	// one, "exactly one item with the marker" would not tell which creation
-	// it was.
+	// errCreatedTwice: the record of the run already announced a creation
+	// of this kind. A run (one journal, one session) creates one issue and
+	// one pull request (§3.5; the second run of a group is another run, with
+	// a new hub, §3.8): with a second one, "exactly one item with the
+	// marker" would not tell which creation it was.
 	errCreatedTwice = errors.New("the run already created an item of this kind; it creates one of each")
 )
 
@@ -129,11 +130,14 @@ func labelError(f RecoveryFailure) error {
 //
 //   - exactly one item: it is the new item (a timeout or an error of the
 //     server may come after GitHub created it);
-//   - no item, after an answer that is an error: nothing was created, and
-//     the record says so;
-//   - anything else (no item after no answer or an unreadable answer, two
-//     items, a search that cannot be read): the run stops, and the creation
-//     stays announced in the record for the sweep of a later run.
+//   - no item, after a refusal of the fixed form that shows that nothing was
+//     made (isClearRefusal: the permission 403 of the POST of the
+//     creation): nothing was created, and the record says so;
+//   - anything else (no item after another error, no answer or an
+//     unreadable answer, two items, a search that cannot be read): the run
+//     stops, and the creation stays announced in the record until a later
+//     run settles it. The search index may lag behind a creation, so no
+//     item is not taken as "nothing was made" on its own.
 func (s *Session) create(ctx context.Context, step StepID, k Kind, build func(Marker) map[string]any) (Item, Marker, error) {
 	if s.isFinished() {
 		return Item{}, Marker{}, errFinished
@@ -152,16 +156,11 @@ func (s *Session) create(ctx context.Context, step StepID, k Kind, build func(Ma
 		s.tracker.skip(step, ReasonStopped)
 		return Item{}, Marker{}, errMarkerNotSaved
 	}
-	s.mu.Lock()
-	twice := s.created[k]
-	s.created[k] = true
-	s.mu.Unlock()
-	if twice {
+	if err := s.journal.announce(k); errors.Is(err, errCreatedTwice) {
 		// The row already has the result of the first creation: a misuse
 		// of the entry adds no row.
 		return Item{}, Marker{}, errCreatedTwice
-	}
-	if err := s.journal.announce(k); err != nil {
+	} else if err != nil {
 		s.Stop()
 		s.tracker.skip(step, ReasonStopped)
 		return Item{}, Marker{}, errMarkerNotSaved
@@ -180,7 +179,8 @@ func (s *Session) create(ctx context.Context, step StepID, k Kind, build func(Ma
 		it = Item{Kind: k, Number: n}
 	default:
 		found, hits, ferr := s.findByMarker(ctx, k, m)
-		refused := answered && o != OutcomeOK
+		te, readable := readToolError(r.Text)
+		refused := answered && r.RPCError == nil && r.IsError && readable && isClearRefusal(k, te)
 		switch {
 		case ferr == nil && hits == 1:
 			it = found

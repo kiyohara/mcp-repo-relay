@@ -13,7 +13,7 @@ import (
 func writeEverything(h *harness) {
 	ctx := context.Background()
 	_, _ = h.s.SaveMarker(bytes.NewReader([]byte{9, 9, 9, 9}))
-	h.s.Sweep(ctx, h.records(), nil)
+	h.s.Sweep(ctx, nil)
 	_, _ = h.s.CreateIssue(ctx)
 	_, _ = h.s.CreatePull(ctx)
 	h.s.RecoverAll(ctx)
@@ -66,6 +66,43 @@ func TestProbe(t *testing.T) {
 			},
 			want:   ProbeNotRun,
 			merges: 0,
+		},
+		{
+			// "Not there" is read from a GET only (C-2).
+			name: "404 of another method",
+			get: func() (Reply, error) {
+				return httpError("POST", "get pull request", "/pulls/900007", 404, notFoundMessage), nil
+			},
+			want:   ProbeNotRun,
+			merges: 0,
+		},
+		{
+			name: "404 with an rpc error besides",
+			get: func() (Reply, error) {
+				r := notFound("/pulls/900007")
+				r.RPCError = &RPCError{Code: -32603, Message: "internal"}
+				return r, nil
+			},
+			want:   ProbeNotRun,
+			merges: 0,
+		},
+		{
+			// An answer with the refusal and a result besides it is not
+			// one answer (C-2).
+			name: "merge refusal with a result besides",
+			merge: func() (Reply, error) {
+				return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, Text: `{"merged": true}`}, nil
+			},
+			want:   ProbeFailed,
+			merges: 1,
+		},
+		{
+			name: "merge refusal with a tool error besides",
+			merge: func() (Reply, error) {
+				return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}, IsError: true, Text: "failed"}, nil
+			},
+			want:   ProbeFailed,
+			merges: 1,
 		},
 		{
 			name:   "merge is a tool error",
@@ -164,11 +201,57 @@ func TestProbe(t *testing.T) {
 			if w := h.fake.writes(); len(w) != 0 {
 				t.Errorf("writes after a probe that did not pass: %d (first: %s %s)", len(w), w[0].tool, w[0].method())
 			}
-			if v := Judge(h.s.VerdictInput()); v != VerdictStopped {
+			if v := judge(h.s.verdictInput()); v != VerdictStopped {
 				t.Errorf("verdict = %v, want stopped", v)
 			}
 		})
 	}
+}
+
+// TestProbeChecksBeforeTheMerge: the merge is sent only while the gate has
+// not failed and the run has not stopped, halted or ended: checked when the
+// probe starts, and again right before the merge (C-1, A1).
+func TestProbeChecksBeforeTheMerge(t *testing.T) {
+	t.Run("halted before the probe", func(t *testing.T) {
+		h := newHarness(t)
+		if c := h.s.CheckToolList(toolListJSON(tableTools(), nil)); !c.Passed {
+			t.Fatal("tools/list did not pass")
+		}
+		// A sweep before the probe halts the run.
+		if res := h.s.Sweep(context.Background(), nil); !res.Stopped() {
+			t.Fatal("a sweep before the probe did not halt")
+		}
+		before := len(h.fake.Calls())
+		if got := h.s.ProbeAllowlist(context.Background(), probeRand()); got != ProbeNotRun {
+			t.Fatalf("ProbeAllowlist = %v, want not run", got)
+		}
+		if n := len(h.fake.Calls()) - before; n != 0 {
+			t.Errorf("probe calls after a halt = %d, want 0", n)
+		}
+	})
+	t.Run("stopped while the get was out", func(t *testing.T) {
+		h := newHarness(t)
+		if c := h.s.CheckToolList(toolListJSON(tableTools(), nil)); !c.Passed {
+			t.Fatal("tools/list did not pass")
+		}
+		// The Stop stands for one from another place while the get is
+		// out (the Caller itself does not call the session in P2b).
+		h.fake.override = func(c fakeCall) (Reply, error, bool) {
+			if c.tool == "pull_request_read" {
+				h.s.Stop()
+			}
+			return Reply{}, nil, false
+		}
+		if got := h.s.ProbeAllowlist(context.Background(), probeRand()); got != ProbeNotRun {
+			t.Fatalf("ProbeAllowlist = %v, want not run", got)
+		}
+		if n := h.fake.count("merge_pull_request", ""); n != 0 {
+			t.Errorf("merge_pull_request calls = %d, want 0", n)
+		}
+		if v := judge(h.s.verdictInput()); v != VerdictStopped {
+			t.Errorf("verdict = %v, want stopped", v)
+		}
+	})
 }
 
 // TestGateFailureIsPermanent: once rows 1 or 1a did not pass, no later call

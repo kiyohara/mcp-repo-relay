@@ -60,7 +60,7 @@ func TestSweepClosesOnlyRecordedEndedMarkers(t *testing.T) {
 	leftPull(h.fake, 6, m)
 	h.openGate()
 
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if res.Stopped() {
 		t.Fatalf("Sweep stopped: %+v", res.Blocked)
 	}
@@ -158,6 +158,15 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 			reason: BlockUnverified,
 		},
 		{
+			// Found by its label only: no marker prefix, another head
+			// (A3).
+			name: "labeled pr without a marker, another head",
+			setup: func(f *fakeGitHub) {
+				f.add(&fakeItem{kind: KindPull, number: 7, title: "someone's pr", labels: []string{Label}, headRef: "feature"})
+			},
+			reason: BlockUnverified,
+		},
+		{
 			name: "pr with a marker prefix, another head, no label",
 			setup: func(f *fakeGitHub) {
 				f.add(&fakeItem{kind: KindPull, number: 7, title: ours.title("x"), headRef: "feature", baseRef: "develop"})
@@ -220,7 +229,7 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 			h.openGate()
 			before := len(h.fake.Calls())
 
-			res := h.s.Sweep(context.Background(), h.records(), nil)
+			res := h.s.Sweep(context.Background(), nil)
 
 			if !res.Stopped() {
 				t.Fatalf("Sweep did not stop; recovered %v", res.Recovered)
@@ -244,7 +253,7 @@ func TestSweepStopsWithoutClosing(t *testing.T) {
 			}
 			h.s.RecoverAll(context.Background())
 			h.requireNoWritesSince(before)
-			if v := Judge(h.s.VerdictInput()); v != VerdictStopped {
+			if v := judge(h.s.verdictInput()); v != VerdictStopped {
 				t.Errorf("verdict = %v, want stopped", v)
 			}
 		})
@@ -262,7 +271,7 @@ func TestSweepReadsEveryCandidateBeforeTheFirstClose(t *testing.T) {
 	h.openGate()
 	before := len(h.fake.Calls())
 
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if res.Stopped() {
 		t.Fatalf("Sweep stopped: %+v", res.Blocked)
 	}
@@ -299,7 +308,7 @@ func TestSweepListsEveryPage(t *testing.T) {
 		h.fake.add(&fakeItem{kind: KindIssue, number: 500, title: "made by hand", labels: []string{Label}})
 		h.openGate()
 		before := len(h.fake.Calls())
-		res := h.s.Sweep(context.Background(), h.records(), nil)
+		res := h.s.Sweep(context.Background(), nil)
 		if !res.Stopped() || !slices.ContainsFunc(res.Blocked, func(b SweepBlock) bool { return b.Item.Number == 500 }) {
 			t.Fatalf("Sweep = %d blocked, want #500 on the second page blocked", len(res.Blocked))
 		}
@@ -314,7 +323,7 @@ func TestSweepListsEveryPage(t *testing.T) {
 		h.fake.add(&fakeItem{kind: KindPull, number: 2000, title: "someone's pr"}) // fixture head, no marker
 		h.openGate()
 		before := len(h.fake.Calls())
-		res := h.s.Sweep(context.Background(), h.records(), nil)
+		res := h.s.Sweep(context.Background(), nil)
 		if !res.Stopped() || !slices.ContainsFunc(res.Blocked, func(b SweepBlock) bool { return b.Item.Number == 2000 }) {
 			t.Fatalf("Sweep = %d blocked, want #2000 on the second page blocked", len(res.Blocked))
 		}
@@ -355,7 +364,7 @@ func TestSweepListsUnreadable(t *testing.T) {
 				return Reply{}, nil, false
 			}
 			h.openGate()
-			res := h.s.Sweep(context.Background(), h.records(), nil)
+			res := h.s.Sweep(context.Background(), nil)
 			if !slices.Contains(res.Blocked, SweepBlock{Item: Item{Kind: tt.wantKind}, Reason: BlockListUnreadable}) {
 				t.Fatalf("Blocked = %+v, want the list of %v unreadable", res.Blocked, tt.wantKind)
 			}
@@ -376,7 +385,7 @@ func TestSweepLeavesClosedListCandidates(t *testing.T) {
 	}
 	h.openGate()
 	before := len(h.fake.Calls())
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if res.Stopped() || len(res.Recovered)+len(res.Unrecovered) != 0 {
 		t.Fatalf("Sweep = %+v, want nothing touched", res)
 	}
@@ -393,13 +402,26 @@ func TestSweepNamedRun(t *testing.T) {
 	leftIssue(h.fake, 5, m)
 	h.openGate()
 
-	res := h.s.Sweep(context.Background(), h.records(), []Marker{stranger, m})
+	res := h.s.Sweep(context.Background(), []Marker{stranger, m})
 	if res.Stopped() {
 		t.Fatalf("Sweep stopped: %+v", res.Blocked)
 	}
 	if !h.fake.item(KindIssue, 5).closed {
 		t.Error("the issue of the named run was not closed")
 	}
+
+	// Naming a marker that no record has does not make an item with that
+	// marker closable: it is unknown, and nothing is touched.
+	h2 := newHarness(t, openRun(m, Item{KindIssue, 5}))
+	leftIssue(h2.fake, 5, m)
+	h2.fake.add(&fakeItem{kind: KindIssue, number: 6, title: stranger.title("x"), labels: []string{Label}})
+	h2.openGate()
+	before := len(h2.fake.Calls())
+	res = h2.s.Sweep(context.Background(), []Marker{stranger, m})
+	if !slices.Contains(res.Blocked, SweepBlock{Item: Item{KindIssue, 6}, Reason: BlockUnknownMarker, TitleMarker: stranger.String()}) {
+		t.Fatalf("Blocked = %+v, want #6 of an unknown marker", res.Blocked)
+	}
+	h2.requireNoWritesSince(before)
 }
 
 // TestSweepRepairsClosedWithoutLabel: an item of the records that is closed
@@ -410,7 +432,7 @@ func TestSweepRepairsClosedWithoutLabel(t *testing.T) {
 	h.fake.add(&fakeItem{kind: KindIssue, number: 5, title: m.title("x"), closed: true})
 	h.openGate()
 
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if res.Stopped() || !slices.Equal(res.Recovered, []Item{{KindIssue, 5}}) {
 		t.Fatalf("Sweep = %+v, want #5 recovered", res)
 	}
@@ -437,7 +459,7 @@ func TestSweepLatestStateWins(t *testing.T) {
 	h.fake.add(&fakeItem{kind: KindIssue, number: 5, title: m.title("x"), closed: true})
 	h.openGate()
 
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if res.Stopped() || !slices.Equal(res.Recovered, []Item{{KindIssue, 5}}) {
 		t.Fatalf("Sweep = %+v, want #5 recovered", res)
 	}
@@ -455,7 +477,7 @@ func TestSweepSkipsRecoveredItems(t *testing.T) {
 	h.openGate()
 	before := len(h.fake.Calls())
 
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if res.Stopped() || len(res.Recovered) != 0 {
 		t.Fatalf("Sweep = %+v, want nothing to do", res)
 	}
@@ -475,12 +497,28 @@ func TestSweepFindsAnnouncedCreationByMarker(t *testing.T) {
 		h := newHarness(t, lost)
 		h.fake.add(&fakeItem{kind: KindIssue, number: 9, title: m.title("x")}) // no label: not in the list
 		h.openGate()
-		res := h.s.Sweep(context.Background(), h.records(), nil)
+		res := h.s.Sweep(context.Background(), nil)
 		if res.Stopped() || !slices.Equal(res.Recovered, []Item{{KindIssue, 9}}) {
 			t.Fatalf("Sweep = %+v, want #9 recovered", res)
 		}
-		if !strings.Contains(h.readFile(runFileName), "swept\tissue\t9\t"+m.String()+"\n") {
-			t.Error("run.txt does not name #9 with its marker")
+		if !strings.Contains(h.readFile(runFileName), "settled\tissue\t"+m.String()+"\t9\n") {
+			t.Error("run.txt does not settle the creation with #9")
+		}
+		// The next run does not search for the creation again: a search
+		// that cannot be used does not stop it (A5).
+		if _, err := h.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal); err != nil {
+			t.Fatal(err)
+		}
+		h2 := h.next()
+		h2.fake.override = func(c fakeCall) (Reply, error, bool) {
+			if c.tool == "search_issues" || c.tool == "search_pull_requests" {
+				return Reply{Text: "not a search answer"}, nil, true
+			}
+			return Reply{}, nil, false
+		}
+		h2.openGate()
+		if res := h2.s.Sweep(context.Background(), nil); res.Stopped() {
+			t.Fatalf("second Sweep stopped: %+v", res.Blocked)
 		}
 	})
 	t.Run("restart after a failed repair", func(t *testing.T) {
@@ -493,14 +531,14 @@ func TestSweepFindsAnnouncedCreationByMarker(t *testing.T) {
 			return Reply{}, nil, false
 		}
 		h.openGate()
-		res := h.s.Sweep(context.Background(), h.records(), nil)
+		res := h.s.Sweep(context.Background(), nil)
 		if !slices.Equal(res.Unrecovered, []Item{{KindIssue, 9}}) {
 			t.Fatalf("Sweep = %+v, want #9 unrecovered", res)
 		}
 		if _, err := h.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal); err != nil {
 			t.Fatal(err)
 		}
-		rs, err := LoadRecords(h.root)
+		rs, err := loadRecords(h.root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -528,7 +566,7 @@ func TestSweepFindsAnnouncedCreationByMarker(t *testing.T) {
 			}
 			h.openGate()
 			before := len(h.fake.Calls())
-			res := h.s.Sweep(context.Background(), h.records(), nil)
+			res := h.s.Sweep(context.Background(), nil)
 			if !res.Stopped() || res.Blocked[0].Reason != BlockMarkerSearch {
 				t.Fatalf("Sweep = %+v, want a stop for the marker search", res)
 			}
@@ -543,7 +581,7 @@ func TestSweepNeedsTheGate(t *testing.T) {
 	m := testMarker(t, 1)
 	h := newHarness(t, endedRun(m, Item{KindIssue, 5}))
 	leftIssue(h.fake, 5, m)
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if !slices.Contains(res.Blocked, SweepBlock{Reason: BlockGateClosed}) {
 		t.Fatalf("Blocked = %+v, want the gate closed", res.Blocked)
 	}
@@ -561,7 +599,7 @@ func TestSweepRecordWriteFails(t *testing.T) {
 	h.openGate()
 	h.j.sync = func(*os.File) error { return errors.New("disk full") }
 	before := len(h.fake.Calls())
-	res := h.s.Sweep(context.Background(), h.records(), nil)
+	res := h.s.Sweep(context.Background(), nil)
 	if !slices.Contains(res.Blocked, SweepBlock{Item: Item{KindIssue, 5}, Reason: BlockRecordWrite}) {
 		t.Fatalf("Blocked = %+v, want the record write of #5", res.Blocked)
 	}

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// errRecords is the error of LoadRecords: a record that cannot be read or
+// errRecords is the error of loadRecords: a record that cannot be read or
 // that has a line this package does not write. It quotes nothing of the
 // file. The sweep stops on it (it cannot tell what is whose).
 var errRecords = errors.New("a record of an earlier run cannot be read")
@@ -20,15 +20,30 @@ var errRecords = errors.New("a record of an earlier run cannot be read")
 // maxRunFileBytes bounds what is read of one run.txt.
 const maxRunFileBytes = 1 << 20
 
-// Records are the records of the earlier runs of this worktree, as the sweep
-// reads them (docs/design/m4-github-e2e.md §3.9).
-type Records struct {
+// recordSet is the records of the runs of this worktree, as the sweep and
+// the settling of a creation read them (docs/design/m4-github-e2e.md §3.9).
+// The session reads them itself, at the time it needs them: no caller hands
+// it records.
+type recordSet struct {
 	// runs are the runs that saved a marker, in the order of their folders
 	// (their start times).
-	runs []runRecord
-	// items are the items that a record names (created by a run, or taken
-	// on by a sweep), with what the records say of them.
+	runs []*runRecord
+	// items are the items that a record names (created by a run, taken on
+	// by a sweep, or settled), with what the records say of them.
 	items map[Item]*recordedItem
+}
+
+// runOf returns the run whose marker is m, and how many runs have it.
+func (rs *recordSet) runOf(m Marker) (*runRecord, int) {
+	var found *runRecord
+	n := 0
+	for _, r := range rs.runs {
+		if sameMarker(r.marker, m) {
+			found = r
+			n++
+		}
+	}
+	return found, n
 }
 
 // recordedItem is what the records say of one item.
@@ -50,21 +65,26 @@ type runRecord struct {
 	// ended is true when the last line is a well-formed end line.
 	ended bool
 	// announced counts, by kind, the creations announced before they were
-	// sent; settled counts the ones whose result is known (a number, or a
-	// creation that a complete search showed was not made).
+	// sent; settled counts the ones whose result is known: a number, a
+	// creation refused in the fixed form, or a settled line of a later run.
 	announced map[Kind]int
 	settled   map[Kind]int
 }
 
-// LoadRecords reads every <root>/<folder>/run.txt, in the order of the
+// unsettled reports whether a creation of kind k of r has no known result.
+func (r *runRecord) unsettled(k Kind) bool { return r.announced[k] > r.settled[k] }
+
+// loadRecords reads every <root>/<folder>/run.txt, in the order of the
 // folders (their start times). A missing root is no record at all. A folder
 // without run.txt is skipped. A run without a marker created nothing, but its
-// sweep lines still count. A last line without its newline (a run killed
-// while it wrote) is ignored. Any other line that this package does not
-// write is an error. For each item, the latest line about it wins: a
-// "recovered" line is undone by a later "swept" or "unrecovered" line.
-func LoadRecords(root string) (*Records, error) {
-	rs := &Records{items: map[Item]*recordedItem{}}
+// sweep and settled lines still count. A last line without its newline (a
+// run killed while it wrote) is ignored. Any other line that this package
+// does not write is an error. For each item, the latest line about it wins:
+// a "recovered" line is undone by a later "swept", "settled" or
+// "unrecovered" line. A settled line settles the creation of the runs before
+// it that have its marker (parseSettled).
+func loadRecords(root string) (*recordSet, error) {
+	rs := &recordSet{items: map[Item]*recordedItem{}}
 	entries, err := os.ReadDir(root)
 	if isNotExist(err) {
 		return rs, nil
@@ -119,7 +139,7 @@ func readRunFile(path string) ([]byte, error) {
 
 // note records that the records give it the marker m and that it is taken
 // (not recovered) as of this line.
-func (rs *Records) note(it Item, m Marker) {
+func (rs *recordSet) note(it Item, m Marker) {
 	ri, ok := rs.items[it]
 	if !ok {
 		rs.items[it] = &recordedItem{marker: m}
@@ -133,15 +153,15 @@ func (rs *Records) note(it Item, m Marker) {
 
 // setRecovered records the latest recovery state of it, when the records
 // name it.
-func (rs *Records) setRecovered(it Item, recovered bool) {
+func (rs *recordSet) setRecovered(it Item, recovered bool) {
 	if ri, ok := rs.items[it]; ok {
 		ri.recovered = recovered
 	}
 }
 
 // parseRun reads the lines of one run.txt into rs and returns the run.
-func (rs *Records) parseRun(data []byte) (runRecord, error) {
-	r := runRecord{announced: map[Kind]int{}, settled: map[Kind]int{}}
+func (rs *recordSet) parseRun(data []byte) (*runRecord, error) {
+	r := &runRecord{announced: map[Kind]int{}, settled: map[Kind]int{}}
 	text := string(data)
 	if i := strings.LastIndexByte(text, '\n'); i < len(text)-1 {
 		// The last line was cut short: ignore it.
@@ -159,13 +179,13 @@ func (rs *Records) parseRun(data []byte) (runRecord, error) {
 		case f[0] == lineMarker && len(f) == 2:
 			m, err := ParseMarker(f[1])
 			if err != nil || !r.marker.IsZero() {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			r.marker = m
 		case f[0] == lineCreating && len(f) == 2, f[0] == lineNotCreated && len(f) == 2:
 			k, ok := parseKind(f[1])
 			if !ok || r.marker.IsZero() {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			if f[0] == lineCreating {
 				r.announced[k]++
@@ -175,7 +195,7 @@ func (rs *Records) parseRun(data []byte) (runRecord, error) {
 		case f[0] == lineCreated && len(f) == 3:
 			it, ok := parseItem(f[1], f[2])
 			if !ok || r.marker.IsZero() {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			r.settled[it.Kind]++
 			rs.note(it, r.marker)
@@ -183,39 +203,70 @@ func (rs *Records) parseRun(data []byte) (runRecord, error) {
 			it, ok := parseItem(f[1], f[2])
 			m, err := ParseMarker(f[3])
 			if !ok || err != nil {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			rs.note(it, m)
+		case f[0] == lineSettled && len(f) == 4:
+			if err := rs.parseSettled(f[1], f[2], f[3]); err != nil {
+				return nil, err
+			}
 		case f[0] == lineRecovered && len(f) == 3:
 			it, ok := parseItem(f[1], f[2])
 			if !ok {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			rs.setRecovered(it, true)
 		case f[0] == lineUnrecovered && len(f) == 4:
 			it, ok := parseItem(f[1], f[2])
 			if _, fok := parseFailure(f[3]); !ok || !fok {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			rs.setRecovered(it, false)
 		case f[0] == lineEnd && len(f) == 3:
 			if _, ok := parseEnd(f[1]); !ok {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			if _, err := time.Parse(time.RFC3339, f[2]); err != nil {
-				return runRecord{}, errRecords
+				return nil, errRecords
 			}
 			lastWasEnd = true
 		case f[0] == lineStage, f[0] == lineVersion, f[0] == lineCount, f[0] == lineVerdict, f[0] == lineCleanup:
 			// Kept for the reader; the sweep does not need them.
 		default:
-			return runRecord{}, errRecords
+			return nil, errRecords
 		}
 	}
 	// An end line counts only as the last line: lines after it mean that
 	// something still wrote to the record.
 	r.ended = lastWasEnd
 	return r, nil
+}
+
+// parseSettled reads a settled line: the kind, the marker of the earlier run
+// whose creation it settles, and the number of the item or settledNone. The
+// creation of that kind of every earlier run with the marker is settled. The
+// item, when there is one, is an item of the records with that marker. A
+// line whose run is not among the earlier records (its folder was removed)
+// settles nothing, but still names the item.
+func (rs *recordSet) parseSettled(kind, marker, last string) error {
+	k, ok := parseKind(kind)
+	m, err := ParseMarker(marker)
+	if !ok || err != nil {
+		return errRecords
+	}
+	if last != settledNone {
+		it, ok := parseItem(kind, last)
+		if !ok {
+			return errRecords
+		}
+		rs.note(it, m)
+	}
+	for _, r := range rs.runs {
+		if sameMarker(r.marker, m) {
+			r.settled[k] = r.announced[k]
+		}
+	}
+	return nil
 }
 
 // parseItem reads a kind and a positive number.

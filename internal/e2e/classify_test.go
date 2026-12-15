@@ -117,8 +117,8 @@ func TestPermission403Groups(t *testing.T) {
 
 // TestJudge: the verdict of the run is decided in one place (§3.8).
 func TestJudge(t *testing.T) {
-	ok := VerdictInput{ToolListPassed: true, ProbePassed: true}
-	with := func(in VerdictInput, rows ...Outcome) VerdictInput {
+	ok := verdictInput{ToolListPassed: true, ProbePassed: true}
+	with := func(in verdictInput, rows ...Outcome) verdictInput {
 		for _, o := range rows {
 			in.Rows = append(in.Rows, RowResult{Step: StepIssueGet, Outcome: o})
 		}
@@ -126,23 +126,23 @@ func TestJudge(t *testing.T) {
 	}
 	tests := []struct {
 		name string
-		in   VerdictInput
+		in   verdictInput
 		want Verdict
 	}{
 		{"success", with(ok, OutcomeOK, OutcomeExpectedRejection), VerdictSuccess},
 		{"unfixable 403 and skipped rows only", with(ok, OutcomeOK, OutcomeUnfixable403, OutcomeNotRun), VerdictSuccess},
-		{"tools/list", VerdictInput{ProbePassed: true}, VerdictStopped},
-		{"probe", VerdictInput{ToolListPassed: true}, VerdictStopped},
-		{"stopped", VerdictInput{ToolListPassed: true, ProbePassed: true, Stopped: true}, VerdictStopped},
-		{"unrecovered wins", with(VerdictInput{Unrecovered: 1}, OutcomeUnexpected), VerdictUnrecovered},
-		{"unrecovered on a success", with(VerdictInput{ToolListPassed: true, ProbePassed: true, Unrecovered: 1}, OutcomeOK), VerdictUnrecovered},
+		{"tools/list", verdictInput{ProbePassed: true}, VerdictStopped},
+		{"probe", verdictInput{ToolListPassed: true}, VerdictStopped},
+		{"stopped", verdictInput{ToolListPassed: true, ProbePassed: true, Stopped: true}, VerdictStopped},
+		{"unrecovered wins", with(verdictInput{Unrecovered: 1}, OutcomeUnexpected), VerdictUnrecovered},
+		{"unrecovered on a success", with(verdictInput{ToolListPassed: true, ProbePassed: true, Unrecovered: 1}, OutcomeOK), VerdictUnrecovered},
 		{"unexpected", with(ok, OutcomeOK, OutcomeUnexpected), VerdictFailed},
 		{"unexpected before 403", with(ok, OutcomePermission403, OutcomeUnexpected), VerdictFailed},
 		{"permission 403", with(ok, OutcomeOK, OutcomePermission403), VerdictPermission403},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Judge(tt.in)
+			got := judge(tt.in)
 			if got != tt.want {
 				t.Errorf("Judge = %v, want %v", got, tt.want)
 			}
@@ -207,7 +207,7 @@ func TestTargetIsPinned(t *testing.T) {
 	h.fake.add(&fakeItem{kind: KindPull, number: 77, title: m.title("fork"), headRepo: "someone/elsewhere"})
 	h.openGate()
 	ctx := context.Background()
-	h.s.Sweep(ctx, h.records(), nil)
+	h.s.Sweep(ctx, nil)
 
 	h2 := newHarness(t)
 	h2.fake.noise = h.fake.noise

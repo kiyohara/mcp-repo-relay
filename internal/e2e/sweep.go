@@ -38,6 +38,18 @@ const (
 	// BlockRecordWrite means that the record could not take the line that
 	// names an item before it is touched; nothing more is touched.
 	BlockRecordWrite
+	// BlockRecordsUnreadable means that the records of the worktree could
+	// not be read (a line this package does not write, a file that is not a
+	// regular file): the sweep cannot tell what is whose.
+	BlockRecordsUnreadable
+	// BlockMarkerReused means that two runs of the records have the same
+	// marker: the sweep cannot tell which run an item is of.
+	BlockMarkerReused
+	// BlockRecoveryUnverified means that the recovery of a candidate that
+	// passed found, on its own reads, an item that is not the one checked
+	// (another marker, another repository, an answer that cannot be read):
+	// the sweep touches nothing more.
+	BlockRecoveryUnverified
 )
 
 var blockNames = map[BlockReason]string{
@@ -50,6 +62,10 @@ var blockNames = map[BlockReason]string{
 	BlockMarkerSearch:   "marker-search",
 	BlockGateClosed:     "gate-closed",
 	BlockRecordWrite:    "record-write",
+
+	BlockRecordsUnreadable:  "records-unreadable",
+	BlockMarkerReused:       "marker-reused",
+	BlockRecoveryUnverified: "recovery-unverified",
 }
 
 // String returns the fixed word of the reason.
@@ -104,17 +120,26 @@ type candidate struct {
 	// right). An item that only a list found and that the get shows closed
 	// is left alone.
 	recorded bool
+	// settles is set for an item that the marker of a run with an unsettled
+	// creation found: the sweep writes a settled line for it (in place of
+	// the swept line) before it touches it.
+	settles bool
 }
 
-// Sweep runs row 0, the sweep of what earlier runs left (§3.9):
+// Sweep runs row 0, the sweep of what earlier runs left (§3.9). It reads the
+// records of the worktree itself, at its start (the root of the journal of
+// the session; the folder of this run is one of them):
 //
 //  1. It gathers the candidates: the items that the records name whose
 //     latest state is not recovered; the items that a record's marker finds
-//     when the record has a creation without its number; the open issues
-//     with Label; and the open pull requests, of any base, whose head ref is
-//     HeadBranch, whose title starts with the marker prefix, or that have
-//     Label. Every list is read to its end. Two different markers for one
-//     item in the records stop the sweep.
+//     when the record has a creation without its number and no settled line;
+//     the open issues with Label; and the open pull requests, of any base,
+//     whose head ref is HeadBranch, whose title starts with the marker
+//     prefix, or that have Label. Every list is read to its end. Records
+//     that cannot be read, two runs with one marker, and two different
+//     markers for one item in the records stop the sweep. A candidate that
+//     the records name keeps their marker, recovered or not: it must have
+//     that marker again.
 //  2. It reads every candidate again (get) and checks it: the E2E
 //     repository (for a pull request, head and base in it, refs HeadBranch
 //     and BaseBranch), a marker at the start of the title that is exactly a
@@ -125,23 +150,40 @@ type candidate struct {
 //  3. When one candidate fails, it closes nothing: it returns every failure
 //     and halts the run (no write at all after it).
 //  4. Only when every candidate passed does it start the first write: for
-//     each one, it writes the item and its marker to the record, then
-//     recovers it (§3.9: pending review, label, close, three re-reads).
+//     each one, it writes the item and its marker to the record (a settled
+//     line for an item that a marker of an unsettled creation found, a swept
+//     line for the others), then recovers it (§3.9: pending review, label,
+//     close, three re-reads). When a recovery finds that the item is not the
+//     one it checked (BlockRecoveryUnverified), the sweep touches nothing
+//     more and halts the run.
 //
 // It runs after rows 1 and 1a; before that, or after the gate failed, it
 // reads nothing and halts the run.
-func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) SweepResult {
+func (s *Session) Sweep(ctx context.Context, named []Marker) SweepResult {
 	var res SweepResult
-	if recs == nil || !s.writesOpen(PurposeRecovery) {
-		res.Blocked = append(res.Blocked, SweepBlock{Reason: BlockGateClosed})
+	stop := func(b SweepBlock) SweepResult {
+		res.Blocked = append(res.Blocked, b)
 		s.halt()
 		return res
+	}
+	if !s.writesOpen(PurposeRecovery) {
+		return stop(SweepBlock{Reason: BlockGateClosed})
+	}
+	recs, err := loadRecords(s.journal.recordsRoot())
+	if err != nil {
+		return stop(SweepBlock{Reason: BlockRecordsUnreadable})
 	}
 
 	var recorded, ended []Marker
 	for _, r := range recs.runs {
+		if hasMarker(recorded, r.marker) {
+			res.Blocked = append(res.Blocked, SweepBlock{Reason: BlockMarkerReused, TitleMarker: r.marker.String()})
+			continue
+		}
 		recorded = append(recorded, r.marker)
-		if r.ended {
+	}
+	for _, r := range recs.runs {
+		if r.ended && !hasMarker(ended, r.marker) {
 			ended = append(ended, r.marker)
 		}
 	}
@@ -150,9 +192,22 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 			ended = append(ended, m)
 		}
 	}
+	if len(res.Blocked) > 0 {
+		s.halt()
+		return res
+	}
 
 	cands := map[Item]candidate{}
 	add := func(c candidate) {
+		// An item that the records name has their marker, whatever found
+		// it, and even when the records say it was recovered.
+		if ri, ok := recs.items[c.item]; ok {
+			if !c.want.IsZero() && !sameMarker(c.want, ri.marker) {
+				res.Blocked = append(res.Blocked, SweepBlock{Item: c.item, Reason: BlockMarkerMismatch})
+				return
+			}
+			c.want = ri.marker
+		}
 		old, ok := cands[c.item]
 		switch {
 		case !ok:
@@ -160,6 +215,8 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 		case !c.want.IsZero() && !old.want.IsZero() && !sameMarker(c.want, old.want):
 			res.Blocked = append(res.Blocked, SweepBlock{Item: c.item, Reason: BlockMarkerMismatch})
 		case !c.want.IsZero():
+			c.recorded = c.recorded || old.recorded
+			c.settles = c.settles || old.settles
 			cands[c.item] = c
 		}
 	}
@@ -181,7 +238,7 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 	}
 	for _, r := range recs.runs {
 		for _, k := range []Kind{KindIssue, KindPull} {
-			if r.announced[k] <= r.settled[k] {
+			if !r.unsettled(k) {
 				continue
 			}
 			it, hits, err := s.findByMarker(ctx, k, r.marker)
@@ -192,7 +249,7 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 			if ri, ok := recs.items[it]; ok && ri.recovered && sameMarker(ri.marker, r.marker) {
 				continue
 			}
-			add(candidate{item: it, want: r.marker, recorded: true})
+			add(candidate{item: it, want: r.marker, recorded: true, settles: true})
 		}
 	}
 
@@ -242,15 +299,27 @@ func (s *Session) Sweep(ctx context.Context, recs *Records, named []Marker) Swee
 	// 4. Every candidate passed: write each to the record, then recover it.
 	for _, it := range touch {
 		m := closable[it]
-		if err := s.journal.swept(it, m); err != nil {
-			res.Blocked = append(res.Blocked, SweepBlock{Item: it, Reason: BlockRecordWrite})
-			s.halt()
-			return res
+		var werr error
+		if cands[it].settles {
+			werr = s.journal.settled(it.Kind, m, &it)
+		} else {
+			werr = s.journal.swept(it, m)
+		}
+		if werr != nil {
+			return stop(SweepBlock{Item: it, Reason: BlockRecordWrite})
 		}
 		s.track(it, m)
-		if f := s.recoverItem(ctx, it, m); f == FailureNone {
+		f := s.recoverItem(ctx, it, m)
+		switch f {
+		case FailureNone:
 			res.Recovered = append(res.Recovered, it)
-		} else {
+		case FailureUnverified:
+			// The item changed under the sweep (its marker, its
+			// repository) or cannot be read: what was checked in step 2
+			// no longer holds for it, and maybe not for the others.
+			res.Unrecovered = append(res.Unrecovered, it)
+			return stop(SweepBlock{Item: it, Reason: BlockRecoveryUnverified})
+		default:
 			res.Unrecovered = append(res.Unrecovered, it)
 		}
 	}
@@ -284,27 +353,37 @@ func (s *Session) checkCandidate(ctx context.Context, c candidate, recorded, end
 		return Marker{}, true, nil
 	}
 	m, ok := titleMarker(v.title)
-	switch {
-	case !ok:
+	if !ok {
 		return Marker{}, false, block(BlockNoMarker, Marker{})
-	case !hasMarker(recorded, m):
-		return Marker{}, false, block(BlockUnknownMarker, m)
-	case !hasMarker(ended, m):
-		return Marker{}, false, block(BlockRunNotEnded, m)
-	case !c.want.IsZero() && !sameMarker(m, c.want):
-		return Marker{}, false, block(BlockMarkerMismatch, m)
 	}
-	return m, false, nil
+	saved, known := findMarker(recorded, m)
+	switch {
+	case !known:
+		return Marker{}, false, block(BlockUnknownMarker, m)
+	case !hasMarker(ended, saved):
+		return Marker{}, false, block(BlockRunNotEnded, saved)
+	case !c.want.IsZero() && !sameMarker(saved, c.want):
+		return Marker{}, false, block(BlockMarkerMismatch, saved)
+	}
+	// The marker that goes on is the one of the records that the title
+	// matched, not the text of the answer.
+	return saved, false, nil
 }
 
 // hasMarker reports whether list has m (sameMarker: the whole text).
 func hasMarker(list []Marker, m Marker) bool {
+	_, ok := findMarker(list, m)
+	return ok
+}
+
+// findMarker returns the element of list that is the same marker as m.
+func findMarker(list []Marker, m Marker) (Marker, bool) {
 	for _, x := range list {
 		if sameMarker(x, m) {
-			return true
+			return x, true
 		}
 	}
-	return false
+	return Marker{}, false
 }
 
 // listOpenIssues reads every page of the open issues with Label. A page

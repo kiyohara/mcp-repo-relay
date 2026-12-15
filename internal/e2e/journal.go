@@ -23,8 +23,11 @@ import (
 //     marker, and version strings that pass a form (anything else is
 //     "unknown"). The marker is saved before the first creation, each
 //     creation is announced before it is sent (§3.5), and an item that the
-//     sweep takes on is written, with its marker, before it is touched.
-//     The end line is the last line; nothing is appended after it.
+//     sweep takes on is written, with its marker, before it is touched. A
+//     creation of an earlier run whose result was not known is settled by a
+//     "settled" line (settle.go). The end line is the last line; nothing is
+//     appended after it. The verdict counts only with the end line after it:
+//     a run.txt with a verdict and no end line is a run that did not end.
 //   - summary.tsv: one line per call (row, tool, method, purpose, result,
 //     HTTP status, milliseconds, reason), written at the end.
 //
@@ -38,7 +41,10 @@ const (
 	recordDirMode   = 0o700
 	recordFileMode  = 0o600
 	recordTimeFmt   = "20060102T150405Z"
-	formatVersion   = "1"
+	// formatVersion is the form of run.txt. 2 has the marker in the swept
+	// line and the settled line. A record of another version is refused (no
+	// record of version 1 was made outside the tests: no real run has run).
+	formatVersion = "2"
 )
 
 // The first fields of the lines of run.txt.
@@ -50,6 +56,7 @@ const (
 	lineCreated     = "created"
 	lineNotCreated  = "notcreated"
 	lineSwept       = "swept"
+	lineSettled     = "settled"
 	lineRecovered   = "recovered"
 	lineUnrecovered = "unrecovered"
 	lineVersion     = "version"
@@ -68,17 +75,25 @@ var (
 	errMarkerNotSaved = errors.New("the run marker is not saved in the record; nothing is created")
 )
 
-// Journal is the record of one run.
+// Journal is the record of one run. Only CreateJournal makes a usable one,
+// and one Session uses it (NewSession refuses a second).
 type Journal struct {
-	mu  sync.Mutex
-	dir string
-	f   *os.File
-	now func() time.Time
+	mu   sync.Mutex
+	root string
+	dir  string
+	f    *os.File
+	now  func() time.Time
 	// sync makes a file durable; a test replaces it to make it fail.
 	sync func(*os.File) error
 
+	// bound is set when a session took the journal.
+	bound bool
+
 	marker Marker
 	saved  bool
+	// announced are the kinds whose creation this run announced: one of
+	// each per run.
+	announced map[Kind]bool
 	// broken is set when a write failed, and ended when the end line was
 	// written: no line is appended after either.
 	broken bool
@@ -87,13 +102,19 @@ type Journal struct {
 
 // CreateJournal makes the record folder <root>/<now in UTC>/ (mode 0700;
 // root is made when missing) and its run.txt, writes the first line, and
-// syncs the file, the folder and root, so that the folder is on the disk
-// before anything is created. It fails when the folder already exists.
+// syncs the file, the folder, root, and the folder above root when root was
+// made here, so that the folder is on the disk before anything is created.
+// It fails when the folder already exists.
 func CreateJournal(root string, now func() time.Time) (*Journal, error) {
 	return createJournal(root, now, (*os.File).Sync)
 }
 
 func createJournal(root string, now func() time.Time, sync func(*os.File) error) (*Journal, error) {
+	_, err := os.Lstat(root)
+	madeRoot := isNotExist(err)
+	if err != nil && !madeRoot {
+		return nil, errJournal
+	}
 	if err := os.MkdirAll(root, recordDirMode); err != nil {
 		return nil, errJournal
 	}
@@ -105,12 +126,16 @@ func createJournal(root string, now func() time.Time, sync func(*os.File) error)
 	if err != nil {
 		return nil, errJournal
 	}
-	j := &Journal{dir: dir, f: f, now: now, sync: sync}
+	j := &Journal{root: root, dir: dir, f: f, now: now, sync: sync, announced: map[Kind]bool{}}
 	if err := j.append(lineFormat, formatVersion); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
-	for _, d := range []string{dir, root} {
+	dirs := []string{dir, root}
+	if madeRoot {
+		dirs = append(dirs, filepath.Dir(root))
+	}
+	for _, d := range dirs {
 		if err := syncDir(d, sync); err != nil {
 			_ = f.Close()
 			return nil, errJournal
@@ -118,6 +143,25 @@ func createJournal(root string, now func() time.Time, sync func(*os.File) error)
 	}
 	return j, nil
 }
+
+// bind marks j as taken by a session. It fails for a journal that
+// CreateJournal did not make, that is closed, or that a session took.
+func (j *Journal) bind() bool {
+	if j == nil {
+		return false
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.f == nil || j.announced == nil || j.bound {
+		return false
+	}
+	j.bound = true
+	return true
+}
+
+// recordsRoot returns the folder of the records of every run (the parent of
+// the folder of this run).
+func (j *Journal) recordsRoot() string { return j.root }
 
 // syncDir syncs the folder d, so that a name made in it is durable.
 func syncDir(d string, sync func(*os.File) error) error {
@@ -204,13 +248,18 @@ func (j *Journal) savedMarker() (Marker, bool) {
 
 // announce writes that an item of kind k is about to be created with the
 // saved marker. It fails, and nothing may be created, unless the marker is
-// saved and the line is durable.
+// saved and the line is durable. A second creation of a kind in one run is
+// refused with errCreatedTwice, and nothing is written.
 func (j *Journal) announce(k Kind) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.announced[k] {
+		return errCreatedTwice
+	}
 	if !j.saved {
 		return errMarkerNotSaved
 	}
+	j.announced[k] = true
 	if err := j.appendLocked(lineCreating, k.String()); err != nil {
 		return errMarkerNotSaved
 	}
@@ -227,6 +276,21 @@ func (j *Journal) notCreated(k Kind) error { return j.append(lineNotCreated, k.S
 // before it touches it.
 func (j *Journal) swept(it Item, m Marker) error {
 	return j.append(lineSwept, it.Kind.String(), strconv.Itoa(it.Number), m.String())
+}
+
+// settledNone is the last field of a settled line that settles a creation
+// as "nothing was made".
+const settledNone = "none"
+
+// settled writes that the creation of kind k announced by the earlier run of
+// marker m is settled: with the item it (whose title has m), or, when it is
+// nil, as nothing made. It is written before the item is touched.
+func (j *Journal) settled(k Kind, m Marker, it *Item) error {
+	last := settledNone
+	if it != nil {
+		last = strconv.Itoa(it.Number)
+	}
+	return j.append(lineSettled, k.String(), m.String(), last)
 }
 
 func (j *Journal) recovered(it Item) error {
@@ -281,12 +345,18 @@ func (j *Journal) stage(st Stage) error {
 
 // Versions are the versions of a run (§3.10). Each is kept only when it has
 // the form of a version (a digest for the image); otherwise run.txt says
-// "unknown".
+// "unknown". The caller reads them itself; this package checks only their
+// form, not where they came from.
 type Versions struct {
-	Relay        string
-	ImageDigest  string
+	// Relay is the version of the relay binary that the run built.
+	Relay string
+	// ImageDigest is the digest of the github-mcp-server image that the
+	// run pinned.
+	ImageDigest string
+	// DockerServer is the server version that `docker version` reported.
 	DockerServer string
-	Op           string
+	// Op is the version that `op --version` reported.
+	Op string
 }
 
 var (
@@ -405,6 +475,9 @@ func (c Cleanup) String() string {
 	return "unknown"
 }
 
+// valid reports whether c is one of the constants.
+func (c Cleanup) valid() bool { return c >= CleanupDone && c <= CleanupNotConfirmed }
+
 // writeCleanup writes the class of the cleanup.
 func (j *Journal) writeCleanup(c Cleanup) error { return j.append(lineCleanup, c.String()) }
 
@@ -431,11 +504,14 @@ func (e End) String() string {
 	return "unknown"
 }
 
+// valid reports whether e is one of the constants.
+func (e End) valid() bool { return e == EndNormal || e == EndInterrupted }
+
 // writeEnd writes the end line, the last line of run.txt. Only a run with an
 // end line is one whose items the sweep may close without the user naming
 // it (§3.9).
 func (j *Journal) writeEnd(e End) error {
-	if e != EndNormal && e != EndInterrupted {
+	if !e.valid() {
 		return errJournal
 	}
 	j.mu.Lock()
@@ -463,6 +539,10 @@ func (j *Journal) writeSummary(rows []RowResult) error {
 	serr := j.sync(f)
 	cerr := f.Close()
 	if werr != nil || serr != nil || cerr != nil {
+		return errJournal
+	}
+	// The name of the new file is durable only with its folder synced.
+	if err := syncDir(j.dir, j.sync); err != nil {
 		return errJournal
 	}
 	return nil

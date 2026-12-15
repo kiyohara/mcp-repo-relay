@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
@@ -106,7 +107,12 @@ func TestResolveRefusesTestDoubles(t *testing.T) {
 // TestTestDoubleLocations: the constants of resolve.go name the op mock and
 // the fake docker of this repository, where opmock and fakedocker keep them.
 // The tests run with the package folder as the working directory, two
-// levels below the root.
+// levels below the root. The fake docker is looked up by path only
+// (fakedocker.Resolve, which runs nothing): fakedocker.New needs the hook of
+// RunIfChild in TestMain, which would let this test binary act as docker.
+// What this shows is that an executable docker is at fakeDockerRel, in the
+// folder of the fakedocker package; it does not compare with the unexported
+// path that fakedocker itself uses.
 func TestTestDoubleLocations(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -115,8 +121,12 @@ func TestTestDoubleLocations(t *testing.T) {
 	if !sameFile(filepath.Join(root, filepath.FromSlash(opMockRel)), opmock.New(t).Path()) {
 		t.Error("opMockRel is not the op mock of opmock")
 	}
-	if !sameFile(filepath.Join(root, filepath.FromSlash(fakeDockerRel)), fakedocker.New(t).Path()) {
-		t.Error("fakeDockerRel is not the fake docker of fakedocker")
+	dockerPath := filepath.Join(root, filepath.FromSlash(fakeDockerRel))
+	if got, ok := fakedocker.Resolve(filepath.Dir(dockerPath)); !ok || got != dockerPath {
+		t.Error("fakeDockerRel is not an executable docker")
+	}
+	if !strings.HasPrefix(fakeDockerRel, "internal/testutil/fakedocker/") {
+		t.Error("fakeDockerRel is not in the folder of fakedocker")
 	}
 	if _, err := resolveTool("op", []string{"PATH=" + opmock.New(t).BinDir()}, nil, root); !errors.Is(err, errTestDouble) {
 		t.Errorf("the op mock of this repository = %v, want errTestDouble", err)

@@ -51,7 +51,7 @@ func TestRecordHasAllowedFieldsOnly(t *testing.T) {
 		t.Fatal("tools/list with an uncalled method did not pass")
 	}
 	h.s.ProbeAllowlist(ctx, probeRand())
-	h.s.Sweep(ctx, h.records(), nil)
+	h.s.Sweep(ctx, nil)
 	if _, err := h.s.SaveMarker(strings.NewReader("\x02\x02\x02\x02")); err != nil {
 		t.Fatal(err)
 	}
@@ -196,10 +196,10 @@ func TestLoadRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	m2 := testMarker(t, 2)
-	if err := os.WriteFile(filepath.Join(root, "d", runFileName), []byte("format\t1\nmarker\t"+m2.String()+"\ncreating\tissue\ncreated\tiss"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "d", runFileName), []byte("format\t2\nmarker\t"+m2.String()+"\ncreating\tissue\ncreated\tiss"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rs, err := LoadRecords(root)
+	rs, err := loadRecords(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +216,21 @@ func TestLoadRecords(t *testing.T) {
 		t.Error("run d: want an announced issue without its number, not ended")
 	}
 
-	if rs, err := LoadRecords(filepath.Join(root, "missing")); err != nil || len(rs.runs) != 0 {
-		t.Errorf("LoadRecords(missing) = %v; want no records", err)
+	if rs, err := loadRecords(filepath.Join(root, "missing")); err != nil || len(rs.runs) != 0 {
+		t.Errorf("loadRecords(missing) = %v; want no records", err)
+	}
+
+	// A record of format 1 (the old swept line of three fields) is refused,
+	// not read as format 2.
+	old := filepath.Join(t.TempDir(), "records")
+	if err := os.MkdirAll(filepath.Join(old, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "x", runFileName), []byte("format\t1\nswept\tissue\t5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRecords(old); !errors.Is(err, errRecords) {
+		t.Errorf("loadRecords of format 1 = %v, want errRecords", err)
 	}
 
 	for i, bad := range [][]string{
@@ -233,11 +246,17 @@ func TestLoadRecords(t *testing.T) {
 		{"swept\tissue\t5"},
 		{"swept\tissue\t5\tnot-a-marker"},
 		{"unrecovered\tissue\t5\tmaybe"},
+		{"settled\tissue\t" + m.String()},
+		{"settled\tissue\tnot-a-marker\t5"},
+		{"settled\tcommit\t" + m.String() + "\t5"},
+		{"settled\tissue\t" + m.String() + "\t0"},
+		{"settled\tissue\t" + m.String() + "\t05"},
+		{"settled\tissue\t" + m.String() + "\tnothing"},
 	} {
 		dir := filepath.Join(t.TempDir(), "records")
 		writeRecord(t, dir, "x", bad...)
-		if _, err := LoadRecords(dir); !errors.Is(err, errRecords) {
-			t.Errorf("LoadRecords of bad record %d = %v, want errRecords", i, err)
+		if _, err := loadRecords(dir); !errors.Is(err, errRecords) {
+			t.Errorf("loadRecords of bad record %d = %v, want errRecords", i, err)
 		}
 	}
 
@@ -247,14 +266,61 @@ func TestLoadRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "elsewhere.txt")
-	if err := os.WriteFile(target, []byte("format\t1\n"), 0o600); err != nil {
+	if err := os.WriteFile(target, []byte("format\t2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, filepath.Join(dir, "x", runFileName)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadRecords(dir); err == nil {
-		t.Error("LoadRecords followed a symbolic link")
+	if _, err := loadRecords(dir); err == nil {
+		t.Error("loadRecords followed a symbolic link")
+	}
+}
+
+// TestRecordsSettled: a settled line settles the unsettled creation of the
+// earlier run of its marker, with a number (the item is then an item of the
+// records with that marker) or with none.
+func TestRecordsSettled(t *testing.T) {
+	m := testMarker(t, 1)
+	unresolved := []string{"marker\t" + m.String(), "creating\tissue", "creating\tpr", endLine}
+	root := filepath.Join(t.TempDir(), "records")
+	writeRecord(t, root, "a", unresolved...)
+	writeRecord(t, root, "b", "settled\tissue\t"+m.String()+"\t7", endLine)
+	rs, err := loadRecords(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rs.runs[0]
+	if r.unsettled(KindIssue) || !r.unsettled(KindPull) {
+		t.Errorf("issue unsettled %v, pull unsettled %v; want false, true", r.unsettled(KindIssue), r.unsettled(KindPull))
+	}
+	if ri := rs.items[Item{KindIssue, 7}]; ri == nil || !sameMarker(ri.marker, m) || ri.recovered {
+		t.Error("issue #7: want it with the marker of run a, not recovered")
+	}
+
+	writeRecord(t, root, "c", "settled\tpr\t"+m.String()+"\tnone", endLine)
+	rs, err = loadRecords(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs.runs[0].unsettled(KindPull) {
+		t.Error("the pull request is unsettled after a settled none line")
+	}
+	if len(rs.items) != 1 {
+		t.Errorf("items = %d, want 1 (none names no item)", len(rs.items))
+	}
+
+	// A settled line before the run of its marker (another order of the
+	// folders) settles nothing.
+	root2 := filepath.Join(t.TempDir(), "records")
+	writeRecord(t, root2, "a", "settled\tissue\t"+m.String()+"\tnone", endLine)
+	writeRecord(t, root2, "b", unresolved...)
+	rs, err = loadRecords(root2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rs.runs[0].unsettled(KindIssue) {
+		t.Error("a settled line of an earlier folder settled a later run")
 	}
 }
 
@@ -292,7 +358,7 @@ func TestRecordsLatestStateWins(t *testing.T) {
 			for i, lines := range tt.recs {
 				writeRecord(t, root, "r"+itoa(i), lines...)
 			}
-			rs, err := LoadRecords(root)
+			rs, err := loadRecords(root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,7 +389,7 @@ func TestRecordsEndMustBeLast(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "records")
 			writeRecord(t, root, "x", tt.lines...)
-			rs, err := LoadRecords(root)
+			rs, err := loadRecords(root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -367,7 +433,8 @@ func TestCreateJournalSyncsFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = j.Close() }()
-	for _, want := range []string{filepath.Join(j.Dir(), runFileName), j.Dir(), root} {
+	// root was made here: the folder above it is synced too.
+	for _, want := range []string{filepath.Join(j.Dir(), runFileName), j.Dir(), root, filepath.Dir(root)} {
 		if !slices.Contains(synced, want) {
 			t.Errorf("%s was not synced", filepath.Base(want))
 		}

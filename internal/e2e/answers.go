@@ -22,17 +22,112 @@ package e2e
 // on an answer that shows them.
 //
 // The readers return verdicts (matches, closed, labeled), numbers and fixed
-// classes. A string of an answer leaves this file only as a title marker
-// (checked against the records, never written there) or as the cursor of
-// the next page of a list.
+// classes. A string of an answer leaves this file only as a title, whose
+// marker the callers compare with the markers of the records (what they
+// keep and write is the marker of the record that it matched, never the
+// text of the answer), or as the cursor of the next page of a list.
+//
+// Every JSON answer is read by decodeJSON, which refuses what a reader could
+// take two ways: an object with the same key twice, two keys that differ only
+// in case, or a key that differs only in case from a name that a reader
+// reads.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
 )
+
+// strictNames are the names of the fields that the readers read. An object
+// with a key that is one of them in another case is refused: the reader
+// would not see it, and a decoder that ignores case would.
+var strictNames = []string{
+	"state", "labels", "name", "number", "html_url", "url", "title", "head",
+	"base", "ref", "repo", "full_name", "pageInfo", "hasNextPage",
+	"endCursor", "total_count", "incomplete_results", "items", "issues",
+	"tools", "nextCursor", "inputSchema", "properties", "enum", "id", "body",
+	"comments", "workflows", "workflow_runs", "path", "status", "jobs",
+	"artifacts",
+}
+
+// decodeJSON reads text as one JSON value: objects as map[string]any, arrays
+// as []any, numbers as float64. It fails on anything that is not one whole
+// JSON value, on an object with two keys that are equal when case is
+// ignored, and on a key that is one of strictNames in another case.
+func decodeJSON(text []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(text))
+	v, err := decodeValue(dec)
+	if err != nil {
+		return nil, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return v, true
+}
+
+func decodeValue(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch d {
+	case '{':
+		obj := map[string]any{}
+		folded := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			k, ok := kt.(string)
+			if !ok {
+				return nil, errUnreadable
+			}
+			low := strings.ToLower(k)
+			if folded[low] {
+				return nil, errUnreadable
+			}
+			folded[low] = true
+			for _, name := range strictNames {
+				if k != name && strings.EqualFold(k, name) {
+					return nil, errUnreadable
+				}
+			}
+			v, err := decodeValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			obj[k] = v
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return obj, nil
+	case '[':
+		list := []any{}
+		for dec.More() {
+			v, err := decodeValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			list = append(list, v)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+	return nil, errUnreadable
+}
 
 // errUnreadable is the error of every reader: the answer does not have the
 // fields in the expected form. It quotes nothing of the answer.
@@ -46,8 +141,9 @@ var errUnreadable = errors.New("the answer does not have the expected fields")
 //
 // The whole text must have this form, the request must name the E2E
 // repository, and the list of field errors must be empty. A status quoted
-// anywhere else in a text is not read.
-var toolErrorPattern = regexp.MustCompile(`^[a-z][a-z ]{0,80}: (?:GET|POST|PATCH|PUT|DELETE) https://api\.github\.com/repos/` +
+// anywhere else in a text is not read. The HTTP method is kept: "there is
+// no such item" is read only from a GET.
+var toolErrorPattern = regexp.MustCompile(`^[a-z][a-z ]{0,80}: (GET|POST|PATCH|PUT|DELETE) https://api\.github\.com/repos/` +
 	regexp.QuoteMeta(fullName) + `(/[A-Za-z0-9_./-]{0,200})?: ([1-5][0-9][0-9]) ([A-Za-z][A-Za-z .]{0,80}) \[\]$`)
 
 // The messages of GitHub that the harness tells apart [guess]. A 403 is a
@@ -60,33 +156,53 @@ const (
 
 // toolError is what the harness reads of a tool error of the fixed form.
 type toolError struct {
+	// method is the HTTP method of the request.
+	method string
 	// status is the HTTP status.
 	status int
 	// path is the path of the request below the repository ("/pulls/7").
 	path string
-	// notFound is a 404 with notFoundMessage; permission is a 403 with
-	// permissionMessage.
+	// notFound is a 404 with notFoundMessage on a GET; permission is a 403
+	// with permissionMessage.
 	notFound   bool
 	permission bool
 }
 
 // readToolError reads the text of a tool error. ok is false when the text is
-// not of the fixed form: its status is then not known.
+// not of the fixed form: its status is then not known. The errors of the
+// tools that go through GraphQL (list_issues, for one) do not name a REST
+// request and are not of this form [guess]: they are never read as a 403 of
+// a permission or as "not there", and their rows are unexpected failures.
 func readToolError(text string) (toolError, bool) {
 	m := toolErrorPattern.FindStringSubmatch(text)
 	if m == nil {
 		return toolError{}, false
 	}
-	status, err := strconv.Atoi(m[2])
+	status, err := strconv.Atoi(m[3])
 	if err != nil {
 		return toolError{}, false
 	}
 	return toolError{
+		method:     m[1],
 		status:     status,
-		path:       m[1],
-		notFound:   status == 404 && m[3] == notFoundMessage,
-		permission: status == 403 && m[3] == permissionMessage,
+		path:       m[2],
+		notFound:   m[1] == "GET" && status == 404 && m[4] == notFoundMessage,
+		permission: status == 403 && m[4] == permissionMessage,
 	}, true
+}
+
+// isClearRefusal reports whether te refuses the creation of kind k in a way
+// that shows that nothing was made [guess, as the form]: the POST of the
+// creation itself (to /issues or /pulls of the E2E repository) answered with
+// the 403 of a missing permission of the PAT. Every other error (another
+// status, a 5xx or a timeout that may come after GitHub created the item, a
+// text of another form) leaves the creation unresolved (§3.5).
+func isClearRefusal(k Kind, te toolError) bool {
+	path := "/issues"
+	if k == KindPull {
+		path = "/pulls"
+	}
+	return te.method == "POST" && te.path == path && te.permission
 }
 
 // mergeRefusal is the message of the refusal of merge_pull_request, a tool
@@ -94,28 +210,32 @@ func readToolError(text string) (toolError, bool) {
 // measurement of v2.3.0: -32602 unknown tool "merge_pull_request"].
 const mergeRefusal = `unknown tool "merge_pull_request"`
 
-// isMergeRefusal reports whether e is the refusal of merge_pull_request as a
-// tool that is not in the list: code -32602 and exactly mergeRefusal.
-func isMergeRefusal(e *RPCError) bool {
-	return e != nil && e.Code == codeInvalidParams && e.Message == mergeRefusal
+// isMergeRefusal reports whether r is the refusal of merge_pull_request as a
+// tool that is not in the list: a JSON-RPC error of code -32602 and exactly
+// mergeRefusal, and nothing of a result besides it (an answer with both is
+// not one answer, and is not read as a refusal).
+func isMergeRefusal(r Reply) bool {
+	e := r.RPCError
+	return e != nil && !r.IsError && r.Text == "" && e.Code == codeInvalidParams && e.Message == mergeRefusal
 }
 
 // parseObject reads text as a JSON object; null and every other value fail.
 func parseObject(text string) (map[string]any, bool) {
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(text), &obj); err != nil || obj == nil {
+	v, ok := decodeJSON([]byte(text))
+	if !ok {
 		return nil, false
 	}
-	return obj, true
+	obj, ok := v.(map[string]any)
+	return obj, ok
 }
 
 // parseArray reads text as a JSON array; null and every other value fail.
 func parseArray(text string) ([]any, bool) {
-	var raw any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+	v, ok := decodeJSON([]byte(text))
+	if !ok {
 		return nil, false
 	}
-	list, ok := raw.([]any)
+	list, ok := v.([]any)
 	return list, ok
 }
 
@@ -244,8 +364,8 @@ func hasLabel(raw any) (bool, error) {
 // readLabels reads the answer of issue_read get_labels: a list of labels, or
 // an object with the list in "labels".
 func readLabels(text string) (bool, error) {
-	var raw any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+	raw, ok := decodeJSON([]byte(text))
+	if !ok {
 		return false, errUnreadable
 	}
 	if obj, ok := raw.(map[string]any); ok {
@@ -518,8 +638,8 @@ func readIDs(text, key string) ([]int64, error) {
 // 17): a list of comments with id and body, or an object with the list in
 // "comments". No comment, or more than one, is unreadable.
 func readReviewCommentID(text, body string) (int64, error) {
-	var raw any
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
+	raw, ok := decodeJSON([]byte(text))
+	if !ok {
 		return 0, errUnreadable
 	}
 	if obj, ok := raw.(map[string]any); ok {

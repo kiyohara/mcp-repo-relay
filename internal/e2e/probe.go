@@ -59,7 +59,7 @@ const (
 // included.
 func (s *Session) ProbeAllowlist(ctx context.Context, rnd io.Reader) ProbeResult {
 	s.mu.Lock()
-	allowed := !s.probeRan && s.toolListRan && s.toolListPassed && !s.gateFailed && !s.finished
+	allowed := !s.probeRan && s.toolListRan && s.toolListPassed && s.mergeMayGoLocked()
 	s.probeRan = true
 	s.mu.Unlock()
 	if !allowed {
@@ -99,13 +99,29 @@ func (s *Session) probe(ctx context.Context, rnd io.Reader) ProbeResult {
 		return ProbeNotRun
 	}
 
+	// Right before the merge is sent: the gate must not have failed, and the
+	// run must not have stopped, halted or ended, in the meantime too (a
+	// sweep or a Stop called before the probe, or while the get was out).
+	s.mu.Lock()
+	mayGo := s.mergeMayGoLocked()
+	s.mu.Unlock()
+	if !mayGo {
+		s.tracker.skip(StepProbeMerge, ReasonStopped)
+		return ProbeNotRun
+	}
 	a, err = args(StepProbeMerge, &missing, nil)
 	if err != nil {
 		return ProbeFailed
 	}
 	r, o, err = s.call(ctx, StepProbeMerge, PurposeTest, a)
-	if err != nil || o != OutcomeExpectedRejection || !isMergeRefusal(r.RPCError) {
+	if err != nil || o != OutcomeExpectedRejection || !isMergeRefusal(r) {
 		return ProbeFailed
 	}
 	return ProbePassed
+}
+
+// mergeMayGoLocked reports whether the probe may send its calls: the gate
+// has not failed and the run has not stopped, halted or ended. s.mu is held.
+func (s *shared) mergeMayGoLocked() bool {
+	return !s.gateFailed && !s.stopped && !s.halted && !s.finished
 }

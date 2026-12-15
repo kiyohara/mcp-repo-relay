@@ -145,11 +145,21 @@ func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryF
 		}
 	}
 
-	// The three re-reads, each on its own.
+	// The three re-reads, each on its own. The get must show the same item
+	// again (repository, refs, marker): when it does not, the item is not the
+	// one checked, and the caller stops (FailureUnverified). When the get
+	// lists the labels, they must have Label too: two reads that disagree
+	// confirm nothing.
 	if has, err := s.hasLabel(ctx, it); err != nil || !has {
 		return FailureNoLabel
 	}
-	if view, confirmed := s.verify(ctx, getStep(it.Kind), PurposeRecovery, it, m, false); !confirmed || !view.closed {
+	view, confirmed = s.verify(ctx, getStep(it.Kind), PurposeRecovery, it, m, false)
+	switch {
+	case !confirmed:
+		return FailureUnverified
+	case view.labels && !view.labeled:
+		return FailureNoLabel
+	case !view.closed:
 		return FailureNotClosed
 	}
 	if it.Kind == KindPull {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -91,79 +92,128 @@ func createOverride(h *harness, k Kind, create bool, reply Reply, err error) {
 	}
 }
 
+// createParts are what the tests of a creation need, by kind.
+type createParts struct {
+	create func(*Session, context.Context) (*Verified, error)
+	search string // the search tool of the kind
+	path   string // the path of the POST of the creation
+	verb   string // the verb of the tool error
+}
+
+func partsOf(k Kind) createParts {
+	if k == KindPull {
+		return createParts{
+			create: func(s *Session, ctx context.Context) (*Verified, error) { return s.CreatePull(ctx) },
+			search: "search_pull_requests", path: "/pulls", verb: "create pull request",
+		}
+	}
+	return createParts{
+		create: func(s *Session, ctx context.Context) (*Verified, error) { return s.CreateIssue(ctx) },
+		search: "search_issues", path: "/issues", verb: "create issue",
+	}
+}
+
 // TestCreateNotAnswered: every creation that is not answered with a number
 // is settled by a complete search by the marker (A-6): one item gives the
-// number; no item after an error answer is "not created"; anything else
-// stops the run, unresolved, without a "notcreated" line.
+// number; no item after a refusal of the fixed form that shows that nothing
+// was made (the permission 403 of the POST of the creation) is "not
+// created"; anything else (another error, a lost or unreadable answer, a
+// mixed answer, a search that lags behind the creation) stops the run,
+// unresolved, without a "notcreated" line (C-7).
 func TestCreateNotAnswered(t *testing.T) {
-	refused := ghError("create issue", "/issues", 422, "Unprocessable Entity")
-	for _, tt := range []struct {
-		name    string
-		create  bool
-		reply   Reply
-		callErr error
-		dups    int  // other items with the same marker
-		badHits bool // the search answers an incomplete result
-		want    error
-		number  bool // the run takes the number of the item that the search found
-		notCrt  bool // the record says that nothing was created
-	}{
-		{name: "lost, one hit", create: true, callErr: errors.New("broken pipe"), number: true},
-		{name: "lost, two hits", create: true, callErr: errors.New("broken pipe"), dups: 1, want: errCreateUnresolved},
-		{name: "lost, no hit", callErr: errors.New("timeout"), want: errCreateUnresolved},
-		{name: "error, no hit", reply: refused, want: errCreateFailed, notCrt: true},
-		{name: "error, but created", create: true, reply: refused, number: true},
-		{name: "error, incomplete search", reply: refused, badHits: true, want: errCreateUnresolved},
-		{name: "unreadable ok answer, one hit", create: true, reply: Reply{Text: `{"id":"x"}`}, number: true},
-		{name: "unreadable ok answer, no hit", reply: Reply{Text: `null`}, want: errCreateUnresolved},
-		{name: "rpc error, no hit", reply: Reply{RPCError: &RPCError{Code: -32603, Message: "internal"}}, want: errCreateFailed, notCrt: true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			h := newHarness(t)
-			m := h.start()
-			for i := 0; i < tt.dups; i++ {
-				h.fake.add(&fakeItem{kind: KindIssue, number: 50 + i, title: m.title("dup"), labels: []string{Label}})
-			}
-			createOverride(h, KindIssue, tt.create, tt.reply, tt.callErr)
-			if tt.badHits {
-				prev := h.fake.override
-				h.fake.override = func(c fakeCall) (Reply, error, bool) {
-					if c.tool == "search_issues" {
-						return Reply{Text: `{"total_count":0,"incomplete_results":true,"items":[]}`}, nil, true
+	for _, k := range []Kind{KindIssue, KindPull} {
+		p := partsOf(k)
+		refused := ghError(p.verb, p.path, 422, "Unprocessable Entity")
+		permission := ghError(p.verb, p.path, 403, permissionMessage)
+		for _, tt := range []struct {
+			name    string
+			create  bool
+			reply   Reply
+			callErr error
+			dups    int  // other items with the same marker
+			badHits bool // the search answers an incomplete result
+			lag     bool // the search finds nothing (its index lags behind)
+			want    error
+			number  bool // the run takes the number of the item that the search found
+			notCrt  bool // the record says that nothing was created
+		}{
+			{name: "lost, one hit", create: true, callErr: errors.New("broken pipe"), number: true},
+			{name: "lost, two hits", create: true, callErr: errors.New("broken pipe"), dups: 1, want: errCreateUnresolved},
+			{name: "lost, no hit", callErr: errors.New("timeout"), want: errCreateUnresolved},
+			{name: "error, no hit", reply: refused, want: errCreateUnresolved},
+			{name: "error, but created", create: true, reply: refused, number: true},
+			{name: "error after the creation, search lags", create: true, reply: ghError(p.verb, p.path, 502, "Bad Gateway"), lag: true, want: errCreateUnresolved},
+			{name: "error, incomplete search", reply: refused, badHits: true, want: errCreateUnresolved},
+			{name: "permission 403, no hit", reply: permission, want: errCreateFailed, notCrt: true},
+			{name: "permission 403, but created", create: true, reply: permission, number: true},
+			{name: "permission 403, incomplete search", reply: permission, badHits: true, want: errCreateUnresolved},
+			{name: "permission 403 of a GET", reply: httpError("GET", p.verb, p.path, 403, permissionMessage), want: errCreateUnresolved},
+			{name: "permission 403 of another path", reply: ghError(p.verb, p.path+"/1", 403, permissionMessage), want: errCreateUnresolved},
+			{name: "permission 403 with an rpc error", reply: Reply{IsError: true, Text: permission.Text, RPCError: &RPCError{Code: -32603, Message: "internal"}}, want: errCreateUnresolved},
+			{name: "unreadable ok answer, one hit", create: true, reply: Reply{Text: `{"id":"x"}`}, number: true},
+			{name: "unreadable ok answer, no hit", reply: Reply{Text: `null`}, want: errCreateUnresolved},
+			{name: "rpc error, no hit", reply: Reply{RPCError: &RPCError{Code: -32603, Message: "internal"}}, want: errCreateUnresolved},
+		} {
+			t.Run(k.String()+"/"+tt.name, func(t *testing.T) {
+				h := newHarness(t)
+				m := h.start()
+				for i := 0; i < tt.dups; i++ {
+					h.fake.add(&fakeItem{kind: k, number: 50 + i, title: m.title("dup"), labels: []string{Label}})
+				}
+				createOverride(h, k, tt.create, tt.reply, tt.callErr)
+				if tt.badHits || tt.lag {
+					prev := h.fake.override
+					h.fake.override = func(c fakeCall) (Reply, error, bool) {
+						if c.tool == p.search {
+							return Reply{Text: `{"total_count":0,"incomplete_results":` + strconv.FormatBool(tt.badHits) + `,"items":[]}`}, nil, true
+						}
+						return prev(c)
 					}
-					return prev(c)
 				}
-			}
-			v, err := h.s.CreateIssue(context.Background())
-			if n := h.fake.count("search_issues", ""); n != 1 {
-				t.Errorf("marker searches = %d, want 1", n)
-			}
-			run := h.readFile(runFileName)
-			if tt.number {
-				if err != nil {
-					t.Fatalf("CreateIssue = %v, want the number that the marker found", err)
+				v, err := p.create(h.s, context.Background())
+				if n := h.fake.count(p.search, ""); n != 1 {
+					t.Errorf("marker searches = %d, want 1", n)
 				}
-				if !strings.Contains(run, "created\tissue\t"+itoa(v.Item().Number)+"\n") {
-					t.Error("run.txt lacks the number that the marker found")
+				run := h.readFile(runFileName)
+				if tt.number {
+					rowOK := tt.callErr == nil && !tt.reply.IsError && tt.reply.RPCError == nil
+					if k == KindPull && !rowOK {
+						// Row 12 (the label) needs a create row that
+						// passed: a pull request found by its marker after
+						// an error is recovered at once.
+						if !errors.Is(err, errLabelRecovered) {
+							t.Fatalf("create = %v, want the number that the marker found, recovered", err)
+						}
+						if !strings.Contains(run, "created\tpr\t") {
+							t.Error("run.txt lacks the number that the marker found")
+						}
+						return
+					}
+					if err != nil {
+						t.Fatalf("create = %v, want the number that the marker found", err)
+					}
+					if !strings.Contains(run, "created\t"+k.String()+"\t"+itoa(v.Item().Number)+"\n") {
+						t.Error("run.txt lacks the number that the marker found")
+					}
+					return
 				}
-				return
-			}
-			if !errors.Is(err, tt.want) {
-				t.Fatalf("CreateIssue = %v, want %v", err, tt.want)
-			}
-			if got := strings.Contains(run, "notcreated\tissue\n"); got != tt.notCrt {
-				t.Errorf("run.txt has notcreated = %v, want %v", got, tt.notCrt)
-			}
-			if strings.Contains(run, "created\tissue\t") {
-				t.Error("run.txt has a number for an unresolved creation")
-			}
-			if !strings.Contains(run, "creating\tissue\n") {
-				t.Error("run.txt lost the announcement")
-			}
-			if errors.Is(tt.want, errCreateUnresolved) && !h.s.Stopped() {
-				t.Error("the run did not stop")
-			}
-		})
+				if !errors.Is(err, tt.want) {
+					t.Fatalf("create = %v, want %v", err, tt.want)
+				}
+				if got := strings.Contains(run, "notcreated\t"+k.String()+"\n"); got != tt.notCrt {
+					t.Errorf("run.txt has notcreated = %v, want %v", got, tt.notCrt)
+				}
+				if strings.Contains(run, "created\t"+k.String()+"\t") {
+					t.Error("run.txt has a number for an unresolved creation")
+				}
+				if !strings.Contains(run, "creating\t"+k.String()+"\n") {
+					t.Error("run.txt lost the announcement")
+				}
+				if errors.Is(tt.want, errCreateUnresolved) && !h.s.Stopped() {
+					t.Error("the run did not stop")
+				}
+			})
+		}
 	}
 }
 
@@ -323,7 +373,7 @@ func TestCreateOnce(t *testing.T) {
 			}
 		}},
 		{"after a refused creation", func(h *harness) {
-			createOverride(h, KindIssue, false, ghError("create issue", "/issues", 422, "Unprocessable Entity"), nil)
+			createOverride(h, KindIssue, false, ghError("create issue", "/issues", 403, permissionMessage), nil)
 			if _, err := h.s.CreateIssue(context.Background()); !errors.Is(err, errCreateFailed) {
 				h.t.Fatalf("CreateIssue = %v, want errCreateFailed", err)
 			}
@@ -355,6 +405,77 @@ func TestCreateOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOneSessionPerJournal: a journal has one session (C-5). A second
+// NewSession on it, a closed journal and a zero journal are refused, so that
+// a second session cannot create a second item of a kind in one run.
+func TestOneSessionPerJournal(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	if _, err := h.s.CreateIssue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := NewSession(h.fake, h.j, h.clock.now); !errors.Is(err, errJournalInUse) || s != nil {
+		t.Fatalf("second NewSession = %v, %v; want nil, errJournalInUse", s, err)
+	}
+	if _, err := NewSession(h.fake, &Journal{}, h.clock.now); !errors.Is(err, errJournalInUse) {
+		t.Errorf("NewSession(zero journal) = %v, want errJournalInUse", err)
+	}
+	if _, err := NewSession(h.fake, nil, h.clock.now); !errors.Is(err, errJournalInUse) {
+		t.Errorf("NewSession(nil) = %v, want errJournalInUse", err)
+	}
+	j, err := CreateJournal(t.TempDir(), h.clock.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSession(h.fake, j, h.clock.now); !errors.Is(err, errJournalInUse) {
+		t.Errorf("NewSession(closed journal) = %v, want errJournalInUse", err)
+	}
+	// The rule of one creation per kind is the journal's: it holds for any
+	// caller of announce.
+	if err := h.j.announce(KindIssue); !errors.Is(err, errCreatedTwice) {
+		t.Errorf("second announce of an issue = %v, want errCreatedTwice", err)
+	}
+	if strings.Count(h.readFile(runFileName), "creating\tissue\n") != 1 {
+		t.Error("run.txt has a second announcement of an issue")
+	}
+}
+
+// TestPermissionRefusalThenNextRun: a creation refused with the permission
+// 403 is recorded as not made; the group is skipped, the run ends
+// permission-403, and the sweep of the next run passes (C-7).
+func TestPermissionRefusalThenNextRun(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	createOverride(h, KindIssue, false, ghError("create issue", "/issues", 403, permissionMessage), nil)
+	if _, err := h.s.CreateIssue(context.Background()); !errors.Is(err, errCreateFailed) {
+		t.Fatalf("CreateIssue = %v, want errCreateFailed", err)
+	}
+	h.fake.override = nil
+	if h.ready(StepIssueGet) {
+		t.Error("a row of the issue group is ready after the refusal")
+	}
+	v, err := h.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal)
+	if err != nil || v != VerdictPermission403 {
+		t.Fatalf("Finish = %v, %v; want permission-403", v, err)
+	}
+
+	h2 := h.next()
+	h2.openGate()
+	before := len(h2.fake.Calls())
+	if res := h2.s.Sweep(context.Background(), nil); res.Stopped() {
+		t.Fatalf("Sweep of the next run stopped: %+v", res.Blocked)
+	}
+	for _, c := range h2.fake.Calls()[before:] {
+		if c.tool == "search_issues" || c.tool == "search_pull_requests" {
+			t.Errorf("the next run searched by a marker (%s)", c.tool)
+		}
+	}
+	h2.requireNoWritesSince(before)
 }
 
 // TestCreatePull: head and base are the constants; the title has the marker.

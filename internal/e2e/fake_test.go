@@ -198,9 +198,51 @@ func cloneArgs(a map[string]any) map[string]any {
 }
 
 // ghError returns a tool error of the fixed form of answers.go: the message
-// of the tool, the request, the status and the message of GitHub.
+// of the tool, the request, the status and the message of GitHub. The HTTP
+// method of the request follows the verb, as the requests of GitHub do: POST
+// for create, add and submit, PATCH for update, DELETE for delete, PUT for
+// merge, GET for the others.
 func ghError(verb, path string, status int, message string) Reply {
-	return Reply{IsError: true, Text: "failed to " + verb + ": GET https://api.github.com/repos/" + fullName + path + ": " + strconv.Itoa(status) + " " + message + " []"}
+	method := "GET"
+	switch strings.SplitN(verb, " ", 2)[0] {
+	case "create", "add", "submit":
+		method = "POST"
+	case "update":
+		method = "PATCH"
+	case "delete":
+		method = "DELETE"
+	case "merge":
+		method = "PUT"
+	}
+	return httpError(method, verb, path, status, message)
+}
+
+// httpError is ghError with the HTTP method given.
+func httpError(method, verb, path string, status int, message string) Reply {
+	return Reply{IsError: true, Text: "failed to " + verb + ": " + method + " https://api.github.com/repos/" + fullName + path + ": " + strconv.Itoa(status) + " " + message + " []"}
+}
+
+// unknownCall is the answer of the fake to a tool or a method that the table
+// does not call: an error, so that a call that the fake does not model never
+// passes as a success.
+var unknownCall = Reply{IsError: true, Text: "the fake does not know this call"}
+
+// knownCall reports whether c is a tool of the table, with a method of the
+// table when the tool takes one.
+func knownCall(c fakeCall) bool {
+	if c.tool == "merge_pull_request" {
+		return true
+	}
+	if !slices.Contains(allowedTools, c.tool) {
+		return false
+	}
+	methods := calledMethods()[c.tool]
+	m, has := c.args["method"]
+	if !has {
+		return len(methods) == 0
+	}
+	s, ok := m.(string)
+	return ok && slices.Contains(methods, s)
 }
 
 // notFound is the 404 of path.
@@ -248,15 +290,26 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 	if c.args["owner"] != Owner || c.args["repo"] != Repo {
 		return Reply{IsError: true, Text: "the fake has no other repository"}, nil
 	}
+	if !knownCall(c) {
+		return unknownCall, nil
+	}
 	switch c.tool {
 	case "merge_pull_request":
 		return Reply{RPCError: &RPCError{Code: codeInvalidParams, Message: mergeRefusal}}, nil
 	case "list_issues":
+		// The state and the labels of the arguments filter the list, as
+		// on GitHub: without them, every issue is listed.
 		var all []map[string]any
+		openOnly := c.args[argState] == issueStateOpen
+		want := strs(c.args[argLabels])
 		for _, it := range f.sorted(KindIssue) {
-			if !it.closed && slices.Contains(it.labels, Label) {
-				all = append(all, map[string]any{"number": it.number, "title": it.title})
+			if openOnly && it.closed {
+				continue
 			}
+			if !containsAll(it.labels, want) {
+				continue
+			}
+			all = append(all, map[string]any{"number": it.number, "title": it.title})
 		}
 		start := 0
 		if after, ok := c.args[argAfter].(string); ok {
@@ -284,8 +337,9 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 	case "list_pull_requests":
 		var all []map[string]any
 		base, hasBase := c.args[argBase].(string)
+		openOnly := c.args[argState] == pullStateOpen
 		for _, it := range f.sorted(KindPull) {
-			if !it.closed && (!hasBase || it.baseRef == base) {
+			if (!openOnly || !it.closed) && (!hasBase || it.baseRef == base) {
 				all = append(all, f.pullJSON(it))
 			}
 		}
@@ -357,6 +411,9 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 			if l, ok := c.args[argLabels]; ok {
 				it.labels = strs(l)
 			}
+			if t, ok := c.args[argTitle]; ok {
+				it.title = str(t)
+			}
 			if b, ok := c.args[argBody]; ok {
 				it.body = str(b)
 			}
@@ -365,6 +422,7 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 			}
 			return f.ok(map[string]any{"id": "x", "url": htmlURL(Item{Kind: it.kind, Number: it.number})}), nil
 		}
+		return unknownCall, nil
 	case "create_pull_request":
 		it := f.addLocked(&fakeItem{kind: KindPull, title: str(c.args[argTitle]), body: str(c.args[argBody]),
 			headRepo: fullName, headRef: str(c.args[argHead]), baseRepo: fullName, baseRef: str(c.args[argBase])})
@@ -407,6 +465,12 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 			it.pending = 0
 		}
 		return f.ok(map[string]any{"noise": f.noise}), nil
+	case "add_issue_comment":
+		n := number(c.args, issueNumberArg)
+		if f.anyKind(n) == nil {
+			return notFound("/issues/" + strconv.Itoa(n) + "/comments"), nil
+		}
+		return f.ok(map[string]any{"id": 1, "body": str(c.args[argBody]), "noise": f.noise}), nil
 	case "add_comment_to_pending_review":
 		n := number(c.args, pullNumberArg)
 		it := f.items[Item{Kind: KindPull, Number: n}]
@@ -443,10 +507,20 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 	case "get_job_logs":
 		return f.ok(map[string]any{"logs": f.noise}), nil
 	}
-	return f.ok(map[string]any{"noise": f.noise}), nil
+	return unknownCall, nil
 }
 
 var quoted = regexp.MustCompile(`"([^"]*)"`)
+
+// containsAll reports whether have has every element of want.
+func containsAll(have, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+	return true
+}
 
 // addLocked adds a new item with the next number (f.mu is held).
 func (f *fakeGitHub) addLocked(it *fakeItem) *fakeItem {
@@ -553,6 +627,13 @@ func (c *fakeClock) now() time.Time {
 	return c.t
 }
 
+// advance moves the clock by d.
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
 // testMarker returns a marker made from seed.
 func testMarker(t *testing.T, seed byte) Marker {
 	t.Helper()
@@ -589,7 +670,28 @@ func newHarness(t *testing.T, recs ...[]string) *harness {
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	fake := newFake()
-	return &harness{t: t, fake: fake, s: NewSession(fake, j, clock.now), j: j, root: root, clock: clock}
+	s, err := NewSession(fake, j, clock.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &harness{t: t, fake: fake, s: s, j: j, root: root, clock: clock}
+}
+
+// next returns a harness of the next run: a new journal and session on the
+// same records root and the same fake GitHub.
+func (h *harness) next() *harness {
+	h.t.Helper()
+	h.clock.advance(time.Minute)
+	j, err := CreateJournal(h.root, h.clock.now)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = j.Close() })
+	s, err := NewSession(h.fake, j, h.clock.now)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return &harness{t: h.t, fake: h.fake, s: s, j: j, root: h.root, clock: h.clock}
 }
 
 // writeRecord writes <root>/<name>/run.txt with lines.
@@ -599,23 +701,13 @@ func writeRecord(t *testing.T, root, name string, lines ...string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	data := "format\t1\n"
+	data := "format\t" + formatVersion + "\n"
 	for _, l := range lines {
 		data += l + "\n"
 	}
 	if err := os.WriteFile(filepath.Join(dir, runFileName), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// records loads the records of the earlier runs (before this run's own).
-func (h *harness) records() *Records {
-	h.t.Helper()
-	rs, err := LoadRecords(h.root)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return rs
 }
 
 // fakeTool is a tool of a tools/list of the tests.

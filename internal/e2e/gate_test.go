@@ -151,6 +151,8 @@ func readGateFile(path string) (gateFile, error) {
 // constraint, and then the // +build lines are ignored; otherwise the
 // // +build lines before the last blank line of the header are ANDed.
 func buildConstraint(data []byte) (constraint.Expr, error) {
+	// go/build ignores a leading UTF-8 byte order mark (readGoInfo).
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	end := 0
 	ended := false
 	inStar := false
@@ -353,6 +355,8 @@ var gateCases = []struct {
 	{"two go:build lines", map[string]string{"internal/e2e/run9_e2e_test.go": "//go:build e2e\n//go:build e2e\n\npackage x\n"}, "internal/e2e/run9_e2e_test.go: has more than one"},
 	{"tag after a block comment", map[string]string{"internal/e2e/runa_e2e_test.go": "/* notice */\n//go:build e2e\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, ""},
 	{"new syntax over a negated old one", map[string]string{"internal/e2e/runb_e2e_test.go": "//go:build e2e\n// +build !e2e\n\npackage x\n"}, ""},
+	{"tag after a byte order mark", map[string]string{"internal/e2e/runc_e2e_test.go": "\xef\xbb\xbf//go:build e2e\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, ""},
+	{"tag after a byte order mark outside", map[string]string{"internal/other/w.go": "\xef\xbb\xbf//go:build e2e\n\npackage x\n"}, "internal/other/w.go: has the e2e build tag outside"},
 	{"os/exec without tag", map[string]string{"internal/e2e/bad.go": untagExec}, "internal/e2e/bad.go: imports os/exec"},
 	{"os/exec in a test without tag", map[string]string{"internal/e2e/bad_test.go": untagExec}, "internal/e2e/bad_test.go: imports os/exec"},
 	{"os/exec in a subfolder", map[string]string{"internal/e2e/sub/bad.go": untagExec}, "internal/e2e/sub/bad.go: imports os/exec"},
