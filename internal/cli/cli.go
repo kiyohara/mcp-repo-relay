@@ -8,9 +8,17 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"log"
+	"os"
+	"strings"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/ops"
+	"github.com/kiyohara/mcp-repo-relay/internal/preset"
+	"github.com/kiyohara/mcp-repo-relay/internal/procenv"
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
@@ -60,12 +68,78 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		// exit codes are those of internal/ops (§7.6).
 		return runOps(ctx, args, stdout, stderr)
 	case "init":
-		fmt.Fprintf(stderr, errorPrefix+"%q is not implemented yet\n", args[0])
-		return ExitError
+		// An operation command too: the exit codes of internal/ops
+		// (docs/design/m4-github-e2e.md §2.1).
+		return runInit(ctx, args[1:], stdout, stderr)
 	default:
 		// Anything else is a server name for relay mode, which refuses the
 		// reserved names and the names that start with "-"
 		// (docs/design/m2-relay.md §3.5).
 		return runRelay(ctx, args, stdin, stdout, stderr)
 	}
+}
+
+// initUsage is the usage of init (README §8; docs/design/m4-github-e2e.md
+// §2.1), with the names of the presets.
+func initUsage() string {
+	return `Usage:
+  mcp-repo-relay init <preset>
+
+Writes <preset>.toml.example into .config/mcp-repo-relay/ of the repository
+(git rev-parse --show-toplevel), and tells the next steps. It never replaces
+a file, and writes nothing else. Presets: ` + strings.Join(preset.Names(), ", ") + `
+`
+}
+
+// parseInit reads the command line of init (the arguments after "init"): the
+// preset first, then no flag but --help. ok is false when init does not run:
+// --help (code ExitOK) or a mistake (code ExitError, with the problem and the
+// usage on stderr). The arguments are not repeated in a message.
+func parseInit(args []string, stderr io.Writer) (name string, code int, ok bool) {
+	usageError := func(problem string) (string, int, bool) {
+		fmt.Fprintln(stderr, errorPrefix+"init: "+problem)
+		fmt.Fprint(stderr, initUsage())
+		return "", ExitError, false
+	}
+	nameGiven := false
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		name, nameGiven = args[0], true
+		args = args[1:]
+	}
+	flags := flag.NewFlagSet("init", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, initUsage())
+			return "", ExitOK, false
+		}
+		// The text of flag is not shown: it quotes the arguments.
+		return usageError("the flags are not valid")
+	}
+	if flags.NArg() > 0 {
+		return usageError("unexpected arguments")
+	}
+	if !nameGiven {
+		return usageError("a preset is needed")
+	}
+	return name, ExitOK, true
+}
+
+// runInit runs init as runOps runs the other operation commands: the command
+// line first (nothing else is done for a mistake or --help), then the
+// standard logger pointed at a writer of one fixed line, the environment
+// (procenv.CompletePath(os.Environ(), completeDirs), then CleanPath), and the
+// working directory, in which git rev-parse runs.
+func runInit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	name, code, ok := parseInit(args, stderr)
+	if !ok {
+		return code
+	}
+	// Set before anything can write there, and never restored.
+	// slog.SetDefault is not used.
+	log.SetOutput(relayLogWriter{w: stderr})
+	env, _ := procenv.CleanPath(procenv.CompletePath(os.Environ(), completeDirs))
+	// "" when the working directory cannot be told: ops.FindRoot says so.
+	wd, _ := os.Getwd()
+	return ops.Init(ctx, ops.Options{Env: env, Dir: wd, Stdout: stdout, Stderr: stderr}, ops.InitRequest{Preset: name})
 }
