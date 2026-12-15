@@ -214,8 +214,9 @@ const mergeRefusal = `unknown tool "merge_pull_request"`
 
 // isMergeRefusal reports whether r is the refusal of merge_pull_request as a
 // tool that is not in the list: a JSON-RPC error of code -32602 and exactly
-// mergeRefusal, and nothing of a result besides it (an answer with both is
-// not one answer, and is not read as a refusal).
+// mergeRefusal, and no result member besides it, not even an empty one
+// (HasResult; an answer with both is not one answer, and is not read as a
+// refusal).
 func isMergeRefusal(r Reply) bool {
 	e := r.RPCError
 	return e != nil && !r.HasResult && !r.IsError && r.Text == "" && e.Code == codeInvalidParams && e.Message == mergeRefusal

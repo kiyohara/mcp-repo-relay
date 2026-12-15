@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // unusableSearch is an override of the fake: every search answers a text
@@ -136,7 +137,9 @@ func TestSettledItemNeedsTheSweep(t *testing.T) {
 	if got := h2.s.RecoverAll(ctx); !slices.Equal(got, []Item{{KindIssue, n}}) {
 		t.Errorf("RecoverAll = %v, want the settled issue still not recovered", got)
 	}
-	h2.requireNoWritesSince(before)
+	if n := len(h2.fake.Calls()) - before; n != 0 {
+		t.Errorf("RecoverAll sent %d calls, want none", n)
+	}
 	v, err := h2.s.Finish(Versions{}, Counts{}, CleanupNotConfirmed, EndNormal)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +160,11 @@ func TestSettleOnlyAnEarlierRun(t *testing.T) {
 	early := h.next()
 	late := early.next()
 	m, n := unresolvedRun(t, late, true)
-	early.start()
+	// Another minute: the marker of early is not the one of late.
+	h.clock.advance(time.Minute)
+	if own := early.start(); sameMarker(own, m) {
+		t.Fatal("early and late have one marker")
+	}
 	runBefore := early.readFile(runFileName)
 	if err := early.s.SettleCreation(context.Background(), m, KindIssue, n); !errors.Is(err, errSettleRefused) {
 		t.Errorf("SettleCreation of a later run = %v, want errSettleRefused", err)
