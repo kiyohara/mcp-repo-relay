@@ -671,25 +671,30 @@ func (s *Server) upstreamExited() bool {
 
 // handle routes by exact path. http.ServeMux is not used because it cleans
 // paths and redirects (//mcp would end up at /mcp).
+//
+// The route is chosen from the path as the debug line of the request names
+// it (s.hubPath), so that the line can name every path the hub serves and
+// nothing else.
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
+	path := s.hubPath(r.URL.Path)
 	// Also runs when the proxy aborts a response that was cut off (it
 	// panics with http.ErrAbortHandler, which the HTTP server expects).
-	defer s.logRequest(r, rec, start)
+	defer s.logRequest(r, path, rec, start)
 
 	switch {
-	case r.URL.Path == HealthPath && r.Method == http.MethodGet:
+	case path == HealthPath && r.Method == http.MethodGet:
 		s.serveHealth(rec)
-	case r.URL.Path == HealthPath:
+	case path == HealthPath:
 		rec.Header().Set("Allow", http.MethodGet)
 		refuseUnread(rec, r, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "the health endpoint accepts GET only")
-	case r.URL.Path == StopPath && s.stopEnabled() && r.Method == http.MethodPost:
+	case path == StopPath && r.Method == http.MethodPost:
 		s.serveStop(rec, r)
-	case r.URL.Path == StopPath && s.stopEnabled():
+	case path == StopPath:
 		rec.Header().Set("Allow", http.MethodPost)
 		refuseUnread(rec, r, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "the stop endpoint accepts POST only")
-	case r.URL.Path != MCPPath:
+	case path != MCPPath:
 		// Also StopPath on a hub without RequestStop: the same answer as an
 		// unknown path, as an older hub gives (docs/design/m3-lifecycle.md
 		// §6.1).
@@ -752,8 +757,8 @@ const stopBodyForm = `the body must be one JSON object with one string field, "k
 //
 // Neither the answer nor the log has a byte of the request or the text of an
 // error of encoding/json: the refusals have fixed messages, and only the
-// debug line of the request (logRequest, with the method as a fixed word) is
-// logged.
+// debug line of the request (logRequest, with the method and the path as
+// fixed words) is logged.
 func (s *Server) serveStop(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength > maxStopBody {
 		// Refused before a byte of the body is read.
@@ -1170,22 +1175,41 @@ func forwardFailure(ctx context.Context, err error) string {
 	}
 }
 
+// unknownPath is the path of a request as handle routes it and logRequest
+// writes it when the hub does not serve the path. It cannot be the name of a
+// path the hub serves, which starts with "/".
+const unknownPath = "unknown"
+
+// hubPath is the path of a request as handle routes it and logRequest writes
+// it: one of the paths the hub serves, by its constant, and unknownPath for
+// anything else. StopPath is unknownPath on a Server that does not answer it
+// (stopEnabled), as it is answered as an unknown path.
+func (s *Server) hubPath(path string) string {
+	switch path {
+	case MCPPath, HealthPath:
+		return path
+	case StopPath:
+		if s.stopEnabled() {
+			return path
+		}
+	}
+	return unknownPath
+}
+
 // logRequest writes one debug line per request: method, path on the hub,
 // status, duration and the X-Relay-Error code. Never header values, the query
-// or the body (README §7). For StopPath, the method is a fixed word
-// (stopMethodWord): any token is a method that net/http takes, so its bytes
-// are the sender's (docs/design/m3-lifecycle.md §6.1, §10.2).
-func (s *Server) logRequest(r *http.Request, rec *statusRecorder, start time.Time) {
+// or the body (README §7). The method and the path are fixed words, never the
+// sender's bytes: the method is methodWord's (any token is a method that
+// net/http takes; docs/design/m3-lifecycle.md §6.1, §10.2), and the path is
+// the one that handle routed by (hubPath; docs/design/m4-github-e2e.md §0.7,
+// K3).
+func (s *Server) logRequest(r *http.Request, path string, rec *statusRecorder, start time.Time) {
 	if !s.log.Enabled(r.Context(), slog.LevelDebug) {
 		return
 	}
-	method := r.Method
-	if r.URL.Path == StopPath {
-		method = stopMethodWord(method)
-	}
 	attrs := []slog.Attr{
-		slog.String("method", method),
-		slog.String("path", r.URL.Path),
+		slog.String("method", methodWord(r.Method)),
+		slog.String("path", path),
 		slog.Int("status", rec.status),
 		slog.Duration("duration", time.Since(start)),
 	}
@@ -1198,10 +1222,12 @@ func (s *Server) logRequest(r *http.Request, rec *statusRecorder, start time.Tim
 	s.log.LogAttrs(r.Context(), slog.LevelDebug, "request", attrs...)
 }
 
-// stopMethodWord is method as logRequest writes it for StopPath: one of the
-// methods of net/http's constants, by its exact name, and "other" for
-// anything else.
-func stopMethodWord(method string) string {
+// methodWord is method as logRequest writes it: one of the methods of
+// net/http's constants, by its exact name, and "other" for anything else.
+// The set is net/http's and not only the methods that handle routes by: every
+// method that handle compares with is one of these constants, and a refused
+// one (405) is named too.
+func methodWord(method string) string {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
 		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace:

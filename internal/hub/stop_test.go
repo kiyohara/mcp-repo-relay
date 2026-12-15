@@ -340,6 +340,24 @@ func TestStopNotServed(t *testing.T) {
 					}
 				}
 			}
+			// The debug lines follow the routing: this hub does not serve
+			// StopPath, so its path is "unknown" (docs/design/m4-github-e2e.md
+			// §0.7, K3). One line for /_relay/other and nine for StopPath;
+			// each is written after its answer.
+			eventually(t, "the ten debug lines with the path unknown", func() bool {
+				n := 0
+				for _, record := range h.Logs.records(t) {
+					if record["msg"] == "request" && record["path"] == "unknown" && record["status"] == float64(http.StatusNotFound) {
+						n++
+					}
+				}
+				return n == 10
+			})
+			for _, record := range h.Logs.records(t) {
+				if record["msg"] == "request" && record["path"] != "unknown" {
+					t.Errorf("a request line with the path %v on a hub that does not serve %s", record["path"], StopPath)
+				}
+			}
 			if n := h.calls.Load(); n != 0 {
 				t.Errorf("RequestStop was called %d times, want 0", n)
 			}
