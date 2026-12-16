@@ -1,0 +1,708 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/config"
+	"github.com/kiyohara/mcp-repo-relay/internal/hub"
+	"github.com/kiyohara/mcp-repo-relay/internal/preset"
+	"github.com/kiyohara/mcp-repo-relay/internal/state"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
+)
+
+// This file is the E2E of the GitHub preset (docs/design/m4-github-e2e.md
+// §3): the gate, the checks before anything starts, the temporary folder,
+// the relays, the check of one hub, the extra stage and the cleanup. The
+// order of the calls is drive.go's, and every decision is in a file without
+// the tag. Only scripts/manual/e2e/run.sh builds and runs it, and only the
+// user runs that (§12 J2).
+
+// serverName is the server of the preset.
+const serverName = "github"
+
+// TestE2E runs the E2E. Without MCP_RELAY_E2E=1 it is skipped; with it,
+// every check before the first process (the paths, op and docker, the
+// reference file, the lock, the socket path) must pass, or it fails before
+// anything starts (§3.2, §3.4 item 1).
+func TestE2E(t *testing.T) {
+	if os.Getenv(EnvGate) != "1" {
+		t.Skip("the E2E runs only with " + EnvGate + "=1, from scripts/manual/e2e/run.sh")
+	}
+	cfg, err := ReadRunConfig(os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, err := worktreeRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := os.Getenv("HOME")
+	if !filepath.IsAbs(home) {
+		t.Fatal("e2e: HOME is not an absolute path")
+	}
+	if cfg.Mode == ModeResolve {
+		resolveOnly(t, cfg, worktree, home)
+		return
+	}
+	r := &liveRun{t: t, cfg: cfg, worktree: worktree, home: home, in: bufio.NewReader(os.Stdin), hubs: map[int]bool{}}
+	r.run()
+}
+
+// worktreeRoot returns the root of the working tree: the test binary runs in
+// the folder of its package, internal/e2e (CLAUDE.md, run.sh).
+func worktreeRoot() (string, error) {
+	wd, err := os.Getwd()
+	if err != nil || filepath.Base(wd) != "e2e" || filepath.Base(filepath.Dir(wd)) != "internal" {
+		return "", fmt.Errorf("e2e: the test binary must run in the folder internal/e2e of the working tree")
+	}
+	root := filepath.Dir(filepath.Dir(wd))
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		return "", fmt.Errorf("e2e: the working tree has no go.mod")
+	}
+	return root, nil
+}
+
+// say writes a line of the harness to the user's terminal.
+func say(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "e2e: "+format+"\n", args...)
+}
+
+// requireNotTestDouble stops when path is the same file as the op mock or the
+// fake docker of this working tree, as opmock.Resolve and fakedocker.Resolve
+// find them in their folders (CLAUDE.md, D20 turned around). It runs
+// nothing. ResolveTool and CheckApproved check the same without
+// internal/testutil; this is the check of the test doubles themselves.
+func requireNotTestDouble(t *testing.T, name, path, worktree string) {
+	t.Helper()
+	var double string
+	var ok bool
+	switch name {
+	case "op":
+		double, ok = opmock.Resolve(filepath.Join(worktree, filepath.FromSlash(filepath.Dir(opMockRel))))
+	case "docker":
+		double, ok = fakedocker.Resolve(filepath.Join(worktree, filepath.FromSlash(filepath.Dir(fakeDockerRel))))
+	}
+	if !ok {
+		t.Fatalf("e2e: the test double of %s is not where this working tree keeps it; the check cannot be made", name)
+	}
+	if sameFile(path, double) {
+		t.Fatalf("e2e: %s resolves to the test double of this working tree; the E2E does not run it", name)
+	}
+}
+
+// resolveOnly is ModeResolve: it resolves op and docker in the user's PATH
+// as the relay completes it, checks the reference file and the relay binary,
+// and prints the two paths for run.sh. It runs nothing (§3.2 items 1 and 2).
+func resolveOnly(t *testing.T, cfg RunConfig, worktree, home string) {
+	env := RelayEnv(os.Getenv("PATH"), home, "", "")
+	var lines []string
+	for _, name := range []string{"op", "docker"} {
+		p, err := ResolveTool(name, env, worktree)
+		if err != nil {
+			t.Fatalf("e2e: %s: %v", name, err)
+		}
+		requireNotTestDouble(t, name, p, worktree)
+		lines = append(lines, ResolvedLine(name, p))
+	}
+	if _, err := ReadRefFile(cfg.OpRefFile, worktree); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relayBinary(cfg.Bin); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines {
+		fmt.Println(l)
+	}
+}
+
+// relayBinary returns the absolute path of the relay binary, when it is an
+// executable regular file.
+func relayBinary(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("e2e: the relay binary path cannot be used")
+	}
+	info, err := os.Stat(abs)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0 {
+		return "", fmt.Errorf("e2e: the relay binary is not an executable file (run scripts/build-darwin.sh)")
+	}
+	return abs, nil
+}
+
+// liveRun is one run of ModeRun.
+type liveRun struct {
+	t        *testing.T
+	cfg      RunConfig
+	worktree string
+	home     string
+	in       *bufio.Reader
+
+	opPath, dockerPath, bin string
+	// base is the environment of the commands before the temporary folder,
+	// env the one of the relays and of every command after it.
+	base, env []string
+	tmp, root string
+	// shortTmp is the TMPDIR of the relays when the one in tmp is too long
+	// for the socket ("" otherwise).
+	shortTmp string
+	config   []byte
+	key       string
+	versions  Versions
+
+	relays []*relayProc
+	ra     *relayProc
+	// hubs are the pids of the hubs that the run saw; killed is the
+	// container that --kill-upstream killed.
+	hubs   map[int]bool
+	killed string
+}
+
+// fail stops the run before any relay started: it removes the temporary
+// folder (nothing ran in it) and fails.
+func (r *liveRun) fail(format string, args ...any) {
+	r.t.Helper()
+	for _, d := range []string{r.tmp, r.shortTmp} {
+		if d != "" {
+			_ = os.RemoveAll(d)
+		}
+	}
+	r.t.Fatalf("e2e: "+format, args...)
+}
+
+func (r *liveRun) run() {
+	t := r.t
+	// §3.4 item 1: op and docker, resolved again with the PATH of the relays
+	// and checked against the paths that the user approved in this run.
+	r.base = RelayEnv(RelayPath(r.cfg.OpPath, r.cfg.DockerPath), r.home, "", "")
+	var err error
+	if r.opPath, err = CheckApproved("op", r.cfg.OpPath, r.base, r.worktree); err != nil {
+		r.fail("op: %v", err)
+	}
+	requireNotTestDouble(t, "op", r.opPath, r.worktree)
+	if r.dockerPath, err = CheckApproved("docker", r.cfg.DockerPath, r.base, r.worktree); err != nil {
+		r.fail("docker: %v", err)
+	}
+	requireNotTestDouble(t, "docker", r.dockerPath, r.worktree)
+	ref, err := ReadRefFile(r.cfg.OpRefFile, r.worktree)
+	if err != nil {
+		r.fail("%v", err)
+	}
+	if r.bin, err = relayBinary(r.cfg.Bin); err != nil {
+		r.fail("%v", err)
+	}
+	userTmp := os.TempDir()
+	release, err := RunLock(userTmp)
+	if err != nil {
+		r.fail("%v", err)
+	}
+	defer release()
+	for _, p := range append(LeftTempFolders(userTmp), LeftTempFolders(shortTempBase)...) {
+		say("a temporary folder of an earlier run is still there: %s (remove it with rm -rf once its hub and container are stopped; README §7)", p)
+	}
+
+	template, ok := preset.Example(serverName)
+	if !ok {
+		r.fail("the github preset is missing")
+	}
+	image, digest, err := PresetImage(template)
+	if err != nil {
+		r.fail("%v", err)
+	}
+	if r.config, err = BuildConfig(template, ref); err != nil {
+		r.fail("%v", err)
+	}
+	r.readVersions(digest)
+	if _, code, err := runCommand(r.dockerPath, []string{"image", "inspect", "--format", "{{.Id}}", image}, r.base); err != nil || code != 0 {
+		r.fail("the image of the preset is not on this Mac (docker image inspect; the E2E pulls nothing): pull it first (README §5.2)")
+	}
+
+	r.makeTemp(userTmp)
+	if _, err := SocketPath(r.env, r.root, serverName, r.config, hub.SocketPathLimit()); err != nil {
+		// The socket does not fit below the TMPDIR of the user (§3.4 item 2):
+		// the relays get a TMPDIR with a short name below /tmp for the
+		// fallback socket, and nothing else.
+		short, err := ShortTempDir()
+		if err != nil {
+			r.fail("a short temporary folder for the socket could not be made")
+		}
+		r.shortTmp = short
+		say("temporary folder for the socket: %s", short)
+		r.env = RelayEnv(RelayPath(r.opPath, r.dockerPath), r.home, short, filepath.Join(r.tmp, "s"))
+		if _, err := SocketPath(r.env, r.root, serverName, r.config, hub.SocketPathLimit()); err != nil {
+			r.fail("%v", err)
+		}
+	}
+
+	j, err := CreateJournal(filepath.Join(r.worktree, "bin", "e2e-records"), time.Now)
+	if err != nil {
+		r.fail("%v", err)
+	}
+
+	// From here on, the first Ctrl-C ends the calls (the run goes on to its
+	// recovery and cleanup); the second one ends the harness at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sig
+		say("interrupted: the run stops its calls, recovers what it made and stops the hub (Ctrl-C again ends at once, leaving them)")
+		signal.Stop(sig)
+		cancel()
+	}()
+
+	d, res, started := r.startAndRun(ctx, j)
+	if !started {
+		_ = j.Close()
+		checks := r.cleanup()
+		r.report(checks)
+		t.Fatal("e2e: the relays did not start; nothing was called (the record of this run has no marker)")
+	}
+
+	hubs := r.checkHubAtEnd()
+	if r.cfg.Plan.PauseForPort || r.cfg.Plan.WaitIdle || r.cfg.Plan.KillUpstream {
+		if err := d.Stage(StageExtras); err != nil {
+			say("the record could not take the stage extras")
+		}
+		r.extras(ctx)
+	}
+	approvals := r.askCount("How many 1Password approval dialogs did you see in this run? Type the number and Enter: ")
+	logBytes := r.hubLogBytes()
+	if err := d.Stage(StageCleanup); err != nil {
+		say("the record could not take the stage cleanup")
+	}
+	checks := r.cleanup()
+	r.report(checks)
+	end := EndNormal
+	if res.Interrupted || ctx.Err() != nil {
+		end = EndInterrupted
+	}
+	verdict, ferr := d.Finish(res, r.versions, Counts{Approvals: approvals, Hubs: hubs, HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), end)
+	say("verdict: %s (record: %s)", verdict, d.RecordDir())
+	if ferr != nil {
+		say("the record of the run was not written whole: %v", fixedError(ferr))
+	}
+	if verdict.ExitCode() != 0 || ferr != nil {
+		t.Fail()
+	}
+	if !checks.Confirmed() {
+		say("FAIL: the cleanup could not be confirmed")
+		t.Fail()
+	}
+	if hubs != 1 {
+		say("FAIL: the run saw %d hubs before its extra stage, not 1 (-1: a check could not be read)", hubs)
+		t.Fail()
+	}
+}
+
+// readVersions reads the versions of the run (§3.10): the relay of this
+// build, the digest of the preset, and what `docker version` and `op
+// --version` print. A version that cannot be read is "unknown" in the
+// record.
+func (r *liveRun) readVersions(digest string) {
+	r.versions.ImageDigest = digest
+	if out, code, err := runCommand(r.bin, []string{"version"}, r.base); err == nil && code == 0 {
+		r.versions.Relay = RelayVersion(out)
+	}
+	if out, code, err := runCommand(r.dockerPath, []string{"version", "--format", "{{.Server.Version}}"}, r.base); err == nil && code == 0 {
+		r.versions.DockerServer = VersionLine(out)
+	}
+	if out, code, err := runCommand(r.opPath, []string{"--version"}, r.base); err == nil && code == 0 {
+		r.versions.Op = VersionLine(out)
+	}
+}
+
+// makeTemp makes the temporary folder (0700, outside the working tree) with
+// the repo root, the state home and the TMPDIR of the relays, writes the
+// server definition (0600) and reads it back (§3.3).
+func (r *liveRun) makeTemp(userTmp string) {
+	tmp, err := os.MkdirTemp(userTmp, TempPrefix)
+	if err != nil {
+		r.fail("the temporary folder could not be made")
+	}
+	r.tmp = tmp
+	if err := CheckOutside(tmp, r.worktree); err != nil {
+		r.fail("the temporary folder is inside the working tree")
+	}
+	say("temporary folder: %s", tmp)
+	r.root = filepath.Join(tmp, "r")
+	stateHome := filepath.Join(tmp, "s")
+	relayTmp := filepath.Join(tmp, "t")
+	confDir := filepath.Join(r.root, ".config", "mcp-repo-relay")
+	for _, d := range []string{r.root, stateHome, relayTmp, filepath.Join(r.root, ".config"), confDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			r.fail("a folder of the temporary folder could not be made")
+		}
+	}
+	path := filepath.Join(confDir, serverName+".toml")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		r.fail("the server definition could not be written")
+	}
+	_, werr := f.Write(r.config)
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		r.fail("the server definition could not be written")
+	}
+	back, err := state.ReadConfig(path)
+	if err != nil || string(back) != string(r.config) {
+		r.fail("the server definition does not read back as it was written")
+	}
+	if _, err := config.Parse(back, serverName); err != nil {
+		r.fail("the server definition does not parse")
+	}
+	r.env = RelayEnv(RelayPath(r.opPath, r.dockerPath), r.home, relayTmp, stateHome)
+	resolved, err := state.ResolveRoot(r.root)
+	if err != nil {
+		r.fail("the temporary repo root cannot be resolved")
+	}
+	r.key = state.Key(resolved, serverName, r.config)
+}
+
+// startAndRun starts relay A (the hub and its approval), then B and C, checks
+// that they share one hub, and runs the calls. started is false when a relay
+// did not start or the hub was not one: then nothing was called.
+func (r *liveRun) startAndRun(ctx context.Context, j *Journal) (*Driver, Result, bool) {
+	say("approve the 1Password prompt now")
+	ra, err := startRelay(ctx, r.bin, r.root, r.env)
+	if err != nil {
+		say("relay A did not start: %v", fixedClientError(err))
+		return nil, Result{}, false
+	}
+	r.ra = ra
+	r.relays = append(r.relays, ra)
+	first, err := r.readHub(ctx)
+	if err != nil || first.Problem() != "" {
+		say("the hub after relay A is not one hub of the key: %s", hubProblem(first, err))
+		return nil, Result{}, false
+	}
+	var rb, rc *relayProc
+	var errB, errC error
+	both(func() { rb, errB = startRelay(ctx, r.bin, r.root, r.env) },
+		func() { rc, errC = startRelay(ctx, r.bin, r.root, r.env) })
+	for _, p := range []*relayProc{rb, rc} {
+		if p != nil {
+			r.relays = append(r.relays, p)
+		}
+	}
+	if errB != nil || errC != nil {
+		say("relay B or C did not start: %v / %v", fixedClientError(errB), fixedClientError(errC))
+		return nil, Result{}, false
+	}
+	second, err := r.readHub(ctx)
+	if err != nil || second.Problem() != "" || !SameHub(first, second) {
+		say("relays B and C do not share the hub of relay A: %s", hubProblem(second, err))
+		return nil, Result{}, false
+	}
+	d, err := NewDriver(j, ra.client, rb.client, rc.client, r.cfg.Plan, os.Stderr)
+	if err != nil {
+		say("the session could not be made: %v", fixedError(err))
+		return nil, Result{}, false
+	}
+	d.Recovery = func() Caller {
+		if !r.ra.ended() {
+			return nil
+		}
+		say("relay A has ended; a new relay is started for the recovery (approve the 1Password prompt if one opens)")
+		rd, err := startRelay(context.Background(), r.bin, r.root, r.env)
+		if err != nil {
+			say("the relay for the recovery did not start: %v", fixedClientError(err))
+			return nil
+		}
+		r.relays = append(r.relays, rd)
+		return rd.client
+	}
+	return d, d.Run(ctx, context.Background()), true
+}
+
+// checkHubAtEnd reads the hub after the calls (§3.4 item 4) and returns the
+// number of hubs that the run saw before its extra stage (-1 when a check
+// could not be read).
+func (r *liveRun) checkHubAtEnd() int {
+	v, err := r.readHub(context.Background())
+	if err != nil || v.Problem() != "" {
+		say("the hub after the calls is not one hub of the key: %s", hubProblem(v, err))
+		return -1
+	}
+	return len(r.hubs)
+}
+
+// hubProblem is the fixed word of a hub check that did not pass.
+func hubProblem(v HubView, err error) string {
+	if err != nil {
+		return "it could not be read"
+	}
+	if p := v.Problem(); p != "" {
+		return p
+	}
+	return "another hub"
+}
+
+// readHub reads meta.json of the state directory of the key, the health of
+// its socket, and the number of state directories (§3.4 item 4). It adds
+// the hub pid to the hubs that the run saw.
+func (r *liveRun) readHub(ctx context.Context) (HubView, error) {
+	home, err := state.Home(r.env)
+	if err != nil {
+		return HubView{}, err
+	}
+	dir, err := state.Lookup(home, r.key)
+	if err != nil || dir == nil {
+		return HubView{}, fmt.Errorf("no state directory")
+	}
+	meta, err := dir.ReadMeta()
+	if err != nil || meta == nil {
+		return HubView{}, fmt.Errorf("no meta.json")
+	}
+	entries, err := state.List(home)
+	if err != nil {
+		return HubView{}, err
+	}
+	v := HubView{Key: r.key, HubPID: meta.HubPID, Started: meta.Started, Container: meta.Upstream.Container, StateDirs: len(entries)}
+	r.hubs[meta.HubPID] = true
+	// The socket that the operation commands use (internal/ops: the one that
+	// the hub recorded, or the one of the state directory).
+	path, ok, err := dir.BoundSocketPath(hub.SocketPathLimit())
+	if err != nil || !ok {
+		return v, nil
+	}
+	h, err := health(ctx, path)
+	if err != nil {
+		return v, nil
+	}
+	v.HealthPID, v.HealthKey = h.PID, h.Key
+	return v, nil
+}
+
+// health reads the health of the hub at the socket path, with the limits of
+// internal/ops: one request of at most 5 s, no redirect, at most 64 KiB of
+// the answer. Only 200 with the status ok counts.
+func health(ctx context.Context, path string) (hub.Health, error) {
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dl net.Dialer
+			return dl.DialContext(ctx, "unix", path)
+		},
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://hub"+hub.HealthPath, http.NoBody)
+	if err != nil {
+		return hub.Health{}, err
+	}
+	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return hub.Health{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
+	if err != nil || len(body) > 64<<10 || resp.StatusCode != http.StatusOK {
+		return hub.Health{}, errHealth
+	}
+	var h hub.Health
+	if err := json.Unmarshal(body, &h); err != nil || h.Status != hub.HealthOK {
+		return hub.Health{}, errHealth
+	}
+	return h, nil
+}
+
+// errHealth: the health of the hub is not an answer of a hub that is ok.
+var errHealth = errors.New("the health of the hub is not ok")
+
+// extras runs the extra stage (§3.7), in its order: the port of the
+// upstream, the idle wait (#52), and the kill of the upstream (#50). Its
+// results go to the terminal only: the record has no entry for them, and
+// they are not part of the verdict.
+func (r *liveRun) extras(ctx context.Context) {
+	if r.cfg.Plan.PauseForPort && ctx.Err() == nil {
+		v, err := r.readHub(ctx)
+		if err != nil || !ValidContainerName(v.Container) {
+			say("--pause-for-port: the container of the hub could not be read; not run")
+		} else {
+			say("--pause-for-port: the upstream container is %s. In another terminal, run", v.Container)
+			say("  docker port %s 8082/tcp", v.Container)
+			say("  lsof -nP -iTCP:<that port> -sTCP:LISTEN")
+			r.askLine("Press Enter when done: ")
+		}
+	}
+	if r.cfg.Plan.WaitIdle && ctx.Err() == nil {
+		say("--wait-idle: no request for 100 s (#52)")
+		select {
+		case <-time.After(100 * time.Second):
+			start := time.Now()
+			_, err := r.ra.client.ListTools(ctx)
+			say("--wait-idle: tools/list after the wait: %s (%d ms)", answerWord(err), time.Since(start).Milliseconds())
+		case <-ctx.Done():
+		}
+	}
+	if r.cfg.Plan.KillUpstream && ctx.Err() == nil {
+		r.killUpstream(ctx)
+	}
+}
+
+// answerWord is the fixed word of the result of a request of the extra
+// stage.
+func answerWord(err error) string {
+	switch {
+	case err == nil:
+		return "answered"
+	case errors.Is(err, errRPC):
+		return "answered with an error"
+	}
+	return "no answer (" + fixedClientError(err) + ")"
+}
+
+// killUpstream is #50 (§3.7): it kills the upstream container of the hub,
+// chosen by the name in meta.json and the key label, only when the docker
+// context of the harness is the one of the user's shell and exactly one
+// container matches; then relay A sends tools/list, and the relay starts the
+// hub again (one more approval).
+func (r *liveRun) killUpstream(ctx context.Context) {
+	out, code, err := runCommand(r.dockerPath, []string{"context", "show"}, r.env)
+	if err != nil || code != 0 || VersionLine(out) == "" || VersionLine(out) != r.cfg.DockerContext {
+		say("--kill-upstream: not run: the docker context of the harness is not the one of your shell")
+		return
+	}
+	before, err := r.readHub(ctx)
+	if err != nil || before.Problem() != "" || !ValidContainerName(before.Container) {
+		say("--kill-upstream: not run: the hub and its container could not be read")
+		return
+	}
+	out, code, err = runCommand(r.dockerPath, []string{"ps", "-aq", "--filter", "label=mcp-repo-relay.key=" + r.key, "--filter", "name=^" + before.Container + "$"}, r.env)
+	ids, ok := ContainerIDs(out)
+	if err != nil || code != 0 || !ok || len(ids) != 1 {
+		say("--kill-upstream: not run: not exactly one container has the name and the key label")
+		return
+	}
+	if _, code, err := runCommand(r.dockerPath, []string{"kill", ids[0]}, r.env); err != nil || code != 0 {
+		say("--kill-upstream: docker kill did not end with 0")
+		return
+	}
+	r.killed = ids[0]
+	say("--kill-upstream: killed %s; approve the 1Password prompt now (the relay starts the hub again)", ids[0])
+	start := time.Now()
+	_, err = r.ra.client.ListTools(ctx)
+	say("--kill-upstream: tools/list after the kill: %s (%d ms)", answerWord(err), time.Since(start).Milliseconds())
+	after, err := r.readHub(ctx)
+	switch {
+	case err != nil || after.Problem() != "":
+		say("--kill-upstream: the hub after the kill is not one hub of the key: %s", hubProblem(after, err))
+	case SameHub(before, after):
+		say("--kill-upstream: the hub is the same as before the kill")
+	default:
+		say("--kill-upstream: a new hub runs (see the respawns in `mcp-repo-relay ps` and hub.log on your screen)")
+	}
+}
+
+// askLine writes prompt to the terminal and reads one line of stdin.
+func (r *liveRun) askLine(prompt string) string {
+	fmt.Fprint(os.Stderr, prompt)
+	line, err := r.in.ReadString('\n')
+	if err != nil {
+		return ""
+	}
+	return line
+}
+
+// askCount asks for a number: -1 (unknown) when the answer is not one.
+func (r *liveRun) askCount(prompt string) int { return ParseCount(r.askLine(prompt)) }
+
+// hubLogBytes is the size of hub.log of the state directory, -1 when it
+// cannot be read.
+func (r *liveRun) hubLogBytes() int64 {
+	home, err := state.Home(r.env)
+	if err != nil {
+		return -1
+	}
+	dir, err := state.Lookup(home, r.key)
+	if err != nil || dir == nil {
+		return -1
+	}
+	info, err := os.Lstat(dir.LogPath())
+	if err != nil || !info.Mode().IsRegular() {
+		return -1
+	}
+	return info.Size()
+}
+
+// cleanup is the second half of §3.9: it ends the relays, stops the hub with
+// `stop github --root`, checks hub.lock, the hub pids and the containers, and
+// removes the temporary folder only when every check passed (and --keep is
+// not given).
+func (r *liveRun) cleanup() CleanupChecks {
+	var c CleanupChecks
+	if r.env == nil {
+		return c
+	}
+	if _, err := r.readHub(context.Background()); err != nil {
+		say("cleanup: the hub was not read before its stop")
+	}
+	for _, p := range r.relays {
+		p.stop()
+	}
+	c.RelaysEnded = true
+	_, code, err := runCommand(r.bin, []string{"stop", serverName, "--root", r.root}, r.env)
+	c.StopOK = err == nil && code == 0
+	if home, err := state.Home(r.env); err == nil {
+		dir, err := state.Lookup(home, r.key)
+		c.LockReleased = err == nil && (dir == nil || LockReleased(dir))
+	}
+	c.HubsGone = true
+	for pid := range r.hubs {
+		if !ProcessGone(pid) {
+			c.HubsGone = false
+		}
+	}
+	c.NoContainer = r.noContainer("label=mcp-repo-relay.key=" + r.key)
+	if r.killed != "" && !r.noContainer("id="+r.killed) {
+		c.NoContainer = false
+	}
+	if c.Confirmed() && !r.cfg.Plan.Keep {
+		c.Removed = os.RemoveAll(r.tmp) == nil
+		if r.shortTmp != "" && os.RemoveAll(r.shortTmp) != nil {
+			c.Removed = false
+		}
+	}
+	return c
+}
+
+// noContainer reports whether `docker ps -aq --filter <filter>` ended with
+// 0 and printed nothing.
+func (r *liveRun) noContainer(filter string) bool {
+	out, code, err := runCommand(r.dockerPath, []string{"ps", "-aq", "--filter", filter}, r.env)
+	ids, ok := ContainerIDs(out)
+	return err == nil && code == 0 && ok && len(ids) == 0
+}
+
+// report writes the result of the cleanup and what is left.
+func (r *liveRun) report(c CleanupChecks) {
+	folders := strings.TrimSpace(r.tmp + " " + r.shortTmp)
+	switch {
+	case !c.Confirmed():
+		say("cleanup: not confirmed (%s). Left the temporary folders: %s", strings.Join(c.Failed(), ", "), folders)
+		say("  stop the hub and its container as README §7 says (left upstreams), then remove them with: rm -rf %s", folders)
+	case c.Removed:
+		say("cleanup: the hub is stopped and the temporary folders are removed")
+	default:
+		say("cleanup: the hub is stopped; the temporary folders are kept: %s (remove them with: rm -rf %s)", folders, folders)
+	}
+}

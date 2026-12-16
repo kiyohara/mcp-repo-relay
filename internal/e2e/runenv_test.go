@@ -1,0 +1,231 @@
+package e2e
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/preset"
+)
+
+func TestRelayEnv(t *testing.T) {
+	if got := RelayPath("/opt/homebrew/bin/op", "/usr/local/bin/docker"); got != "/opt/homebrew/bin:/usr/local/bin:"+systemPath {
+		t.Errorf("RelayPath = %q", got)
+	}
+	if got := RelayPath("/opt/homebrew/bin/op", "/opt/homebrew/bin/docker"); got != "/opt/homebrew/bin:"+systemPath {
+		t.Errorf("RelayPath (one folder) = %q", got)
+	}
+	env := RelayEnv("/p", "/h", "/t", "/s")
+	want := []string{"PATH=/p", "HOME=/h", "TMPDIR=/t", "XDG_STATE_HOME=/s"}
+	if !slices.Equal(env, want) {
+		t.Errorf("RelayEnv = %v, want %v", env, want)
+	}
+	for _, kv := range RelayEnv("/p", "/h", "", "") {
+		if strings.HasPrefix(kv, "DOCKER_") || strings.HasPrefix(kv, "TMPDIR=") || strings.HasPrefix(kv, "MCP_RELAY_E2E") {
+			t.Errorf("RelayEnv has %q", kv)
+		}
+	}
+	if ResolvedLine("op", "/x/op") != ResolvedPrefix+"op /x/op" {
+		t.Error("ResolvedLine")
+	}
+}
+
+func TestVersions(t *testing.T) {
+	if got := RelayVersion("mcp-repo-relay v0.1.0\n"); got != "v0.1.0" {
+		t.Errorf("RelayVersion = %q", got)
+	}
+	for _, out := range []string{"", "other v1", "mcp-repo-relay a b", "mcp-repo-relay v1\nmore"} {
+		if got := RelayVersion(out); got != "" {
+			t.Errorf("RelayVersion(%q) = %q, want none", out, got)
+		}
+	}
+	if got := VersionLine(" 28.5.1\n"); got != "28.5.1" {
+		t.Errorf("VersionLine = %q", got)
+	}
+	if got := VersionLine("2.30.0\nwarning"); got != "" {
+		t.Errorf("VersionLine of two lines = %q", got)
+	}
+}
+
+func TestPresetImage(t *testing.T) {
+	tmpl, ok := preset.Example("github")
+	if !ok {
+		t.Fatal("no github preset")
+	}
+	image, digest, err := PresetImage(tmpl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(image, "ghcr.io/github/github-mcp-server@sha256:") || !strings.HasSuffix(image, digest) || len(digest) != len("sha256:")+64 {
+		t.Errorf("PresetImage = %q, %q", image, digest)
+	}
+	unpinned := strings.Replace(string(tmpl), "@"+digest, ":latest", 1)
+	if _, _, err := PresetImage([]byte(unpinned)); err == nil {
+		t.Error("an image without a digest was taken")
+	}
+}
+
+func TestHubView(t *testing.T) {
+	start := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	ok := HubView{Key: "k", HubPID: 10, Started: start, HealthPID: 10, HealthKey: "k", StateDirs: 1}
+	if p := ok.Problem(); p != "" {
+		t.Errorf("Problem = %q", p)
+	}
+	for _, tt := range []struct {
+		mod  func(*HubView)
+		want string
+	}{
+		{func(v *HubView) { v.HubPID = 0 }, "no-hub-pid"},
+		{func(v *HubView) { v.StateDirs = 2 }, "state-dirs"},
+		{func(v *HubView) { v.HealthKey = "x" }, "health-key"},
+		{func(v *HubView) { v.HealthPID = 11 }, "health-pid"},
+	} {
+		v := ok
+		tt.mod(&v)
+		if p := v.Problem(); p != tt.want {
+			t.Errorf("Problem = %q, want %q", p, tt.want)
+		}
+	}
+	other := ok
+	other.Started = start.Add(time.Second)
+	if !SameHub(ok, ok) || SameHub(ok, other) || SameHub(HubView{}, HubView{}) {
+		t.Error("SameHub")
+	}
+}
+
+func TestCleanupChecks(t *testing.T) {
+	all := CleanupChecks{RelaysEnded: true, StopOK: true, LockReleased: true, HubsGone: true, NoContainer: true}
+	removed := all
+	removed.Removed = true
+	if removed.Class(false) != CleanupDone || all.Class(true) != CleanupKept || all.Class(false) != CleanupNotConfirmed {
+		t.Error("Class of passed checks")
+	}
+	bad := removed
+	bad.NoContainer = false
+	if bad.Confirmed() || bad.Class(false) != CleanupNotConfirmed || !slices.Equal(bad.Failed(), []string{"no-container"}) {
+		t.Errorf("a failed check: %v", bad.Failed())
+	}
+}
+
+func TestContainerIDs(t *testing.T) {
+	ids, ok := ContainerIDs("0123456789ab\nabcdefabcdef\n")
+	if !ok || len(ids) != 2 {
+		t.Errorf("ContainerIDs = %v, %t", ids, ok)
+	}
+	if ids, ok := ContainerIDs("\n"); !ok || len(ids) != 0 {
+		t.Errorf("ContainerIDs(empty) = %v, %t", ids, ok)
+	}
+	if _, ok := ContainerIDs("Cannot connect to the Docker daemon"); ok {
+		t.Error("an error text was taken as ids")
+	}
+	if !ValidContainerName("mcp-repo-relay-github-0a1b2c3d") || ValidContainerName("other") || ValidContainerName("mcp-repo-relay-github-0a1b2c3d$") {
+		t.Error("ValidContainerName")
+	}
+}
+
+func TestParseCount(t *testing.T) {
+	for in, want := range map[string]int{"1\n": 1, "0": 0, "\t2\n": 2, "": -1, "two": -1, "-3": -1} {
+		if got := ParseCount(in); got != want {
+			t.Errorf("ParseCount(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestRunLock(t *testing.T) {
+	dir := t.TempDir()
+	release, err := RunLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunLock(dir); !errors.Is(err, errRunLock) {
+		t.Errorf("second RunLock = %v, want errRunLock", err)
+	}
+	release()
+	release2, err := RunLock(dir)
+	if err != nil {
+		t.Fatalf("RunLock after release = %v", err)
+	}
+	release2()
+
+	link := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "elsewhere"), filepath.Join(link, runLockName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunLock(link); !errors.Is(err, errRunLock) {
+		t.Errorf("RunLock through a symbolic link = %v, want errRunLock", err)
+	}
+}
+
+func TestProcessGone(t *testing.T) {
+	if ProcessGone(os.Getpid()) {
+		t.Error("this process is gone")
+	}
+	if !ProcessGone(0) || !ProcessGone(-1) {
+		t.Error("a pid that is not positive is not gone")
+	}
+}
+
+// TestSocketPathOfARun: in the temporary folder of a run in the TMPDIR of a
+// Mac (/var/folders/xx/<30 characters>/T, then mrr-e2e-<10 digits>: 67
+// bytes; 69 here), neither the socket of the state directory nor the
+// fallback below <tmp>/t fits the limit of macOS (103 bytes); with the TMPDIR
+// of the relays in ShortTempDir, the fallback fits. The folder of the run is
+// made below /tmp to have the length that the test wants.
+func TestSocketPathOfARun(t *testing.T) {
+	const runTmpLen, darwinLimit = 69, 103
+	base, err := os.MkdirTemp("/tmp", "e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	if len(base)+2 > runTmpLen {
+		t.Skipf("the base %q is too long for the test", base)
+	}
+	tmp := filepath.Join(base, strings.Repeat("x", runTmpLen-len(base)-1))
+	if len(tmp) != runTmpLen {
+		t.Fatalf("len(tmp) = %d", len(tmp))
+	}
+	for _, d := range []string{tmp, filepath.Join(tmp, "r"), filepath.Join(tmp, "s"), filepath.Join(tmp, "t")} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, config := filepath.Join(tmp, "r"), []byte(testTemplate)
+	env := RelayEnv("/usr/bin", "/home/none", filepath.Join(tmp, "t"), filepath.Join(tmp, "s"))
+	if p, err := SocketPath(env, root, "github", config, darwinLimit); !errors.Is(err, errSocketPath) {
+		t.Errorf("SocketPath below <tmp>/t = %q, %v; want errSocketPath (the case of ShortTempDir)", p, err)
+	}
+
+	short, err := ShortTempDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(short) })
+	if info, err := os.Stat(short); err != nil || info.Mode().Perm() != 0o700 || !strings.HasPrefix(filepath.Base(short), TempPrefix) {
+		t.Fatalf("ShortTempDir = %q, %v", short, err)
+	}
+	env = RelayEnv("/usr/bin", "/home/none", short, filepath.Join(tmp, "s"))
+	p, err := SocketPath(env, root, "github", config, darwinLimit)
+	if err != nil {
+		t.Fatalf("SocketPath with ShortTempDir = %v", err)
+	}
+	if len(p) > darwinLimit || !strings.HasPrefix(p, short+"/") {
+		t.Errorf("SocketPath = %q (%d bytes), want the fallback below %q within %d", p, len(p), short, darwinLimit)
+	}
+}
+
+func TestLeftTempFolders(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{TempPrefix + "abc", "other"} {
+		if err := os.Mkdir(filepath.Join(dir, n), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := LeftTempFolders(dir); len(got) != 1 || filepath.Base(got[0]) != TempPrefix+"abc" {
+		t.Errorf("LeftTempFolders = %v", got)
+	}
+}

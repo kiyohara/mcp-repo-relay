@@ -1,0 +1,133 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"syscall"
+)
+
+// This file starts the processes of the E2E: the relays, and the commands
+// that the harness runs (the relay's version and stop, and docker and op
+// with read-only arguments). Only scripts/manual/e2e/run.sh builds it
+// (docs/design/m4-github-e2e.md §3.2). Every process gets the environment
+// that the caller built (RelayEnv), never os.Environ, and a process group of
+// its own, so that the Ctrl-C of the terminal reaches the harness only: the
+// harness ends the relays itself after the recovery (§3.9). Their stderr goes
+// to the user's terminal only.
+
+// relayProc is a relay that the harness started: its stdin, the client on
+// its stdout, and the end of its process.
+type relayProc struct {
+	cmd    *exec.Cmd
+	stdin  *os.File
+	client *Client
+	done   chan struct{}
+}
+
+// startRelay starts `<bin> github --root <root>` with env, and sends
+// initialize. It returns when the relay answered it (the hub is ready; for
+// the first relay, after the approval of 1Password), or with the error of the
+// start or of initialize (the relay is ended then).
+func startRelay(ctx context.Context, bin, root string, env []string) (*relayProc, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return nil, err
+	}
+	cmd := exec.Command(bin, "github", "--root", root)
+	cmd.Env = env
+	cmd.Dir = root
+	cmd.Stdin = inR
+	cmd.Stdout = outW
+	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	err = cmd.Start()
+	_ = inR.Close()
+	_ = outW.Close()
+	if err != nil {
+		_ = inW.Close()
+		_ = outR.Close()
+		return nil, err
+	}
+	p := &relayProc{cmd: cmd, stdin: inW, client: NewClient(outR, inW), done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		_ = outR.Close()
+		close(p.done)
+	}()
+	if err := p.client.Initialize(ctx); err != nil {
+		p.stop()
+		return nil, err
+	}
+	return p, nil
+}
+
+// ended reports whether the relay has ended.
+func (p *relayProc) ended() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// stop closes the stdin of the relay, which ends it (after the requests in
+// flight), and waits for its end.
+func (p *relayProc) stop() {
+	_ = p.stdin.Close()
+	<-p.done
+}
+
+// maxCommandOutput bounds what the harness reads of the stdout of a command.
+const maxCommandOutput = 64 << 10
+
+// runCommand runs path with args and env, its stderr to the user's terminal,
+// and returns its stdout and exit code. err is set when it could not be
+// started or waited for.
+func runCommand(path string, args, env []string) (string, int, error) {
+	var out bytes.Buffer
+	cmd := exec.Command(path, args...)
+	cmd.Env = env
+	cmd.Stdin = nil
+	cmd.Stdout = &limitWriter{w: &out, n: maxCommandOutput}
+	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return out.String(), 0, nil
+	case errors.As(err, &exit):
+		return out.String(), exit.ExitCode(), nil
+	}
+	return "", -1, err
+}
+
+// limitWriter keeps the first n bytes and drops the rest.
+type limitWriter struct {
+	w io.Writer
+	n int
+}
+
+func (l *limitWriter) Write(p []byte) (int, error) {
+	if l.n > 0 {
+		k := min(len(p), l.n)
+		if _, err := l.w.Write(p[:k]); err != nil {
+			return 0, err
+		}
+		l.n -= k
+	}
+	return len(p), nil
+}
