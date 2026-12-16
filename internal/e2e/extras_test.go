@@ -156,6 +156,48 @@ func TestRecordExtra(t *testing.T) {
 	}
 }
 
+// TestRecordNote: each note is written once, with its fixed word; anything
+// else is refused and writes nothing; the next run reads the record with its
+// note lines (F-2, F-5).
+func TestRecordNote(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	for _, n := range []Note{NoteIdentityNotChecked, NotePagingNotChecked, NoteWriteMayApplyLate} {
+		if err := h.s.RecordNote(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []Note{NoteWriteMayApplyLate, Note(0), Note(4)} {
+		if err := h.s.RecordNote(n); !errors.Is(err, errBadArgs) {
+			t.Errorf("RecordNote(%d) = %v, want errBadArgs", n, err)
+		}
+	}
+	run := h.readFile(runFileName)
+	for _, w := range []string{"identity-not-checked", "paging-not-checked", "write-may-apply-late"} {
+		if strings.Count(run, "\nnote\t"+w+"\n") != 1 {
+			t.Errorf("run.txt has not one note %s:\n%s", w, run)
+		}
+	}
+	if strings.Count(run, "\nnote\t") != 3 {
+		t.Errorf("run.txt has %d note lines, want 3", strings.Count(run, "\nnote\t"))
+	}
+	checkRunFields(t, run)
+	if _, err := h.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.s.RecordNote(NoteIdentityNotChecked); !errors.Is(err, errFinished) {
+		t.Errorf("RecordNote after Finish = %v, want errFinished", err)
+	}
+	n := h.next()
+	n.start()
+	if sw := n.s.Sweep(context.Background(), nil); sw.Stopped() {
+		t.Errorf("the sweep of the next run stopped: %+v", sw)
+	}
+	if len(n.fake.writes()) != 0 {
+		t.Error("a write went out")
+	}
+}
+
 // TestListPullsShape: an answer of list_pull_requests that is not a list of
 // the form that the sweep reads is an unexpected failure.
 func TestListPullsShape(t *testing.T) {

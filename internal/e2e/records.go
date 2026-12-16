@@ -227,6 +227,7 @@ func (rs *recordSet) parseRun(data []byte) (*runRecord, error) {
 		text = text[:i+1]
 	}
 	lastWasEnd := false
+	extras, notes := map[Extra]bool{}, map[Note]bool{}
 	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		if line == "" {
 			continue
@@ -289,7 +290,17 @@ func (rs *recordSet) parseRun(data []byte) (*runRecord, error) {
 				return nil, errRecords
 			}
 			lastWasEnd = true
-		case f[0] == lineStage, f[0] == lineVersion, f[0] == lineCount, f[0] == lineVerdict, f[0] == lineCleanup, f[0] == lineExtra:
+		case f[0] == lineExtra:
+			// The sweep does not need them, but a line of the extra stage
+			// is read as strictly as it is written (G-4).
+			if !parseExtraLine(f, extras) {
+				return nil, errRecords
+			}
+		case f[0] == lineNote:
+			if !parseNoteLine(f, notes) {
+				return nil, errRecords
+			}
+		case f[0] == lineStage, f[0] == lineVersion, f[0] == lineCount, f[0] == lineVerdict, f[0] == lineCleanup:
 			// Kept for the reader; the sweep does not need them.
 		default:
 			return nil, errRecords

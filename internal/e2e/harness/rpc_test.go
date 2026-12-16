@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,17 @@ func TestReplyOfEnvelope(t *testing.T) {
 		{"rpc error", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602,"message":"bad"}}`, e2e.Reply{RPCError: &e2e.RPCError{Code: -32602, Message: "bad"}}},
 		{"rpc error not an object", `{"jsonrpc":"2.0","id":ID,"error":"x"}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
 		{"error and result", `{"jsonrpc":"2.0","id":ID,"error":{"code":-1,"message":"m"},"result":{}}`, e2e.Reply{RPCError: &e2e.RPCError{Code: -1, Message: "m"}, HasResult: true}},
+		{"rpc error code spelled 1.0", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602.0,"message":"bad"}}`, e2e.Reply{RPCError: &e2e.RPCError{Code: -32602, Message: "bad"}}},
+		// F-3: a code that is not an exact integer, or a message that is not
+		// a string, is an empty error, which no expectation takes.
+		{"rpc error code rounds", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602.000000000001,"message":"bad"}}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
+		{"rpc error code fraction", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602.5,"message":"bad"}}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
+		{"rpc error code string", `{"jsonrpc":"2.0","id":ID,"error":{"code":"-32602","message":"bad"}}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
+		{"rpc error code huge exponent", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602e100000,"message":"bad"}}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
+		{"rpc error message null", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602,"message":null}}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
+		{"rpc error no message", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602}}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
+		{"text null", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":null}]}}`, e2e.Reply{HasResult: true, IsError: true}},
+		{"type null", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":null,"text":"a"}]}}`, e2e.Reply{HasResult: true, IsError: true}},
 		{"long line", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"` + long + `"}]}}`, e2e.Reply{HasResult: true, Text: long}},
 		{"other members", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"a","annotations":{}}],"structuredContent":{"x":1},"_meta":{}}}`, e2e.Reply{HasResult: true, Text: "a"}},
 	}
@@ -119,29 +131,117 @@ func TestReplyOfEnvelope(t *testing.T) {
 	}
 }
 
-func TestClientSkipsServerMessages(t *testing.T) {
+// TestClientAnswersServerRequests: the client drops the notifications of the
+// server, answers ping with an empty result and any other request with
+// "method not found", with the id as the server wrote it, and then takes the
+// answer to its own request (G-3).
+func TestClientAnswersServerRequests(t *testing.T) {
 	p := newRelayPipe(t)
-	got, err := p.call(
+	type result struct {
+		r   e2e.Reply
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := p.c.CallTool(context.Background(), "issue_read", nil)
+		done <- result{r, err}
+	}()
+	id, _ := json.Marshal(p.request()["id"])
+	go p.write(
 		`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}`,
 		`{"jsonrpc":"2.0","id":"s1","method":"ping"}`,
-		`{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"ok"}]}}`,
+		`{"jsonrpc":"2.0","id":7.0,"method":"roots/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":`+string(id)+`,"result":{"content":[{"type":"text","text":"ok"}]}}`,
 	)
-	if err != nil || got.Text != "ok" || !got.HasResult {
-		t.Fatalf("CallTool = %+v, %v; want the answer after the messages of the server", got, err)
+	ping := p.request()
+	if ping["id"] != "s1" || ping["jsonrpc"] != "2.0" || ping["error"] != nil {
+		t.Errorf("answer to ping = %v", ping)
+	}
+	if r, ok := ping["result"].(map[string]any); !ok || len(r) != 0 {
+		t.Errorf("result of the answer to ping = %v, want {}", ping["result"])
+	}
+	other := p.request()
+	e, _ := other["error"].(map[string]any)
+	if other["id"] != 7.0 || e["code"] != float64(codeMethodNotFound) || other["result"] != nil {
+		t.Errorf("answer to roots/list = %v, want method not found", other)
+	}
+	if res := <-done; res.err != nil || res.r.Text != "ok" || !res.r.HasResult {
+		t.Fatalf("CallTool = %+v, %v; want the answer after the messages of the server", res.r, res.err)
 	}
 }
 
+// TestClientIDByValue: the ids are compared by their exact value (F-3).
 func TestClientIDByValue(t *testing.T) {
+	for _, form := range []string{`ID.0`, `ID0e-1`, `IDe0`, `ID.00E+0`} {
+		p := newRelayPipe(t)
+		got, err := p.call(`{"jsonrpc":"2.0","id":` + form + `,"result":{}}`)
+		if err != nil || !got.HasResult {
+			t.Errorf("CallTool with the id %s = %+v, %v; want the answer", form, got, err)
+		}
+	}
+}
+
+// TestExactInt: a number is an integer only when its exact decimal value is
+// one, and fits an int64 (F-3).
+func TestExactInt(t *testing.T) {
+	for in, want := range map[string]int64{
+		"1": 1, "1.0": 1, "10e-1": 1, "1E0": 1, "1e+0": 1, "-0": 0, "0.0": 0, "0e5": 0,
+		"-32602": -32602, "-32602.0": -32602, "-3260.2e1": -32602, "\t7\n": 7,
+		"9223372036854775807": 9223372036854775807, "-9223372036854775808": -9223372036854775808,
+	} {
+		if got, ok := exactInt(json.RawMessage(in)); !ok || got != want {
+			t.Errorf("exactInt(%s) = %d, %t; want %d", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{
+		"1.0000000000000001", "-32602.000000000001", "1e-1", "0.5", "1e1001", "1e19",
+		"9223372036854775808", "-9223372036854775809", `"1"`, "null", "true", "01", "1.", "+1", ".5", "", "1 2", "[1]",
+	} {
+		if got, ok := exactInt(json.RawMessage(in)); ok {
+			t.Errorf("exactInt(%s) = %d, want no integer", in, got)
+		}
+	}
+}
+
+// TestClientNotificationsDoNotFlood: the reader drops the notifications
+// itself, however many come between two requests (F-6).
+func TestClientNotificationsDoNotFlood(t *testing.T) {
 	p := newRelayPipe(t)
-	got, err := p.call(`{"jsonrpc":"2.0","id":ID.0,"result":{}}`)
-	if err != nil || !got.HasResult {
-		t.Fatalf("CallTool = %+v, %v; want the answer with the id 1.0", got, err)
+	lines := make([]string, 0, 4*queueLines)
+	for range 4 * queueLines {
+		lines = append(lines, `{"jsonrpc":"2.0","method":"notifications/progress","params":{}}`)
+	}
+	p.write(lines...)
+	if got, err := p.call(`{"jsonrpc":"2.0","id":ID,"result":{}}`); err != nil || !got.HasResult {
+		t.Fatalf("CallTool after the notifications = %+v, %v", got, err)
+	}
+}
+
+// TestClientFlooded: when more lines come than the client keeps while no
+// request reads them, the reader goes on reading (the relay is not held on
+// its writes), and the client sends no request again (F-6).
+func TestClientFlooded(t *testing.T) {
+	p := newRelayPipe(t)
+	lines := make([]string, 0, 2*queueLines)
+	for i := range 2 * queueLines {
+		lines = append(lines, `{"jsonrpc":"2.0","id":`+strconv.Itoa(1000+i)+`,"result":{}}`)
+	}
+	// p.write returns only when the reader has read every line.
+	p.write(lines...)
+	p.write(`{"jsonrpc":"2.0","id":5000,"result":{}}`)
+	// Nobody reads the requests: a CallTool that wrote one would not return.
+	if _, err := p.c.CallTool(context.Background(), "x", nil); !errors.Is(err, errFlooded) {
+		t.Fatalf("CallTool = %v, want errFlooded", err)
 	}
 }
 
 func TestClientRefusesOtherLines(t *testing.T) {
 	tests := []struct{ name, line string }{
 		{"other id", `{"jsonrpc":"2.0","id":99,"result":{}}`},
+		{"id that rounds", `{"jsonrpc":"2.0","id":ID.0000000000000001,"result":{}}`},
+		{"id with a fraction", `{"jsonrpc":"2.0","id":ID.5,"result":{}}`},
+		{"id with a huge exponent", `{"jsonrpc":"2.0","id":IDe100000,"result":{}}`},
+		{"method not a string", `{"jsonrpc":"2.0","id":ID,"method":1}`},
 		{"string id", `{"jsonrpc":"2.0","id":"ID","result":{}}`},
 		{"null id", `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse"}}`},
 		{"no id", `{"jsonrpc":"2.0","result":{}}`},
@@ -265,6 +365,21 @@ func TestClientInitializeRefused(t *testing.T) {
 		go p.write(line)
 		if err := <-done; !errors.Is(err, errRPC) {
 			t.Errorf("Initialize with %s = %v, want errRPC", line, err)
+		}
+	}
+	// G-3: the client speaks only the version that it sent.
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":null,"capabilities":{}}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}`,
+	} {
+		p := newRelayPipe(t)
+		done := make(chan error, 1)
+		go func() { done <- p.c.Initialize(context.Background()) }()
+		p.request()
+		go p.write(line)
+		if err := <-done; !errors.Is(err, errProtocolVersion) {
+			t.Errorf("Initialize with %s = %v, want errProtocolVersion", line, err)
 		}
 	}
 }

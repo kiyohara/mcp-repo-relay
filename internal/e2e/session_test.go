@@ -328,7 +328,7 @@ func TestExportedAPI(t *testing.T) {
 		"Session": {
 			"Actions", "ActionsNotRun", "AddReviewComment", "CheckToolList", "CommentIssue", "CreateIssue",
 			"CreatePendingReview", "CreatePull", "CreateReview", "DeletePendingReview", "Finish",
-			"GetReviewComments", "ListPulls", "ProbeAllowlist", "ReadIssue", "ReadPull", "RecordDir", "RecordExtra", "Recover",
+			"GetReviewComments", "ListPulls", "ProbeAllowlist", "ReadIssue", "ReadPull", "RecordDir", "RecordExtra", "RecordNote", "Recover",
 			"RecoverAll", "ReplyToReviewComment", "Rows", "SaveMarker", "SearchIssueByMarker",
 			"SearchIssuesNoHit", "SearchPullsNoHit", "SetPullDraft", "SettleCreation", "SettleCreationNone",
 			"SkipGroup", "SkipRest", "Stage", "Stop", "Stopped",

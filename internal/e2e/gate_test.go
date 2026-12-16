@@ -332,12 +332,61 @@ func TestGate(t *testing.T) {
 	if err != nil || len(tagged) == 0 {
 		t.Errorf("the files with the e2e tag of %s/harness were not found (%v)", e2eDir, err)
 	}
+	// Both files of the harness that start processes are there: a run
+	// without one of them would not build, or would not run (Q9).
+	for _, name := range []string{"run_e2e_test.go", "proc_e2e_test.go"} {
+		if !slices.Contains(tagged, filepath.Join(root, e2eDir, "harness", name)) {
+			t.Errorf("%s/harness/%s was not found", e2eDir, name)
+		}
+	}
 	for _, p := range tagged {
 		f, err := readGateFile(p)
 		if err != nil || !requiresTag(f.expr, e2eTag) {
 			t.Errorf("%s: does not require the e2e build tag (%v)", p, err)
+			continue
+		}
+		// The tag is not enough to build it nowhere: with e2e, the file
+		// builds on the targets that run the E2E and its checks.
+		for _, target := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}} {
+			if !buildsWith(f.expr, e2eTag, target[0], target[1]) {
+				t.Errorf("%s: does not build with the e2e tag on %s/%s", p, target[0], target[1])
+			}
 		}
 	}
+}
+
+// TestBuildsWith: a constraint that the e2e tag cannot satisfy on a target is
+// caught (Q9).
+func TestBuildsWith(t *testing.T) {
+	for line, want := range map[string]bool{
+		"//go:build e2e":                      true,
+		"//go:build e2e && (darwin || linux)": true,
+		"//go:build e2e && unix":              true,
+		"//go:build e2e && windows":           false,
+		"//go:build e2e && ignore":            false,
+		"//go:build e2e && !e2e":              false,
+		"//go:build e2e && cgo":               false,
+	} {
+		e, err := constraint.Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := buildsWith(e, e2eTag, "darwin", "arm64"); got != want {
+			t.Errorf("buildsWith(%s) = %t, want %t", line, got, want)
+		}
+	}
+}
+
+// buildsWith reports whether a file with the constraint e builds with tag on
+// goos/goarch, with the tags that the go command sets there (unix, gc, the
+// release tags).
+func buildsWith(e constraint.Expr, tag, goos, goarch string) bool {
+	if e == nil {
+		return true
+	}
+	return e.Eval(func(t string) bool {
+		return t == tag || t == goos || t == goarch || t == "unix" || t == "gc" || strings.HasPrefix(t, "go1.")
+	})
 }
 
 // gateCases are made-up files for TestGateDetects and

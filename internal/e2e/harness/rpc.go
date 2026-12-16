@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
@@ -25,10 +27,15 @@ import (
 // The envelope (MCP, the JSON-RPC 2.0 of README §15 and docs/design/
 // m2-relay.md §6.1, as internal/relay reads it):
 //
-//   - a message with a "method" member is a request or a notification of the
-//     server; the client skips it (it answers no request of the server);
-//   - an answer has an "id" equal to the id of the request (compared by value)
-//     and an "error" member, a "result" member, or both;
+//   - a message with a "method" member and no "id" is a notification of the
+//     server: the reader drops it;
+//   - a message with a "method" member and an "id" is a request of the
+//     server: the client answers ping with an empty result, and any other
+//     request with the error "method not found" (G-3);
+//   - an answer has an "id" equal to the id of the request and an "error"
+//     member, a "result" member, or both. The ids are compared by their exact
+//     value, as internal/relay compares them: 1, 1.0 and 10e-1 are the same
+//     id, and 1.0000000000000001 is not 1 (F-3);
 //   - the members are matched by their exact names, and a name given twice
 //     makes the line unreadable.
 
@@ -48,11 +55,32 @@ var (
 	// errRPC: the answer to a request of the client itself (initialize,
 	// tools/list) was a JSON-RPC error, or had no result object.
 	errRPC = errors.New("the relay answered the request with an error, or without a result")
+	// errProtocolVersion: the answer to initialize named another protocol
+	// version than the one that the client sent.
+	errProtocolVersion = errors.New("the relay answered initialize with another protocol version")
+	// errFlooded: the relay wrote more lines than the client could keep
+	// while no request waited for them; the client is not used again.
+	errFlooded = errors.New("the relay wrote more lines than the client could keep")
 )
 
 // maxLineBytes bounds one line of the relay: the hub refuses bodies above 64
 // MiB (internal/hub), and an answer may be long (a diff, a job log).
 const maxLineBytes = 64 << 20
+
+// queueLines is the number of lines of the relay that the client keeps while
+// no request reads them (late answers, requests of the server). Past it, the
+// reader drops the line, goes on reading the output of the relay (so that
+// the relay is never stuck on its writes), and the client is broken.
+const queueLines = 16
+
+// writeTimeout bounds one write to the stdin of the relay, when the writer
+// takes a deadline (an *os.File of a pipe does): a relay that does not read
+// its stdin does not hold the harness.
+const writeTimeout = 60 * time.Second
+
+// maxNumberExponent bounds the exponent of a number that the client reads
+// (an id, a code): a larger one is not an integer that the client sent.
+const maxNumberExponent = 1000
 
 // The protocol version and the client info that initialize sends.
 const (
@@ -67,7 +95,10 @@ const (
 // one goroutine at a time.
 type Client struct {
 	w     io.Writer
-	lines chan []byte
+	lines chan readItem
+	// broken is closed when the reader dropped a line (errFlooded).
+	broken     chan struct{}
+	brokenOnce sync.Once
 
 	mu   sync.Mutex
 	next int64
@@ -76,29 +107,61 @@ type Client struct {
 	abandoned map[int64]bool
 }
 
+// readItem is one line of the relay, as the reader read it.
+type readItem struct {
+	e   envelope
+	err error
+}
+
 // NewClient returns a client that writes its requests to w (the stdin of the
 // relay) and reads the answers from r (its stdout). It reads r in a goroutine
 // of its own until r ends.
 func NewClient(r io.Reader, w io.Writer) *Client {
-	c := &Client{w: w, lines: make(chan []byte, 16), abandoned: map[int64]bool{}}
+	c := &Client{w: w, lines: make(chan readItem, queueLines), broken: make(chan struct{}), abandoned: map[int64]bool{}}
 	go c.read(r)
 	return c
 }
 
-// read sends every line of r to c.lines, and closes it when r ends, fails, or
-// has a line longer than maxLineBytes.
+// read reads every line of r until r ends, fails, or has a line longer than
+// maxLineBytes; then it closes c.lines. It drops the notifications of the
+// server, and hands any other line to the requests. It never waits for a
+// request (F-6): when c.lines is full, it drops the line and breaks the
+// client.
 func (c *Client) read(r io.Reader) {
 	defer close(c.lines)
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := readLine(br, maxLineBytes)
-		if len(line) > 0 && err == nil {
-			c.lines <- line
-		}
 		if err != nil {
 			return
 		}
+		if len(line) == 0 {
+			continue
+		}
+		e, perr := parseEnvelope(line)
+		if perr == nil && e.isRequest && e.id == nil {
+			continue
+		}
+		select {
+		case c.lines <- readItem{e, perr}:
+		default:
+			c.brokenOnce.Do(func() { close(c.broken) })
+		}
 	}
+}
+
+// write writes b to the relay, within writeTimeout when the writer takes a
+// deadline. The caller holds c.mu.
+func (c *Client) write(b []byte) error {
+	if d, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		if d.SetWriteDeadline(time.Now().Add(writeTimeout)) == nil {
+			defer func() { _ = d.SetWriteDeadline(time.Time{}) }()
+		}
+	}
+	if _, err := c.w.Write(b); err != nil {
+		return errRelayWrite
+	}
+	return nil
 }
 
 // readLine returns the next line of br without its line break. A line longer
@@ -130,7 +193,10 @@ func readLine(br *bufio.Reader, limit int) ([]byte, error) {
 
 // envelope is what the client reads of one message of the relay.
 type envelope struct {
-	isRequest bool // it has a method: a request or a notification of the server
+	// isRequest: it has a method. With an id, it is a request of the server;
+	// without, a notification.
+	isRequest bool
+	method    string
 	id        json.RawMessage
 	hasError  bool
 	errObj    json.RawMessage
@@ -148,8 +214,12 @@ func parseEnvelope(line []byte) (envelope, error) {
 		return envelope{}, errEnvelope
 	}
 	var e envelope
-	if _, ok := members["method"]; ok {
+	if m, ok := members["method"]; ok {
 		e.isRequest = true
+		e.id = members["id"]
+		if !jsonString(m, &e.method) {
+			return envelope{}, errEnvelope
+		}
 		return e, nil
 	}
 	id, ok := members["id"]
@@ -202,21 +272,56 @@ func objectMembers(text []byte) (map[string]json.RawMessage, error) {
 	return out, nil
 }
 
-// idValue returns the id as an integer, when it is a JSON number with an
-// integer value (1 and 1.0 are the same id, as internal/relay compares them).
-func idValue(raw json.RawMessage) (int64, bool) {
+// exactInt returns the JSON number raw as an int64, when its exact decimal
+// value is an integer that fits (F-3). It reads the digits and the exponent
+// as internal/relay does (numberKey of message.go), without a float: 1, 1.0
+// and 10e-1 are 1; 1.0000000000000001 and 1e-1 are not integers; an exponent
+// past maxNumberExponent is refused. Anything that is not one JSON number (a
+// string, null, a bad spelling) is refused.
+func exactInt(raw json.RawMessage) (int64, bool) {
 	t := bytes.TrimSpace(raw)
-	if len(t) == 0 || (t[0] != '-' && (t[0] < '0' || t[0] > '9')) {
+	if len(t) == 0 || (t[0] != '-' && (t[0] < '0' || t[0] > '9')) || !json.Valid(t) {
 		return 0, false
 	}
-	if n, err := strconv.ParseInt(string(t), 10, 64); err == nil {
-		return n, true
+	s := string(t)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	mantissa, exp := s, 0
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mantissa = s[:i]
+		e, err := strconv.Atoi(strings.TrimPrefix(s[i+1:], "+"))
+		if err != nil || e > maxNumberExponent || e < -maxNumberExponent {
+			return 0, false
+		}
+		exp = e
 	}
-	f, err := strconv.ParseFloat(string(t), 64)
-	if err != nil || f != float64(int64(f)) {
+	whole, frac, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+frac, "0")
+	exp -= len(frac)
+	if digits == "" {
+		return 0, true
+	}
+	trimmed := strings.TrimRight(digits, "0")
+	exp += len(digits) - len(trimmed)
+	// An int64 has at most 19 digits.
+	if exp < 0 || len(trimmed)+exp > 19 {
 		return 0, false
 	}
-	return int64(f), true
+	text := trimmed + strings.Repeat("0", exp)
+	if neg {
+		text = "-" + text
+	}
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// jsonString reads raw into s when raw is a JSON string (null is not one).
+func jsonString(raw json.RawMessage, s *string) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && t[0] == '"' && json.Unmarshal(t, s) == nil
 }
 
 // replyOf turns the envelope of an answer to tools/call into a Reply
@@ -247,26 +352,23 @@ func replyOf(e envelope) e2e.Reply {
 }
 
 // rpcErrorOf reads a JSON-RPC error object. One that is not an object with
-// an integer code and a string message is still an error: its code is 0 and
-// its message empty.
+// an exact integer code and a string message (null is not one) is still an
+// error, but an empty one: code 0 and no message, which no expectation of
+// package e2e takes (F-3).
 func rpcErrorOf(raw json.RawMessage) *e2e.RPCError {
 	m, err := objectMembers(raw)
 	if err != nil {
 		return &e2e.RPCError{}
 	}
-	var out e2e.RPCError
-	if c, ok := m["code"]; ok {
-		if n, ok := idValue(c); ok && n == int64(int(n)) {
-			out.Code = int(n)
-		}
+	n, ok := exactInt(m["code"])
+	if !ok || n != int64(int(n)) {
+		return &e2e.RPCError{}
 	}
-	if msg, ok := m["message"]; ok {
-		var s string
-		if json.Unmarshal(msg, &s) == nil {
-			out.Message = s
-		}
+	var msg string
+	if !jsonString(m["message"], &msg) {
+		return &e2e.RPCError{}
 	}
-	return &out
+	return &e2e.RPCError{Code: int(n), Message: msg}
 }
 
 // callResult reads the result of tools/call: {"content": [{"type": "text",
@@ -297,10 +399,11 @@ func callResult(raw json.RawMessage) (text string, isError bool, ok bool) {
 			return "", false, false
 		}
 		var typ, s string
-		if json.Unmarshal(pm["type"], &typ) != nil || typ != "text" {
+		if !jsonString(pm["type"], &typ) || typ != "text" {
 			return "", false, false
 		}
-		if json.Unmarshal(pm["text"], &s) != nil {
+		// A text that is null is not an empty text (F-3).
+		if !jsonString(pm["text"], &s) {
 			return "", false, false
 		}
 		b.WriteString(s)
@@ -309,38 +412,48 @@ func callResult(raw json.RawMessage) (text string, isError bool, ok bool) {
 }
 
 // roundTrip sends the request method with params and returns the envelope
-// of its answer. It skips the messages of the server that have a method, and
-// the late answers to requests that were given up; any other line ends the
-// request with errEnvelope.
+// of its answer. It answers the requests of the server (answerServer), and
+// skips the late answers to requests that were given up; any other line ends
+// the request with errEnvelope. A broken client sends nothing.
 func (c *Client) roundTrip(ctx context.Context, method string, params any) (envelope, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	select {
+	case <-c.broken:
+		return envelope{}, errFlooded
+	default:
+	}
 	c.next++
 	id := c.next
 	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
 		return envelope{}, errRelayWrite
 	}
-	if _, err := c.w.Write(append(msg, '\n')); err != nil {
-		return envelope{}, errRelayWrite
+	if err := c.write(append(msg, '\n')); err != nil {
+		return envelope{}, err
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			c.abandoned[id] = true
 			return envelope{}, errCanceled
-		case line, ok := <-c.lines:
+		case <-c.broken:
+			return envelope{}, errFlooded
+		case it, ok := <-c.lines:
 			if !ok {
 				return envelope{}, errRelayClosed
 			}
-			e, err := parseEnvelope(line)
-			if err != nil {
+			if it.err != nil {
 				return envelope{}, errEnvelope
 			}
+			e := it.e
 			if e.isRequest {
+				if err := c.answerServer(e); err != nil {
+					return envelope{}, err
+				}
 				continue
 			}
-			got, ok := idValue(e.id)
+			got, ok := exactInt(e.id)
 			switch {
 			case ok && got == id:
 				return e, nil
@@ -353,6 +466,28 @@ func (c *Client) roundTrip(ctx context.Context, method string, params any) (enve
 	}
 }
 
+// codeMethodNotFound is the JSON-RPC code of a method that the client does
+// not have.
+const codeMethodNotFound = -32601
+
+// answerServer answers a request of the server (G-3): ping with an empty
+// result, anything else with the error "method not found". The id goes back
+// as the server wrote it (it is valid JSON: the line was parsed). The caller
+// holds c.mu.
+func (c *Client) answerServer(e envelope) error {
+	var answer map[string]any
+	if e.method == "ping" {
+		answer = map[string]any{"jsonrpc": "2.0", "id": e.id, "result": map[string]any{}}
+	} else {
+		answer = map[string]any{"jsonrpc": "2.0", "id": e.id, "error": map[string]any{"code": codeMethodNotFound, "message": "Method not found"}}
+	}
+	msg, err := json.Marshal(answer)
+	if err != nil {
+		return errRelayWrite
+	}
+	return c.write(append(msg, '\n'))
+}
+
 // notify sends a notification (no id, no answer).
 func (c *Client) notify(method string) error {
 	c.mu.Lock()
@@ -361,16 +496,14 @@ func (c *Client) notify(method string) error {
 	if err != nil {
 		return errRelayWrite
 	}
-	if _, err := c.w.Write(append(msg, '\n')); err != nil {
-		return errRelayWrite
-	}
-	return nil
+	return c.write(append(msg, '\n'))
 }
 
 // Initialize sends initialize and, after its answer, the initialized
-// notification. The answer must be a result object without an error. The
-// relay answers it once the hub is ready: for the first relay, after the
-// approval of 1Password.
+// notification. The answer must be a result object without an error, whose
+// protocolVersion is the one that the client sent (G-3; the client speaks no
+// other). The relay answers it once the hub is ready: for the first relay,
+// after the approval of 1Password.
 func (c *Client) Initialize(ctx context.Context) error {
 	e, err := c.roundTrip(ctx, "initialize", map[string]any{
 		"protocolVersion": clientProtocolVersion,
@@ -383,8 +516,13 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if e.hasError || !e.hasResult {
 		return errRPC
 	}
-	if _, err := objectMembers(e.result); err != nil {
+	m, err := objectMembers(e.result)
+	if err != nil {
 		return errRPC
+	}
+	var v string
+	if !jsonString(m["protocolVersion"], &v) || v != clientProtocolVersion {
+		return errProtocolVersion
 	}
 	return c.notify("notifications/initialized")
 }
@@ -409,7 +547,7 @@ func fixedClientError(err error) string {
 	if err == nil {
 		return "-"
 	}
-	for _, known := range []error{errRelayClosed, errRelayWrite, errEnvelope, errCanceled, errRPC} {
+	for _, known := range []error{errRelayClosed, errRelayWrite, errEnvelope, errCanceled, errRPC, errProtocolVersion, errFlooded} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
