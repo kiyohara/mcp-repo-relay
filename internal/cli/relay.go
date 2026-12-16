@@ -93,10 +93,11 @@ var (
 var completeDirs = defaultCompleteDirs()
 
 // defaultCompleteDirs returns the directories of D20, in its order: the
-// default of completeDirs. A test checks this list, since completeDirs itself
-// is nil in the tests.
+// default of completeDirs. The list lives in procenv, which the E2E harness
+// uses too. A test checks this list, since completeDirs itself is nil in the
+// tests.
 func defaultCompleteDirs() []string {
-	return []string{"/opt/homebrew/bin", "/usr/local/bin"}
+	return procenv.CompleteDirs()
 }
 
 // msgRelayStandardLogWithheld is the line that replaces whatever a library

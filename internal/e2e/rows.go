@@ -1,0 +1,419 @@
+package e2e
+
+import (
+	"context"
+	"strconv"
+)
+
+// This file holds the entries of the rows of the table that are not the
+// creation (create.go), the sweep (sweep.go) or the recovery (recover.go):
+// rows 2 to 5, 7 to 10 and 13 to 21 of docs/design/m4-github-e2e.md §3.5.
+// Each entry sends the calls of its row only, with the arguments that the
+// row allows; the texts that go to GitHub are the constants below and the
+// run marker, built here. Each returns the class of the call; its error is
+// nil when the call was sent and answered (whatever the class), errNoAnswer
+// when the call was sent and no answer came back (the row is an unexpected
+// failure), and one of the other fixed errors of session.go when it was not
+// sent.
+
+// The texts that the E2E writes. They hold nothing but these words and the
+// run marker.
+const (
+	issueTitle        = "E2E issue"
+	issueBody         = "Created by the E2E of mcp-repo-relay."
+	issueComment      = "A comment of the E2E."
+	issueBodyUpdated  = "Updated by the E2E of mcp-repo-relay."
+	pullTitle         = "E2E pull request"
+	pullBody          = "Created by the E2E of mcp-repo-relay."
+	pullTitleUpdated  = "E2E pull request (updated)"
+	pullBodyUpdated   = "Updated by the E2E of mcp-repo-relay."
+	reviewCommentText = "A review comment of the E2E."
+	reviewSubmitText  = "A review of the E2E."
+	reviewReplyText   = "A reply of the E2E."
+	// fixtureFile and fixtureLine are the line of the e2e-fixture branch
+	// that row 17 comments on (§3.5).
+	fixtureFile = "fixture.txt"
+	fixtureLine = 1
+	// noHitSuffix makes the searches of row 2 find nothing: no title has
+	// the marker of this run followed by it.
+	noHitSuffix = "no-such-item"
+)
+
+// runMarker returns the saved marker of the run.
+func (s *Session) runMarker() (Marker, error) {
+	m, ok := s.journal.savedMarker()
+	if !ok {
+		return Marker{}, errMarkerNotSaved
+	}
+	return m, nil
+}
+
+// searchCheck returns a check that the answer is a complete search result
+// whose hits satisfy want.
+func searchCheck(want func([]searchHit) bool) func(Reply) bool {
+	return func(r Reply) bool {
+		hits, err := readSearch(r.Text)
+		return err == nil && want(hits)
+	}
+}
+
+// --- Row 2 ---
+
+// ListPulls runs list_pull_requests of row 2 (open pull requests).
+func (s *Session) ListPulls(ctx context.Context) (Outcome, error) {
+	_, o, err := s.test(ctx, StepReadListPulls, nil, map[string]any{argState: pullStateOpen}, nil)
+	return o, err
+}
+
+// SearchPullsNoHit runs search_pull_requests of row 2: a search with the
+// repo: qualifier and the run marker followed by noHitSuffix, which must
+// find nothing. The marker must be saved.
+func (s *Session) SearchPullsNoHit(ctx context.Context) (Outcome, error) {
+	return s.searchNoHit(ctx, StepReadSearchPulls, KindPull)
+}
+
+// SearchIssuesNoHit is SearchPullsNoHit for search_issues.
+func (s *Session) SearchIssuesNoHit(ctx context.Context) (Outcome, error) {
+	return s.searchNoHit(ctx, StepReadSearchIssues, KindIssue)
+}
+
+func (s *Session) searchNoHit(ctx context.Context, step StepID, k Kind) (Outcome, error) {
+	m, err := s.runMarker()
+	if err != nil {
+		return OutcomeNotRun, err
+	}
+	q := searchQuery(k, quotedPhrase(m.String()+" "+noHitSuffix))
+	_, o, err := s.test(ctx, step, nil, map[string]any{argQuery: q, argPerPage: searchPageSize},
+		searchCheck(func(h []searchHit) bool { return len(h) == 0 }))
+	return o, err
+}
+
+// --- Rows 3 to 5 ---
+
+// ActionsCall is one call of rows 3 to 5.
+type ActionsCall int
+
+// The calls of rows 3 to 5. The id that each takes is in its comment; 0 for
+// none.
+const (
+	// ActionsListWorkflows: no id.
+	ActionsListWorkflows ActionsCall = iota + 1
+	// ActionsListWorkflowRuns: the id of a workflow.
+	ActionsListWorkflowRuns
+	// ActionsListWorkflowJobs: the id of a run.
+	ActionsListWorkflowJobs
+	// ActionsListArtifacts: the id of a run.
+	ActionsListArtifacts
+	// ActionsGetWorkflow: the id of a workflow.
+	ActionsGetWorkflow
+	// ActionsGetRun: the id of a run.
+	ActionsGetRun
+	// ActionsGetJob: the id of a job.
+	ActionsGetJob
+	// ActionsGetRunUsage: the id of a run.
+	ActionsGetRunUsage
+	// ActionsGetRunLogsURL: the id of a run.
+	ActionsGetRunLogsURL
+	// ActionsDownloadArtifact: the id of an artifact.
+	ActionsDownloadArtifact
+	// ActionsJobLogs: the id of a job.
+	ActionsJobLogs
+	// ActionsFailedJobLogs: the id of a run.
+	ActionsFailedJobLogs
+)
+
+// actionsSteps are the steps of the calls, and whether they take an id.
+var actionsSteps = map[ActionsCall]struct {
+	step  StepID
+	hasID bool
+}{
+	ActionsListWorkflows:    {StepActionsListWorkflows, false},
+	ActionsListWorkflowRuns: {StepActionsListRuns, true},
+	ActionsListWorkflowJobs: {StepActionsListJobs, true},
+	ActionsListArtifacts:    {StepActionsListArtifacts, true},
+	ActionsGetWorkflow:      {StepActionsGetWorkflow, true},
+	ActionsGetRun:           {StepActionsGetRun, true},
+	ActionsGetJob:           {StepActionsGetJob, true},
+	ActionsGetRunUsage:      {StepActionsGetRunUsage, true},
+	ActionsGetRunLogsURL:    {StepActionsGetRunLogsURL, true},
+	ActionsDownloadArtifact: {StepActionsDownloadArtifact, true},
+	ActionsJobLogs:          {StepJobLogsByJob, true},
+	ActionsFailedJobLogs:    {StepJobLogsFailedOnly, true},
+}
+
+// actionsPageSize is the page of the lists of row 3: the first page is
+// enough to pick a finished run (§3.5).
+const actionsPageSize = 30
+
+// ActionsAnswer is what a call of rows 3 to 5 gives back: its class, and for
+// a list, what answers.go read of it (numbers and flags only).
+type ActionsAnswer struct {
+	Outcome   Outcome
+	Workflows []Workflow
+	Runs      []WorkflowRun
+	// IDs are the ids of the jobs (ActionsListWorkflowJobs) or of the
+	// artifacts (ActionsListArtifacts).
+	IDs []int64
+}
+
+// Actions runs one call of rows 3 to 5 with id. Which run, job or artifact
+// to use is the caller's choice, from the answers of the lists; a list whose
+// answer cannot be read is an unexpected failure.
+func (s *Session) Actions(ctx context.Context, c ActionsCall, id int64) (ActionsAnswer, error) {
+	spec, ok := actionsSteps[c]
+	if !ok || spec.hasID != (id > 0) || id < 0 {
+		return ActionsAnswer{Outcome: OutcomeNotRun}, errBadArgs
+	}
+	var res ActionsAnswer
+	extra := map[string]any{}
+	var check func(Reply) bool
+	switch c {
+	case ActionsListWorkflows:
+		extra[argPerPage] = actionsPageSize
+		check = func(r Reply) bool { w, err := readWorkflows(r.Text); res.Workflows = w; return err == nil }
+	case ActionsListWorkflowRuns:
+		extra[argResourceID], extra[argPerPage] = strconv.FormatInt(id, 10), actionsPageSize
+		check = func(r Reply) bool { w, err := readWorkflowRuns(r.Text); res.Runs = w; return err == nil }
+	case ActionsListWorkflowJobs:
+		extra[argResourceID], extra[argPerPage] = strconv.FormatInt(id, 10), actionsPageSize
+		check = func(r Reply) bool { ids, err := readIDs(r.Text, "jobs"); res.IDs = ids; return err == nil }
+	case ActionsListArtifacts:
+		extra[argResourceID], extra[argPerPage] = strconv.FormatInt(id, 10), actionsPageSize
+		check = func(r Reply) bool { ids, err := readIDs(r.Text, "artifacts"); res.IDs = ids; return err == nil }
+	case ActionsJobLogs:
+		extra[argJobID] = id
+	case ActionsFailedJobLogs:
+		extra[argRunID], extra[argFailedOnly] = id, true
+	default:
+		extra[argResourceID] = strconv.FormatInt(id, 10)
+	}
+	_, o, err := s.test(ctx, spec.step, nil, extra, check)
+	res.Outcome = o
+	if o != OutcomeOK {
+		res.Workflows, res.Runs, res.IDs = nil, nil, nil
+	}
+	return res, err
+}
+
+// ActionsNotRun records that the calls cs are not run for reason (no
+// finished run to use, or no artifact), and keeps them from running later.
+func (s *Session) ActionsNotRun(reason NotRunReason, cs ...ActionsCall) {
+	for _, c := range cs {
+		if spec, ok := actionsSteps[c]; ok {
+			s.tracker.block(spec.step, reason)
+			s.tracker.skip(spec.step, reason)
+		}
+	}
+}
+
+// --- Rows 7 to 10 ---
+
+// IssueRead is one method of row 7.
+type IssueRead int
+
+// The methods of row 7.
+const (
+	IssueGet IssueRead = iota + 1
+	IssueGetComments
+	IssueGetSubIssues
+	IssueGetLabels
+	IssueGetParent
+)
+
+var issueReadSteps = map[IssueRead]StepID{
+	IssueGet:          StepIssueGet,
+	IssueGetComments:  StepIssueGetComments,
+	IssueGetSubIssues: StepIssueGetSubIssues,
+	IssueGetLabels:    StepIssueGetLabels,
+	IssueGetParent:    StepIssueGetParent,
+}
+
+// ReadIssue runs one method of row 7 on the issue v.
+func (s *Session) ReadIssue(ctx context.Context, v *Verified, m IssueRead) (Outcome, error) {
+	step, ok := issueReadSteps[m]
+	if !ok {
+		return OutcomeNotRun, errBadArgs
+	}
+	_, o, err := s.test(ctx, step, v, nil, nil)
+	return o, err
+}
+
+// CommentIssue runs row 8: a comment of a fixed text on the issue v.
+func (s *Session) CommentIssue(ctx context.Context, v *Verified) (Outcome, error) {
+	_, o, err := s.test(ctx, StepIssueAddComment, v, map[string]any{argBody: issueComment}, nil)
+	return o, err
+}
+
+// UpdateIssueBody runs row 9: the body of the issue v becomes a fixed text
+// with the marker. The title is not changed.
+func (s *Session) UpdateIssueBody(ctx context.Context, v *Verified) (Outcome, error) {
+	if v == nil {
+		return OutcomeNotRun, errNotVerified
+	}
+	_, o, err := s.test(ctx, StepIssueUpdateBody, v, map[string]any{argBody: v.marker.body(issueBodyUpdated)}, nil)
+	return o, err
+}
+
+// SearchIssueByMarker runs row 10: a search with the repo: qualifier and the
+// marker of the issue v, which must find v.
+func (s *Session) SearchIssueByMarker(ctx context.Context, v *Verified) (Outcome, error) {
+	it, err := s.held(v)
+	if err != nil {
+		return OutcomeNotRun, err
+	}
+	q := searchQuery(KindIssue, quotedPhrase(v.marker.String()))
+	_, o, err := s.test(ctx, StepIssueSearch, nil, map[string]any{argQuery: q, argPerPage: searchPageSize},
+		searchCheck(func(h []searchHit) bool {
+			for _, x := range h {
+				if x.number == it.Number {
+					return true
+				}
+			}
+			return false
+		}))
+	return o, err
+}
+
+// --- Rows 13 to 15 ---
+
+// PullRead is one method of row 13.
+type PullRead int
+
+// The methods of row 13.
+const (
+	PullGet PullRead = iota + 1
+	PullGetDiff
+	PullGetStatus
+	PullGetFiles
+	PullGetCommits
+	PullGetReviews
+	PullGetComments
+	PullGetCheckRuns
+)
+
+var pullReadSteps = map[PullRead]StepID{
+	PullGet:          StepPullGet,
+	PullGetDiff:      StepPullGetDiff,
+	PullGetStatus:    StepPullGetStatus,
+	PullGetFiles:     StepPullGetFiles,
+	PullGetCommits:   StepPullGetCommits,
+	PullGetReviews:   StepPullGetReviews,
+	PullGetComments:  StepPullGetComments,
+	PullGetCheckRuns: StepPullGetCheckRuns,
+}
+
+// ReadPull runs one method of row 13 on the pull request v.
+func (s *Session) ReadPull(ctx context.Context, v *Verified, m PullRead) (Outcome, error) {
+	step, ok := pullReadSteps[m]
+	if !ok {
+		return OutcomeNotRun, errBadArgs
+	}
+	_, o, err := s.test(ctx, step, v, nil, nil)
+	return o, err
+}
+
+// UpdatePullTitleBody runs row 14: the title of the pull request v becomes
+// the marker and a fixed text, and its body a fixed text with the marker
+// (§3.5: the marker stays at the start of the title).
+func (s *Session) UpdatePullTitleBody(ctx context.Context, v *Verified) (Outcome, error) {
+	if v == nil {
+		return OutcomeNotRun, errNotVerified
+	}
+	_, o, err := s.test(ctx, StepPullUpdateTitleBody, v, map[string]any{
+		argTitle: v.marker.title(pullTitleUpdated),
+		argBody:  v.marker.body(pullBodyUpdated),
+	}, nil)
+	return o, err
+}
+
+// SetPullDraft runs one half of row 15: the pull request v becomes a draft
+// (draft true) or ready again (false).
+func (s *Session) SetPullDraft(ctx context.Context, v *Verified, draft bool) (Outcome, error) {
+	_, o, err := s.test(ctx, StepPullDraft, v, map[string]any{argDraft: draft}, nil)
+	return o, err
+}
+
+// --- Rows 16 to 21 ---
+
+// CreateReview runs row 16: a pending review on the pull request v.
+func (s *Session) CreateReview(ctx context.Context, v *Verified) (Outcome, error) {
+	_, o, err := s.test(ctx, StepReviewCreate, v, nil, nil)
+	return o, err
+}
+
+// reviewComment returns the text of the comment of row 17 on an item of
+// marker m: the marker makes it one of this run.
+func reviewComment(m Marker) string { return m.String() + " " + reviewCommentText }
+
+// AddReviewComment runs row 17: a comment of a fixed text on line 1 of
+// fixture.txt, in the pending review.
+func (s *Session) AddReviewComment(ctx context.Context, v *Verified) (Outcome, error) {
+	if v == nil {
+		return OutcomeNotRun, errNotVerified
+	}
+	_, o, err := s.test(ctx, StepReviewAddComment, v, map[string]any{
+		argPath:        fixtureFile,
+		argLine:        fixtureLine,
+		argSide:        reviewSideRight,
+		argSubjectType: reviewSubjectLine,
+		argBody:        reviewComment(v.marker),
+	}, nil)
+	return o, err
+}
+
+// SubmitReview runs row 18: the pending review is submitted as a comment.
+func (s *Session) SubmitReview(ctx context.Context, v *Verified) (Outcome, error) {
+	_, o, err := s.test(ctx, StepReviewSubmit, v, map[string]any{argEvent: reviewEventComment, argBody: reviewSubmitText}, nil)
+	return o, err
+}
+
+// GetReviewComments runs row 19: it reads the review comments of v and
+// keeps the id of the comment of row 17 for row 20. An answer without
+// exactly that one comment is an unexpected failure.
+func (s *Session) GetReviewComments(ctx context.Context, v *Verified) (Outcome, error) {
+	if v == nil {
+		return OutcomeNotRun, errNotVerified
+	}
+	var id int64
+	_, o, err := s.test(ctx, StepReviewGetComments, v, nil, func(r Reply) bool {
+		n, err := readReviewCommentID(r.Text, reviewComment(v.marker))
+		id = n
+		return err == nil
+	})
+	if o == OutcomeOK {
+		s.mu.Lock()
+		s.reviewComment[v.item] = id
+		s.mu.Unlock()
+	}
+	return o, err
+}
+
+// ReplyToReviewComment runs row 20: a reply of a fixed text to the comment
+// that row 19 read.
+func (s *Session) ReplyToReviewComment(ctx context.Context, v *Verified) (Outcome, error) {
+	if v == nil {
+		return OutcomeNotRun, errNotVerified
+	}
+	s.mu.Lock()
+	id, ok := s.reviewComment[v.item]
+	s.mu.Unlock()
+	if !ok {
+		s.tracker.skip(StepReviewReply, ReasonDependency)
+		return OutcomeNotRun, errNotReady
+	}
+	_, o, err := s.test(ctx, StepReviewReply, v, map[string]any{argCommentID: id, argBody: reviewReplyText}, nil)
+	return o, err
+}
+
+// CreatePendingReview runs the first half of row 21: a pending review.
+func (s *Session) CreatePendingReview(ctx context.Context, v *Verified) (Outcome, error) {
+	_, o, err := s.test(ctx, StepReviewPendingCreate, v, nil, nil)
+	return o, err
+}
+
+// DeletePendingReview runs the second half of row 21: the pending review is
+// deleted.
+func (s *Session) DeletePendingReview(ctx context.Context, v *Verified) (Outcome, error) {
+	_, o, err := s.test(ctx, StepReviewPendingDelete, v, nil, nil)
+	return o, err
+}

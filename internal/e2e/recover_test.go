@@ -1,0 +1,283 @@
+package e2e
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+// createBoth passes the gate, saves a marker and creates an issue and a pull
+// request.
+func (h *harness) createBoth() (*Verified, *Verified) {
+	h.t.Helper()
+	h.start()
+	iv, err := h.s.CreateIssue(context.Background())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	pv, err := h.s.CreatePull(context.Background())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return iv, pv
+}
+
+// TestRecoverAll: what the run created is closed, labeled, without a pending
+// review, and the run can succeed.
+func TestRecoverAll(t *testing.T) {
+	h := newHarness(t)
+	iv, pv := h.createBoth()
+	h.fake.item(KindPull, pv.Item().Number).pending = 2
+
+	if left := h.s.RecoverAll(context.Background()); len(left) != 0 {
+		t.Fatalf("RecoverAll left %v", left)
+	}
+	for _, it := range []*fakeItem{h.fake.item(KindIssue, iv.Item().Number), h.fake.item(KindPull, pv.Item().Number)} {
+		if !it.closed || it.pending != 0 {
+			t.Errorf("%v #%d: closed=%v pending=%d", it.kind, it.number, it.closed, it.pending)
+		}
+	}
+	if v := judge(h.s.verdictInput()); v != VerdictSuccess {
+		t.Errorf("verdict = %v, want success", v)
+	}
+	run := h.readFile(runFileName)
+	for _, it := range []Item{iv.Item(), pv.Item()} {
+		if !strings.Contains(run, "recovered\t"+it.Kind.String()+"\t"+itoa(it.Number)+"\n") {
+			t.Errorf("run.txt has no recovery of %v", it)
+		}
+	}
+	// A recovered item is not held any more: every entry refuses it.
+	before := len(h.fake.Calls())
+	if _, err := h.s.CommentIssue(context.Background(), iv); !errors.Is(err, errNotVerified) {
+		t.Errorf("CommentIssue on a recovered issue = %v, want errNotVerified", err)
+	}
+	if _, err := h.s.Recover(context.Background(), pv); !errors.Is(err, errNotVerified) {
+		t.Errorf("Recover on a recovered pull request = %v, want errNotVerified", err)
+	}
+	if n := len(h.fake.Calls()) - before; n != 0 {
+		t.Errorf("calls after the refusals = %d, want 0", n)
+	}
+}
+
+// TestRecoveryNeedsThreeConfirmations: the recovery is confirmed only when
+// the label, the closed state and the absence of a pending review (to the
+// last page) are each read back. When one of them is not, the item is
+// unrecovered, run.txt says so, and the run does not succeed (§3.9).
+func TestRecoveryNeedsThreeConfirmations(t *testing.T) {
+	// reviews answers text on the first page of the reviews and an empty
+	// list after it, so that the list ends: what fails is the page itself,
+	// not a list that never ends.
+	reviews := func(text string) func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+		return func(_ *harness, _ int) func(c fakeCall) (Reply, error, bool) {
+			return func(c fakeCall) (Reply, error, bool) {
+				if c.tool == "pull_request_read" && c.method() == "get_reviews" {
+					if number(c.args, argPage) > 1 {
+						return Reply{Text: `[]`}, nil, true
+					}
+					return Reply{Text: text}, nil, true
+				}
+				return Reply{}, nil, false
+			}
+		}
+	}
+	tests := []struct {
+		name     string
+		override func(h *harness, pull int) func(c fakeCall) (Reply, error, bool)
+		failure  RecoveryFailure
+	}{
+		{
+			// The close goes through, but the label cannot be put back.
+			name: "label cannot be put back",
+			override: func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				h.fake.item(KindPull, pull).labels = nil
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "issue_write" && c.method() == "update" && c.args[argLabels] != nil {
+						return ghError("update issue", "/issues/"+itoa(pull), 403, permissionMessage), nil, true
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailureNoLabel,
+		},
+		{
+			name: "labels cannot be read back",
+			override: func(_ *harness, _ int) func(c fakeCall) (Reply, error, bool) {
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "issue_read" && c.method() == "get_labels" {
+						return Reply{Text: "not json " + dummyToken}, nil, true
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailureNoLabel,
+		},
+		{
+			name: "labels null",
+			override: func(_ *harness, _ int) func(c fakeCall) (Reply, error, bool) {
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "issue_read" && c.method() == "get_labels" {
+						return Reply{Text: "null"}, nil, true
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailureNoLabel,
+		},
+		{
+			name: "close refused",
+			override: func(_ *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "update_pull_request" {
+						return ghError("update pull request", "/pulls/"+itoa(pull), 500, "Internal Server Error"), nil, true
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailureNotClosed,
+		},
+		{
+			name: "pending review left",
+			override: func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				h.fake.item(KindPull, pull).pending = 1
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "pull_request_review_write" && c.method() == "delete_pending" {
+						return ghError("delete review", "/pulls/"+itoa(pull)+"/reviews", 403, permissionMessage), nil, true
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailurePendingReview,
+		},
+		{
+			name: "pending review on a later page",
+			override: func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				p := h.fake.item(KindPull, pull)
+				for i := 0; i < reviewPageSize; i++ {
+					p.reviews = append(p.reviews, "COMMENTED")
+				}
+				p.pending = 1
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "pull_request_review_write" && c.method() == "delete_pending" {
+						return ghError("delete review", "/pulls/"+itoa(pull)+"/reviews", 422, "Unprocessable Entity"), nil, true
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailurePendingReview,
+		},
+		{
+			name: "reviews cannot be read back",
+			override: func(_ *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "pull_request_read" && c.method() == "get_reviews" {
+						return ghError("list reviews", "/pulls/"+itoa(pull)+"/reviews", 502, "Bad Gateway"), nil, true
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailurePendingReview,
+		},
+		{
+			// The get after the close lists the labels without Label,
+			// while get_labels has it: the two reads disagree (C-4).
+			name: "get lists the labels without the label",
+			override: func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				return func(c fakeCall) (Reply, error, bool) {
+					if c.tool == "pull_request_read" && c.method() == "get" {
+						if it := h.fake.item(KindPull, pull); it.closed {
+							m := h.fake.itemJSON(it)
+							m["labels"] = []map[string]any{}
+							return h.fake.ok(m), nil, true
+						}
+					}
+					return Reply{}, nil, false
+				}
+			},
+			failure: FailureNoLabel,
+		},
+		{name: "reviews null", override: reviews(`null`), failure: FailurePendingReview},
+		{name: "review of an empty state", override: reviews(`[{"state":""}]`), failure: FailurePendingReview},
+		{name: "review of an unknown state", override: reviews(`[{"state":"DRAFT"}]`), failure: FailurePendingReview},
+		{name: "review without a state", override: reviews(`[{"id":1}]`), failure: FailurePendingReview},
+		{
+			name: "get shows another marker",
+			override: func(h *harness, pull int) func(c fakeCall) (Reply, error, bool) {
+				h.fake.item(KindPull, pull).title = testMarker(h.t, 9).title("changed")
+				return nil
+			},
+			failure: FailureUnverified,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			_, pv := h.createBoth()
+			pull := pv.Item().Number
+			before := len(h.fake.Calls())
+			h.fake.override = tt.override(h, pull)
+
+			f, err := h.s.Recover(context.Background(), pv)
+			if err != nil || f != tt.failure {
+				t.Fatalf("Recover = %v, %v; want %v", f, err, tt.failure)
+			}
+			if tt.failure == FailureUnverified {
+				h.requireNoWritesSince(before)
+			}
+			got := h.s.Unrecovered()
+			if len(got) != 2 || got[1] != pv.Item() {
+				t.Errorf("Unrecovered = %v, want the issue (not recovered yet) and %v", got, pv.Item())
+			}
+			if !strings.Contains(h.readFile(runFileName), "unrecovered\tpr\t"+itoa(pull)+"\t"+tt.failure.String()+"\n") {
+				t.Error("run.txt does not record the unrecovered pull request")
+			}
+			h.s.RecoverAll(context.Background())
+			if v := judge(h.s.verdictInput()); v != VerdictUnrecovered || v.ExitCode() == 0 {
+				t.Errorf("verdict = %v (exit %d), want unrecovered", v, v.ExitCode())
+			}
+		})
+	}
+}
+
+// TestNullReviewsDeletePending: reviews that cannot be read (null) are not
+// "no pending review": the pending review is deleted anyway (A-4).
+func TestNullReviewsDeletePending(t *testing.T) {
+	h := newHarness(t)
+	_, pv := h.createBoth()
+	first := true
+	h.fake.override = func(c fakeCall) (Reply, error, bool) {
+		if c.tool == "pull_request_read" && c.method() == "get_reviews" && first {
+			first = false
+			return Reply{Text: "null"}, nil, true
+		}
+		return Reply{}, nil, false
+	}
+	h.fake.item(KindPull, pv.Item().Number).pending = 1
+	if f, err := h.s.Recover(context.Background(), pv); err != nil || f != FailureNone {
+		t.Fatalf("Recover = %v, %v; want confirmed", f, err)
+	}
+	if n := h.fake.count("pull_request_review_write", "delete_pending"); n != 1 {
+		t.Errorf("delete_pending calls = %d, want 1", n)
+	}
+}
+
+// TestFinishRecordsNotAttempted: an item that the run never tried to
+// recover is unrecovered in run.txt, and the run is not a success.
+func TestFinishRecordsNotAttempted(t *testing.T) {
+	h := newHarness(t)
+	iv, _ := h.createBoth()
+	v, err := h.s.Finish(Versions{}, Counts{}, CleanupNotConfirmed, EndInterrupted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != VerdictUnrecovered {
+		t.Errorf("verdict = %v, want unrecovered", v)
+	}
+	run := h.readFile(runFileName)
+	if !strings.Contains(run, "unrecovered\tissue\t"+itoa(iv.Item().Number)+"\tnot-attempted\n") {
+		t.Error("run.txt lacks the issue as not attempted")
+	}
+	if !strings.HasSuffix(run, "\n") || !strings.HasPrefix(run[strings.LastIndex(strings.TrimSuffix(run, "\n"), "\n")+1:], "end\tinterrupted\t") {
+		t.Error("run.txt does not end with the end line")
+	}
+}

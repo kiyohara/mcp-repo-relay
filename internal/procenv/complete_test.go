@@ -157,6 +157,20 @@ func TestCompletePath(t *testing.T) {
 	}
 }
 
+// TestCompleteDirs: the shared list is the list of D20, in its order, and
+// each call returns a slice of its own (a caller that changes it changes
+// nobody else's list).
+func TestCompleteDirs(t *testing.T) {
+	got := procenv.CompleteDirs()
+	if !slices.Equal(got, productionDirs) {
+		t.Fatalf("CompleteDirs() = %q, want %q (D20)", got, productionDirs)
+	}
+	got[0] = "/changed"
+	if again := procenv.CompleteDirs(); !slices.Equal(again, productionDirs) {
+		t.Errorf("CompleteDirs() after a change to an earlier result = %q, want %q", again, productionDirs)
+	}
+}
+
 // The result must not share memory with env: relay mode and the hub keep
 // using what they built, and env is the process's own os.Environ().
 func TestCompletePathDoesNotAliasItsArgument(t *testing.T) {

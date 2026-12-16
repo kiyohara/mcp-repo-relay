@@ -1,0 +1,20 @@
+{
+  "tools": [
+    {"name": "list_pull_requests", "inputSchema": {"type": "object", "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}}}},
+    {"name": "search_pull_requests", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}},
+    {"name": "pull_request_read", "inputSchema": {"type": "object", "properties": {"method": {"type": "string", "enum": ["get", "get_diff", "get_status", "get_files", "get_commits", "get_reviews", "get_comments", "get_review_comments", "get_check_runs"]}}}},
+    {"name": "create_pull_request", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}}}},
+    {"name": "update_pull_request", "inputSchema": {"type": "object", "properties": {"state": {"type": "string", "enum": ["open", "closed"]}}}},
+    {"name": "issue_read", "inputSchema": {"type": "object", "properties": {"method": {"type": "string", "enum": ["get", "get_comments", "get_sub_issues", "get_labels", "get_parent"]}}}},
+    {"name": "list_issues", "inputSchema": {"type": "object", "properties": {"state": {"type": "string", "enum": ["OPEN", "CLOSED"]}}}},
+    {"name": "search_issues", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}},
+    {"name": "issue_write", "inputSchema": {"type": "object", "properties": {"method": {"type": "string", "enum": ["create", "update"]}, "state_reason": {"type": "string", "enum": ["completed", "not_planned", "duplicate"]}}}},
+    {"name": "add_issue_comment", "inputSchema": {"type": "object", "properties": {"body": {"type": "string"}}}},
+    {"name": "add_reply_to_pull_request_comment", "inputSchema": {"type": "object", "properties": {"body": {"type": "string"}}}},
+    {"name": "pull_request_review_write", "inputSchema": {"type": "object", "properties": {"method": {"type": "string", "enum": ["create", "submit_pending", "delete_pending", "resolve_thread"]}}}},
+    {"name": "add_comment_to_pending_review", "inputSchema": {"type": "object", "properties": {"body": {"type": "string"}}}},
+    {"name": "actions_get", "inputSchema": {"type": "object", "properties": {"method": {"type": "string", "enum": ["get_workflow", "get_workflow_run", "get_workflow_job", "get_workflow_run_usage", "get_workflow_run_logs_url", "download_workflow_run_artifact"]}}}},
+    {"name": "actions_list", "inputSchema": {"type": "object", "properties": {"method": {"type": "string", "enum": ["list_workflows", "list_workflow_runs", "list_workflow_jobs", "list_workflow_run_artifacts"]}}}},
+    {"name": "get_job_logs", "inputSchema": {"type": "object", "properties": {"job_id": {"type": "number"}}}}
+  ]
+}
