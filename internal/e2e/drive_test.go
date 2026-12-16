@@ -202,13 +202,19 @@ func TestDriveFullRun(t *testing.T) {
 			t.Errorf("rows of %s %s = %+v, want ok", st.Tool(), st.Method(), rows)
 		}
 	}
-	// The artifact download has no artifact to use in the fake: not run. It
-	// is the only step that did not run, and every step has a row.
-	if rows := r.rows(StepActionsDownloadArtifact); len(rows) != 1 || rows[0].Outcome != OutcomeNotRun || rows[0].Reason != ReasonPrecondition {
-		t.Errorf("rows of the download = %+v, want not run (precondition)", rows)
+	// The run of the fake has no artifact: the download is called with an id
+	// that is no artifact, and its 404 is the expected rejection. Every step
+	// ran, and has a row.
+	if rows := r.rows(StepActionsDownloadArtifact); len(rows) != 1 || rows[0].Outcome != OutcomeExpectedRejection || rows[0].Status != 404 {
+		t.Errorf("rows of the download = %+v, want the expected 404", rows)
+	}
+	for _, c := range r.fake.Calls() {
+		if c.method() == "download_workflow_run_artifact" && c.args[argResourceID] != "1" {
+			t.Errorf("download with resource_id %v, want 1", c.args[argResourceID])
+		}
 	}
 	for _, row := range r.d.Rows() {
-		if row.Outcome == OutcomeNotRun && row.Step != StepActionsDownloadArtifact {
+		if row.Outcome == OutcomeNotRun {
 			t.Errorf("row %s %s %s: not run (%s)", row.Step.Row(), row.Step.Tool(), row.Step.Method(), row.Reason)
 		}
 	}
@@ -531,6 +537,24 @@ func TestDriveRecoveryCaller(t *testing.T) {
 		if !it.closed {
 			t.Errorf("%v is still open", it.number)
 		}
+	}
+}
+
+// TestDriveFinishWithoutRun: when the relays do not start, the harness ends
+// the record without Run: an interrupted end line, no marker, the counts of
+// the tool list unknown, and a verdict that is not success.
+func TestDriveFinishWithoutRun(t *testing.T) {
+	r := newDriveRun(t, Plan{})
+	v, err := r.d.Finish(Result{}, Versions{}, Counts{Approvals: -1, Hubs: 0, HubLogBytes: -1}, CleanupDone, EndInterrupted)
+	if err != nil || v == VerdictSuccess {
+		t.Fatalf("Finish = %s, %v", v, err)
+	}
+	rec := r.record()
+	if !strings.Contains(rec, "\n"+lineEnd+"\tinterrupted\t") || strings.Contains(rec, "\n"+lineMarker+"\t") {
+		t.Errorf("record:\n%s", rec)
+	}
+	if len(r.fake.Calls()) != 0 {
+		t.Error("a call went out")
 	}
 }
 

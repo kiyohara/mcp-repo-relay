@@ -163,8 +163,8 @@ type liveRun struct {
 	// for the socket ("" otherwise).
 	shortTmp string
 	config   []byte
-	key       string
-	versions  Versions
+	key      string
+	versions Versions
 
 	relays []*relayProc
 	ra     *relayProc
@@ -268,13 +268,41 @@ func (r *liveRun) run() {
 		cancel()
 	}()
 
-	d, res, started := r.startAndRun(ctx, j)
-	if !started {
+	// The session takes the record now, so that a run whose relays do not
+	// start (an approval denied, a hub that does not start) still ends its
+	// record with an end line (interrupted; §3.9). The relays are set into
+	// it once they have started.
+	la, lb, lc := &lateRelay{}, &lateRelay{}, &lateRelay{}
+	d, err := NewDriver(j, la, lb, lc, r.cfg.Plan, os.Stderr)
+	if err != nil {
 		_ = j.Close()
+		r.fail("the session could not be made: %s", fixedError(err))
+	}
+	d.Recovery = func() Caller {
+		if r.ra == nil || !r.ra.ended() {
+			return nil
+		}
+		say("relay A has ended; a new relay is started for the recovery (approve the 1Password prompt if one opens)")
+		rd, err := startRelay(context.Background(), r.bin, r.root, r.env)
+		if err != nil {
+			say("the relay for the recovery did not start: %s", fixedClientError(err))
+			return nil
+		}
+		r.relays = append(r.relays, rd)
+		return rd.client
+	}
+
+	if !r.startRelays(ctx, la, lb, lc) {
 		checks := r.cleanup()
 		r.report(checks)
-		t.Fatal("e2e: the relays did not start; nothing was called (the record of this run has no marker)")
+		verdict, ferr := d.Finish(Result{}, r.versions, Counts{Approvals: -1, Hubs: len(r.hubs), HubLogBytes: r.hubLogBytes()}, checks.Class(r.cfg.Plan.Keep), EndInterrupted)
+		say("verdict: %s (record: %s)", verdict, d.RecordDir())
+		if ferr != nil {
+			say("the record of the run was not written whole: %s", fixedError(ferr))
+		}
+		t.Fatal("e2e: the relays did not start; nothing was called")
 	}
+	res := d.Run(ctx, context.Background())
 
 	hubs := r.checkHubAtEnd()
 	if r.cfg.Plan.PauseForPort || r.cfg.Plan.WaitIdle || r.cfg.Plan.KillUpstream {
@@ -297,7 +325,7 @@ func (r *liveRun) run() {
 	verdict, ferr := d.Finish(res, r.versions, Counts{Approvals: approvals, Hubs: hubs, HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), end)
 	say("verdict: %s (record: %s)", verdict, d.RecordDir())
 	if ferr != nil {
-		say("the record of the run was not written whole: %v", fixedError(ferr))
+		say("the record of the run was not written whole: %s", fixedError(ferr))
 	}
 	if verdict.ExitCode() != 0 || ferr != nil {
 		t.Fail()
@@ -375,22 +403,22 @@ func (r *liveRun) makeTemp(userTmp string) {
 	r.key = state.Key(resolved, serverName, r.config)
 }
 
-// startAndRun starts relay A (the hub and its approval), then B and C, checks
-// that they share one hub, and runs the calls. started is false when a relay
-// did not start or the hub was not one: then nothing was called.
-func (r *liveRun) startAndRun(ctx context.Context, j *Journal) (*Driver, Result, bool) {
+// startRelays starts relay A (the hub and its approval), then B and C, checks
+// that they share one hub, and sets them into la, lb and lc. It returns false
+// when a relay did not start or the hub was not one: then nothing was called.
+func (r *liveRun) startRelays(ctx context.Context, la, lb, lc *lateRelay) bool {
 	say("approve the 1Password prompt now")
 	ra, err := startRelay(ctx, r.bin, r.root, r.env)
 	if err != nil {
-		say("relay A did not start: %v", fixedClientError(err))
-		return nil, Result{}, false
+		say("relay A did not start: %s", fixedClientError(err))
+		return false
 	}
 	r.ra = ra
 	r.relays = append(r.relays, ra)
 	first, err := r.readHub(ctx)
 	if err != nil || first.Problem() != "" {
 		say("the hub after relay A is not one hub of the key: %s", hubProblem(first, err))
-		return nil, Result{}, false
+		return false
 	}
 	var rb, rc *relayProc
 	var errB, errC error
@@ -402,33 +430,18 @@ func (r *liveRun) startAndRun(ctx context.Context, j *Journal) (*Driver, Result,
 		}
 	}
 	if errB != nil || errC != nil {
-		say("relay B or C did not start: %v / %v", fixedClientError(errB), fixedClientError(errC))
-		return nil, Result{}, false
+		say("relay B or C did not start: %s / %s", fixedClientError(errB), fixedClientError(errC))
+		return false
 	}
 	second, err := r.readHub(ctx)
 	if err != nil || second.Problem() != "" || !SameHub(first, second) {
 		say("relays B and C do not share the hub of relay A: %s", hubProblem(second, err))
-		return nil, Result{}, false
+		return false
 	}
-	d, err := NewDriver(j, ra.client, rb.client, rc.client, r.cfg.Plan, os.Stderr)
-	if err != nil {
-		say("the session could not be made: %v", fixedError(err))
-		return nil, Result{}, false
-	}
-	d.Recovery = func() Caller {
-		if !r.ra.ended() {
-			return nil
-		}
-		say("relay A has ended; a new relay is started for the recovery (approve the 1Password prompt if one opens)")
-		rd, err := startRelay(context.Background(), r.bin, r.root, r.env)
-		if err != nil {
-			say("the relay for the recovery did not start: %v", fixedClientError(err))
-			return nil
-		}
-		r.relays = append(r.relays, rd)
-		return rd.client
-	}
-	return d, d.Run(ctx, context.Background()), true
+	la.set(ra.client)
+	lb.set(rb.client)
+	lc.set(rc.client)
+	return true
 }
 
 // checkHubAtEnd reads the hub after the calls (§3.4 item 4) and returns the

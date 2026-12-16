@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 )
 
@@ -88,6 +89,34 @@ func (p *relayProc) ended() bool {
 func (p *relayProc) stop() {
 	_ = p.stdin.Close()
 	<-p.done
+}
+
+// lateRelay is a relay of the session that is set once it has started:
+// until then, every request is answered with errRelayClosed (no request is
+// sent before the relays have started).
+type lateRelay struct {
+	mu sync.Mutex
+	c  *Client
+}
+
+func (l *lateRelay) set(c *Client) { l.mu.Lock(); l.c = c; l.mu.Unlock() }
+
+func (l *lateRelay) get() *Client { l.mu.Lock(); defer l.mu.Unlock(); return l.c }
+
+func (l *lateRelay) CallTool(ctx context.Context, name string, args map[string]any) (Reply, error) {
+	c := l.get()
+	if c == nil {
+		return Reply{}, errRelayClosed
+	}
+	return c.CallTool(ctx, name, args)
+}
+
+func (l *lateRelay) ListTools(ctx context.Context) ([]byte, error) {
+	c := l.get()
+	if c == nil {
+		return nil, errRelayClosed
+	}
+	return c.ListTools(ctx)
 }
 
 // maxCommandOutput bounds what the harness reads of the stdout of a command.

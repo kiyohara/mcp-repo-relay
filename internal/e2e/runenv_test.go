@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/preset"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
 )
 
 func TestRelayEnv(t *testing.T) {
@@ -215,6 +217,22 @@ func TestSocketPathOfARun(t *testing.T) {
 	}
 	if len(p) > darwinLimit || !strings.HasPrefix(p, short+"/") {
 		t.Errorf("SocketPath = %q (%d bytes), want the fallback below %q within %d", p, len(p), short, darwinLimit)
+	}
+}
+
+// TestTestDoublesResolve: the check of the tagged harness against the test
+// doubles (requireNotTestDouble) finds them in their folders of the working
+// tree, as opmock.Resolve and fakedocker.Resolve do (it runs nothing). The
+// test binary runs in internal/e2e, two folders below the root.
+func TestTestDoublesResolve(t *testing.T) {
+	root := filepath.Join("..", "..")
+	op, ok := opmock.Resolve(filepath.Join(root, filepath.FromSlash(filepath.Dir(opMockRel))))
+	if !ok || !sameFile(op, filepath.Join(root, filepath.FromSlash(opMockRel))) {
+		t.Errorf("opmock.Resolve = %q, %t", op, ok)
+	}
+	docker, ok := fakedocker.Resolve(filepath.Join(root, filepath.FromSlash(filepath.Dir(fakeDockerRel))))
+	if !ok || !sameFile(docker, filepath.Join(root, filepath.FromSlash(fakeDockerRel))) {
+		t.Errorf("fakedocker.Resolve = %q, %t", docker, ok)
 	}
 }
 

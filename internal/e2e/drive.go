@@ -127,7 +127,9 @@ func (d *Driver) Rows() []RowResult { return d.s.Rows() }
 func (d *Driver) Finish(res Result, v Versions, c Counts, cleanup Cleanup, end End) (Verdict, error) {
 	c.UncalledMethods = res.ToolList.UncalledMethods
 	c.UncalledArgValues = res.ToolList.UncalledArgValues
-	if res.ToolList.Unreadable {
+	if res.ToolList.Unreadable || d.selected == nil {
+		// The tool list could not be read, or Run did not run (the relays
+		// did not start): unknown.
 		c.UncalledMethods, c.UncalledArgValues = -1, -1
 	}
 	return d.s.Finish(v, c, cleanup, end)
@@ -388,13 +390,22 @@ func (d *Driver) actions(ctx context.Context) {
 	case artifacts.Outcome != OutcomeOK:
 		d.c.ActionsNotRun(ReasonDependency, ActionsDownloadArtifact)
 	case len(artifacts.IDs) == 0:
-		d.c.ActionsNotRun(ReasonPrecondition, ActionsDownloadArtifact)
+		// No artifact: the method is still called, with an id that is no
+		// artifact of the repository, and its 404 is the expected answer
+		// (§3.5 row 4).
+		artifactCall = func() { _, _ = d.c.Actions(ctx, ActionsDownloadArtifact, absentArtifactID) }
 	default:
 		artifact := artifacts.IDs[0]
 		artifactCall = func() { _, _ = d.c.Actions(ctx, ActionsDownloadArtifact, artifact) }
 	}
 	both(jobCalls, artifactCall)
 }
+
+// absentArtifactID is the artifact id of the download when the run has no
+// artifact: artifact ids are global and the first ones were made long
+// before the E2E repository, so it is no artifact of it, and the answer is
+// a 404 (the expected rejection of the step).
+const absentArtifactID int64 = 1
 
 // settle runs the settling of an earlier creation that the user named (and
 // confirmed, for SettleCreationNone: run.sh asked). It reports whether it was
