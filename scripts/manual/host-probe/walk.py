@@ -1397,7 +1397,9 @@ CURSOR_WINDOW_LINES = [
 ]
 CURSOR_LINES = CURSOR_WINDOW_LINES + [
     "Cursor ですること（§4.3 の 2〜5）:",
-    "1. エディタのウィンドウの File > Open Folder で、上のフォルダを開きます。trust を聞かれたら、許可します。",
+    "1. エディタのウィンドウの File > Open Folder で、上のフォルダ（見出しの行のパス。確認用のフォルダ CHECK）を",
+    "   開きます。trust を聞かれたら、許可します。開いたら、ウィンドウの題と、左の Explorer の一番上に、",
+    "   そのパスの最後の部分（フォルダの名前）が出ているはずです。ほかの名前なら、File > Open Folder で開き直します。",
     "2. MCP server の一覧を開きます。左のサイドバーの Customize の MCPs、または Cursor Settings の Tools & MCP の",
     "   はずです（版によって名前が違います）。probe と probe-notype が並んでいるはずです。",
     "   無効なら、2つとも有効にします（この2つだけ）。",
@@ -2023,7 +2025,12 @@ def s2_codex(ctx, store):
         not_run(store, rid, "codex", 2, "Codex never started the probe in stage 1",
                 "段 1 で、Codex は probe を一度も起動しませんでした")
         return
-    lines = CODEX_LINES[:3] + ["2. /mcp と入力し、probe を見ます。プロンプトは送りません。まだ終了しません。"] \
+    lines = CODEX_LINES[:3] + [
+        "2. /mcp と入力し、probe を見ます。プロンプトは送りません。まだ終了しません。",
+        "   （任意。モデルを呼びます）probe が not started と出たら、止める probe がまだ動いていないかもしれません",
+        "   （Codex は、tool を呼ぶまで probe を動かし続けないことがあります。2026-12-06。§9）。そのときは、",
+        "   「call the tool named probe_ping」を1つだけ送り、答えの後に、もう一度 /mcp で connected を見てもかまいません。",
+        "   送ったかどうかは、回の終わりの「ほかに見たこと」の問いに書きます。"] \
         + stop_lines(ctx, "Codex", "exit")
     while True:
         s2_codex_once(ctx, store, rid, lines)
@@ -2517,7 +2524,9 @@ def watch(ctx, s, rec):
             observe(stage)
     if "screen" not in w:
         rec["screen"] = ask_choice("screen", "5: host の画面を見ます。止めた server の行だけを見ます"
-                                   "（操作しない。ほかの server は開かない）。どう出ていますか:", [
+                                   "（操作しない。ほかの server は開かない。Codex は /mcp を開くと設定の全部の"
+                                   " server を短く起動し、この後の確かめで新しい run と数えられることがあります。"
+                                   "/mcp を開いたら、回の終わりの「ほかに見たこと」の問いにそう書きます）。どう出ていますか:", [
                                        ("failed", "失敗 / エラー"), ("disconnected", "切断"),
                                        ("reconnecting", "再接続中 / 起動し直し中"),
                                        ("connected", "まだ接続済み"), ("gone", "server が出ていない"),
@@ -2541,7 +2550,8 @@ def watch(ctx, s, rec):
     rec["restarted"] = "found_in" in rec
     write_session(ctx, s)
     if not rec["restarted"]:
-        say("起動し直しませんでした（§4.7 の待ちの範囲で）。")
+        say("起動し直しませんでした（§4.7 の待ちの範囲で）。Cursor（IDE）は、止めてから約 300 秒後に"
+            "起動し直したことがあります（2026-12-06。§9）。この待ちでは捉えません。")
     return rec["restarted"]
 
 
