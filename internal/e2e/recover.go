@@ -253,6 +253,9 @@ func (s *Session) RecoverAll(ctx context.Context) []Item {
 		s.mu.Unlock()
 		s.recoverItem(ctx, it, want)
 	}
+	s.mu.Lock()
+	s.recoveryRan = true
+	s.mu.Unlock()
 	return s.Unrecovered()
 }
 

@@ -59,9 +59,15 @@ func searchCheck(want func([]searchHit) bool) func(Reply) bool {
 
 // --- Row 2 ---
 
-// ListPulls runs list_pull_requests of row 2 (open pull requests).
+// ListPulls runs list_pull_requests of row 2 (open pull requests). An answer
+// that is not a list of pull requests of the form that the sweep reads
+// (readPullList) is an unexpected failure, so that the read-only stage finds
+// it before any write.
 func (s *Session) ListPulls(ctx context.Context) (Outcome, error) {
-	_, o, err := s.test(ctx, StepReadListPulls, nil, map[string]any{argState: pullStateOpen}, nil)
+	_, o, err := s.test(ctx, StepReadListPulls, nil, map[string]any{argState: pullStateOpen}, func(r Reply) bool {
+		_, err := readPullList(r.Text)
+		return err == nil
+	})
 	return o, err
 }
 

@@ -325,6 +325,19 @@ func TestGate(t *testing.T) {
 	if err != nil || !slices.Contains(files, filepath.Join(root, e2eDir, "gate_test.go")) {
 		t.Errorf("the files of %s were not found (%v)", e2eDir, err)
 	}
+	// The harness is a package below e2eDir: the check reads its files (the
+	// walk goes into the folders below; TestGateDetects plants files there),
+	// and its files with the tag are there.
+	tagged, err := filepath.Glob(filepath.Join(root, e2eDir, "harness", "*_e2e_test.go"))
+	if err != nil || len(tagged) == 0 {
+		t.Errorf("the files with the e2e tag of %s/harness were not found (%v)", e2eDir, err)
+	}
+	for _, p := range tagged {
+		f, err := readGateFile(p)
+		if err != nil || !requiresTag(f.expr, e2eTag) {
+			t.Errorf("%s: does not require the e2e build tag (%v)", p, err)
+		}
+	}
 }
 
 // gateCases are made-up files for TestGateDetects and
@@ -360,6 +373,8 @@ var gateCases = []struct {
 	{"os/exec without tag", map[string]string{"internal/e2e/bad.go": untagExec}, "internal/e2e/bad.go: imports os/exec"},
 	{"os/exec in a test without tag", map[string]string{"internal/e2e/bad_test.go": untagExec}, "internal/e2e/bad_test.go: imports os/exec"},
 	{"os/exec in a subfolder", map[string]string{"internal/e2e/sub/bad.go": untagExec}, "internal/e2e/sub/bad.go: imports os/exec"},
+	{"os/exec in a test of a subfolder", map[string]string{"internal/e2e/harness/bad_test.go": untagExec}, "internal/e2e/harness/bad_test.go: imports os/exec"},
+	{"e2e test without tag in a subfolder", map[string]string{"internal/e2e/harness/x_e2e_test.go": plain}, "internal/e2e/harness/x_e2e_test.go: does not name"},
 	{"os/exec under another tag", map[string]string{"internal/e2e/linux.go": "//go:build linux\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, "internal/e2e/linux.go: imports os/exec"},
 	{"os/exec with the old tag after the package doc", map[string]string{"internal/e2e/doc.go": "// Package x.\n// +build e2e\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, "internal/e2e/doc.go: imports os/exec"},
 }

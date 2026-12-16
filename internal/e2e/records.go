@@ -289,7 +289,7 @@ func (rs *recordSet) parseRun(data []byte) (*runRecord, error) {
 				return nil, errRecords
 			}
 			lastWasEnd = true
-		case f[0] == lineStage, f[0] == lineVersion, f[0] == lineCount, f[0] == lineVerdict, f[0] == lineCleanup:
+		case f[0] == lineStage, f[0] == lineVersion, f[0] == lineCount, f[0] == lineVerdict, f[0] == lineCleanup, f[0] == lineExtra:
 			// Kept for the reader; the sweep does not need them.
 		default:
 			return nil, errRecords
