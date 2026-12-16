@@ -293,9 +293,11 @@ func (r *liveRun) run() {
 	}
 
 	if !r.startRelays(ctx, la, lb, lc) {
+		// The log is read before the cleanup removes the temporary folder.
+		logBytes := r.hubLogBytes()
 		checks := r.cleanup()
 		r.report(checks)
-		verdict, ferr := d.Finish(Result{}, r.versions, Counts{Approvals: -1, Hubs: len(r.hubs), HubLogBytes: r.hubLogBytes()}, checks.Class(r.cfg.Plan.Keep), EndInterrupted)
+		verdict, ferr := d.Finish(Result{}, r.versions, Counts{Approvals: -1, Hubs: len(r.hubs), HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), EndInterrupted)
 		say("verdict: %s (record: %s)", verdict, d.RecordDir())
 		if ferr != nil {
 			say("the record of the run was not written whole: %s", fixedError(ferr))
