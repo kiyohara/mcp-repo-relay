@@ -368,10 +368,30 @@ func ShortTempDir() (string, error) { return os.MkdirTemp(shortTempBase, TempPre
 
 // LeftTempFolders returns the temporary folders of earlier runs that are
 // still in tmpdir (§3.3: shown at the start of a run; the user removes them).
+// Only what a run makes is shown: a folder (not a link) of the user, with
+// the mode 0700 (os.MkdirTemp). Another entry with the prefix, in a shared
+// /tmp, is not one of them.
 func LeftTempFolders(tmpdir string) []string {
 	m, err := filepath.Glob(filepath.Join(tmpdir, TempPrefix+"*"))
 	if err != nil {
 		return nil
 	}
-	return m
+	var out []string
+	for _, p := range m {
+		info, err := os.Lstat(p)
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			continue
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// ShellQuote quotes s for a POSIX shell, for a command that the user copies
+// from the terminal (rm -rf of a folder).
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

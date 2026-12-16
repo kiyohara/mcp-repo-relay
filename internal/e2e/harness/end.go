@@ -94,14 +94,11 @@ func (e *Ending) Abort() RunExit {
 		return e.exit
 	}
 	e.ended = true
-	unrecovered := e.d.Unrecovered()
-	if len(unrecovered) > 0 {
-		e.d.say("NOT RECOVERED: the run ended before its recovery; these items of it are not confirmed as recovered:")
-		for _, it := range unrecovered {
-			e.d.say("  %s of %s/%s", it, e2e.Owner, e2e.Repo)
-		}
-		e.d.say("close them by hand on GitHub (label %s, then close; never merge), or run scripts/manual/e2e/run.sh --sweep-only", e2e.Label)
+	if unrecovered := e.d.Unrecovered(); len(unrecovered) > 0 {
+		e.d.say("the run ended before its recovery")
+		e.d.showUnrecovered(unrecovered)
 	}
+	e.d.showLateWrites()
 	e.d.ExtrasNotRun()
 	logBytes := e.hooks.HubLogBytes()
 	if err := e.d.Stage(e2e.StageCleanup); err != nil {

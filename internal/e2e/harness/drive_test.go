@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -18,16 +19,27 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
+// toolsList is the name under which the monitor sees tools/list.
+const toolsList = "tools/list"
+
 // monitor watches the calls of the three fake relays of a run: a write goes
-// only through relay A and never while a read of B or C is out, and no call
-// comes after Run has returned.
+// only through relay A, never while another write or a read of B or C is
+// out; tools/list goes through relay A while nothing else is out; and no
+// call comes after Run has returned.
 type monitor struct {
 	mu         sync.Mutex
 	writing    int
 	reading    int
+	listing    int
 	overlapBC  bool
 	closed     bool
 	violations []string
+}
+
+func (m *monitor) violation(v string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.violations = append(m.violations, v)
 }
 
 func (m *monitor) enter(relay, tool string) {
@@ -37,16 +49,25 @@ func (m *monitor) enter(relay, tool string) {
 	switch {
 	case m.closed:
 		m.violations = append(m.violations, fmt.Sprintf("%s %s after Run returned", relay, tool))
+	case tool == toolsList && (relay != "A" || m.writing > 0 || m.reading > 0):
+		m.violations = append(m.violations, fmt.Sprintf("tools/list of %s while another call is out", relay))
+	case m.listing > 0:
+		m.violations = append(m.violations, fmt.Sprintf("%s %s while tools/list is out", relay, tool))
 	case write && relay != "A":
 		m.violations = append(m.violations, fmt.Sprintf("write %s through relay %s", tool, relay))
+	case write && m.writing > 0:
+		m.violations = append(m.violations, fmt.Sprintf("write %s while another write is out", tool))
 	case write && m.reading > 0:
 		m.violations = append(m.violations, fmt.Sprintf("write %s while a read of B or C is out", tool))
 	case !write && relay != "A" && m.writing > 0:
 		m.violations = append(m.violations, fmt.Sprintf("read %s of %s while a write is out", tool, relay))
 	}
-	if write {
+	switch {
+	case tool == toolsList:
+		m.listing++
+	case write:
 		m.writing++
-	} else if relay != "A" {
+	case relay != "A":
 		m.reading++
 		if m.reading > 1 {
 			m.overlapBC = true
@@ -57,9 +78,12 @@ func (m *monitor) enter(relay, tool string) {
 func (m *monitor) leave(relay, tool string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if slices.Contains(writeTools, tool) {
+	switch {
+	case tool == toolsList:
+		m.listing--
+	case slices.Contains(writeTools, tool):
 		m.writing--
-	} else if relay != "A" {
+	case relay != "A":
 		m.reading--
 	}
 }
@@ -72,27 +96,61 @@ type fakeRelay struct {
 	f     *fakeGitHub
 	m     *monitor
 	tools []byte
-	// slow makes the reads of B and C take a while, so that they overlap.
-	slow time.Duration
+	// meet, when set, holds the first call of this relay until the first
+	// call of the other relay of the pair has come: the reads of B and C
+	// are out together, whatever the time they take.
+	meet *meeting
 	// onList, when set, is called when tools/list is answered.
 	onList func()
+	// ended, when set, makes every call fail as on a relay that has ended,
+	// and is a violation of the monitor.
+	ended atomic.Bool
+}
+
+// meeting is where the first calls of relays B and C wait for each other.
+type meeting struct {
+	once  map[string]*sync.Once
+	there map[string]chan struct{}
+}
+
+func newMeeting() *meeting {
+	return &meeting{
+		once:  map[string]*sync.Once{"B": {}, "C": {}},
+		there: map[string]chan struct{}{"B": make(chan struct{}), "C": make(chan struct{})},
+	}
+}
+
+// arrive is the first call of relay name: it waits for the other one.
+func (m *meeting) arrive(name string) {
+	other := map[string]string{"B": "C", "C": "B"}[name]
+	if other == "" {
+		return
+	}
+	m.once[name].Do(func() {
+		close(m.there[name])
+		<-m.there[other]
+	})
 }
 
 func (r *fakeRelay) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
 	if ctx.Err() != nil {
-		r.m.mu.Lock()
-		r.m.violations = append(r.m.violations, fmt.Sprintf("%s %s with a context that has ended", r.name, name))
-		r.m.mu.Unlock()
+		r.m.violation(fmt.Sprintf("%s %s with a context that has ended", r.name, name))
+	}
+	if r.ended.Load() {
+		r.m.violation(fmt.Sprintf("%s %s after relay %s ended", r.name, name, r.name))
+		return e2e.Reply{}, errRelayClosed
 	}
 	r.m.enter(r.name, name)
 	defer r.m.leave(r.name, name)
-	if r.slow > 0 && r.name != "A" {
-		time.Sleep(r.slow)
+	if r.meet != nil {
+		r.meet.arrive(r.name)
 	}
 	return r.f.CallTool(ctx, name, args)
 }
 
 func (r *fakeRelay) ListTools(context.Context) ([]byte, error) {
+	r.m.enter(r.name, toolsList)
+	defer r.m.leave(r.name, toolsList)
 	if r.onList != nil {
 		r.onList()
 	}
@@ -162,6 +220,8 @@ type runOpts struct {
 	// deadline ends (after seen is closed, when it is set).
 	hang func(relay, tool string, args map[string]any) bool
 	seen <-chan struct{}
+	// meet makes the first calls of B and C wait for each other.
+	meet bool
 }
 
 func newDriveRun(t *testing.T, plan Plan, recs ...[]string) *driveRun {
@@ -191,8 +251,12 @@ func newDriveRunOn(t *testing.T, plan Plan, root string, fake *fakeGitHub, clock
 	}
 	m := &monitor{}
 	tools := toolListJSON(tableTools())
+	var meet *meeting
+	if o.meet {
+		meet = newMeeting()
+	}
 	relay := func(n string) Relay {
-		r := &fakeRelay{name: n, f: fake, m: m, tools: tools, slow: time.Millisecond}
+		r := &fakeRelay{name: n, f: fake, m: m, tools: tools, meet: meet}
 		if o.hang == nil {
 			return r
 		}
@@ -311,7 +375,7 @@ func openItems(f *fakeGitHub) int {
 }
 
 func TestDriveFullRun(t *testing.T) {
-	r := newDriveRun(t, Plan{})
+	r := newDriveRunOn(t, Plan{}, filepath.Join(t.TempDir(), "e2e-records"), newFake(), newClock(), runOpts{meet: true})
 	res, v := r.run(context.Background())
 	if v != e2e.VerdictSuccess || v.ExitCode() != 0 {
 		var bad []string
@@ -754,18 +818,25 @@ func TestDriveOnlyIssue(t *testing.T) {
 	if r.fake.count("issue_write", "create") != 1 {
 		t.Error("the issue group did not run")
 	}
-	// The read-only stage ran, before the creation.
-	firstCreate, lastRead := -1, -1
-	for i, c := range r.fake.Calls() {
-		if c.tool == "issue_write" && c.method() == "create" && firstCreate < 0 {
+	// The read-only stage ran, before the creation: by the rows of the
+	// steps of the groups read and actions (the sweep's lists have rows of
+	// their own steps), every one of them ok.
+	firstCreate, lastRead, reads := -1, -1, 0
+	for i, row := range r.d.Rows() {
+		if row.Step == e2e.StepIssueCreate && firstCreate < 0 {
 			firstCreate = i
 		}
-		if c.tool == "list_pull_requests" || c.tool == "actions_list" || c.tool == "actions_get" || c.tool == "get_job_logs" {
+		if g := row.Step.Group(); g == e2e.GroupRead || g == e2e.GroupActions {
 			lastRead = i
+			reads++
+			if row.Outcome != e2e.OutcomeOK && row.Outcome != e2e.OutcomeExpectedRejection {
+				t.Errorf("row %s %s %s = %s", row.Step.Row(), row.Step.Tool(), row.Step.Method(), row.Outcome)
+			}
 		}
 	}
-	if lastRead < 0 || firstCreate < lastRead {
-		t.Errorf("last read of the read-only stage at %d, first creation at %d", lastRead, firstCreate)
+	want := len(groupSteps(e2e.GroupRead)) + len(groupSteps(e2e.GroupActions))
+	if lastRead < 0 || firstCreate < lastRead || reads != want {
+		t.Errorf("last row of the read-only stage at %d, first creation at %d, %d rows of the stage (want %d)", lastRead, firstCreate, reads, want)
 	}
 	if rows := r.rows(e2e.StepPullCreate); len(rows) != 1 || rows[0].Reason != e2e.ReasonNotSelected {
 		t.Errorf("rows of the pull request = %+v, want not selected", rows)
@@ -981,18 +1052,44 @@ func TestWaiterKeepsOtherErrors(t *testing.T) {
 	}
 }
 
+// TestDriveRecoveryCaller: when the harness gives a caller for the
+// recovery (a new relay, relay A having ended), every call of the recovery
+// goes through it: relay A has ended, and a call through it is a violation
+// of the monitor and gets no answer.
 func TestDriveRecoveryCaller(t *testing.T) {
 	r := newDriveRun(t, Plan{Only: []e2e.Group{e2e.GroupIssue}})
-	rec := &fakeRelay{name: "A", f: r.fake, m: r.m}
+	a := r.d.a.(*fakeRelay)
+	rec := &countingCaller{inner: &fakeRelay{name: "A", f: r.fake, m: r.m}}
 	used := false
-	r.d.Recovery = func() e2e.Caller { used = true; return rec }
-	_, _ = r.run(context.Background())
+	r.d.Recovery = func() e2e.Caller {
+		used = true
+		a.ended.Store(true)
+		return rec
+	}
+	res, _ := r.run(context.Background())
 	if !used {
 		t.Fatal("the recovery did not ask for its caller")
 	}
-	if n := openItems(r.fake); n != 0 {
-		t.Errorf("%d items are still open", n)
+	if n := openItems(r.fake); n != 0 || len(res.Unrecovered) != 0 {
+		t.Errorf("%d items are still open, unrecovered %v", n, res.Unrecovered)
 	}
+	if rec.calls.Load() == 0 {
+		t.Error("no call went through the caller of the recovery")
+	}
+	if rows := r.rows(e2e.StepIssueClose); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeOK {
+		t.Errorf("rows of the close = %+v", rows)
+	}
+}
+
+// countingCaller counts the calls that go through it.
+type countingCaller struct {
+	inner e2e.Caller
+	calls atomic.Int64
+}
+
+func (c *countingCaller) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
+	c.calls.Add(1)
+	return c.inner.CallTool(ctx, name, args)
 }
 
 // TestDriveFinishWithoutRun: when the relays do not start, the harness ends
@@ -1210,6 +1307,107 @@ func TestDriveExtrasAllowed(t *testing.T) {
 			t.Errorf("record:\n%s", rec)
 		}
 	})
+}
+
+// TestDriveLateWrites: a write that gets no answer within its deadline, on
+// every path that writes (a write of the table, a creation, a close of the
+// recovery, a close of the sweep, the merge of the probe), never ends in a
+// run that succeeds; the write is shown with the number of its item when it
+// has one, and the record gets the note write-may-apply-late (F-5).
+func TestDriveLateWrites(t *testing.T) {
+	m := testMarker(t, 1)
+	for _, tt := range []struct {
+		name   string
+		plan   Plan
+		recs   [][]string
+		left   bool
+		hang   func(tool string, args map[string]any) bool
+		number bool
+	}{
+		{name: "write of the table", plan: Plan{},
+			hang:   func(tool string, _ map[string]any) bool { return tool == "add_issue_comment" },
+			number: true},
+		{name: "creation", plan: Plan{},
+			hang: func(tool string, args map[string]any) bool {
+				return tool == "issue_write" && args["method"] == "create"
+			}},
+		{name: "close of the recovery", plan: Plan{Only: []e2e.Group{e2e.GroupIssue}},
+			hang: func(tool string, args map[string]any) bool {
+				return tool == "issue_write" && args[argState] == stateClosed
+			},
+			number: true},
+		{name: "close of the sweep", plan: Plan{SweepOnly: true}, recs: [][]string{endedRun(m, e2e.Item{Kind: e2e.KindIssue, Number: 5})}, left: true,
+			hang:   func(tool string, args map[string]any) bool { return tool == "issue_write" && itemNumber(args) == 5 },
+			number: true},
+		{name: "merge of the probe", plan: Plan{},
+			hang:   func(tool string, _ map[string]any) bool { return tool == "merge_pull_request" },
+			number: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "e2e-records")
+			for i, lines := range tt.recs {
+				writeRecord(t, root, fmt.Sprintf("20261201T0000%02dZ", i), lines...)
+			}
+			fake := newFake()
+			if tt.left {
+				leftIssue(fake, 5, m)
+			}
+			r := newDriveRunOn(t, tt.plan, root, fake, newClock(), runOpts{
+				hang: func(relay, tool string, args map[string]any) bool { return relay == "A" && tt.hang(tool, args) },
+			})
+			h := &endHooks{checks: cleanChecks}
+			e := r.d.NewEnding(h.hooks(), e2e.Versions{})
+			res := r.d.Run(context.Background(), context.Background())
+			x := e.End(res, 1, 1, false)
+			if !slices.Contains(x.Failed(), "request-without-answer") {
+				t.Errorf("Failed = %v, want request-without-answer", x.Failed())
+			}
+			term := r.term.String()
+			if !strings.Contains(term, "GitHub may still apply it later") {
+				t.Errorf("the write without an answer is not shown:\n%s", term)
+			}
+			if tt.number && !strings.Contains(term, " on #") {
+				t.Errorf("the number of the item of the write is not shown:\n%s", term)
+			}
+			if rec := r.record(); strings.Count(rec, "\nnote\twrite-may-apply-late\n") != 1 {
+				t.Errorf("record:\n%s", rec)
+			}
+		})
+	}
+}
+
+// TestDriveCreationNotVerified: when the get after the creation does not
+// confirm the issue, the run stops, writes nothing more to it, and tells the
+// user to close it on the GitHub page, not to sweep it (F-2). The notes of
+// what the read-only stage did not check are in the record.
+func TestDriveCreationNotVerified(t *testing.T) {
+	r := newDriveRun(t, Plan{Only: []e2e.Group{e2e.GroupIssue}})
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+		if c.tool == "issue_read" && c.method() == "get" {
+			return ghError("get issue", "/issues/100", 500, "Server Error"), nil, true
+		}
+		return e2e.Reply{}, nil, false
+	}
+	res, v := r.run(context.Background())
+	if v.ExitCode() == 0 || len(res.Unrecovered) != 1 {
+		t.Fatalf("verdict %s, Result %+v\n%s", v, res, r.term)
+	}
+	if n := r.fake.count("add_issue_comment", ""); n != 0 {
+		t.Errorf("%d comments on an issue that was not confirmed", n)
+	}
+	term := r.term.String()
+	if !strings.Contains(term, "could not confirm it by reading it again") || !strings.Contains(term, "close each item above on the GitHub page") {
+		t.Errorf("no guidance for the item that was not confirmed:\n%s", term)
+	}
+	if strings.Contains(term, "or run scripts/manual/e2e/run.sh --sweep-only") {
+		t.Errorf("the sweep is suggested for an item that it cannot close:\n%s", term)
+	}
+	rec := r.record()
+	for _, n := range []string{"identity-not-checked", "paging-not-checked"} {
+		if !strings.Contains(rec, "\nnote\t"+n+"\n") {
+			t.Errorf("record has no note %s:\n%s", n, rec)
+		}
+	}
 }
 
 func TestToTerminal(t *testing.T) {

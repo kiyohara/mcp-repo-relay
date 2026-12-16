@@ -9,14 +9,19 @@
 #   scripts/manual/e2e/run.sh --op-ref-file <path> [flags]
 #
 # What it does, in order:
+#   0. It checks that stdin, stdout and stderr are the terminal: the answers
+#      of the server, the diagnostics of the relays and of 1Password go to
+#      the terminal only, never to a file.
 #   1. In the dev container: go vet -tags e2e and golangci-lint run
 #      --build-tags e2e on ./internal/e2e/... (for linux and for darwin), the
 #      darwin test binary of ./internal/e2e/harness (go test -c -tags e2e)
-#      and bin/mcp-repo-relay (scripts/build-darwin.sh).
-#   2. The test binary resolves op and docker with the PATH that the relay
-#      completes (it runs neither), checks the reference file and prints the
-#      two absolute paths. With --resolve-only, the script shows them and
-#      ends.
+#      and bin/mcp-repo-relay (scripts/build-darwin.sh), all for the
+#      architecture of this Mac.
+#   2. It runs the test binary, which resolves op and docker with the PATH
+#      that the relay completes (it runs neither), checks the reference file
+#      and prints the two absolute paths. With --resolve-only, the script
+#      shows them and ends: steps 0 to 2 ran, and neither the real op nor
+#      docker nor GitHub was used.
 #   3. It shows what the run does and the two paths, and waits for "y". The
 #      paths go to the run only from this answer (not from an earlier start).
 #   4. It runs the test binary, in internal/e2e/harness, with the variables of the
@@ -30,8 +35,10 @@
 # argument or a variable.
 #
 # Exit status: the one of the test binary (0 only when the verdict of the run
-# is success and its cleanup was confirmed), or 1 for a wrong argument, a
-# failed build, or an answer other than "y".
+# is success, its cleanup was confirmed, its temporary folders were removed
+# (or kept with --keep), it saw one hub, it was not interrupted, and every
+# request got its answer), or 1 for a wrong argument, a terminal that is not
+# one, a failed check or build, or an answer other than "y".
 # Compatible with the bash 3.2 that ships with macOS.
 
 set -euo pipefail
@@ -48,8 +55,11 @@ Required:
 
 Flags of this script:
   --help                   show this text and end (nothing is built or run)
-  --resolve-only           build, show the op and docker that the run would
-                           use, and end (nothing is called)
+  --resolve-only           in the dev container: vet, lint and build the test
+                           binary and bin/mcp-repo-relay; then run the test
+                           binary to resolve op and docker with the PATH of
+                           the relay (it runs neither), show them, and end.
+                           Neither the real op nor docker nor GitHub is used
 
 Flags of the run:
   --shapes-only            rows 1, 1a and the reads of rows 2 to 5 only: check
@@ -58,9 +68,12 @@ Flags of the run:
                            review; review adds pr). Repeatable. Rows 1, 1a
                            and the read-only stage (the reads of rows 2 to
                            5) always run first, and nothing is written
-                           unless they pass
-  --sweep-only             rows 1, 1a and the sweep only: closes what earlier
-                           runs left open (it writes; it creates nothing)
+                           unless they pass. The sweep runs after them.
+                           --only read and --only actions create nothing
+  --sweep-only             rows 1, 1a, the read-only stage (the reads of rows
+                           2 to 5) and the sweep: closes what earlier runs
+                           left open (it writes; it creates nothing), only
+                           when rows 1 to 5 pass
   --sweep-run <run id>     let the sweep take on the run <run id>, which has
                            no end line, after you confirm that it is not
                            running. Repeatable. Implies --sweep-only
@@ -77,6 +90,10 @@ Flags of the run:
   --kill-upstream          extra stage: kill the upstream container, then call
                            tools/list (#50; one more approval)
 
+The extra stage runs only after a run whose rows 1 and 1a passed, that was
+not stopped or interrupted, got an answer to every request, and left nothing
+to recover. Otherwise the extras asked for are recorded as not run.
+
 A run id is the part of a marker after "run " and before "]", for example
 20261216T120000Z-0a1b2c3d.
 
@@ -87,7 +104,11 @@ relays. Both are removed at the end, unless --keep is given or a check of the
 cleanup fails (then the run says how to remove them).
 
 A request that gets no answer within 120 s is given up: the run says what it
-waited for, and stops (the recovery goes on).
+waited for, and stops (the recovery goes on). A write that got no answer may
+still be applied by GitHub later: the run names it, so that you can look at
+it on the GitHub page.
+
+Run it from a terminal: stdin, stdout and stderr must all be the terminal.
 EOF
 }
 
@@ -113,6 +134,9 @@ settle_kind=""
 settle_desc=""
 kill_upstream=0
 shapes_only=0
+# writing_groups: the groups given with --only that create something.
+only_given=0
+writing_groups=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --op-ref-file)
@@ -133,9 +157,11 @@ while [ $# -gt 0 ]; do
     --only)
       [ $# -ge 2 ] || fail "--only needs a group"
       case "$2" in
-        read | actions | issue | pr | review) ;;
+        read | actions) ;;
+        issue | pr | review) writing_groups=1 ;;
         *) fail "--only: unknown group (read, actions, issue, pr, review)" ;;
       esac
+      only_given=1
       run_flags="${run_flags} --only $2"
       shift 2
       ;;
@@ -187,7 +213,12 @@ case "$(uname -m)" in
   x86_64) goarch=amd64 ;;
   *) fail "unsupported architecture: $(uname -m)" ;;
 esac
-[ -t 0 ] || fail "run it from a terminal: it asks questions on stdin"
+# stdin for the questions; stdout and stderr because the answers of the
+# server and the diagnostics of the relays and of 1Password go to them, and
+# they must reach the terminal only, never a file (F-7).
+[ -t 0 ] || fail "run it from a terminal: stdin is not one (it asks questions)"
+[ -t 1 ] || fail "run it from a terminal: stdout is not one (do not redirect or pipe it)"
+[ -t 2 ] || fail "run it from a terminal: stderr is not one (do not redirect or pipe it)"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 test_rel="bin/e2e/harness.test"
@@ -198,14 +229,22 @@ user_home="${HOME:?HOME is not set}"
 user_tmp="${TMPDIR:-/tmp}"
 
 # 1. Checks and builds, in the dev container.
+# Each step that fails ends the script with 1. GOARCH is set here, for the
+# builds too: an inherited GOARCH does not choose the architecture.
 echo "${self}: vet and lint of ./internal/e2e/... with the e2e tag (linux and darwin)" >&2
-"${repo_root}/scripts/dev.sh" go vet -tags e2e ./internal/e2e/...
-"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" go vet -tags e2e ./internal/e2e/...
-"${repo_root}/scripts/dev.sh" golangci-lint run --build-tags e2e ./internal/e2e/...
-"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" golangci-lint run --build-tags e2e ./internal/e2e/...
-echo "${self}: building the darwin test binary and bin/mcp-repo-relay" >&2
-"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" go test -c -tags e2e -o "${test_rel}" ./internal/e2e/harness
-"${repo_root}/scripts/build-darwin.sh"
+"${repo_root}/scripts/dev.sh" go vet -tags e2e ./internal/e2e/... \
+  || fail "go vet (linux) failed"
+"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" go vet -tags e2e ./internal/e2e/... \
+  || fail "go vet (darwin) failed"
+"${repo_root}/scripts/dev.sh" golangci-lint run --build-tags e2e ./internal/e2e/... \
+  || fail "golangci-lint (linux) failed"
+"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" golangci-lint run --build-tags e2e ./internal/e2e/... \
+  || fail "golangci-lint (darwin) failed"
+echo "${self}: building the darwin test binary and bin/mcp-repo-relay (${goarch})" >&2
+"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" go test -c -tags e2e -o "${test_rel}" ./internal/e2e/harness \
+  || fail "the build of the test binary failed"
+env GOARCH="${goarch}" "${repo_root}/scripts/build-darwin.sh" \
+  || fail "the build of bin/mcp-repo-relay failed"
 
 # 2. Resolve op and docker as the relay would (nothing is run but the test
 # binary itself). Its stdout has the two lines "e2e-resolved: <name> <path>".
@@ -223,11 +262,12 @@ case "${op_path}" in /*) ;; *) fail "the test binary did not print the path of o
 case "${docker_path}" in /*) ;; *) fail "the test binary did not print the path of docker" ;; esac
 
 echo >&2
-echo "The run would use (resolved with the PATH that the relay completes; nothing was run):" >&2
+echo "The run would use (resolved with the PATH that the relay completes; neither was run):" >&2
 echo "  op:     ${op_path}" >&2
 echo "  docker: ${docker_path}" >&2
 if [ "${resolve_only}" = 1 ]; then
-  echo "${self}: --resolve-only: nothing else is done. A run shows these again and asks." >&2
+  echo "${self}: --resolve-only: the checks, the builds and the resolution ran; the real op," >&2
+  echo "  docker and GitHub were not used. A run shows these paths again and asks." >&2
   exit 0
 fi
 
@@ -236,28 +276,36 @@ echo >&2
 echo "This run:" >&2
 if [ "${shapes_only}" = 1 ]; then
   echo "  - reads the E2E repository (kiyohara/mcp-repo-relay-e2e) and writes nothing to it" >&2
-elif [ -n "${sweep_runs}${settle_kind}" ] || [[ "${run_flags}" == *--sweep-only* ]]; then
-  echo "  - writes to the E2E repository (kiyohara/mcp-repo-relay-e2e): it closes what earlier runs" >&2
-  echo "    left open (label e2e, then close; never merges), and creates nothing" >&2
+elif [ -n "${sweep_runs}${settle_kind}" ] || [[ "${run_flags}" == *--sweep-only* ]] \
+  || { [ "${only_given}" = 1 ] && [ "${writing_groups}" = 0 ]; }; then
+  echo "  - reads the E2E repository (kiyohara/mcp-repo-relay-e2e), then writes to it: it closes" >&2
+  echo "    what earlier runs left open (label e2e, then close; never merges), and creates nothing" >&2
 else
-  echo "  - writes to the E2E repository (kiyohara/mcp-repo-relay-e2e): it creates an issue and a" >&2
-  echo "    pull request with the label e2e and closes them (never merges), and closes what earlier" >&2
-  echo "    runs left (the sweep)" >&2
+  echo "  - reads the E2E repository (kiyohara/mcp-repo-relay-e2e), then writes to it: it creates" >&2
+  echo "    an issue and a pull request with the label e2e and closes them (never merges), and" >&2
+  echo "    closes what earlier runs left (the sweep)" >&2
 fi
+echo "  - writes nothing unless the reads of rows 1 to 5 pass" >&2
 echo "  - runs the 1Password CLI above: approve its dialog when the run asks (one per hub)" >&2
 echo "  - runs real containers of the github-mcp-server image with the Docker CLI above, and" >&2
 echo "    stops them at the end" >&2
+if [ "${kill_upstream}" = 1 ]; then
+  echo "  - --kill-upstream: after the calls, when nothing is left to recover, kills the upstream" >&2
+  echo "    container of the run with the Docker CLI above; the relay starts the hub again, and" >&2
+  echo "    1Password asks for one more approval" >&2
+fi
 echo "  - makes its temporary folder in ${user_tmp} (mrr-e2e-*) and, when the socket path of the" >&2
 echo "    hub would be too long there, one more below /tmp (/tmp/mrr-e2e-*); both are removed at" >&2
 echo "    the end unless --keep is given or a check of the cleanup fails" >&2
+not_run="not confirmed; the run did not start (op, docker and GitHub were not used)"
 printf 'Are these the 1Password CLI and the Docker CLI that you approve for this run? [y/N] ' >&2
 read -r answer
-[ "${answer}" = "y" ] || fail "not confirmed; nothing was run"
+[ "${answer}" = "y" ] || fail "${not_run}"
 
 for id in ${sweep_runs}; do
   printf 'Run %s has no end line. Have you confirmed that it is not running (no terminal runs it)? [y/N] ' "${id}" >&2
   read -r answer
-  [ "${answer}" = "y" ] || fail "not confirmed; nothing was run"
+  [ "${answer}" = "y" ] || fail "${not_run}"
 done
 if [ -n "${settle_kind}" ]; then
   echo "This settles: ${settle_desc}." >&2
@@ -270,7 +318,7 @@ if [ -n "${settle_kind}" ]; then
       ;;
   esac
   read -r answer
-  [ "${answer}" = "y" ] || fail "not confirmed; nothing was run"
+  [ "${answer}" = "y" ] || fail "${not_run}"
 fi
 
 # --kill-upstream: the docker context of this shell, as you use it (its whole

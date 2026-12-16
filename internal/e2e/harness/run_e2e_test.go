@@ -172,6 +172,10 @@ type liveRun struct {
 	// container that --kill-upstream killed.
 	hubs   map[int]bool
 	killed string
+	// firstHub is the hub after relay A started: the hub after B and C
+	// started, and the one after the calls, are compared with it (SameHub:
+	// the pid and the start time).
+	firstHub HubView
 }
 
 // fail stops the run before any relay started: it removes the temporary
@@ -214,7 +218,7 @@ func (r *liveRun) run() {
 	}
 	defer release()
 	for _, p := range append(LeftTempFolders(userTmp), LeftTempFolders(shortTempBase)...) {
-		say("a temporary folder of an earlier run is still there: %s (remove it with rm -rf once its hub and container are stopped; README §7)", p)
+		say("a temporary folder of an earlier run is still there: %s (once its hub and container are stopped, README §7, remove it with: rm -rf %s)", p, ShellQuote(p))
 	}
 
 	template, ok := preset.Example(serverName)
@@ -418,6 +422,7 @@ func (r *liveRun) startRelays(ctx context.Context, la, lb, lc *lateRelay) bool {
 		say("the hub after relay A is not one hub of the key: %s", hubProblem(first, err))
 		return false
 	}
+	r.firstHub = first
 	var rb, rc *relayProc
 	var errB, errC error
 	both(func() { rb, errB = startRelay(ctx, r.bin, r.root, r.env) },
@@ -444,12 +449,17 @@ func (r *liveRun) startRelays(ctx context.Context, la, lb, lc *lateRelay) bool {
 
 // checkHubAtEnd reads the hub after the calls (§3.4 item 4) and returns the
 // number of hubs that the run saw before its extra stage (-1 when a check
-// could not be read).
+// could not be read). A hub that is not the one after relay A (SameHub: a
+// pid used again has another start time) counts as a second hub.
 func (r *liveRun) checkHubAtEnd() int {
 	v, err := r.readHub(context.Background())
 	if err != nil || v.Problem() != "" {
 		say("the hub after the calls is not one hub of the key: %s", hubProblem(v, err))
 		return -1
+	}
+	if !SameHub(r.firstHub, v) {
+		say("the hub after the calls is not the hub of relay A: it started again")
+		return max(2, len(r.hubs))
 	}
 	return len(r.hubs)
 }
@@ -754,16 +764,22 @@ func (r *liveRun) noContainer(filter string) bool {
 
 // report writes the result of the cleanup and what is left.
 func (r *liveRun) report(c CleanupChecks) {
-	folders := strings.TrimSpace(r.tmp + " " + r.shortTmp)
+	var list, quoted []string
+	for _, d := range []string{r.tmp, r.shortTmp} {
+		if d != "" {
+			list, quoted = append(list, d), append(quoted, ShellQuote(d))
+		}
+	}
+	folders, rm := strings.Join(list, " "), "rm -rf "+strings.Join(quoted, " ")
 	switch {
 	case !c.Confirmed():
 		say("cleanup: not confirmed (%s). Left the temporary folders: %s", strings.Join(c.Failed(), ", "), folders)
-		say("  stop the hub and its container as README §7 says (left upstreams), then remove them with: rm -rf %s", folders)
+		say("  stop the hub and its container as README §7 says (left upstreams), then remove them with: %s", rm)
 	case c.Removed:
 		say("cleanup: the hub is stopped and the temporary folders are removed")
 	case !r.cfg.Plan.Keep:
-		say("cleanup: the hub is stopped, but the temporary folders could not be removed: %s (remove them with: rm -rf %s)", folders, folders)
+		say("cleanup: the hub is stopped, but the temporary folders could not be removed: %s (remove them with: %s)", folders, rm)
 	default:
-		say("cleanup: the hub is stopped; the temporary folders are kept: %s (remove them with: rm -rf %s)", folders, folders)
+		say("cleanup: the hub is stopped; the temporary folders are kept: %s (remove them with: %s)", folders, rm)
 	}
 }

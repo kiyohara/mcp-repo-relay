@@ -310,6 +310,8 @@ func TestTestDoublesResolve(t *testing.T) {
 	}
 }
 
+// TestLeftTempFolders: only the folders that a run makes (a folder of the
+// user, 0700, not a link) are shown (NIT).
 func TestLeftTempFolders(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{TempPrefix + "abc", "other"} {
@@ -317,7 +319,31 @@ func TestLeftTempFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Mkdir(filepath.Join(dir, TempPrefix+"open"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, TempPrefix+"open"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, TempPrefix+"file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, TempPrefix+"abc"), filepath.Join(dir, TempPrefix+"link")); err != nil {
+		t.Fatal(err)
+	}
 	if got := LeftTempFolders(dir); len(got) != 1 || filepath.Base(got[0]) != TempPrefix+"abc" {
 		t.Errorf("LeftTempFolders = %v", got)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"/tmp/mcp-repo-relay-e2e-1": "'/tmp/mcp-repo-relay-e2e-1'",
+		"/a b/c":                    "'/a b/c'",
+		"/a'b":                      `'/a'\''b'`,
+	} {
+		if got := ShellQuote(in); got != want {
+			t.Errorf("ShellQuote(%q) = %s, want %s", in, got, want)
+		}
 	}
 }

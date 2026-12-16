@@ -124,6 +124,12 @@ type Driver struct {
 	artifactNoAnswer atomic.Bool
 	// finished is set once Finish has been called.
 	finished bool
+	// notVerified is set when a creation was not confirmed by the get that
+	// follows it (F-2): the item is left open, and only the user can close
+	// it.
+	notVerified bool
+	// lateShown is set once the writes without an answer were shown (F-5).
+	lateShown bool
 
 	// Recovery, when set, is called before the recovery: when it returns a
 	// Caller, the recovery goes through it (a new relay, when relay A has
@@ -309,6 +315,7 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 		return d.end(ctx, rctx, res)
 	}
 	d.log.stop()
+	d.showUnchecked()
 
 	if d.plan.ShapesOnly {
 		d.say("--shapes-only: the read-only stage passed; the run ends before any write")
@@ -388,14 +395,67 @@ func (d *Driver) end(ctx, rctx context.Context, res Result) Result {
 		}
 	}
 	d.printRows(from)
-	if len(res.Unrecovered) > 0 {
-		d.say("NOT RECOVERED: the recovery of these items was not confirmed:")
-		for _, it := range res.Unrecovered {
-			d.say("  %s of %s/%s", it, e2e.Owner, e2e.Repo)
-		}
-		d.say("close them by hand on GitHub (label %s, then close; never merge), or run scripts/manual/e2e/run.sh --sweep-only", e2e.Label)
-	}
+	d.showUnrecovered(res.Unrecovered)
+	d.showLateWrites()
 	return res
+}
+
+// showUnchecked writes, once the read-only stage passed, what it checked and
+// what it could not check before the first creation, and records the notes
+// (F-2). The forms that the recovery reads of an item (its repository, the
+// head and base of a pull request) are read only from an item: the stage
+// reads none. The lists and searches are read on their first page only.
+func (d *Driver) showUnchecked() {
+	d.say("the read-only stage checked: the tool list, the probe, and the forms of rows 2 to 5 (the first page of each list and search)")
+	d.say("not checked before the first creation: the identity of an item (its repository, the head and base of a pull request; the stage reads no item), and the next page of a list or a search")
+	for _, n := range []e2e.Note{e2e.NoteIdentityNotChecked, e2e.NotePagingNotChecked} {
+		if err := d.s.RecordNote(n); err != nil {
+			d.say("the record could not take the note %s: %s", n, fixedError(err))
+		}
+	}
+}
+
+// showUnrecovered writes the items whose recovery was not confirmed, and
+// what the user does about them. After a creation that the get did not
+// confirm (F-2), the run cannot close the item, and the sweep cannot either:
+// the user closes it on the GitHub page.
+func (d *Driver) showUnrecovered(items []e2e.Item) {
+	if len(items) == 0 {
+		return
+	}
+	d.say("NOT RECOVERED: the recovery of these items was not confirmed:")
+	for _, it := range items {
+		d.say("  %s of %s/%s", it, e2e.Owner, e2e.Repo)
+	}
+	if d.notVerified {
+		d.say("the run made an item and could not confirm it by reading it again; it cannot close it, and --sweep-only cannot either")
+		d.say("close each item above on the GitHub page (never merge). An issue has the label %s; a pull request may not have it yet", e2e.Label)
+		return
+	}
+	d.say("close them by hand on GitHub (label %s, then close; never merge), or run scripts/manual/e2e/run.sh --sweep-only", e2e.Label)
+}
+
+// showLateWrites writes, once, the writes that got no answer within their
+// deadline, and records the note (F-5): the relay gives up the request, but
+// GitHub may still apply it, after the recovery. The run is not a success
+// (RunExit: request-without-answer).
+func (d *Driver) showLateWrites() {
+	late := d.wait.lateWrites()
+	if len(late) == 0 || d.lateShown {
+		return
+	}
+	d.lateShown = true
+	d.say("a write got no answer within its deadline: GitHub may still apply it later, after the recovery. Look at these on the GitHub page:")
+	for _, l := range late {
+		if l.number > 0 {
+			d.say("  %s on #%d of %s/%s", l.what, l.number, e2e.Owner, e2e.Repo)
+		} else {
+			d.say("  %s (the item that it would make: the issues and pull requests with the label %s)", l.what, e2e.Label)
+		}
+	}
+	if err := d.s.RecordNote(e2e.NoteWriteMayApplyLate); err != nil {
+		d.say("the record could not take the note %s: %s", e2e.NoteWriteMayApplyLate, fixedError(err))
+	}
 }
 
 // allGroups are the groups of the table, in its order.
@@ -600,6 +660,7 @@ func (d *Driver) writeGroups(ctx context.Context, selected map[e2e.Group]bool) {
 func (d *Driver) issueGroup(ctx context.Context) {
 	v, err := d.s.CreateIssue(ctx)
 	if v == nil {
+		d.noteNotVerified(err)
 		d.say("row 6 (create the issue): %s", fixedError(err))
 		d.skipRest(e2e.GroupIssue, e2e.ReasonDependency)
 		return
@@ -624,6 +685,7 @@ func (d *Driver) issueGroup(ctx context.Context) {
 func (d *Driver) pullGroup(ctx context.Context) *e2e.Verified {
 	v, err := d.s.CreatePull(ctx)
 	if v == nil {
+		d.noteNotVerified(err)
 		d.say("rows 11 and 12 (create and label the pull request): %s", fixedError(err))
 		d.skipRest(e2e.GroupPull, e2e.ReasonDependency)
 		return nil
@@ -704,13 +766,24 @@ func both(f, g func()) {
 	}
 }
 
+// notVerifiedText is the text of the error of package e2e of a creation that
+// the get after it did not confirm (errNotVerified of session.go).
+const notVerifiedText = "the item is not one of this run that the session holds, confirmed in the E2E repository"
+
+// noteNotVerified remembers a creation that the get did not confirm (F-2).
+func (d *Driver) noteNotVerified(err error) {
+	if err != nil && err.Error() == notVerifiedText {
+		d.notVerified = true
+	}
+}
+
 // e2eErrorTexts are the texts of the errors of package e2e that the
 // harness may show. They are fixed texts of that package (errors.New, never
 // wrapped); the harness compares the whole text, so that an error of
 // another origin never shows its text.
 var e2eErrorTexts = []string{
 	"writes are closed: the gate did not pass, or the run has stopped",
-	"the item is not one of this run that the session holds, confirmed in the E2E repository",
+	notVerifiedText,
 	"an argument that the step does not allow",
 	"a premise of the step was not ok; it was skipped",
 	"the run has ended; the session takes no more calls",
@@ -917,6 +990,33 @@ type waiter struct {
 	// that they do not depend on the time a call takes.
 	withDeadline func(context.Context) (context.Context, context.CancelFunc)
 	timedOut     atomic.Bool
+
+	// late are the writes that got no answer within their deadline (F-5),
+	// in their order.
+	lateMu sync.Mutex
+	late   []lateWrite
+}
+
+// lateWrite is a write that got no answer within its deadline: what (the
+// tool and its method, constants of the table) and the number of its item,
+// 0 when it has none (a creation).
+type lateWrite struct {
+	what   string
+	number int64
+}
+
+// noteLate remembers a write that got no answer within its deadline.
+func (w *waiter) noteLate(what string, number int64) {
+	w.lateMu.Lock()
+	defer w.lateMu.Unlock()
+	w.late = append(w.late, lateWrite{what, number})
+}
+
+// lateWrites returns the writes that got no answer within their deadline.
+func (w *waiter) lateWrites() []lateWrite {
+	w.lateMu.Lock()
+	defer w.lateMu.Unlock()
+	return slices.Clone(w.late)
 }
 
 // newWaiter returns the waiter of a run: every request has the deadline
@@ -987,8 +1087,46 @@ func (e *echoCaller) CallTool(ctx context.Context, name string, args map[string]
 	if err != nil {
 		r = e2e.Reply{}
 	}
+	if errors.Is(err, errTimeout) && writeToolSet[name] {
+		e.wait.noteLate(what, itemNumber(args))
+	}
 	e.log.add(name, args, r, err)
 	return r, err
+}
+
+// writeToolSet are the tools of the steps of the table that write
+// (StepID.IsWrite), and the merge of the probe: the relay must refuse it,
+// but if it were sent on and applied, it would write.
+var writeToolSet = func() map[string]bool {
+	out := map[string]bool{e2e.StepProbeMerge.Tool(): true}
+	for s := e2e.StepID(0); s.Tool() != "?"; s++ {
+		if s.IsWrite() {
+			out[s.Tool()] = true
+		}
+	}
+	return out
+}()
+
+// The names of the arguments that hold the number of an item (steps.go of
+// package e2e).
+const (
+	argIssueNumber = "issue_number"
+	argPullNumber  = "pullNumber"
+)
+
+// itemNumber returns the number of the item of a call, 0 when it has none.
+func itemNumber(args map[string]any) int64 {
+	for _, k := range []string{argIssueNumber, argPullNumber} {
+		switch n := args[k].(type) {
+		case int:
+			return int64(n)
+		case int64:
+			return n
+		case float64:
+			return int64(n)
+		}
+	}
+	return 0
 }
 
 // maxShownBytes bounds what toTerminal shows of one text.
