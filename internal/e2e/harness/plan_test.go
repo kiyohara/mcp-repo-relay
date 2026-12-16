@@ -1,9 +1,11 @@
-package e2e
+package harness
 
 import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
 const testRunID = "20261201T090000Z-0a0b0c0d"
@@ -23,19 +25,27 @@ func TestParsePlan(t *testing.T) {
 	}{
 		{"none", "", func(p Plan) bool { return !p.SweepOnly && !p.ShapesOnly && len(p.Selected()) == 5 }},
 		{"shapes", "--shapes-only", func(p Plan) bool {
-			return p.ShapesOnly && slices.Equal(p.Selected(), []Group{GroupRead, GroupActions})
+			return p.ShapesOnly && slices.Equal(p.Selected(), []e2e.Group{e2e.GroupRead, e2e.GroupActions})
+		}},
+		// --only always runs the read-only stage (rows 2 to 5) before its
+		// writes.
+		{"only issue", "--only issue", func(p Plan) bool {
+			return slices.Equal(p.Selected(), []e2e.Group{e2e.GroupRead, e2e.GroupActions, e2e.GroupIssue})
+		}},
+		{"only read", "--only read", func(p Plan) bool {
+			return slices.Equal(p.Selected(), []e2e.Group{e2e.GroupRead, e2e.GroupActions})
 		}},
 		{"sweep", "--sweep-only", func(p Plan) bool { return p.SweepOnly && len(p.Selected()) == 0 }},
 		{"sweep run", "--sweep-run " + testRunID, func(p Plan) bool {
-			return p.SweepOnly && len(p.Named) == 1 && sameMarker(p.Named[0], m)
+			return p.SweepOnly && len(p.Named) == 1 && p.Named[0].String() == m.String()
 		}},
 		{"settle", "--settle " + testRunID + " pr 12", func(p Plan) bool {
-			return p.SweepOnly && p.Settle != nil && p.Settle.Kind == KindPull && p.Settle.Number == 12 && sameMarker(p.Settle.Marker, m)
+			return p.SweepOnly && p.Settle != nil && p.Settle.Kind == e2e.KindPull && p.Settle.Number == 12 && p.Settle.Marker.String() == m.String()
 		}},
 		{"settle none", "--settle-none " + testRunID + " issue", func(p Plan) bool {
-			return p.SweepOnly && p.Settle != nil && p.Settle.Kind == KindIssue && p.Settle.Number == 0
+			return p.SweepOnly && p.Settle != nil && p.Settle.Kind == e2e.KindIssue && p.Settle.Number == 0
 		}},
-		{"only review", "--only review", func(p Plan) bool { return slices.Contains(p.Selected(), GroupPull) }},
+		{"only review", "--only review", func(p Plan) bool { return slices.Contains(p.Selected(), e2e.GroupPull) }},
 		{"extras", "--keep --pause-for-port --wait-idle --kill-upstream", func(p Plan) bool {
 			return p.Keep && p.PauseForPort && p.WaitIdle && p.KillUpstream
 		}},

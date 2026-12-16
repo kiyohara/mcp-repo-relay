@@ -1,10 +1,12 @@
-package e2e
+package harness
 
 import (
 	"errors"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
 // The environment of the test binary with the e2e tag
@@ -56,11 +58,11 @@ type Plan struct {
 	SweepOnly bool
 	// Named are the markers of runs without an end line that the user named
 	// as not running (--sweep-run).
-	Named []Marker
+	Named []e2e.Marker
 	// Settle is the creation that the user settles, if any.
 	Settle *SettleSpec
 	// Only are the groups of the run (--only); empty for all.
-	Only []Group
+	Only []e2e.Group
 	// Keep keeps the temporary folder after a normal end (--keep).
 	Keep bool
 	// The extra stage (§3.7), each off by default.
@@ -72,8 +74,8 @@ type Plan struct {
 // SettleSpec is a creation of an earlier run that the user settles: with the
 // number of the item (--settle) or as "nothing was made" (--settle-none).
 type SettleSpec struct {
-	Marker Marker
-	Kind   Kind
+	Marker e2e.Marker
+	Kind   e2e.Kind
 	// Number is the number of the item; 0 for --settle-none.
 	Number int
 }
@@ -189,7 +191,7 @@ func ParsePlan(words []string) (Plan, error) {
 				return Plan{}, errFlag
 			}
 			m, err := ParseRunID(a[0])
-			if err != nil || slices.ContainsFunc(p.Named, func(x Marker) bool { return sameMarker(x, m) }) {
+			if err != nil || slices.ContainsFunc(p.Named, func(x e2e.Marker) bool { return x.String() == m.String() }) {
 				return Plan{}, errFlag
 			}
 			p.Named = append(p.Named, m)
@@ -223,7 +225,7 @@ func ParsePlan(words []string) (Plan, error) {
 			if !ok {
 				return Plan{}, errFlag
 			}
-			g, gok := ParseGroup(a[0])
+			g, gok := e2e.ParseGroup(a[0])
 			if !gok || slices.Contains(p.Only, g) {
 				return Plan{}, errFlag
 			}
@@ -253,28 +255,45 @@ func ParsePlan(words []string) (Plan, error) {
 	return p, nil
 }
 
+// parseKind reads the kind of a settle flag: "issue" or "pr", the words of
+// e2e.Kind.
+func parseKind(s string) (e2e.Kind, bool) {
+	for _, k := range []e2e.Kind{e2e.KindIssue, e2e.KindPull} {
+		if s == k.String() {
+			return k, true
+		}
+	}
+	return 0, false
+}
+
+// runIDPrefix is the start of every run marker, up to the run id. ParseMarker
+// checks the whole marker: a prefix that is not the one of the package gives
+// no marker.
+const runIDPrefix = "[mcp-repo-relay-e2e run "
+
 // ParseRunID returns the marker whose run id is id: the text between
 // "run " and "]" of a marker.
-func ParseRunID(id string) (Marker, error) {
-	return ParseMarker(markerPrefix + id + "]")
+func ParseRunID(id string) (e2e.Marker, error) {
+	return e2e.ParseMarker(runIDPrefix + id + "]")
 }
 
 // runID returns the run id of m (the inverse of ParseRunID).
-func runID(m Marker) string {
-	return strings.TrimSuffix(strings.TrimPrefix(m.String(), markerPrefix), "]")
+func runID(m e2e.Marker) string {
+	return strings.TrimSuffix(strings.TrimPrefix(m.String(), runIDPrefix), "]")
 }
 
 // Selected returns the groups of the run, in the order of the table: none
 // for --sweep-only, read and actions for --shapes-only, the groups of --only
-// with the groups they depend on, and otherwise all.
-func (p Plan) Selected() []Group {
+// with the groups they depend on and the read-only stage (read and actions:
+// every run with a group passes it before any write), and otherwise all.
+func (p Plan) Selected() []e2e.Group {
 	switch {
 	case p.SweepOnly:
 		return nil
 	case p.ShapesOnly:
-		return []Group{GroupRead, GroupActions}
+		return []e2e.Group{e2e.GroupRead, e2e.GroupActions}
 	case len(p.Only) > 0:
-		return Groups(p.Only...)
+		return e2e.Groups(append([]e2e.Group{e2e.GroupRead, e2e.GroupActions}, p.Only...)...)
 	}
-	return Groups(GroupRead, GroupActions, GroupIssue, GroupPull, GroupReview)
+	return e2e.Groups(e2e.GroupRead, e2e.GroupActions, e2e.GroupIssue, e2e.GroupPull, e2e.GroupReview)
 }

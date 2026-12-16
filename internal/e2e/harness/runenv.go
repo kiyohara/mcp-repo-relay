@@ -1,4 +1,4 @@
-package e2e
+package harness
 
 import (
 	"errors"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/config"
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
@@ -188,16 +189,16 @@ func (c CleanupChecks) Confirmed() bool { return len(c.Failed()) == 0 }
 // Class returns the class of the cleanup for the record: done when every
 // check passed and the folder was removed, kept when they passed and the
 // folder was kept on purpose, and otherwise not confirmed.
-func (c CleanupChecks) Class(keep bool) Cleanup {
+func (c CleanupChecks) Class(keep bool) e2e.Cleanup {
 	switch {
 	case !c.Confirmed():
-		return CleanupNotConfirmed
+		return e2e.CleanupNotConfirmed
 	case keep && !c.Removed:
-		return CleanupKept
+		return e2e.CleanupKept
 	case c.Removed:
-		return CleanupDone
+		return e2e.CleanupDone
 	}
-	return CleanupNotConfirmed
+	return e2e.CleanupNotConfirmed
 }
 
 // LockReleased reports whether hub.lock of the state directory dir is free

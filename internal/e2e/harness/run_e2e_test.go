@@ -1,6 +1,6 @@
 //go:build e2e
 
-package e2e
+package harness
 
 import (
 	"bufio"
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/config"
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 	"github.com/kiyohara/mcp-repo-relay/internal/preset"
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
@@ -66,13 +67,13 @@ func TestE2E(t *testing.T) {
 }
 
 // worktreeRoot returns the root of the working tree: the test binary runs in
-// the folder of its package, internal/e2e (CLAUDE.md, run.sh).
+// the folder of its package, internal/e2e/harness (CLAUDE.md, run.sh).
 func worktreeRoot() (string, error) {
 	wd, err := os.Getwd()
-	if err != nil || filepath.Base(wd) != "e2e" || filepath.Base(filepath.Dir(wd)) != "internal" {
-		return "", fmt.Errorf("e2e: the test binary must run in the folder internal/e2e of the working tree")
+	if err != nil || filepath.Base(wd) != "harness" || filepath.Base(filepath.Dir(wd)) != "e2e" || filepath.Base(filepath.Dir(filepath.Dir(wd))) != "internal" {
+		return "", fmt.Errorf("e2e: the test binary must run in the folder internal/e2e/harness of the working tree")
 	}
-	root := filepath.Dir(filepath.Dir(wd))
+	root := filepath.Dir(filepath.Dir(filepath.Dir(wd)))
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		return "", fmt.Errorf("e2e: the working tree has no go.mod")
 	}
@@ -95,9 +96,9 @@ func requireNotTestDouble(t *testing.T, name, path, worktree string) {
 	var ok bool
 	switch name {
 	case "op":
-		double, ok = opmock.Resolve(filepath.Join(worktree, filepath.FromSlash(filepath.Dir(opMockRel))))
+		double, ok = opmock.Resolve(filepath.Join(worktree, filepath.FromSlash(opMockDir)))
 	case "docker":
-		double, ok = fakedocker.Resolve(filepath.Join(worktree, filepath.FromSlash(filepath.Dir(fakeDockerRel))))
+		double, ok = fakedocker.Resolve(filepath.Join(worktree, filepath.FromSlash(fakeDockerDir)))
 	}
 	if !ok {
 		t.Fatalf("e2e: the test double of %s is not where this working tree keeps it; the check cannot be made", name)
@@ -114,14 +115,14 @@ func resolveOnly(t *testing.T, cfg RunConfig, worktree, home string) {
 	env := RelayEnv(os.Getenv("PATH"), home, "", "")
 	var lines []string
 	for _, name := range []string{"op", "docker"} {
-		p, err := ResolveTool(name, env, worktree)
+		p, err := e2e.ResolveTool(name, env, worktree)
 		if err != nil {
 			t.Fatalf("e2e: %s: %v", name, err)
 		}
 		requireNotTestDouble(t, name, p, worktree)
 		lines = append(lines, ResolvedLine(name, p))
 	}
-	if _, err := ReadRefFile(cfg.OpRefFile, worktree); err != nil {
+	if _, err := e2e.ReadRefFile(cfg.OpRefFile, worktree); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := relayBinary(cfg.Bin); err != nil {
@@ -164,7 +165,7 @@ type liveRun struct {
 	shortTmp string
 	config   []byte
 	key      string
-	versions Versions
+	versions e2e.Versions
 
 	relays []*relayProc
 	ra     *relayProc
@@ -192,15 +193,15 @@ func (r *liveRun) run() {
 	// and checked against the paths that the user approved in this run.
 	r.base = RelayEnv(RelayPath(r.cfg.OpPath, r.cfg.DockerPath), r.home, "", "")
 	var err error
-	if r.opPath, err = CheckApproved("op", r.cfg.OpPath, r.base, r.worktree); err != nil {
+	if r.opPath, err = e2e.CheckApproved("op", r.cfg.OpPath, r.base, r.worktree); err != nil {
 		r.fail("op: %v", err)
 	}
 	requireNotTestDouble(t, "op", r.opPath, r.worktree)
-	if r.dockerPath, err = CheckApproved("docker", r.cfg.DockerPath, r.base, r.worktree); err != nil {
+	if r.dockerPath, err = e2e.CheckApproved("docker", r.cfg.DockerPath, r.base, r.worktree); err != nil {
 		r.fail("docker: %v", err)
 	}
 	requireNotTestDouble(t, "docker", r.dockerPath, r.worktree)
-	ref, err := ReadRefFile(r.cfg.OpRefFile, r.worktree)
+	ref, err := e2e.ReadRefFile(r.cfg.OpRefFile, r.worktree)
 	if err != nil {
 		r.fail("%v", err)
 	}
@@ -225,7 +226,7 @@ func (r *liveRun) run() {
 	if err != nil {
 		r.fail("%v", err)
 	}
-	if r.config, err = BuildConfig(template, ref); err != nil {
+	if r.config, err = e2e.BuildConfig(template, ref); err != nil {
 		r.fail("%v", err)
 	}
 	r.readVersions(digest)
@@ -234,7 +235,7 @@ func (r *liveRun) run() {
 	}
 
 	r.makeTemp(userTmp)
-	if _, err := SocketPath(r.env, r.root, serverName, r.config, hub.SocketPathLimit()); err != nil {
+	if _, err := e2e.SocketPath(r.env, r.root, serverName, r.config, hub.SocketPathLimit()); err != nil {
 		// The socket does not fit below the TMPDIR of the user (§3.4 item 2):
 		// the relays get a TMPDIR with a short name below /tmp for the
 		// fallback socket, and nothing else.
@@ -245,12 +246,12 @@ func (r *liveRun) run() {
 		r.shortTmp = short
 		say("temporary folder for the socket: %s", short)
 		r.env = RelayEnv(RelayPath(r.opPath, r.dockerPath), r.home, short, filepath.Join(r.tmp, "s"))
-		if _, err := SocketPath(r.env, r.root, serverName, r.config, hub.SocketPathLimit()); err != nil {
+		if _, err := e2e.SocketPath(r.env, r.root, serverName, r.config, hub.SocketPathLimit()); err != nil {
 			r.fail("%v", err)
 		}
 	}
 
-	j, err := CreateJournal(filepath.Join(r.worktree, "bin", "e2e-records"), time.Now)
+	j, err := e2e.CreateJournal(filepath.Join(r.worktree, "bin", "e2e-records"), time.Now)
 	if err != nil {
 		r.fail("%v", err)
 	}
@@ -278,7 +279,7 @@ func (r *liveRun) run() {
 		_ = j.Close()
 		r.fail("the session could not be made: %s", fixedError(err))
 	}
-	d.Recovery = func() Caller {
+	d.Recovery = func() e2e.Caller {
 		if r.ra == nil || !r.ra.ended() {
 			return nil
 		}
@@ -297,7 +298,7 @@ func (r *liveRun) run() {
 		logBytes := r.hubLogBytes()
 		checks := r.cleanup()
 		r.report(checks)
-		verdict, ferr := d.Finish(Result{}, r.versions, Counts{Approvals: -1, Hubs: len(r.hubs), HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), EndInterrupted)
+		verdict, ferr := d.Finish(Result{}, r.versions, e2e.Counts{Approvals: -1, Hubs: len(r.hubs), HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), e2e.EndInterrupted)
 		say("verdict: %s (record: %s)", verdict, d.RecordDir())
 		if ferr != nil {
 			say("the record of the run was not written whole: %s", fixedError(ferr))
@@ -308,23 +309,23 @@ func (r *liveRun) run() {
 
 	hubs := r.checkHubAtEnd()
 	if r.cfg.Plan.PauseForPort || r.cfg.Plan.WaitIdle || r.cfg.Plan.KillUpstream {
-		if err := d.Stage(StageExtras); err != nil {
+		if err := d.Stage(e2e.StageExtras); err != nil {
 			say("the record could not take the stage extras")
 		}
-		r.extras(ctx)
+		r.extras(ctx, d)
 	}
 	approvals := r.askCount("How many 1Password approval dialogs did you see in this run? Type the number and Enter: ")
 	logBytes := r.hubLogBytes()
-	if err := d.Stage(StageCleanup); err != nil {
+	if err := d.Stage(e2e.StageCleanup); err != nil {
 		say("the record could not take the stage cleanup")
 	}
 	checks := r.cleanup()
 	r.report(checks)
-	end := EndNormal
+	end := e2e.EndNormal
 	if res.Interrupted || ctx.Err() != nil {
-		end = EndInterrupted
+		end = e2e.EndInterrupted
 	}
-	verdict, ferr := d.Finish(res, r.versions, Counts{Approvals: approvals, Hubs: hubs, HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), end)
+	verdict, ferr := d.Finish(res, r.versions, e2e.Counts{Approvals: approvals, Hubs: hubs, HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), end)
 	say("verdict: %s (record: %s)", verdict, d.RecordDir())
 	if ferr != nil {
 		say("the record of the run was not written whole: %s", fixedError(ferr))
@@ -368,7 +369,7 @@ func (r *liveRun) makeTemp(userTmp string) {
 		r.fail("the temporary folder could not be made")
 	}
 	r.tmp = tmp
-	if err := CheckOutside(tmp, r.worktree); err != nil {
+	if err := e2e.CheckOutside(tmp, r.worktree); err != nil {
 		r.fail("the temporary folder is inside the working tree")
 	}
 	say("temporary folder: %s", tmp)
@@ -544,34 +545,65 @@ func health(ctx context.Context, path string) (hub.Health, error) {
 var errHealth = errors.New("the health of the hub is not ok")
 
 // extras runs the extra stage (§3.7), in its order: the port of the
-// upstream, the idle wait (#52), and the kill of the upstream (#50). Its
-// results go to the terminal only: the record has no entry for them, and
-// they are not part of the verdict.
-func (r *liveRun) extras(ctx context.Context) {
-	if r.cfg.Plan.PauseForPort && ctx.Err() == nil {
-		v, err := r.readHub(ctx)
-		if err != nil || !ValidContainerName(v.Container) {
-			say("--pause-for-port: the container of the hub could not be read; not run")
-		} else {
-			say("--pause-for-port: the upstream container is %s. In another terminal, run", v.Container)
-			say("  docker port %s 8082/tcp", v.Container)
-			say("  lsof -nP -iTCP:<that port> -sTCP:LISTEN")
-			r.askLine("Press Enter when done: ")
+// upstream, the idle wait (#52), and the kill of the upstream (#50). The
+// details go to the terminal; the result of each extra that the flags asked
+// for goes to the record (Session.RecordExtra: passed, failed or not-run).
+// They are not part of the verdict, nor of the exit code.
+func (r *liveRun) extras(ctx context.Context, d *Driver) {
+	record := func(e e2e.Extra, res e2e.ExtraResult) {
+		if err := d.RecordExtra(e, res); err != nil {
+			say("the record could not take the result of the extra %s: %s", e, fixedError(err))
 		}
 	}
-	if r.cfg.Plan.WaitIdle && ctx.Err() == nil {
-		say("--wait-idle: no request for 100 s (#52)")
-		select {
-		case <-time.After(100 * time.Second):
-			start := time.Now()
-			_, err := r.ra.client.ListTools(ctx)
-			say("--wait-idle: tools/list after the wait: %s (%d ms)", answerWord(err), time.Since(start).Milliseconds())
-		case <-ctx.Done():
-		}
+	if r.cfg.Plan.PauseForPort {
+		record(e2e.ExtraPauseForPort, r.pauseForPort(ctx))
 	}
-	if r.cfg.Plan.KillUpstream && ctx.Err() == nil {
-		r.killUpstream(ctx)
+	if r.cfg.Plan.WaitIdle {
+		record(e2e.ExtraWaitIdle, r.waitIdle(ctx))
 	}
+	if r.cfg.Plan.KillUpstream {
+		record(e2e.ExtraKillUpstream, r.killUpstream(ctx))
+	}
+}
+
+// pauseForPort shows the upstream container and waits for the user, who
+// looks at its port (§3.7). What the user sees is not checked: passed only
+// says that the pause was made.
+func (r *liveRun) pauseForPort(ctx context.Context) e2e.ExtraResult {
+	if ctx.Err() != nil {
+		return e2e.ExtraNotRun
+	}
+	v, err := r.readHub(ctx)
+	if err != nil || !ValidContainerName(v.Container) {
+		say("--pause-for-port: the container of the hub could not be read; not run")
+		return e2e.ExtraNotRun
+	}
+	say("--pause-for-port: the upstream container is %s. In another terminal, run", v.Container)
+	say("  docker port %s 8082/tcp", v.Container)
+	say("  lsof -nP -iTCP:<that port> -sTCP:LISTEN")
+	r.askLine("Press Enter when done: ")
+	return e2e.ExtraPassed
+}
+
+// waitIdle is #52 (§3.7): no request for 100 s, then tools/list through
+// relay A, which passes when it is answered.
+func (r *liveRun) waitIdle(ctx context.Context) e2e.ExtraResult {
+	if ctx.Err() != nil {
+		return e2e.ExtraNotRun
+	}
+	say("--wait-idle: no request for 100 s (#52)")
+	select {
+	case <-time.After(100 * time.Second):
+	case <-ctx.Done():
+		return e2e.ExtraNotRun
+	}
+	start := time.Now()
+	_, err := r.ra.client.ListTools(ctx)
+	say("--wait-idle: tools/list after the wait: %s (%d ms)", answerWord(err), time.Since(start).Milliseconds())
+	if err != nil {
+		return e2e.ExtraFailed
+	}
+	return e2e.ExtraPassed
 }
 
 // answerWord is the fixed word of the result of a request of the extra
@@ -590,42 +622,51 @@ func answerWord(err error) string {
 // chosen by the name in meta.json and the key label, only when the docker
 // context of the harness is the one of the user's shell and exactly one
 // container matches; then relay A sends tools/list, and the relay starts the
-// hub again (one more approval).
-func (r *liveRun) killUpstream(ctx context.Context) {
+// hub again (one more approval). It passes when tools/list is answered and a
+// new hub of the key runs.
+func (r *liveRun) killUpstream(ctx context.Context) e2e.ExtraResult {
+	if ctx.Err() != nil {
+		return e2e.ExtraNotRun
+	}
 	out, code, err := runCommand(r.dockerPath, []string{"context", "show"}, r.env)
 	if err != nil || code != 0 || VersionLine(out) == "" || VersionLine(out) != r.cfg.DockerContext {
 		say("--kill-upstream: not run: the docker context of the harness is not the one of your shell")
-		return
+		return e2e.ExtraNotRun
 	}
 	before, err := r.readHub(ctx)
 	if err != nil || before.Problem() != "" || !ValidContainerName(before.Container) {
 		say("--kill-upstream: not run: the hub and its container could not be read")
-		return
+		return e2e.ExtraNotRun
 	}
 	out, code, err = runCommand(r.dockerPath, []string{"ps", "-aq", "--filter", "label=mcp-repo-relay.key=" + r.key, "--filter", "name=^" + before.Container + "$"}, r.env)
 	ids, ok := ContainerIDs(out)
 	if err != nil || code != 0 || !ok || len(ids) != 1 {
 		say("--kill-upstream: not run: not exactly one container has the name and the key label")
-		return
+		return e2e.ExtraNotRun
 	}
 	if _, code, err := runCommand(r.dockerPath, []string{"kill", ids[0]}, r.env); err != nil || code != 0 {
 		say("--kill-upstream: docker kill did not end with 0")
-		return
+		return e2e.ExtraFailed
 	}
 	r.killed = ids[0]
 	say("--kill-upstream: killed %s; approve the 1Password prompt now (the relay starts the hub again)", ids[0])
 	start := time.Now()
-	_, err = r.ra.client.ListTools(ctx)
-	say("--kill-upstream: tools/list after the kill: %s (%d ms)", answerWord(err), time.Since(start).Milliseconds())
+	_, lerr := r.ra.client.ListTools(ctx)
+	say("--kill-upstream: tools/list after the kill: %s (%d ms)", answerWord(lerr), time.Since(start).Milliseconds())
 	after, err := r.readHub(ctx)
 	switch {
 	case err != nil || after.Problem() != "":
 		say("--kill-upstream: the hub after the kill is not one hub of the key: %s", hubProblem(after, err))
+		return e2e.ExtraFailed
 	case SameHub(before, after):
 		say("--kill-upstream: the hub is the same as before the kill")
-	default:
-		say("--kill-upstream: a new hub runs (see the respawns in `mcp-repo-relay ps` and hub.log on your screen)")
+		return e2e.ExtraFailed
 	}
+	say("--kill-upstream: a new hub runs (see the respawns in `mcp-repo-relay ps` and hub.log on your screen)")
+	if lerr != nil {
+		return e2e.ExtraFailed
+	}
+	return e2e.ExtraPassed
 }
 
 // askLine writes prompt to the terminal and reads one line of stdin.

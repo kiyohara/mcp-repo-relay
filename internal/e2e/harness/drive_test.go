@@ -1,8 +1,9 @@
-package e2e
+package harness
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
 // monitor watches the calls of the three fake relays of a run: a write goes
@@ -73,7 +76,7 @@ type fakeRelay struct {
 	slow time.Duration
 }
 
-func (r *fakeRelay) CallTool(ctx context.Context, name string, args map[string]any) (Reply, error) {
+func (r *fakeRelay) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
 	if ctx.Err() != nil {
 		r.m.mu.Lock()
 		r.m.violations = append(r.m.violations, fmt.Sprintf("%s %s with a context that has ended", r.name, name))
@@ -91,12 +94,67 @@ func (r *fakeRelay) ListTools(context.Context) ([]byte, error) { return r.tools,
 
 // driveRun is a Driver on the fake, with its record root and terminal.
 type driveRun struct {
-	t    *testing.T
-	fake *fakeGitHub
-	m    *monitor
-	d    *Driver
-	root string
-	term *bytes.Buffer
+	t     *testing.T
+	fake  *fakeGitHub
+	m     *monitor
+	d     *Driver
+	root  string
+	clock *fakeClock
+	term  *syncBuffer
+}
+
+// syncBuffer is a terminal of the tests; signal, when set, is closed at the
+// first line that holds want.
+type syncBuffer struct {
+	mu     sync.Mutex
+	b      bytes.Buffer
+	want   string
+	signal chan struct{}
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signal != nil && bytes.Contains(p, []byte(s.want)) {
+		close(s.signal)
+		s.signal = nil
+	}
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// expireKey is the key of the context value that ends the deadline of a
+// request of the tests.
+type expireKey struct{}
+
+// testWaiter returns a waiter whose deadlines end only when the relay that
+// got the request calls expire: no request of the tests depends on the time
+// it takes. A request that takes longer than notice is shown.
+func testWaiter(notice time.Duration) *waiter {
+	w := newWaiter(time.Hour, notice)
+	w.withDeadline = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancelCause(ctx)
+		ctx = context.WithValue(ctx, expireKey{}, func() { cancel(errDeadline) })
+		return ctx, func() { cancel(context.Canceled) }
+	}
+	return w
+}
+
+// expire ends the deadline of the request of ctx (a context of testWaiter).
+func expire(ctx context.Context) { ctx.Value(expireKey{}).(func())() }
+
+// runOpts are the options of a run of the tests. The zero value is a run
+// whose calls all get their answer, without notices.
+type runOpts struct {
+	// notice is the notice time of the waiter (0: an hour).
+	notice time.Duration
+	// term is the terminal (nil: a new one).
+	term *syncBuffer
+	// hang, when set, gives no answer to the calls of relay that match: their
+	// deadline ends (after seen is closed, when it is set).
+	hang func(relay, tool string, args map[string]any) bool
+	seen <-chan struct{}
 }
 
 func newDriveRun(t *testing.T, plan Plan, recs ...[]string) *driveRun {
@@ -105,43 +163,76 @@ func newDriveRun(t *testing.T, plan Plan, recs ...[]string) *driveRun {
 	for i, lines := range recs {
 		writeRecord(t, root, fmt.Sprintf("20261201T0000%02dZ", i), lines...)
 	}
-	return newDriveRunOn(t, plan, root, newFake(), newClock())
+	return newDriveRunOn(t, plan, root, newFake(), newClock(), runOpts{})
 }
 
-// newDriveRunOn is newDriveRun on the records root and the fake of earlier
-// runs (a harness of sweep_test.go or settle_test.go).
-func newDriveRunOn(t *testing.T, plan Plan, root string, fake *fakeGitHub, clock *fakeClock) *driveRun {
+// newDriveRunOn is newDriveRun on the records root, the fake and the clock of
+// earlier runs, with the options o.
+func newDriveRunOn(t *testing.T, plan Plan, root string, fake *fakeGitHub, clock *fakeClock, o runOpts) *driveRun {
 	t.Helper()
 	clock.advance(time.Minute)
-	j, err := CreateJournal(root, clock.now)
+	j, err := e2e.CreateJournal(root, clock.now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = j.Close() })
-	m := &monitor{}
-	tools := toolListJSON(tableTools(), nil)
-	relay := func(n string) *fakeRelay {
-		return &fakeRelay{name: n, f: fake, m: m, tools: tools, slow: time.Millisecond}
+	if o.notice == 0 {
+		o.notice = time.Hour
 	}
-	term := &bytes.Buffer{}
+	if o.term == nil {
+		o.term = &syncBuffer{}
+	}
+	m := &monitor{}
+	tools := toolListJSON(tableTools())
+	relay := func(n string) Relay {
+		r := &fakeRelay{name: n, f: fake, m: m, tools: tools, slow: time.Millisecond}
+		if o.hang == nil {
+			return r
+		}
+		return &hangingRelay{fakeRelay: r, match: o.hang, seen: o.seen}
+	}
 	rnd := io.MultiReader(probeRand(), bytes.NewReader([]byte{1, 2, 3, 4}))
-	d, err := newDriver(j, relay("A"), relay("B"), relay("C"), plan, term, clock.now, rnd)
+	d, err := newDriver(j, relay("A"), relay("B"), relay("C"), plan, o.term, clock.now, rnd, testWaiter(o.notice))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &driveRun{t: t, fake: fake, m: m, d: d, root: root, term: term}
+	return &driveRun{t: t, fake: fake, m: m, d: d, root: root, clock: clock, term: o.term}
+}
+
+// hangingRelay is a relay that gives no answer to the calls that match: the
+// deadline of the call ends (once seen is closed, when it is set), and the
+// call returns the error of its context.
+type hangingRelay struct {
+	*fakeRelay
+	match func(relay, tool string, args map[string]any) bool
+	seen  <-chan struct{}
+}
+
+func (h *hangingRelay) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
+	if !h.match(h.name, name, args) {
+		return h.fakeRelay.CallTool(ctx, name, args)
+	}
+	h.f.mu.Lock()
+	h.f.calls = append(h.f.calls, fakeCall{tool: name, args: cloneArgs(args)})
+	h.f.mu.Unlock()
+	if h.seen != nil {
+		<-h.seen
+	}
+	expire(ctx)
+	<-ctx.Done()
+	return e2e.Reply{}, ctx.Err()
 }
 
 // run runs the calls and finishes the record, and checks the monitor.
-func (r *driveRun) run(ctx context.Context) (Result, Verdict) {
+func (r *driveRun) run(ctx context.Context) (Result, e2e.Verdict) {
 	r.t.Helper()
 	res := r.d.Run(ctx, context.Background())
 	r.m.close()
-	end := EndNormal
+	end := e2e.EndNormal
 	if res.Interrupted {
-		end = EndInterrupted
+		end = e2e.EndInterrupted
 	}
-	v, err := r.d.Finish(res, Versions{}, Counts{Approvals: 1, Hubs: 1, HubLogBytes: 10}, CleanupDone, end)
+	v, err := r.d.Finish(res, e2e.Versions{}, e2e.Counts{Approvals: 1, Hubs: 1, HubLogBytes: 10}, e2e.CleanupDone, end)
 	if err != nil {
 		r.t.Fatalf("Finish = %v", err)
 	}
@@ -163,9 +254,25 @@ func (r *driveRun) record() string {
 	return string(b)
 }
 
+// marker returns the marker that the run saved.
+func (r *driveRun) marker() e2e.Marker {
+	r.t.Helper()
+	for _, l := range strings.Split(r.record(), "\n") {
+		if s, ok := strings.CutPrefix(l, "marker\t"); ok {
+			m, err := e2e.ParseMarker(s)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			return m
+		}
+	}
+	r.t.Fatal("the run saved no marker")
+	return e2e.Marker{}
+}
+
 // rows returns the rows of the step.
-func (r *driveRun) rows(st StepID) []RowResult {
-	var out []RowResult
+func (r *driveRun) rows(st e2e.StepID) []e2e.RowResult {
+	var out []e2e.RowResult
 	for _, row := range r.d.Rows() {
 		if row.Step == st {
 			out = append(out, row)
@@ -174,38 +281,58 @@ func (r *driveRun) rows(st StepID) []RowResult {
 	return out
 }
 
+// groupSteps returns the steps of the table of the group g.
+func groupSteps(g e2e.Group) []e2e.StepID {
+	var out []e2e.StepID
+	for st := e2e.StepID(0); st.Tool() != "?"; st++ {
+		if st.Group() == g {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// openItems returns the number of the items of the fake that are open.
+func openItems(f *fakeGitHub) int {
+	n := 0
+	for _, it := range f.all() {
+		if !it.closed {
+			n++
+		}
+	}
+	return n
+}
+
 func TestDriveFullRun(t *testing.T) {
 	r := newDriveRun(t, Plan{})
 	res, v := r.run(context.Background())
-	if v != VerdictSuccess || v.ExitCode() != 0 {
+	if v != e2e.VerdictSuccess || v.ExitCode() != 0 {
 		var bad []string
 		for _, row := range r.d.Rows() {
-			if row.Outcome == OutcomeUnexpected {
+			if row.Outcome == e2e.OutcomeUnexpected {
 				bad = append(bad, fmt.Sprintf("%s %s", row.Step.Tool(), row.Step.Method()))
 			}
 		}
 		t.Fatalf("verdict = %s, want success; unexpected rows: %v\n%s", v, bad, r.term)
 	}
-	if !res.ShapesPassed || len(res.Unrecovered) != 0 {
+	if !res.ShapesPassed || len(res.Unrecovered) != 0 || res.TimedOut {
 		t.Errorf("Result = %+v", res)
 	}
 	if !r.m.overlapBC {
 		t.Error("the reads of B and C never went out together")
 	}
-	for _, it := range r.fake.items {
-		if !it.closed {
-			t.Errorf("%v is still open after the run", it.number)
-		}
+	if n := openItems(r.fake); n != 0 || len(r.fake.all()) != 2 {
+		t.Errorf("items %d, open after the run %d", len(r.fake.all()), n)
 	}
-	for _, st := range []StepID{StepIssueAddComment, StepIssueSearch, StepPullUpdateTitleBody, StepReviewGetComments, StepReviewPendingDelete, StepActionsGetJob, StepIssueClose, StepPullClose} {
-		if rows := r.rows(st); len(rows) != 1 || rows[0].Outcome != OutcomeOK {
+	for _, st := range []e2e.StepID{e2e.StepIssueAddComment, e2e.StepIssueSearch, e2e.StepPullUpdateTitleBody, e2e.StepReviewGetComments, e2e.StepReviewPendingDelete, e2e.StepActionsGetJob, e2e.StepIssueClose, e2e.StepPullClose} {
+		if rows := r.rows(st); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeOK {
 			t.Errorf("rows of %s %s = %+v, want ok", st.Tool(), st.Method(), rows)
 		}
 	}
 	// The run of the fake has no artifact: the download is called with an id
 	// that is no artifact, and its 404 is the expected rejection. Every step
 	// ran, and has a row.
-	if rows := r.rows(StepActionsDownloadArtifact); len(rows) != 1 || rows[0].Outcome != OutcomeExpectedRejection || rows[0].Status != 404 {
+	if rows := r.rows(e2e.StepActionsDownloadArtifact); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeExpectedRejection || rows[0].Status != 404 {
 		t.Errorf("rows of the download = %+v, want the expected 404", rows)
 	}
 	for _, c := range r.fake.Calls() {
@@ -214,16 +341,21 @@ func TestDriveFullRun(t *testing.T) {
 		}
 	}
 	for _, row := range r.d.Rows() {
-		if row.Outcome == OutcomeNotRun {
+		if row.Outcome == e2e.OutcomeNotRun {
 			t.Errorf("row %s %s %s: not run (%s)", row.Step.Row(), row.Step.Tool(), row.Step.Method(), row.Reason)
 		}
 	}
+	n := 0
 	for _, g := range allGroups {
 		for _, st := range groupSteps(g) {
+			n++
 			if len(r.rows(st)) == 0 {
 				t.Errorf("no row for %s %s %s", st.Row(), st.Tool(), st.Method())
 			}
 		}
+	}
+	if n < 40 {
+		t.Errorf("the groups have %d steps, want the steps of the table", n)
 	}
 }
 
@@ -231,14 +363,14 @@ func TestDriveFullRun(t *testing.T) {
 // by the sweep with --sweep-only, with --only read, and in a full run, before
 // anything is created.
 func TestDriveSweepsEarlierRuns(t *testing.T) {
-	for name, plan := range map[string]Plan{"sweep only": {SweepOnly: true}, "only read": {Only: []Group{GroupRead}}, "full": {}} {
+	for name, plan := range map[string]Plan{"sweep only": {SweepOnly: true}, "only read": {Only: []e2e.Group{e2e.GroupRead}}, "full": {}} {
 		t.Run(name, func(t *testing.T) {
 			m := testMarker(t, 1)
-			r := newDriveRun(t, plan, endedRun(m, Item{KindIssue, 5}, Item{KindPull, 6}))
+			r := newDriveRun(t, plan, endedRun(m, e2e.Item{Kind: e2e.KindIssue, Number: 5}, e2e.Item{Kind: e2e.KindPull, Number: 6}))
 			leftIssue(r.fake, 5, m)
 			leftPull(r.fake, 6, m)
 			res, v := r.run(context.Background())
-			for _, it := range []*fakeItem{r.fake.item(KindIssue, 5), r.fake.item(KindPull, 6)} {
+			for _, it := range []*fakeItem{r.fake.item(e2e.KindIssue, 5), r.fake.item(e2e.KindPull, 6)} {
 				if !it.closed {
 					t.Errorf("%v #%d of the earlier run is still open", it.kind, it.number)
 				}
@@ -273,21 +405,67 @@ func TestDriveSweepsEarlierRuns(t *testing.T) {
 // sweep close what it left.
 func TestDriveSweepStopsBeforeWrites(t *testing.T) {
 	m := testMarker(t, 2)
-	r := newDriveRun(t, Plan{}, openRun(m, Item{KindIssue, 5}))
+	r := newDriveRun(t, Plan{}, openRun(m, e2e.Item{Kind: e2e.KindIssue, Number: 5}))
 	leftIssue(r.fake, 5, m)
 	_, v := r.run(context.Background())
-	if v != VerdictStopped {
+	if v != e2e.VerdictStopped {
 		t.Errorf("verdict = %s, want stopped", v)
 	}
 	if w := r.fake.writes(); len(w) != 0 {
 		t.Fatalf("writes after the sweep stopped: %v", w)
 	}
 
-	named := newDriveRun(t, Plan{SweepOnly: true, Named: []Marker{m}}, openRun(m, Item{KindIssue, 5}))
+	named := newDriveRun(t, Plan{SweepOnly: true, Named: []e2e.Marker{m}}, openRun(m, e2e.Item{Kind: e2e.KindIssue, Number: 5}))
 	leftIssue(named.fake, 5, m)
-	if _, v := named.run(context.Background()); v.ExitCode() != 0 || !named.fake.item(KindIssue, 5).closed {
-		t.Errorf("--sweep-run: verdict %s, closed %t", v, named.fake.item(KindIssue, 5).closed)
+	if _, v := named.run(context.Background()); v.ExitCode() != 0 || !named.fake.item(e2e.KindIssue, 5).closed {
+		t.Errorf("--sweep-run: verdict %s, closed %t", v, named.fake.item(e2e.KindIssue, 5).closed)
 	}
+}
+
+// unusableSearch answers the searches with a text that is not a search.
+var unusableSearch = func(c fakeCall) (e2e.Reply, error, bool) {
+	if c.tool == "search_issues" || c.tool == "search_pull_requests" {
+		return e2e.Reply{HasResult: true, Text: "not a search answer"}, nil, true
+	}
+	return e2e.Reply{}, nil, false
+}
+
+// unresolvedFirstRun runs a first run (--only issue) whose creation of the
+// issue is not resolved: its answer is lost, and the searches after it cannot
+// be read. When made is true, the issue was made all the same. It returns the
+// first run, its marker and the number of the issue (0 when none was made).
+func unresolvedFirstRun(t *testing.T, made bool) (*driveRun, e2e.Marker, int) {
+	t.Helper()
+	r := newDriveRun(t, Plan{Only: []e2e.Group{e2e.GroupIssue}})
+	created := false
+	var mu sync.Mutex
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if c.tool == "issue_write" && c.method() == "create" {
+			created = true
+			if made {
+				r.fake.mu.Lock()
+				r.fake.answer(c)
+				r.fake.mu.Unlock()
+			}
+			return e2e.Reply{}, errors.New("eof"), true
+		}
+		if created {
+			return unusableSearch(c)
+		}
+		return e2e.Reply{}, nil, false
+	}
+	_, _ = r.run(context.Background())
+	r.fake.override = nil
+	n := 0
+	m := r.marker()
+	for _, it := range r.fake.sorted(e2e.KindIssue) {
+		if strings.HasPrefix(it.title, m.String()) {
+			n = it.number
+		}
+	}
+	return r, m, n
 }
 
 // TestDriveSettle: an unresolved creation of an earlier run stops the sweep
@@ -295,34 +473,31 @@ func TestDriveSweepStopsBeforeWrites(t *testing.T) {
 // and with "none was made" (--settle-none) the sweep goes on.
 func TestDriveSettle(t *testing.T) {
 	t.Run("number", func(t *testing.T) {
-		h := newHarness(t)
-		m, n := unresolvedRun(t, h, true)
+		first, m, n := unresolvedFirstRun(t, true)
 		if n == 0 {
 			t.Fatal("the fake did not make the issue")
 		}
-		h.fake.override = unusableSearch
-		r := newDriveRunOn(t, Plan{SweepOnly: true, Settle: &SettleSpec{Marker: m, Kind: KindIssue, Number: n}}, h.root, h.fake, h.clock)
+		first.fake.override = unusableSearch
+		r := newDriveRunOn(t, Plan{SweepOnly: true, Settle: &SettleSpec{Marker: m, Kind: e2e.KindIssue, Number: n}}, first.root, first.fake, first.clock, runOpts{})
 		_, v := r.run(context.Background())
-		if v.ExitCode() != 0 || !r.fake.item(KindIssue, n).closed {
-			t.Errorf("verdict %s, closed %t\n%s", v, r.fake.item(KindIssue, n).closed, r.term)
+		if v.ExitCode() != 0 || !r.fake.item(e2e.KindIssue, n).closed {
+			t.Errorf("verdict %s, closed %t\n%s", v, r.fake.item(e2e.KindIssue, n).closed, r.term)
 		}
 	})
 	t.Run("none", func(t *testing.T) {
-		h := newHarness(t)
-		m, n := unresolvedRun(t, h, false)
+		first, m, n := unresolvedFirstRun(t, false)
 		if n != 0 {
 			t.Fatal("the fake made the issue")
 		}
-		h.fake.override = unusableSearch
-		r := newDriveRunOn(t, Plan{SweepOnly: true, Settle: &SettleSpec{Marker: m, Kind: KindIssue}}, h.root, h.fake, h.clock)
+		first.fake.override = unusableSearch
+		r := newDriveRunOn(t, Plan{SweepOnly: true, Settle: &SettleSpec{Marker: m, Kind: e2e.KindIssue}}, first.root, first.fake, first.clock, runOpts{})
 		if _, v := r.run(context.Background()); v.ExitCode() != 0 {
 			t.Errorf("verdict %s\n%s", v, r.term)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {
-		h := newHarness(t)
-		r := newDriveRunOn(t, Plan{SweepOnly: true, Settle: &SettleSpec{Marker: testMarker(t, 9), Kind: KindPull}}, h.root, h.fake, h.clock)
-		if _, v := r.run(context.Background()); v != VerdictStopped {
+		r := newDriveRun(t, Plan{SweepOnly: true, Settle: &SettleSpec{Marker: testMarker(t, 9), Kind: e2e.KindPull}})
+		if _, v := r.run(context.Background()); v != e2e.VerdictStopped {
 			t.Errorf("verdict %s, want stopped for a settling that is refused", v)
 		}
 		if r.fake.count("list_issues", "") != 0 {
@@ -332,19 +507,18 @@ func TestDriveSettle(t *testing.T) {
 	t.Run("without settling", func(t *testing.T) {
 		// The search finds nothing: the sweep cannot tell whether the
 		// creation made an item, and stops.
-		h := newHarness(t)
-		unresolvedRun(t, h, false)
-		r := newDriveRunOn(t, Plan{}, h.root, h.fake, h.clock)
+		first, _, _ := unresolvedFirstRun(t, false)
+		before := first.fake.count("issue_write", "create")
+		r := newDriveRunOn(t, Plan{}, first.root, first.fake, first.clock, runOpts{})
 		res, v := r.run(context.Background())
-		if !res.ShapesPassed || v != VerdictStopped {
+		if !res.ShapesPassed || v != e2e.VerdictStopped {
 			t.Errorf("shapes passed %t, verdict %s; want the sweep to stop the run", res.ShapesPassed, v)
 		}
 		if r.fake.count("list_issues", "") == 0 {
 			t.Error("the sweep did not run")
 		}
-		if n := r.fake.count("create_pull_request", "") + r.fake.count("issue_write", "create"); n != 1 {
-			// The one creation of the first run.
-			t.Errorf("%d creations, want only the one of the first run", n)
+		if n := r.fake.count("create_pull_request", "") + r.fake.count("issue_write", "create"); n != before {
+			t.Errorf("%d creations, want only the %d of the first run", n, before)
 		}
 	})
 }
@@ -352,24 +526,21 @@ func TestDriveSettle(t *testing.T) {
 func TestDriveShapeMismatchWritesNothing(t *testing.T) {
 	const answer = "an answer of a form the package does not read"
 	r := newDriveRun(t, Plan{})
-	r.fake.override = func(c fakeCall) (Reply, error, bool) {
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
 		if c.tool == "actions_list" && c.method() == "list_workflows" {
-			return Reply{HasResult: true, Text: answer}, nil, true
+			return e2e.Reply{HasResult: true, Text: answer}, nil, true
 		}
-		return Reply{}, nil, false
+		return e2e.Reply{}, nil, false
 	}
 	res, v := r.run(context.Background())
 	if r.fake.count("list_issues", "") != 0 {
 		t.Error("the sweep ran after a shape mismatch")
 	}
-	if res.ShapesPassed || v != VerdictStopped || v.ExitCode() == 0 {
+	if res.ShapesPassed || v != e2e.VerdictStopped || v.ExitCode() == 0 {
 		t.Fatalf("Result = %+v, verdict %s; want the shapes not passed and the run stopped", res, v)
 	}
 	if w := r.fake.writes(); len(w) != 0 {
 		t.Fatalf("writes after a shape mismatch: %v", w)
-	}
-	if n := r.fake.count("issue_write", "") + r.fake.count("create_pull_request", ""); n != 0 {
-		t.Fatalf("%d creations after a shape mismatch", n)
 	}
 	out := r.term.String()
 	if !strings.Contains(out, "[terminal only, not recorded]") || !strings.Contains(out, answer) {
@@ -378,29 +549,61 @@ func TestDriveShapeMismatchWritesNothing(t *testing.T) {
 	if strings.Contains(r.record(), answer) {
 		t.Error("the record holds the text of an answer")
 	}
-	for _, st := range []StepID{StepIssueCreate, StepPullCreate, StepReviewCreate} {
-		if rows := r.rows(st); len(rows) != 1 || rows[0].Outcome != OutcomeNotRun {
+	for _, st := range []e2e.StepID{e2e.StepIssueCreate, e2e.StepPullCreate, e2e.StepReviewCreate} {
+		if rows := r.rows(st); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeNotRun {
 			t.Errorf("rows of %s = %+v, want not run", st.Tool(), rows)
 		}
 	}
 }
 
-// TestDriveListShapeStopsAtSweep: row 2 does not read the list of pull
-// requests (ListPulls checks no form), but the sweep does, before any write.
-func TestDriveListShapeStopsAtSweep(t *testing.T) {
+// TestDriveListShapeWritesNothing: an answer of list_pull_requests (row 2)
+// that is not a list of the form that the sweep reads stops the run in the
+// read-only stage, before the sweep and any write.
+func TestDriveListShapeWritesNothing(t *testing.T) {
 	r := newDriveRun(t, Plan{})
-	r.fake.override = func(c fakeCall) (Reply, error, bool) {
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
 		if c.tool == "list_pull_requests" {
-			return Reply{HasResult: true, Text: "not a list"}, nil, true
+			return e2e.Reply{HasResult: true, Text: "not a list"}, nil, true
 		}
-		return Reply{}, nil, false
+		return e2e.Reply{}, nil, false
 	}
-	_, v := r.run(context.Background())
-	if v != VerdictStopped {
-		t.Fatalf("verdict = %s, want stopped", v)
+	res, v := r.run(context.Background())
+	if res.ShapesPassed || v != e2e.VerdictStopped {
+		t.Fatalf("Result = %+v, verdict = %s; want the read-only stage to stop the run", res, v)
+	}
+	if r.fake.count("list_issues", "") != 0 {
+		t.Error("the sweep ran after an unreadable list")
 	}
 	if w := r.fake.writes(); len(w) != 0 {
 		t.Fatalf("writes after an unreadable list: %v", w)
+	}
+}
+
+// TestDriveArtifactNotAGate: an answer of the artifact download that is not
+// the expected 404 is an unexpected row, but the run goes on to its writes.
+func TestDriveArtifactNotAGate(t *testing.T) {
+	r := newDriveRun(t, Plan{})
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+		if c.tool == "actions_get" && c.method() == "download_workflow_run_artifact" {
+			return ghError("get artifact", "/actions/artifacts/1", 500, "Server Error"), nil, true
+		}
+		return e2e.Reply{}, nil, false
+	}
+	res, v := r.run(context.Background())
+	if !res.ShapesPassed {
+		t.Fatalf("Result = %+v: the download kept the run from its writes", res)
+	}
+	if rows := r.rows(e2e.StepActionsDownloadArtifact); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeUnexpected {
+		t.Errorf("rows of the download = %+v, want unexpected", rows)
+	}
+	if r.fake.count("issue_write", "create") != 1 || r.fake.count("create_pull_request", "") != 1 {
+		t.Error("the writes did not run")
+	}
+	if v == e2e.VerdictSuccess {
+		t.Error("verdict = success with an unexpected row")
+	}
+	if openItems(r.fake) != 0 {
+		t.Error("an item is still open")
 	}
 }
 
@@ -419,8 +622,13 @@ func TestDriveShapesOnly(t *testing.T) {
 	if v.ExitCode() != 0 {
 		t.Errorf("verdict = %s, want success for passed shapes", v)
 	}
-	if rows := r.rows(StepIssueCreate); len(rows) != 1 || rows[0].Reason != ReasonNotSelected {
+	if rows := r.rows(e2e.StepIssueCreate); len(rows) != 1 || rows[0].Reason != e2e.ReasonNotSelected {
 		t.Errorf("rows of the issue creation = %+v, want not selected", rows)
+	}
+	for _, st := range []e2e.StepID{e2e.StepIssueClose, e2e.StepPullClose} {
+		if rows := r.rows(st); len(rows) != 1 || rows[0].Reason != e2e.ReasonNotSelected {
+			t.Errorf("rows of %s %s = %+v, want one not selected", st.Tool(), st.Method(), rows)
+		}
 	}
 }
 
@@ -430,26 +638,24 @@ func TestDriveSweepOnly(t *testing.T) {
 	if r.fake.count("list_issues", "") == 0 {
 		t.Error("the sweep did not run")
 	}
-	for _, st := range []StepID{StepReadListPulls, StepActionsListWorkflows, StepIssueCreate} {
-		if rows := r.rows(st); len(rows) != 1 || rows[0].Reason != ReasonNotSelected {
+	for _, st := range []e2e.StepID{e2e.StepReadListPulls, e2e.StepActionsListWorkflows, e2e.StepIssueCreate} {
+		if rows := r.rows(st); len(rows) != 1 || rows[0].Reason != e2e.ReasonNotSelected {
 			t.Errorf("rows of %s %s = %+v, want not selected", st.Tool(), st.Method(), rows)
 		}
 	}
 	if w := r.fake.writes(); len(w) != 0 {
 		t.Fatalf("writes with --sweep-only and nothing to sweep: %v", w)
 	}
-	if strings.Contains(r.record(), "\n"+lineMarker+"\t") {
+	if strings.Contains(r.record(), "\nmarker\t") {
 		t.Error("--sweep-only saved a marker")
 	}
 }
 
 func TestDriveGateFails(t *testing.T) {
 	r := newDriveRun(t, Plan{})
-	tools := tableTools()
-	short := toolListJSON(tools[1:], nil)
-	r.d.a.(*fakeRelay).tools = short
+	r.d.a.(*fakeRelay).tools = toolListJSON(tableTools()[1:])
 	res, v := r.run(context.Background())
-	if res.ToolList.Passed || v != VerdictStopped {
+	if res.ToolList.Passed || v != e2e.VerdictStopped {
 		t.Fatalf("Result = %+v, verdict %s", res, v)
 	}
 	for _, c := range r.fake.Calls() {
@@ -457,36 +663,70 @@ func TestDriveGateFails(t *testing.T) {
 	}
 }
 
+// TestDriveOnlyIssue: --only issue runs the read-only stage (rows 2 to 5)
+// before its writes, and no other group.
 func TestDriveOnlyIssue(t *testing.T) {
-	r := newDriveRun(t, Plan{Only: []Group{GroupIssue}})
-	_, v := r.run(context.Background())
-	if v.ExitCode() != 0 {
-		t.Fatalf("verdict = %s\n%s", v, r.term)
+	r := newDriveRun(t, Plan{Only: []e2e.Group{e2e.GroupIssue}})
+	res, v := r.run(context.Background())
+	if v.ExitCode() != 0 || !res.ShapesPassed {
+		t.Fatalf("verdict = %s, Result = %+v\n%s", v, res, r.term)
 	}
-	if r.fake.count("create_pull_request", "") != 0 || r.fake.count("actions_list", "") != 0 {
+	if r.fake.count("create_pull_request", "") != 0 {
 		t.Error("a group that was not selected ran")
 	}
 	if r.fake.count("issue_write", "create") != 1 {
 		t.Error("the issue group did not run")
 	}
+	// The read-only stage ran, before the creation.
+	firstCreate, lastRead := -1, -1
+	for i, c := range r.fake.Calls() {
+		if c.tool == "issue_write" && c.method() == "create" && firstCreate < 0 {
+			firstCreate = i
+		}
+		if c.tool == "list_pull_requests" || c.tool == "actions_list" || c.tool == "actions_get" || c.tool == "get_job_logs" {
+			lastRead = i
+		}
+	}
+	if lastRead < 0 || firstCreate < lastRead {
+		t.Errorf("last read of the read-only stage at %d, first creation at %d", lastRead, firstCreate)
+	}
+	if rows := r.rows(e2e.StepPullCreate); len(rows) != 1 || rows[0].Reason != e2e.ReasonNotSelected {
+		t.Errorf("rows of the pull request = %+v, want not selected", rows)
+	}
+}
+
+// TestDriveOnlyIssueShapeMismatch: with --only issue, a read of the read-only
+// stage whose form is not read stops the run before the creation.
+func TestDriveOnlyIssueShapeMismatch(t *testing.T) {
+	r := newDriveRun(t, Plan{Only: []e2e.Group{e2e.GroupIssue}})
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+		if c.tool == "actions_list" && c.method() == "list_workflow_runs" {
+			return e2e.Reply{HasResult: true, Text: "[]"}, nil, true
+		}
+		return e2e.Reply{}, nil, false
+	}
+	res, _ := r.run(context.Background())
+	if res.ShapesPassed || len(r.fake.writes()) != 0 {
+		t.Fatalf("Result = %+v, writes %v", res, r.fake.writes())
+	}
 }
 
 func TestDrivePullFailsSkipsReview(t *testing.T) {
 	r := newDriveRun(t, Plan{})
-	r.fake.override = func(c fakeCall) (Reply, error, bool) {
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
 		if c.tool == "create_pull_request" {
 			return ghError("create pull request", "/pulls", 422, "Validation Failed"), nil, true
 		}
-		return Reply{}, nil, false
+		return e2e.Reply{}, nil, false
 	}
 	_, v := r.run(context.Background())
-	if v == VerdictSuccess {
+	if v == e2e.VerdictSuccess {
 		t.Fatal("verdict = success with a failed creation")
 	}
 	if r.fake.count("pull_request_review_write", "") != 0 {
 		t.Error("the review group ran without its pull request")
 	}
-	if rows := r.rows(StepReviewCreate); len(rows) != 1 || rows[0].Reason != ReasonDependency {
+	if rows := r.rows(e2e.StepReviewCreate); len(rows) != 1 || rows[0].Reason != e2e.ReasonDependency {
 		t.Errorf("rows of the review = %+v, want not run (dependency)", rows)
 	}
 }
@@ -497,46 +737,155 @@ func TestDriveInterruptedRecovers(t *testing.T) {
 	defer cancel()
 	// The interrupt comes while the creation of the issue is out: it gets
 	// its answer, and the issue is recovered.
-	r.fake.override = func(c fakeCall) (Reply, error, bool) {
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
 		if c.tool == "issue_write" && c.method() == "create" {
 			cancel()
 		}
-		return Reply{}, nil, false
+		return e2e.Reply{}, nil, false
 	}
 	res, v := r.run(ctx)
-	if !res.Interrupted || v == VerdictSuccess {
+	if !res.Interrupted || v == e2e.VerdictSuccess {
 		t.Fatalf("Result = %+v, verdict %s", res, v)
 	}
 	if r.fake.count("create_pull_request", "") != 0 {
 		t.Error("the run went on after the interrupt")
 	}
-	open := 0
-	for _, it := range r.fake.items {
-		if !it.closed {
-			open++
-		}
-	}
-	if open != 0 || len(res.Unrecovered) != 0 || len(r.fake.items) != 1 {
-		t.Errorf("items %d, open after the recovery %d, unrecovered %v", len(r.fake.items), open, res.Unrecovered)
+	if n := openItems(r.fake); n != 0 || len(res.Unrecovered) != 0 || len(r.fake.all()) != 1 {
+		t.Errorf("items %d, open after the recovery %d, unrecovered %v", len(r.fake.all()), n, res.Unrecovered)
 	}
 	if !strings.Contains(r.record(), "interrupted") {
 		t.Error("the record does not say the run was interrupted")
 	}
 }
 
+// TestDriveTimeoutInReadStage: a read of the read-only stage that gets no
+// answer by its deadline is a call without an answer: the stage does not
+// pass, nothing is written, and the terminal says what got no answer.
+func TestDriveTimeoutInReadStage(t *testing.T) {
+	r := newDriveRunOn(t, Plan{}, filepath.Join(t.TempDir(), "e2e-records"), newFake(), newClock(), runOpts{
+		hang: func(relay, tool string, _ map[string]any) bool { return relay == "B" && tool == "list_pull_requests" },
+	})
+	res, v := r.run(context.Background())
+	if !res.TimedOut || res.ShapesPassed || v == e2e.VerdictSuccess {
+		t.Fatalf("Result = %+v, verdict %s\n%s", res, v, r.term)
+	}
+	if rows := r.rows(e2e.StepReadListPulls); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeUnexpected {
+		t.Errorf("rows of list_pull_requests = %+v, want unexpected", rows)
+	}
+	if r.fake.count("list_issues", "") != 0 {
+		t.Error("the sweep ran after a call without an answer")
+	}
+	if w := r.fake.writes(); len(w) != 0 {
+		t.Fatalf("writes after a call without an answer: %v", w)
+	}
+	if !strings.Contains(r.term.String(), "e2e: no answer to list_pull_requests within 1h0m0s: taken as no answer\n") {
+		t.Errorf("terminal:\n%s", r.term)
+	}
+}
+
+// TestDriveTimeoutStopsTheRun: a creation that gets no answer by its
+// deadline is not resolved (no created line), and stops the run: no other
+// group runs, and only the recovery goes on.
+func TestDriveTimeoutStopsTheRun(t *testing.T) {
+	r := newDriveRunOn(t, Plan{}, filepath.Join(t.TempDir(), "e2e-records"), newFake(), newClock(), runOpts{
+		hang: func(relay, tool string, args map[string]any) bool {
+			return relay == "A" && tool == "issue_write" && args["method"] == "create"
+		},
+	})
+	res, v := r.run(context.Background())
+	if !res.TimedOut || !res.ShapesPassed || v == e2e.VerdictSuccess {
+		t.Fatalf("Result = %+v, verdict %s\n%s", res, v, r.term)
+	}
+	if r.fake.count("issue_write", "create") != 1 || r.fake.count("create_pull_request", "") != 0 {
+		t.Error("the run went on after a call without an answer")
+	}
+	if rows := r.rows(e2e.StepPullCreate); len(rows) != 1 || rows[0].Reason != e2e.ReasonStopped {
+		t.Errorf("rows of the pull request = %+v, want not run (stopped)", rows)
+	}
+	rec := r.record()
+	if !strings.Contains(rec, "\ncreating\tissue\n") || strings.Contains(rec, "\ncreated\t") {
+		t.Errorf("the creation is not left unresolved in the record:\n%s", rec)
+	}
+	if !strings.Contains(r.term.String(), "e2e: no answer to issue_write create within 1h0m0s: taken as no answer\n") {
+		t.Errorf("terminal:\n%s", r.term)
+	}
+}
+
+// TestDriveTimeoutOfAWriteStopsTheRun: a call other than a creation that
+// gets no answer by its deadline is unexpected, and stops the run: the rest
+// of its group and the other groups do not run, and the recovery closes what
+// the run created.
+func TestDriveTimeoutOfAWriteStopsTheRun(t *testing.T) {
+	r := newDriveRunOn(t, Plan{}, filepath.Join(t.TempDir(), "e2e-records"), newFake(), newClock(), runOpts{
+		hang: func(relay, tool string, _ map[string]any) bool { return relay == "A" && tool == "add_issue_comment" },
+	})
+	res, v := r.run(context.Background())
+	if !res.TimedOut || !res.ShapesPassed || v == e2e.VerdictSuccess {
+		t.Fatalf("Result = %+v, verdict %s\n%s", res, v, r.term)
+	}
+	if rows := r.rows(e2e.StepIssueAddComment); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeUnexpected {
+		t.Errorf("rows of the comment = %+v, want unexpected", rows)
+	}
+	for _, st := range []e2e.StepID{e2e.StepIssueUpdateBody, e2e.StepPullCreate} {
+		if rows := r.rows(st); len(rows) != 1 || rows[0].Reason != e2e.ReasonStopped {
+			t.Errorf("rows of %s %s = %+v, want not run (stopped)", st.Tool(), st.Method(), rows)
+		}
+	}
+	if r.fake.count("issue_write", "update") == 0 || r.fake.count("create_pull_request", "") != 0 {
+		t.Error("the run went on after a call without an answer, or the recovery did not close the issue")
+	}
+	if n := openItems(r.fake); n != 0 || len(res.Unrecovered) != 0 {
+		t.Errorf("open after the recovery %d, unrecovered %v", n, res.Unrecovered)
+	}
+	out := r.term.String()
+	if !strings.Contains(out, "e2e: no answer to add_issue_comment within 1h0m0s: taken as no answer\n") ||
+		!strings.Contains(out, "e2e: a request got no answer within 1h0m0s: the run stops (the recovery goes on)\n") {
+		t.Errorf("terminal:\n%s", out)
+	}
+}
+
+// TestDriveWaitNotice: a call that takes longer than the notice time shows
+// what it waits for. The call ends only once the line is shown.
+func TestDriveWaitNotice(t *testing.T) {
+	seen := make(chan struct{})
+	term := &syncBuffer{want: "e2e: waiting for the answer to search_pull_requests (it is given up after 1h0m0s)\n", signal: seen}
+	r := newDriveRunOn(t, Plan{ShapesOnly: true}, filepath.Join(t.TempDir(), "e2e-records"), newFake(), newClock(), runOpts{
+		notice: time.Nanosecond,
+		term:   term,
+		hang:   func(relay, tool string, _ map[string]any) bool { return relay == "C" && tool == "search_pull_requests" },
+		seen:   seen,
+	})
+	res, _ := r.run(context.Background())
+	if !res.TimedOut || res.ShapesPassed {
+		t.Fatalf("Result = %+v", res)
+	}
+}
+
+// TestWaiterKeepsOtherErrors: an error of a call whose deadline has not
+// ended is its own error, and does not mark the run as timed out.
+func TestWaiterKeepsOtherErrors(t *testing.T) {
+	w := testWaiter(time.Hour)
+	w.term = io.Discard
+	other := errors.New("eof")
+	if err := w.do(context.Background(), "issue_read get", func(context.Context) error { return other }); !errors.Is(err, other) || w.timedOut.Load() {
+		t.Errorf("do = %v, timed out %t", err, w.timedOut.Load())
+	}
+	if err := w.do(context.Background(), "issue_read get", func(ctx context.Context) error { expire(ctx); return ctx.Err() }); !errors.Is(err, errTimeout) || !w.timedOut.Load() {
+		t.Errorf("do = %v, timed out %t", err, w.timedOut.Load())
+	}
+}
+
 func TestDriveRecoveryCaller(t *testing.T) {
-	r := newDriveRun(t, Plan{Only: []Group{GroupIssue}})
+	r := newDriveRun(t, Plan{Only: []e2e.Group{e2e.GroupIssue}})
 	rec := &fakeRelay{name: "A", f: r.fake, m: r.m}
 	used := false
-	r.d.Recovery = func() Caller { used = true; return rec }
+	r.d.Recovery = func() e2e.Caller { used = true; return rec }
 	_, _ = r.run(context.Background())
 	if !used {
 		t.Fatal("the recovery did not ask for its caller")
 	}
-	for _, it := range r.fake.items {
-		if !it.closed {
-			t.Errorf("%v is still open", it.number)
-		}
+	if n := openItems(r.fake); n != 0 {
+		t.Errorf("%d items are still open", n)
 	}
 }
 
@@ -545,16 +894,43 @@ func TestDriveRecoveryCaller(t *testing.T) {
 // the tool list unknown, and a verdict that is not success.
 func TestDriveFinishWithoutRun(t *testing.T) {
 	r := newDriveRun(t, Plan{})
-	v, err := r.d.Finish(Result{}, Versions{}, Counts{Approvals: -1, Hubs: 0, HubLogBytes: -1}, CleanupDone, EndInterrupted)
-	if err != nil || v == VerdictSuccess {
+	v, err := r.d.Finish(Result{}, e2e.Versions{}, e2e.Counts{Approvals: -1, Hubs: 0, HubLogBytes: -1}, e2e.CleanupDone, e2e.EndInterrupted)
+	if err != nil || v == e2e.VerdictSuccess {
 		t.Fatalf("Finish = %s, %v", v, err)
 	}
 	rec := r.record()
-	if !strings.Contains(rec, "\n"+lineEnd+"\tinterrupted\t") || strings.Contains(rec, "\n"+lineMarker+"\t") {
+	if !strings.Contains(rec, "\nend\tinterrupted\t") || strings.Contains(rec, "\nmarker\t") {
 		t.Errorf("record:\n%s", rec)
+	}
+	if !strings.Contains(rec, "\ncount\tuncalled-methods\tunknown\n") {
+		t.Errorf("the counts of the tool list are not unknown:\n%s", rec)
 	}
 	if len(r.fake.Calls()) != 0 {
 		t.Error("a call went out")
+	}
+}
+
+// TestDriveRecordExtra: the results of the extra stage go to the record
+// before Finish, and are refused after it.
+func TestDriveRecordExtra(t *testing.T) {
+	r := newDriveRun(t, Plan{WaitIdle: true, KillUpstream: true})
+	res := r.d.Run(context.Background(), context.Background())
+	r.m.close()
+	if err := r.d.RecordExtra(e2e.ExtraWaitIdle, e2e.ExtraFailed); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.d.RecordExtra(e2e.ExtraKillUpstream, e2e.ExtraNotRun); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.d.Finish(res, e2e.Versions{}, e2e.Counts{}, e2e.CleanupDone, e2e.EndNormal); err != nil {
+		t.Fatal(err)
+	}
+	rec := r.record()
+	if !strings.Contains(rec, "\nextra\twait-idle\tfailed\n") || !strings.Contains(rec, "\nextra\tkill-upstream\tnot-run\n") {
+		t.Errorf("record:\n%s", rec)
+	}
+	if err := r.d.RecordExtra(e2e.ExtraPauseForPort, e2e.ExtraPassed); err == nil {
+		t.Error("RecordExtra after Finish was taken")
 	}
 }
 
@@ -571,10 +947,23 @@ func TestToTerminal(t *testing.T) {
 }
 
 func TestFixedError(t *testing.T) {
-	if got := fixedError(errCreateUnresolved); got != errCreateUnresolved.Error() {
+	known := errors.New("the result of the creation is not known: the marker did not find exactly one item")
+	if got := fixedError(known); got != known.Error() {
 		t.Errorf("fixedError(known) = %q", got)
 	}
-	if got := fixedError(fmt.Errorf("upstream said %s", "secret")); strings.Contains(got, "secret") {
-		t.Errorf("fixedError(other) = %q", got)
+	if got := fixedError(&e2e.RefFileError{Step: "open"}); got != "the reference file is not usable: open" {
+		t.Errorf("fixedError(RefFileError) = %q", got)
+	}
+	if got := fixedError(errTimeout); got != errTimeout.Error() {
+		t.Errorf("fixedError(errTimeout) = %q", got)
+	}
+	for _, err := range []error{
+		fmt.Errorf("upstream said %s", "secret"),
+		errors.New("secret"),
+		fmt.Errorf("wrapped: %w", known),
+	} {
+		if got := fixedError(err); strings.Contains(got, "secret") || strings.Contains(got, "wrapped") {
+			t.Errorf("fixedError(other) = %q", got)
+		}
 	}
 }

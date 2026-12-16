@@ -1,6 +1,6 @@
 //go:build e2e
 
-package e2e
+package harness
 
 import (
 	"bytes"
@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
 // This file starts the processes of the E2E: the relays, and the commands
@@ -21,6 +23,16 @@ import (
 // its own, so that the Ctrl-C of the terminal reaches the harness only: the
 // harness ends the relays itself after the recovery (§3.9). Their stderr goes
 // to the user's terminal only.
+//
+// This differs from memo §3.9, where the Ctrl-C of the terminal reaches the
+// relays too. When the harness itself is killed (a second Ctrl-C ends it at
+// once, or SIGKILL), nothing signals the relays: each one ends when its stdin
+// reaches EOF, which the end of the harness closes. The hub is detached from
+// the relay and stays, with its upstream container, holding the hub.lock of
+// its state directory in the temporary folder of the run. The run lock of the
+// harness (RunLock, a flock) ends with the harness; the next run lists the
+// temporary folders that are left (LeftTempFolders), where that hub.lock
+// names the hub, and README §7 says how to stop it.
 
 // relayProc is a relay that the harness started: its stdin, the client on
 // its stdout, and the end of its process.
@@ -103,10 +115,10 @@ func (l *lateRelay) set(c *Client) { l.mu.Lock(); l.c = c; l.mu.Unlock() }
 
 func (l *lateRelay) get() *Client { l.mu.Lock(); defer l.mu.Unlock(); return l.c }
 
-func (l *lateRelay) CallTool(ctx context.Context, name string, args map[string]any) (Reply, error) {
+func (l *lateRelay) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
 	c := l.get()
 	if c == nil {
-		return Reply{}, errRelayClosed
+		return e2e.Reply{}, errRelayClosed
 	}
 	return c.CallTool(ctx, name, args)
 }

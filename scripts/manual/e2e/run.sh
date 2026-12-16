@@ -11,15 +11,15 @@
 # What it does, in order:
 #   1. In the dev container: go vet -tags e2e and golangci-lint run
 #      --build-tags e2e on ./internal/e2e/... (for linux and for darwin), the
-#      darwin test binary (go test -c -tags e2e) and bin/mcp-repo-relay
-#      (scripts/build-darwin.sh).
+#      darwin test binary of ./internal/e2e/harness (go test -c -tags e2e)
+#      and bin/mcp-repo-relay (scripts/build-darwin.sh).
 #   2. The test binary resolves op and docker with the PATH that the relay
 #      completes (it runs neither), checks the reference file and prints the
 #      two absolute paths. With --resolve-only, the script shows them and
 #      ends.
 #   3. It shows what the run does and the two paths, and waits for "y". The
 #      paths go to the run only from this answer (not from an earlier start).
-#   4. It runs the test binary, in internal/e2e, with the variables of the
+#   4. It runs the test binary, in internal/e2e/harness, with the variables of the
 #      run set on that process only (nothing is exported), and the terminal
 #      as its stdin, stdout and stderr. Nothing of it is saved by this script:
 #      the record of the run is bin/e2e-records/<time>/ (only the fields that
@@ -55,7 +55,10 @@ Flags of the run:
   --shapes-only            rows 1, 1a and the reads of rows 2 to 5 only: check
                            the forms of the answers and write nothing
   --only <group>           run only this group (read, actions, issue, pr,
-                           review; review adds pr). Repeatable
+                           review; review adds pr). Repeatable. Rows 1, 1a
+                           and the read-only stage (the reads of rows 2 to
+                           5) always run first, and nothing is written
+                           unless they pass
   --sweep-only             rows 1, 1a and the sweep only: closes what earlier
                            runs left open (it writes; it creates nothing)
   --sweep-run <run id>     let the sweep take on the run <run id>, which has
@@ -67,7 +70,7 @@ Flags of the run:
   --settle-none <run id> <issue|pr>
                            settle the creation of run <run id> that has no
                            number: none was made. Implies --sweep-only
-  --keep                   keep the temporary folder after the run
+  --keep                   keep the temporary folders after the run
   --pause-for-port         extra stage: stop so that you can look at the port
                            of the upstream (lsof)
   --wait-idle              extra stage: wait 100 s, then call tools/list (#52)
@@ -76,6 +79,15 @@ Flags of the run:
 
 A run id is the part of a marker after "run " and before "]", for example
 20261216T120000Z-0a1b2c3d.
+
+Temporary folders: a run makes its folder in your TMPDIR (mrr-e2e-*). When
+the socket path of the hub would be too long below it, the run makes one
+more with a short name below /tmp (/tmp/mrr-e2e-*) for the TMPDIR of the
+relays. Both are removed at the end, unless --keep is given or a check of the
+cleanup fails (then the run says how to remove them).
+
+A request that gets no answer within 120 s is given up: the run says what it
+waited for, and stops (the recovery goes on).
 EOF
 }
 
@@ -178,10 +190,10 @@ esac
 [ -t 0 ] || fail "run it from a terminal: it asks questions on stdin"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-test_rel="bin/e2e/e2e.test"
+test_rel="bin/e2e/harness.test"
 test_bin="${repo_root}/${test_rel}"
 relay_bin="${repo_root}/bin/mcp-repo-relay"
-pkg_dir="${repo_root}/internal/e2e"
+pkg_dir="${repo_root}/internal/e2e/harness"
 user_home="${HOME:?HOME is not set}"
 user_tmp="${TMPDIR:-/tmp}"
 
@@ -192,7 +204,7 @@ echo "${self}: vet and lint of ./internal/e2e/... with the e2e tag (linux and da
 "${repo_root}/scripts/dev.sh" golangci-lint run --build-tags e2e ./internal/e2e/...
 "${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" golangci-lint run --build-tags e2e ./internal/e2e/...
 echo "${self}: building the darwin test binary and bin/mcp-repo-relay" >&2
-"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" go test -c -tags e2e -o "${test_rel}" ./internal/e2e
+"${repo_root}/scripts/dev.sh" env GOOS=darwin GOARCH="${goarch}" go test -c -tags e2e -o "${test_rel}" ./internal/e2e/harness
 "${repo_root}/scripts/build-darwin.sh"
 
 # 2. Resolve op and docker as the relay would (nothing is run but the test
@@ -235,6 +247,9 @@ fi
 echo "  - runs the 1Password CLI above: approve its dialog when the run asks (one per hub)" >&2
 echo "  - runs real containers of the github-mcp-server image with the Docker CLI above, and" >&2
 echo "    stops them at the end" >&2
+echo "  - makes its temporary folder in ${user_tmp} (mrr-e2e-*) and, when the socket path of the" >&2
+echo "    hub would be too long there, one more below /tmp (/tmp/mrr-e2e-*); both are removed at" >&2
+echo "    the end unless --keep is given or a check of the cleanup fails" >&2
 printf 'Are these the 1Password CLI and the Docker CLI that you approve for this run? [y/N] ' >&2
 read -r answer
 [ "${answer}" = "y" ] || fail "not confirmed; nothing was run"

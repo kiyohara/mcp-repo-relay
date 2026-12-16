@@ -1,4 +1,4 @@
-package e2e
+package harness
 
 import (
 	"bufio"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
 // relayPipe is the far end of a Client: a fake relay that reads the
@@ -54,9 +56,9 @@ func (p *relayPipe) write(lines ...string) {
 
 // call sends tools/call in a goroutine, answers it with lines (the id of the
 // request replaces ID in them), and returns what CallTool returned.
-func (p *relayPipe) call(lines ...string) (Reply, error) {
+func (p *relayPipe) call(lines ...string) (e2e.Reply, error) {
 	type result struct {
-		r   Reply
+		r   e2e.Reply
 		err error
 	}
 	done := make(chan result, 1)
@@ -76,7 +78,7 @@ func (p *relayPipe) call(lines ...string) (Reply, error) {
 	case <-time.After(10 * time.Second):
 		p.t.Fatal("CallTool did not return")
 	}
-	return Reply{}, nil
+	return e2e.Reply{}, nil
 }
 
 func TestReplyOfEnvelope(t *testing.T) {
@@ -84,21 +86,21 @@ func TestReplyOfEnvelope(t *testing.T) {
 	tests := []struct {
 		name string
 		line string
-		want Reply
+		want e2e.Reply
 	}{
-		{"text", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}`, Reply{HasResult: true, Text: "ab"}},
-		{"tool error", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"failed"}],"isError":true}}`, Reply{HasResult: true, IsError: true, Text: "failed"}},
-		{"empty result", `{"jsonrpc":"2.0","id":ID,"result":{}}`, Reply{HasResult: true}},
-		{"empty content", `{"jsonrpc":"2.0","id":ID,"result":{"content":[]}}`, Reply{HasResult: true}},
-		{"null result", `{"jsonrpc":"2.0","id":ID,"result":null}`, Reply{HasResult: true, IsError: true}},
-		{"result not an object", `{"jsonrpc":"2.0","id":ID,"result":[1]}`, Reply{HasResult: true, IsError: true}},
-		{"part not text", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"image","data":"x"}]}}`, Reply{HasResult: true, IsError: true}},
-		{"isError not bool", `{"jsonrpc":"2.0","id":ID,"result":{"content":[],"isError":"yes"}}`, Reply{HasResult: true, IsError: true}},
-		{"rpc error", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602,"message":"bad"}}`, Reply{RPCError: &RPCError{Code: -32602, Message: "bad"}}},
-		{"rpc error not an object", `{"jsonrpc":"2.0","id":ID,"error":"x"}`, Reply{RPCError: &RPCError{}}},
-		{"error and result", `{"jsonrpc":"2.0","id":ID,"error":{"code":-1,"message":"m"},"result":{}}`, Reply{RPCError: &RPCError{Code: -1, Message: "m"}, HasResult: true}},
-		{"long line", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"` + long + `"}]}}`, Reply{HasResult: true, Text: long}},
-		{"other members", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"a","annotations":{}}],"structuredContent":{"x":1},"_meta":{}}}`, Reply{HasResult: true, Text: "a"}},
+		{"text", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}`, e2e.Reply{HasResult: true, Text: "ab"}},
+		{"tool error", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"failed"}],"isError":true}}`, e2e.Reply{HasResult: true, IsError: true, Text: "failed"}},
+		{"empty result", `{"jsonrpc":"2.0","id":ID,"result":{}}`, e2e.Reply{HasResult: true}},
+		{"empty content", `{"jsonrpc":"2.0","id":ID,"result":{"content":[]}}`, e2e.Reply{HasResult: true}},
+		{"null result", `{"jsonrpc":"2.0","id":ID,"result":null}`, e2e.Reply{HasResult: true, IsError: true}},
+		{"result not an object", `{"jsonrpc":"2.0","id":ID,"result":[1]}`, e2e.Reply{HasResult: true, IsError: true}},
+		{"part not text", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"image","data":"x"}]}}`, e2e.Reply{HasResult: true, IsError: true}},
+		{"isError not bool", `{"jsonrpc":"2.0","id":ID,"result":{"content":[],"isError":"yes"}}`, e2e.Reply{HasResult: true, IsError: true}},
+		{"rpc error", `{"jsonrpc":"2.0","id":ID,"error":{"code":-32602,"message":"bad"}}`, e2e.Reply{RPCError: &e2e.RPCError{Code: -32602, Message: "bad"}}},
+		{"rpc error not an object", `{"jsonrpc":"2.0","id":ID,"error":"x"}`, e2e.Reply{RPCError: &e2e.RPCError{}}},
+		{"error and result", `{"jsonrpc":"2.0","id":ID,"error":{"code":-1,"message":"m"},"result":{}}`, e2e.Reply{RPCError: &e2e.RPCError{Code: -1, Message: "m"}, HasResult: true}},
+		{"long line", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"` + long + `"}]}}`, e2e.Reply{HasResult: true, Text: long}},
+		{"other members", `{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"a","annotations":{}}],"structuredContent":{"x":1},"_meta":{}}}`, e2e.Reply{HasResult: true, Text: "a"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

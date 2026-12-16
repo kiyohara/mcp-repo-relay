@@ -1,4 +1,4 @@
-package e2e
+package harness
 
 import (
 	"bufio"
@@ -10,6 +10,8 @@ import (
 	"io"
 	"strconv"
 	"sync"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
 // This file is the MCP client of the harness: JSON-RPC 2.0 over the stdio of
@@ -226,8 +228,8 @@ func idValue(raw json.RawMessage) (int64, bool) {
 // read as a failed tool with no text: IsError is set, so that it is never
 // taken as a success, and its class is unexpected (its text is not the fixed
 // error form of answers.go).
-func replyOf(e envelope) Reply {
-	var r Reply
+func replyOf(e envelope) e2e.Reply {
+	var r e2e.Reply
 	if e.hasError {
 		r.RPCError = rpcErrorOf(e.errObj)
 	}
@@ -247,12 +249,12 @@ func replyOf(e envelope) Reply {
 // rpcErrorOf reads a JSON-RPC error object. One that is not an object with
 // an integer code and a string message is still an error: its code is 0 and
 // its message empty.
-func rpcErrorOf(raw json.RawMessage) *RPCError {
+func rpcErrorOf(raw json.RawMessage) *e2e.RPCError {
 	m, err := objectMembers(raw)
 	if err != nil {
-		return &RPCError{}
+		return &e2e.RPCError{}
 	}
-	var out RPCError
+	var out e2e.RPCError
 	if c, ok := m["code"]; ok {
 		if n, ok := idValue(c); ok && n == int64(int(n)) {
 			out.Code = int(n)
@@ -422,10 +424,10 @@ func typeName(err error) string { return fmt.Sprintf("%T", err) }
 // that no answer came (the relay ended or wrote something else, the request
 // could not be written, or ctx ended): it is one of the fixed errors of this
 // file, never a text of the relay.
-func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (Reply, error) {
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
 	e, err := c.roundTrip(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
-		return Reply{}, err
+		return e2e.Reply{}, err
 	}
 	return replyOf(e), nil
 }

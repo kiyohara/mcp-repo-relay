@@ -1,4 +1,4 @@
-package e2e
+package harness
 
 import (
 	"errors"
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 	"github.com/kiyohara/mcp-repo-relay/internal/preset"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
@@ -103,12 +104,12 @@ func TestCleanupChecks(t *testing.T) {
 	all := CleanupChecks{RelaysEnded: true, StopOK: true, LockReleased: true, HubsGone: true, NoContainer: true}
 	removed := all
 	removed.Removed = true
-	if removed.Class(false) != CleanupDone || all.Class(true) != CleanupKept || all.Class(false) != CleanupNotConfirmed {
+	if removed.Class(false) != e2e.CleanupDone || all.Class(true) != e2e.CleanupKept || all.Class(false) != e2e.CleanupNotConfirmed {
 		t.Error("Class of passed checks")
 	}
 	bad := removed
 	bad.NoContainer = false
-	if bad.Confirmed() || bad.Class(false) != CleanupNotConfirmed || !slices.Equal(bad.Failed(), []string{"no-container"}) {
+	if bad.Confirmed() || bad.Class(false) != e2e.CleanupNotConfirmed || !slices.Equal(bad.Failed(), []string{"no-container"}) {
 		t.Errorf("a failed check: %v", bad.Failed())
 	}
 }
@@ -196,10 +197,10 @@ func TestSocketPathOfARun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, config := filepath.Join(tmp, "r"), []byte(testTemplate)
+	root, config := filepath.Join(tmp, "r"), []byte("# a definition of the test\n")
 	env := RelayEnv("/usr/bin", "/home/none", filepath.Join(tmp, "t"), filepath.Join(tmp, "s"))
-	if p, err := SocketPath(env, root, "github", config, darwinLimit); !errors.Is(err, errSocketPath) {
-		t.Errorf("SocketPath below <tmp>/t = %q, %v; want errSocketPath (the case of ShortTempDir)", p, err)
+	if p, err := e2e.SocketPath(env, root, "github", config, darwinLimit); err == nil {
+		t.Errorf("SocketPath below <tmp>/t = %q; want an error (the case of ShortTempDir)", p)
 	}
 
 	short, err := ShortTempDir()
@@ -211,7 +212,7 @@ func TestSocketPathOfARun(t *testing.T) {
 		t.Fatalf("ShortTempDir = %q, %v", short, err)
 	}
 	env = RelayEnv("/usr/bin", "/home/none", short, filepath.Join(tmp, "s"))
-	p, err := SocketPath(env, root, "github", config, darwinLimit)
+	p, err := e2e.SocketPath(env, root, "github", config, darwinLimit)
 	if err != nil {
 		t.Fatalf("SocketPath with ShortTempDir = %v", err)
 	}
@@ -220,18 +221,40 @@ func TestSocketPathOfARun(t *testing.T) {
 	}
 }
 
+// The folders of the test doubles of this repository that run as op and
+// docker, relative to the root of the working tree (package e2e keeps the
+// same paths, and its tests check them against opmock and fakedocker).
+const (
+	opMockDir     = "internal/testutil/opmock/testdata/bin"
+	fakeDockerDir = "internal/testutil/fakedocker/testdata/bin"
+)
+
+// sameFile reports whether a and b name the same file, following symbolic
+// links.
+func sameFile(a, b string) bool {
+	ia, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(b)
+	return err == nil && os.SameFile(ia, ib)
+}
+
 // TestTestDoublesResolve: the check of the tagged harness against the test
 // doubles (requireNotTestDouble) finds them in their folders of the working
 // tree, as opmock.Resolve and fakedocker.Resolve do (it runs nothing). The
-// test binary runs in internal/e2e, two folders below the root.
+// test binary runs in internal/e2e/harness, three folders below the root.
 func TestTestDoublesResolve(t *testing.T) {
-	root := filepath.Join("..", "..")
-	op, ok := opmock.Resolve(filepath.Join(root, filepath.FromSlash(filepath.Dir(opMockRel))))
-	if !ok || !sameFile(op, filepath.Join(root, filepath.FromSlash(opMockRel))) {
+	root := filepath.Join("..", "..", "..")
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("the root of the working tree is not three folders up: %v", err)
+	}
+	op, ok := opmock.Resolve(filepath.Join(root, filepath.FromSlash(opMockDir)))
+	if !ok || !sameFile(op, filepath.Join(root, filepath.FromSlash(opMockDir), "op")) || !sameFile(op, opmock.New(t).Path()) {
 		t.Errorf("opmock.Resolve = %q, %t", op, ok)
 	}
-	docker, ok := fakedocker.Resolve(filepath.Join(root, filepath.FromSlash(filepath.Dir(fakeDockerRel))))
-	if !ok || !sameFile(docker, filepath.Join(root, filepath.FromSlash(fakeDockerRel))) {
+	docker, ok := fakedocker.Resolve(filepath.Join(root, filepath.FromSlash(fakeDockerDir)))
+	if !ok || !sameFile(docker, filepath.Join(root, filepath.FromSlash(fakeDockerDir), "docker")) {
 		t.Errorf("fakedocker.Resolve = %q, %t", docker, ok)
 	}
 }
