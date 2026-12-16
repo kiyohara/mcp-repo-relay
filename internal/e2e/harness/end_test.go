@@ -1,0 +1,203 @@
+package harness
+
+import (
+	"context"
+	"io"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
+)
+
+// TestBothPanics: a panic of a worker of both does not end the process from
+// its goroutine; both returns it on the goroutine of its caller, once the
+// other worker has returned (F-6).
+func TestBothPanics(t *testing.T) {
+	var other atomic.Bool
+	release := make(chan struct{})
+	got := func() (p any) {
+		defer func() { p = recover() }()
+		both(func() {
+			defer close(release)
+			panic("worker")
+		}, func() {
+			<-release
+			other.Store(true)
+		})
+		return nil
+	}()
+	if got != "worker" {
+		t.Fatalf("both panicked with %v, want the panic of the worker", got)
+	}
+	if !other.Load() {
+		t.Error("both returned before the other worker")
+	}
+}
+
+// endHooks are EndHooks of the tests: the cleanup returns checks, and counts
+// its calls.
+type endHooks struct {
+	checks   CleanupChecks
+	cleanups int
+	reports  int
+}
+
+func (h *endHooks) hooks() EndHooks {
+	return EndHooks{
+		HubLogBytes: func() int64 { return 10 },
+		Cleanup:     func() CleanupChecks { h.cleanups++; return h.checks },
+		Report:      func(CleanupChecks) { h.reports++ },
+	}
+}
+
+// cleanChecks are the checks of a confirmed cleanup that removed the folder.
+var cleanChecks = CleanupChecks{RelaysEnded: true, StopOK: true, LockReleased: true, HubsGone: true, NoContainer: true, Removed: true}
+
+// TestEndingDeferredOnPanic: a panic in the middle of a run (here, of the
+// worker of relay B in the read-only stage, and of relay A after the issue
+// was created) ends the record once, from the defer: an interrupted end
+// line, the extras asked for as not run, the cleanup tried, the items not
+// recovered shown; and the panic goes on (F-6).
+func TestEndingDeferredOnPanic(t *testing.T) {
+	for name, at := range map[string]func(c fakeCall) bool{
+		"worker of B":        func(c fakeCall) bool { return c.tool == "list_pull_requests" },
+		"after the creation": func(c fakeCall) bool { return c.tool == "add_issue_comment" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDriveRun(t, Plan{WaitIdle: true})
+			r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+				if at(c) {
+					panic("in the middle of the run")
+				}
+				return e2e.Reply{}, nil, false
+			}
+			h := &endHooks{checks: cleanChecks}
+			e := r.d.NewEnding(h.hooks(), e2e.Versions{})
+			var deferred bool
+			got := func() (p any) {
+				defer func() { p = recover() }()
+				defer func() { deferred = e.Deferred() }()
+				r.d.Run(context.Background(), context.Background())
+				return nil
+			}()
+			if got != "in the middle of the run" || !deferred {
+				t.Fatalf("panic %v, deferred %t; want the panic to go on after the end of the run", got, deferred)
+			}
+			rec := r.record()
+			if !strings.Contains(rec, "\nend\tinterrupted\t") || !strings.Contains(rec, "\nextra\twait-idle\tnot-run\n") {
+				t.Errorf("record:\n%s", rec)
+			}
+			if h.cleanups != 1 || h.reports != 1 {
+				t.Errorf("cleanups %d, reports %d; want 1", h.cleanups, h.reports)
+			}
+			if e.Deferred() || !e.Ended() {
+				t.Error("a second Deferred ended the run again")
+			}
+			x := e.exit
+			if !x.Aborted || len(x.Failed()) == 0 {
+				t.Errorf("exit = %+v, want an aborted run that fails", x)
+			}
+			if name == "after the creation" {
+				if !strings.Contains(r.term.String(), "NOT RECOVERED") || !strings.Contains(rec, "\nunrecovered\tissue\t") {
+					t.Errorf("the issue that the run made is not shown as not recovered:\n%s\n%s", r.term, rec)
+				}
+				if w := r.fake.count("issue_write", "update"); w != 0 {
+					t.Errorf("%d updates after the panic; the abort writes nothing to GitHub", w)
+				}
+			}
+		})
+	}
+}
+
+// TestEndingNormalOnce: the normal end runs the cleanup and Finish once, and
+// the defer after it does nothing.
+func TestEndingNormalOnce(t *testing.T) {
+	r := newDriveRun(t, Plan{})
+	h := &endHooks{checks: cleanChecks}
+	e := r.d.NewEnding(h.hooks(), e2e.Versions{})
+	res := r.d.Run(context.Background(), context.Background())
+	x := e.End(res, 1, 1, false)
+	if e.Deferred() {
+		t.Error("Deferred ended a run that had ended")
+	}
+	if h.cleanups != 1 {
+		t.Errorf("cleanups = %d", h.cleanups)
+	}
+	if f := x.Failed(); len(f) != 0 {
+		t.Errorf("Failed = %v for a run that passed\n%s", f, r.term)
+	}
+	if !strings.Contains(r.record(), "\nend\tnormal\t") {
+		t.Errorf("record:\n%s", r.record())
+	}
+}
+
+// TestRunExitFailed: the exit fails for anything but a run that succeeded,
+// was cleaned up, saw one hub and was neither interrupted nor without an
+// answer (G-2, G-7, F-5).
+func TestRunExitFailed(t *testing.T) {
+	good := RunExit{Verdict: e2e.VerdictSuccess, Checks: cleanChecks, Hubs: 1}
+	if f := good.Failed(); len(f) != 0 {
+		t.Fatalf("Failed = %v for a good run", f)
+	}
+	kept := good
+	kept.Keep, kept.Checks.Removed = true, false
+	if f := kept.Failed(); len(f) != 0 {
+		t.Errorf("Failed = %v for a run kept with --keep", f)
+	}
+	for _, tt := range []struct {
+		mod  func(*RunExit)
+		want string
+	}{
+		{func(x *RunExit) { x.Verdict = e2e.VerdictStopped }, "verdict-stopped"},
+		{func(x *RunExit) { x.FinishErr = errFinishedEarlier }, "record-not-whole"},
+		{func(x *RunExit) { x.Checks.NoContainer = false }, "cleanup-not-confirmed"},
+		{func(x *RunExit) { x.Checks.Removed = false }, "temporary-folder-not-removed"},
+		{func(x *RunExit) { x.Hubs = 2 }, "hubs-not-one"},
+		{func(x *RunExit) { x.Hubs = -1 }, "hubs-not-one"},
+		{func(x *RunExit) { x.Interrupted = true }, "interrupted"},
+		{func(x *RunExit) { x.TimedOut = true }, "request-without-answer"},
+		{func(x *RunExit) { x.Aborted = true }, "aborted"},
+	} {
+		x := good
+		tt.mod(&x)
+		if f := x.Failed(); !slices.Contains(f, tt.want) {
+			t.Errorf("Failed = %v, want %s", f, tt.want)
+		}
+	}
+}
+
+// TestPrompter: a question returns its line; the first Ctrl-C (the end of
+// ctx) ends a question that waits, and no question is asked after it (G-7).
+func TestPrompter(t *testing.T) {
+	inR, inW := io.Pipe()
+	t.Cleanup(func() { _ = inW.Close() })
+	term := &syncBuffer{}
+	p := NewPrompter(term, inR)
+	go func() { _, _ = io.WriteString(inW, "2\n") }()
+	if line, ok := p.Ask(context.Background(), "how many? "); !ok || ParseCount(line) != 2 {
+		t.Fatalf("Ask = %q, %t", line, ok)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	term.want, term.signal = "press Enter", make(chan struct{})
+	shown := term.signal
+	go func() {
+		<-shown
+		cancel()
+	}()
+	if _, ok := p.Ask(ctx, "press Enter: "); ok {
+		t.Fatal("Ask returned an answer after the cancel")
+	}
+	if _, ok := p.Ask(context.Background(), "again: "); ok {
+		t.Error("a question was asked after one was given up")
+	}
+	if strings.Contains(term.String(), "again") {
+		t.Error("the question after the one given up was shown")
+	}
+	cancelled, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	if _, ok := NewPrompter(term, strings.NewReader("1\n")).Ask(cancelled, "x"); ok {
+		t.Error("Ask of a cancelled run waited for an answer")
+	}
+}

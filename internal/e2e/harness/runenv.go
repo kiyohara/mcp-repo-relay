@@ -245,6 +245,70 @@ var containerName = regexp.MustCompile(`^mcp-repo-relay-[a-z0-9][a-z0-9._-]*-[0-
 // container (D50), so that it may go into a filter of `docker ps`.
 func ValidContainerName(name string) bool { return containerName.MatchString(name) }
 
+// KeyLabel is the label of the upstream containers with the key of the hub.
+const KeyLabel = "mcp-repo-relay.key"
+
+// KillTargetArgs are the arguments of the `docker ps` that chooses the
+// container of --kill-upstream (§3.7 #50, G-1): every container, the whole
+// id, filtered by the key label and the exact name, printed as "<id> TAB
+// <names> TAB <key label>".
+func KillTargetArgs(key, name string) []string {
+	return []string{"ps", "-a", "--no-trunc", "--filter", "label=" + KeyLabel + "=" + key, "--filter", "name=^" + name + "$",
+		"--format", `{{.ID}}` + "\t" + `{{.Names}}` + "\t" + `{{.Label "` + KeyLabel + `"}}`}
+}
+
+// fullContainerID matches the whole id of a container: 64 hex digits.
+var fullContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// KillTarget reads the output of the command of KillTargetArgs: it returns
+// the id only when the output is exactly one line with a whole id, the name
+// name and no other, and the key label key. Anything else chooses nothing.
+func KillTarget(out, name, key string) (string, bool) {
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 1 {
+		return "", false
+	}
+	f := strings.Split(lines[0], "\t")
+	if len(f) != 3 || !fullContainerID.MatchString(f[0]) || f[1] != name || f[2] != key {
+		return "", false
+	}
+	return f[0], true
+}
+
+// HubsGone reports whether no hub of the run is a process any more (§3.9
+// item 4, G-2): there is at least one hub pid that the run saw, and gone is
+// true for each; or the run saw none because no hub was started at all
+// (noStateDir: the state home of the run has no state directory of the
+// key). Without a pid and with a state directory, nothing shows that no hub
+// runs: false.
+func HubsGone(pids map[int]bool, noStateDir bool, gone func(int) bool) bool {
+	if len(pids) == 0 {
+		return noStateDir
+	}
+	for pid := range pids {
+		if !gone(pid) {
+			return false
+		}
+	}
+	return true
+}
+
+// The deadlines of the end of a run (F-6). When one passes, the harness
+// stops waiting (it sends no signal: the command or the relay is left), and
+// the check that needed it is not confirmed, so that the temporary folder is
+// kept and shown.
+const (
+	// CommandTimeout bounds a read-only command of docker and the version
+	// commands.
+	CommandTimeout = 60 * time.Second
+	// StopTimeout bounds `mcp-repo-relay stop`, which waits for the hub and
+	// its upstream (internal/ops: up to some 140 s for docker).
+	StopTimeout = 180 * time.Second
+	// RelayEndTimeout bounds the wait for a relay to end once its stdin is
+	// closed.
+	RelayEndTimeout = 60 * time.Second
+)
+
 // ParseCount reads the answer of the user to "how many": a number of 0 or
 // more, or -1 (unknown) for anything else.
 func ParseCount(line string) int {

@@ -53,8 +53,9 @@ type Plan struct {
 	// ShapesOnly ends the run after the read-only stage (rows 1, 1a and the
 	// reads of rows 2 to 5): nothing is written (--shapes-only).
 	ShapesOnly bool
-	// SweepOnly runs rows 1, 1a, the settling and the sweep (row 0), and no
-	// group (--sweep-only; --sweep-run, --settle and --settle-none imply it).
+	// SweepOnly runs rows 1, 1a, the read-only stage, the settling and the
+	// sweep (row 0), and no group that writes (--sweep-only; --sweep-run,
+	// --settle and --settle-none imply it).
 	SweepOnly bool
 	// Named are the markers of runs without an end line that the user named
 	// as not running (--sweep-run).
@@ -282,18 +283,33 @@ func runID(m e2e.Marker) string {
 	return strings.TrimSuffix(strings.TrimPrefix(m.String(), runIDPrefix), "]")
 }
 
-// Selected returns the groups of the run, in the order of the table: none
-// for --sweep-only, read and actions for --shapes-only, the groups of --only
-// with the groups they depend on and the read-only stage (read and actions:
-// every run with a group passes it before any write), and otherwise all.
+// Selected returns the groups of the run, in the order of the table: read
+// and actions for --shapes-only and --sweep-only, the groups of --only with
+// the groups they depend on, and otherwise all. Every mode has read and
+// actions: the read-only stage (their reads) runs before any write of any
+// mode, the settling and the sweep included (F-1).
 func (p Plan) Selected() []e2e.Group {
 	switch {
-	case p.SweepOnly:
-		return nil
-	case p.ShapesOnly:
+	case p.SweepOnly, p.ShapesOnly:
 		return []e2e.Group{e2e.GroupRead, e2e.GroupActions}
 	case len(p.Only) > 0:
 		return e2e.Groups(append([]e2e.Group{e2e.GroupRead, e2e.GroupActions}, p.Only...)...)
 	}
 	return e2e.Groups(e2e.GroupRead, e2e.GroupActions, e2e.GroupIssue, e2e.GroupPull, e2e.GroupReview)
+}
+
+// Extras returns the checks of the extra stage that the flags ask for, in
+// the order of §3.7.
+func (p Plan) Extras() []e2e.Extra {
+	var out []e2e.Extra
+	if p.PauseForPort {
+		out = append(out, e2e.ExtraPauseForPort)
+	}
+	if p.WaitIdle {
+		out = append(out, e2e.ExtraWaitIdle)
+	}
+	if p.KillUpstream {
+		out = append(out, e2e.ExtraKillUpstream)
+	}
+	return out
 }

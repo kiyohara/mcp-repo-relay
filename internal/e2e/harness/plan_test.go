@@ -35,9 +35,13 @@ func TestParsePlan(t *testing.T) {
 		{"only read", "--only read", func(p Plan) bool {
 			return slices.Equal(p.Selected(), []e2e.Group{e2e.GroupRead, e2e.GroupActions})
 		}},
-		{"sweep", "--sweep-only", func(p Plan) bool { return p.SweepOnly && len(p.Selected()) == 0 }},
+		// --sweep-only, and the flags that imply it, pass the read-only stage
+		// before the sweep writes (F-1).
+		{"sweep", "--sweep-only", func(p Plan) bool {
+			return p.SweepOnly && slices.Equal(p.Selected(), []e2e.Group{e2e.GroupRead, e2e.GroupActions})
+		}},
 		{"sweep run", "--sweep-run " + testRunID, func(p Plan) bool {
-			return p.SweepOnly && len(p.Named) == 1 && p.Named[0].String() == m.String()
+			return p.SweepOnly && len(p.Named) == 1 && p.Named[0].String() == m.String() && len(p.Selected()) == 2
 		}},
 		{"settle", "--settle " + testRunID + " pr 12", func(p Plan) bool {
 			return p.SweepOnly && p.Settle != nil && p.Settle.Kind == e2e.KindPull && p.Settle.Number == 12 && p.Settle.Marker.String() == m.String()
@@ -46,9 +50,11 @@ func TestParsePlan(t *testing.T) {
 			return p.SweepOnly && p.Settle != nil && p.Settle.Kind == e2e.KindIssue && p.Settle.Number == 0
 		}},
 		{"only review", "--only review", func(p Plan) bool { return slices.Contains(p.Selected(), e2e.GroupPull) }},
-		{"extras", "--keep --pause-for-port --wait-idle --kill-upstream", func(p Plan) bool {
-			return p.Keep && p.PauseForPort && p.WaitIdle && p.KillUpstream
+		{"extras", "--keep --kill-upstream --wait-idle --pause-for-port", func(p Plan) bool {
+			return p.Keep && p.PauseForPort && p.WaitIdle && p.KillUpstream &&
+				slices.Equal(p.Extras(), []e2e.Extra{e2e.ExtraPauseForPort, e2e.ExtraWaitIdle, e2e.ExtraKillUpstream})
 		}},
+		{"no extras", "--only pr", func(p Plan) bool { return len(p.Extras()) == 0 }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

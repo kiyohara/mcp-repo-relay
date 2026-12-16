@@ -34,14 +34,15 @@ import (
 // The order:
 //
 //  1. row 1 (tools/list) and row 1a (the allowlist probe), through relay A;
-//  2. the marker is saved, and the read-only stage runs: the reads of rows 2
-//     to 5 (the groups read and actions, which every run with a group has),
-//     from relays B and C at once. When one of them is an unexpected failure
-//     (an answer whose form the package does not read is one), nothing is
-//     written: the run stops, and the answers of the stage that did not pass
-//     are shown on the terminal only. The artifact download (row 4) is
-//     recorded as any row, but it does not decide whether the run goes on to
-//     its writes;
+//  2. the marker is saved, and the read-only stage runs, in every mode (the
+//     sweep and the settling write too): the reads of rows 2 to 5 (the
+//     groups read and actions), from relays B and C at once. When one of
+//     them is an unexpected failure (an answer whose form the package does
+//     not read is one), nothing is written: no settling, no sweep, no group.
+//     The run stops, and the answers of the stage that did not pass are shown
+//     on the terminal only. The artifact download (row 4) is recorded as any
+//     row; when it was answered, it does not decide whether the run goes on
+//     to its writes;
 //  3. with --shapes-only, the run ends here;
 //  4. the settling of an earlier creation that the user named, and the sweep
 //     (row 0), through relay A. With --sweep-only, the run ends here;
@@ -55,6 +56,13 @@ import (
 // while no write is out, and the run joins them before the next write and
 // before it returns: Finish comes after every call has returned (the
 // contract of package e2e, doc.go).
+//
+// The first Ctrl-C ends ctx. The run looks at it right before it starts
+// each entry of package e2e: a cancelled run starts no new entry, and goes
+// on to its recovery. A call that went out gets its answer (waiter.do), and
+// an entry that has started goes on to its end: the get and the label after
+// a creation, so that the item can be recovered, and the sweep, which is one
+// entry, with every close of it.
 //
 // Every request has a deadline (CallTimeout). A call that gets no answer by
 // then is a call without an answer: a creation is unresolved (e2e handles
@@ -91,6 +99,9 @@ type Result struct {
 	TimedOut bool
 	// Unrecovered are the items whose recovery was not confirmed.
 	Unrecovered []e2e.Item
+	// complete is set when Run returned it (a zero Result is the one of a
+	// run that did not reach Run, or did not return from it).
+	complete bool
 }
 
 // Driver runs the calls of one run.
@@ -108,6 +119,11 @@ type Driver struct {
 	selected map[e2e.Group]bool
 	// depFailed are the groups whose premise (a creation) failed.
 	depFailed map[e2e.Group]bool
+	// artifactNoAnswer is set when the artifact download got no answer
+	// (shapeFailed). It is set from the goroutine of relay C.
+	artifactNoAnswer atomic.Bool
+	// finished is set once Finish has been called.
+	finished bool
 
 	// Recovery, when set, is called before the recovery: when it returns a
 	// Caller, the recovery goes through it (a new relay, when relay A has
@@ -164,14 +180,45 @@ func (d *Driver) RecordExtra(e e2e.Extra, r e2e.ExtraResult) error { return d.s.
 // of row 1 added to c. It is called once, after Run has returned and after
 // every other request to the relays has returned.
 func (d *Driver) Finish(res Result, v e2e.Versions, c e2e.Counts, cleanup e2e.Cleanup, end e2e.End) (e2e.Verdict, error) {
+	d.finished = true
 	c.UncalledMethods = res.ToolList.UncalledMethods
 	c.UncalledArgValues = res.ToolList.UncalledArgValues
-	if res.ToolList.Unreadable || !d.ran {
+	if res.ToolList.Unreadable || !d.ran || !res.complete {
 		// The tool list could not be read, or Run did not run (the relays
-		// did not start): unknown.
+		// did not start) or did not return: unknown.
 		c.UncalledMethods, c.UncalledArgValues = -1, -1
 	}
 	return d.s.Finish(v, c, cleanup, end)
+}
+
+// Unrecovered returns the items of the run whose recovery is not confirmed
+// (Session.Unrecovered).
+func (d *Driver) Unrecovered() []e2e.Item { return d.s.Unrecovered() }
+
+// ExtrasAllowed reports whether the extra stage (§3.7) may run after Run
+// returned res (F-8): the gate passed, the run was not cancelled and did not
+// stop, no request went without an answer, and every item is recovered. The
+// extra stage breaks the hub on purpose (--kill-upstream): it runs only
+// after a run that is known to have left nothing open.
+func (d *Driver) ExtrasAllowed(ctx context.Context, res Result) bool {
+	return res.complete && ctx.Err() == nil &&
+		res.ToolList.Passed && res.Probe == e2e.ProbePassed &&
+		!res.Interrupted && !res.TimedOut && !d.wait.timedOut.Load() &&
+		len(res.Unrecovered) == 0 && len(d.s.Unrecovered()) == 0 &&
+		!d.s.Stopped()
+}
+
+// ExtrasNotRun records the checks of the extra stage that the flags asked
+// for as not run (the stage was not reached, or ExtrasAllowed was false).
+// A check that is recorded already is left as it is.
+func (d *Driver) ExtrasNotRun() {
+	asked := d.plan.Extras()
+	if len(asked) > 0 {
+		d.say("the extra stage does not run: the run did not pass, stopped, was interrupted, got no answer to a request, or left an item unrecovered")
+	}
+	for _, e := range asked {
+		_ = d.s.RecordExtra(e, e2e.ExtraNotRun)
+	}
 }
 
 // say writes a line of the harness to the terminal: fixed words, constants
@@ -218,13 +265,22 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 	d.log.start()
 	from := len(d.s.Rows())
 	d.stage(e2e.StageToolList)
-	raw, err := d.wait.listTools(ctx, d.a)
-	if err != nil {
-		raw = nil
+	// Before the gate, Session.Stopped is true: the first two entries look at
+	// the cancel of the run only. A run cancelled before an entry does not
+	// start it (F-4): the probe, once the session has stopped, sends nothing.
+	var raw []byte
+	if ctx.Err() == nil {
+		var err error
+		if raw, err = d.wait.listTools(ctx, d.a); err != nil {
+			raw = nil
+		}
 	}
 	res.ToolList = d.s.CheckToolList(raw)
 	d.showToolList(res.ToolList)
 	d.stage(e2e.StageProbe)
+	if ctx.Err() != nil {
+		d.s.Stop()
+	}
 	res.Probe = d.s.ProbeAllowlist(ctx, d.rnd)
 	d.say("row 1a (allowlist probe): %s", res.Probe)
 	if !res.ToolList.Passed || res.Probe != e2e.ProbePassed {
@@ -234,23 +290,23 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 		return d.end(ctx, rctx, res)
 	}
 
-	if !d.plan.SweepOnly {
-		if _, err := d.s.SaveMarker(d.rnd); err != nil {
-			d.say("the run marker could not be saved: nothing is written")
-			return d.end(ctx, rctx, res)
-		}
-		d.stage(e2e.StageCalls)
-		shapes := len(d.s.Rows())
-		d.readStage(ctx, selected)
-		rows := d.s.Rows()[shapes:]
-		res.ShapesPassed = ctx.Err() == nil && !d.wait.timedOut.Load() && !shapeFailed(rows)
-		d.printRows(shapes)
-		if !res.ShapesPassed {
-			d.say("the read-only stage did not pass: nothing is written")
-			d.showFailedAnswers(rows)
-			d.s.Stop()
-			return d.end(ctx, rctx, res)
-		}
+	// The read-only stage runs before every write of every mode (F-1): the
+	// settling, the sweep and the groups. Its searches need the marker.
+	if _, err := d.s.SaveMarker(d.rnd); err != nil {
+		d.say("the run marker could not be saved: nothing is written")
+		return d.end(ctx, rctx, res)
+	}
+	d.stage(e2e.StageCalls)
+	shapes := len(d.s.Rows())
+	d.readStage(ctx)
+	rows := d.s.Rows()[shapes:]
+	res.ShapesPassed = ctx.Err() == nil && !d.wait.timedOut.Load() && !shapeFailed(rows, d.artifactNoAnswer.Load())
+	d.printRows(shapes)
+	if !res.ShapesPassed {
+		d.say("the read-only stage did not pass: nothing is written (no settling, no sweep, no group)")
+		d.showFailedAnswers(rows)
+		d.s.Stop()
+		return d.end(ctx, rctx, res)
 	}
 	d.log.stop()
 
@@ -283,12 +339,17 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 }
 
 // shapeFailed reports whether a row of the read-only stage is an unexpected
-// failure. The artifact download is not one that counts: it reads nothing
-// that a write uses (the id that it gets with no artifact is a guess, whose
-// 404 the table expects).
-func shapeFailed(rows []e2e.RowResult) bool {
+// failure. The artifact download is the one exception, and only when it was
+// answered (G-5): an answer that is not the 404 that the table expects reads
+// nothing that a write uses (the id that it gets with no artifact is a
+// guess). A download without an answer (no answer, a failure of the relay,
+// its deadline) stops the run as any other row: noAnswer.
+func shapeFailed(rows []e2e.RowResult, artifactNoAnswer bool) bool {
 	for _, r := range rows {
-		if r.Outcome == e2e.OutcomeUnexpected && r.Step != e2e.StepActionsDownloadArtifact {
+		if r.Outcome != e2e.OutcomeUnexpected {
+			continue
+		}
+		if r.Step != e2e.StepActionsDownloadArtifact || artifactNoAnswer {
 			return true
 		}
 	}
@@ -297,6 +358,7 @@ func shapeFailed(rows []e2e.RowResult) bool {
 
 // end runs the recovery and fills the rest of res.
 func (d *Driver) end(ctx, rctx context.Context, res Result) Result {
+	res.complete = true
 	res.Interrupted = ctx.Err() != nil
 	if res.Interrupted {
 		d.s.Stop()
@@ -350,17 +412,26 @@ func (d *Driver) skipRest(g e2e.Group, reason e2e.NotRunReason) {
 	}
 }
 
-// readStage runs the reads of rows 2 to 5 of the selected groups.
-func (d *Driver) readStage(ctx context.Context, selected map[e2e.Group]bool) {
-	if selected[e2e.GroupRead] && d.goOn(ctx) {
+// readStage runs the reads of rows 2 to 5 (the groups read and actions,
+// which every mode selects: Plan.Selected). Every entry
+// is started only while the run goes on (goOn): a run that was cancelled
+// starts no new call (F-4).
+func (d *Driver) readStage(ctx context.Context) {
+	if d.selected[e2e.GroupRead] && d.goOn(ctx) {
 		both(func() {
-			_, _ = d.b.ListPulls(ctx)
-			_, _ = d.b.SearchIssuesNoHit(ctx)
+			if d.goOn(ctx) {
+				_, _ = d.b.ListPulls(ctx)
+			}
+			if d.goOn(ctx) {
+				_, _ = d.b.SearchIssuesNoHit(ctx)
+			}
 		}, func() {
-			_, _ = d.c.SearchPullsNoHit(ctx)
+			if d.goOn(ctx) {
+				_, _ = d.c.SearchPullsNoHit(ctx)
+			}
 		})
 	}
-	if selected[e2e.GroupActions] && d.goOn(ctx) {
+	if d.selected[e2e.GroupActions] && d.goOn(ctx) {
 		d.actions(ctx)
 	}
 }
@@ -368,12 +439,25 @@ func (d *Driver) readStage(ctx context.Context, selected map[e2e.Group]bool) {
 // actions runs rows 3 to 5: it picks the workflow of e2e-ci.yml, a finished
 // run of it, a job and an artifact of that run from the lists, and records
 // the calls that cannot be made (a list that failed, or nothing to pick) as
-// not run.
+// not run. A call that the run, cancelled or stopped, does not start gets
+// its not-run row at the end (stopped). Rows 3 to 5 go through B and C as
+// the table of §3.5 says: get_job_logs (row 5, both calls) through B.
 func (d *Driver) actions(ctx context.Context) {
 	runCalls := []e2e.ActionsCall{e2e.ActionsListWorkflowJobs, e2e.ActionsListArtifacts, e2e.ActionsGetRun, e2e.ActionsGetRunUsage,
 		e2e.ActionsGetRunLogsURL, e2e.ActionsFailedJobLogs, e2e.ActionsGetJob, e2e.ActionsJobLogs, e2e.ActionsDownloadArtifact}
+	// call sends one call when the run goes on; ok is false when it did not.
+	call := func(s *e2e.Session, c e2e.ActionsCall, id int64) (a e2e.ActionsAnswer, ok bool) {
+		if !d.goOn(ctx) {
+			return e2e.ActionsAnswer{}, false
+		}
+		a, _ = s.Actions(ctx, c, id)
+		return a, true
+	}
 
-	wf, _ := d.b.Actions(ctx, e2e.ActionsListWorkflows, 0)
+	wf, ok := call(d.b, e2e.ActionsListWorkflows, 0)
+	if !ok {
+		return
+	}
 	if wf.Outcome != e2e.OutcomeOK {
 		d.b.ActionsNotRun(e2e.ReasonDependency, append([]e2e.ActionsCall{e2e.ActionsGetWorkflow, e2e.ActionsListWorkflowRuns}, runCalls...)...)
 		return
@@ -390,8 +474,12 @@ func (d *Driver) actions(ctx context.Context) {
 		return
 	}
 	var runs e2e.ActionsAnswer
-	both(func() { runs, _ = d.b.Actions(ctx, e2e.ActionsListWorkflowRuns, workflow) },
-		func() { _, _ = d.c.Actions(ctx, e2e.ActionsGetWorkflow, workflow) })
+	var runsSent bool
+	both(func() { runs, runsSent = call(d.b, e2e.ActionsListWorkflowRuns, workflow) },
+		func() { _, _ = call(d.c, e2e.ActionsGetWorkflow, workflow) })
+	if !runsSent {
+		return
+	}
 	if runs.Outcome != e2e.OutcomeOK {
 		d.b.ActionsNotRun(e2e.ReasonDependency, runCalls...)
 		return
@@ -410,17 +498,19 @@ func (d *Driver) actions(ctx context.Context) {
 		return
 	}
 	var jobs, artifacts e2e.ActionsAnswer
+	var jobsSent, artifactsSent bool
 	both(func() {
-		jobs, _ = d.b.Actions(ctx, e2e.ActionsListWorkflowJobs, run)
-		_, _ = d.b.Actions(ctx, e2e.ActionsGetRun, run)
-		_, _ = d.b.Actions(ctx, e2e.ActionsGetRunLogsURL, run)
+		jobs, jobsSent = call(d.b, e2e.ActionsListWorkflowJobs, run)
+		_, _ = call(d.b, e2e.ActionsGetRun, run)
+		_, _ = call(d.b, e2e.ActionsGetRunLogsURL, run)
+		_, _ = call(d.b, e2e.ActionsFailedJobLogs, run)
 	}, func() {
-		artifacts, _ = d.c.Actions(ctx, e2e.ActionsListArtifacts, run)
-		_, _ = d.c.Actions(ctx, e2e.ActionsGetRunUsage, run)
-		_, _ = d.c.Actions(ctx, e2e.ActionsFailedJobLogs, run)
+		artifacts, artifactsSent = call(d.c, e2e.ActionsListArtifacts, run)
+		_, _ = call(d.c, e2e.ActionsGetRunUsage, run)
 	})
 	var jobCalls, artifactCall func()
 	switch {
+	case !jobsSent:
 	case jobs.Outcome != e2e.OutcomeOK:
 		d.b.ActionsNotRun(e2e.ReasonDependency, e2e.ActionsGetJob, e2e.ActionsJobLogs)
 	case len(jobs.IDs) == 0:
@@ -428,21 +518,33 @@ func (d *Driver) actions(ctx context.Context) {
 	default:
 		job := jobs.IDs[0]
 		jobCalls = func() {
-			_, _ = d.b.Actions(ctx, e2e.ActionsGetJob, job)
-			_, _ = d.b.Actions(ctx, e2e.ActionsJobLogs, job)
+			_, _ = call(d.b, e2e.ActionsGetJob, job)
+			_, _ = call(d.b, e2e.ActionsJobLogs, job)
+		}
+	}
+	// download sends the download of the artifact id, and remembers when it
+	// got no answer (shapeFailed).
+	download := func(id int64) func() {
+		return func() {
+			if !d.goOn(ctx) {
+				return
+			}
+			if _, err := d.c.Actions(ctx, e2e.ActionsDownloadArtifact, id); err != nil {
+				d.artifactNoAnswer.Store(true)
+			}
 		}
 	}
 	switch {
+	case !artifactsSent:
 	case artifacts.Outcome != e2e.OutcomeOK:
 		d.c.ActionsNotRun(e2e.ReasonDependency, e2e.ActionsDownloadArtifact)
 	case len(artifacts.IDs) == 0:
 		// No artifact: the method is still called, with an id that is no
 		// artifact of the repository, and its 404 is the expected answer
 		// (§3.5 row 4).
-		artifactCall = func() { _, _ = d.c.Actions(ctx, e2e.ActionsDownloadArtifact, absentArtifactID) }
+		artifactCall = download(absentArtifactID)
 	default:
-		artifact := artifacts.IDs[0]
-		artifactCall = func() { _, _ = d.c.Actions(ctx, e2e.ActionsDownloadArtifact, artifact) }
+		artifactCall = download(artifacts.IDs[0])
 	}
 	both(jobCalls, artifactCall)
 }
@@ -569,8 +671,14 @@ func (d *Driver) reviewGroup(ctx context.Context, v *e2e.Verified) {
 }
 
 // both runs f and g at once (either may be nil) and returns when both have.
+// A panic of f or g does not end the process from its goroutine: it is
+// taken there, and after both have returned, both panics with it on the
+// goroutine of its caller (F-6), where the defers of the harness end the
+// run (Ending). With two panics, the first one taken goes on.
 func both(f, g func()) {
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var first any
 	for _, h := range []func(){f, g} {
 		if h == nil {
 			continue
@@ -578,10 +686,22 @@ func both(f, g func()) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if p := recover(); p != nil {
+					mu.Lock()
+					if first == nil {
+						first = p
+					}
+					mu.Unlock()
+				}
+			}()
 			h()
 		}()
 	}
 	wg.Wait()
+	if first != nil {
+		panic(first)
+	}
 }
 
 // e2eErrorTexts are the texts of the errors of package e2e that the
@@ -629,7 +749,7 @@ func fixedError(err error) string {
 	if slices.Contains(e2eErrorTexts, err.Error()) {
 		return err.Error()
 	}
-	for _, known := range []error{errTimeout, errFlag, errTemplate, errRunLock} {
+	for _, known := range []error{errTimeout, errFlag, errTemplate, errRunLock, errFinishedEarlier} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -824,8 +944,8 @@ func (w *waiter) do(ctx context.Context, what string, call func(context.Context)
 	t := time.AfterFunc(w.notice, func() {
 		fmt.Fprintf(w.term, "e2e: waiting for the answer to %s (it is given up after %s)\n", what, w.timeout)
 	})
+	defer t.Stop()
 	err := call(cctx)
-	t.Stop()
 	if err != nil && errors.Is(context.Cause(cctx), errDeadline) {
 		w.timedOut.Store(true)
 		fmt.Fprintf(w.term, "e2e: no answer to %s within %s: taken as no answer\n", what, w.timeout)

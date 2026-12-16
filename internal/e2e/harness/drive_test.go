@@ -74,6 +74,8 @@ type fakeRelay struct {
 	tools []byte
 	// slow makes the reads of B and C take a while, so that they overlap.
 	slow time.Duration
+	// onList, when set, is called when tools/list is answered.
+	onList func()
 }
 
 func (r *fakeRelay) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
@@ -90,7 +92,12 @@ func (r *fakeRelay) CallTool(ctx context.Context, name string, args map[string]a
 	return r.f.CallTool(ctx, name, args)
 }
 
-func (r *fakeRelay) ListTools(context.Context) ([]byte, error) { return r.tools, nil }
+func (r *fakeRelay) ListTools(context.Context) ([]byte, error) {
+	if r.onList != nil {
+		r.onList()
+	}
+	return r.tools, nil
+}
 
 // driveRun is a Driver on the fake, with its record root and terminal.
 type driveRun struct {
@@ -422,9 +429,16 @@ func TestDriveSweepStopsBeforeWrites(t *testing.T) {
 	}
 }
 
-// unusableSearch answers the searches with a text that is not a search.
+// noHitSuffix ends the query of the searches of row 2, which must find
+// nothing (rows.go of package e2e).
+const noHitSuffix = "no-such-item"
+
+// unusableSearch answers the searches by a marker (the creation and the
+// sweep) with a text that is not a search. The searches of the read-only
+// stage (row 2) keep their answers: the stage passes, and the run reaches
+// the settling and the sweep.
 var unusableSearch = func(c fakeCall) (e2e.Reply, error, bool) {
-	if c.tool == "search_issues" || c.tool == "search_pull_requests" {
+	if q, _ := c.args[argQuery].(string); (c.tool == "search_issues" || c.tool == "search_pull_requests") && !strings.Contains(q, noHitSuffix) {
 		return e2e.Reply{HasResult: true, Text: "not a search answer"}, nil, true
 	}
 	return e2e.Reply{}, nil, false
@@ -632,13 +646,24 @@ func TestDriveShapesOnly(t *testing.T) {
 	}
 }
 
+// TestDriveSweepOnly: --sweep-only runs rows 1 and 1a and the read-only
+// stage (rows 2 to 5, whose searches need the marker) before the sweep, and
+// no group that writes (F-1).
 func TestDriveSweepOnly(t *testing.T) {
 	r := newDriveRun(t, Plan{SweepOnly: true})
-	_, _ = r.run(context.Background())
+	res, v := r.run(context.Background())
 	if r.fake.count("list_issues", "") == 0 {
 		t.Error("the sweep did not run")
 	}
-	for _, st := range []e2e.StepID{e2e.StepReadListPulls, e2e.StepActionsListWorkflows, e2e.StepIssueCreate} {
+	if !res.ShapesPassed || v.ExitCode() != 0 {
+		t.Errorf("Result = %+v, verdict %s\n%s", res, v, r.term)
+	}
+	for _, st := range []e2e.StepID{e2e.StepReadListPulls, e2e.StepReadSearchIssues, e2e.StepActionsListWorkflows} {
+		if rows := r.rows(st); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeOK {
+			t.Errorf("rows of %s %s = %+v, want ok", st.Tool(), st.Method(), rows)
+		}
+	}
+	for _, st := range []e2e.StepID{e2e.StepIssueCreate, e2e.StepPullCreate, e2e.StepReviewCreate} {
 		if rows := r.rows(st); len(rows) != 1 || rows[0].Reason != e2e.ReasonNotSelected {
 			t.Errorf("rows of %s %s = %+v, want not selected", st.Tool(), st.Method(), rows)
 		}
@@ -646,8 +671,60 @@ func TestDriveSweepOnly(t *testing.T) {
 	if w := r.fake.writes(); len(w) != 0 {
 		t.Fatalf("writes with --sweep-only and nothing to sweep: %v", w)
 	}
-	if strings.Contains(r.record(), "\nmarker\t") {
-		t.Error("--sweep-only saved a marker")
+	if !strings.Contains(r.record(), "\nmarker\t") {
+		t.Error("--sweep-only did not save the marker of its searches")
+	}
+}
+
+// TestDriveWriteModesPassTheShapes: every mode that writes (a full run,
+// --only, --sweep-only, --sweep-run, --settle, --settle-none) runs the
+// read-only stage first, and when a form does not match, nothing is
+// written: no settling, no sweep, no close of what an earlier run left
+// (F-1).
+func TestDriveWriteModesPassTheShapes(t *testing.T) {
+	ended, open, settle := testMarker(t, 1), testMarker(t, 2), testMarker(t, 3)
+	plans := map[string]Plan{
+		"full":        {},
+		"only issue":  {Only: []e2e.Group{e2e.GroupIssue}},
+		"sweep only":  {SweepOnly: true},
+		"sweep run":   {SweepOnly: true, Named: []e2e.Marker{open}},
+		"settle":      {SweepOnly: true, Settle: &SettleSpec{Marker: settle, Kind: e2e.KindIssue, Number: 7}},
+		"settle none": {SweepOnly: true, Settle: &SettleSpec{Marker: settle, Kind: e2e.KindPull}},
+	}
+	for name, plan := range plans {
+		t.Run(name, func(t *testing.T) {
+			r := newDriveRun(t, plan,
+				endedRun(ended, e2e.Item{Kind: e2e.KindIssue, Number: 5}),
+				openRun(open, e2e.Item{Kind: e2e.KindIssue, Number: 6}),
+				[]string{"marker\t" + settle.String(), "creating\tissue", "creating\tpr", endLine})
+			leftIssue(r.fake, 5, ended)
+			leftIssue(r.fake, 6, open)
+			leftIssue(r.fake, 7, settle)
+			r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+				if c.tool == "search_pull_requests" {
+					return e2e.Reply{HasResult: true, Text: "not a search answer"}, nil, true
+				}
+				return e2e.Reply{}, nil, false
+			}
+			res, v := r.run(context.Background())
+			if res.ShapesPassed || v.ExitCode() == 0 {
+				t.Errorf("Result = %+v, verdict %s; want the read-only stage to stop the run", res, v)
+			}
+			if r.fake.count("list_issues", "") != 0 || r.fake.count("issue_read", "get") != 0 {
+				t.Error("the sweep or the settling read an item after a form that did not match")
+			}
+			if w := r.fake.writes(); len(w) != 0 {
+				t.Fatalf("writes after a form that did not match: %v", w)
+			}
+			if rec := r.record(); strings.Contains(rec, "\nsettled\t") {
+				t.Errorf("the settling was written after a form that did not match:\n%s", rec)
+			}
+			for _, n := range []int{5, 6, 7} {
+				if r.fake.item(e2e.KindIssue, n).closed {
+					t.Errorf("#%d was closed", n)
+				}
+			}
+		})
 	}
 }
 
@@ -961,6 +1038,178 @@ func TestDriveRecordExtra(t *testing.T) {
 	if err := r.d.RecordExtra(e2e.ExtraPauseForPort, e2e.ExtraPassed); err == nil {
 		t.Error("RecordExtra after Finish was taken")
 	}
+}
+
+// TestDriveCancelStartsNoNewEntry: after the first Ctrl-C (the end of ctx),
+// the run starts no new entry of package e2e (F-4): not the probe after
+// tools/list, not the next read of the read-only stage, not the next write of
+// a group. The call that was out gets its answer, and the run goes on to its
+// recovery.
+func TestDriveCancelStartsNoNewEntry(t *testing.T) {
+	t.Run("at tools/list", func(t *testing.T) {
+		r := newDriveRun(t, Plan{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r.d.a.(*fakeRelay).onList = cancel
+		res, v := r.run(ctx)
+		if calls := r.fake.Calls(); len(calls) != 0 {
+			t.Errorf("calls after the cancel at tools/list: %v", calls)
+		}
+		if !res.Interrupted || res.Probe == e2e.ProbePassed || v == e2e.VerdictSuccess {
+			t.Errorf("Result = %+v, verdict %s", res, v)
+		}
+	})
+	for _, tt := range []struct {
+		name  string
+		at    func(c fakeCall) bool
+		never func(c fakeCall) bool
+	}{
+		{"in the read-only stage",
+			func(c fakeCall) bool { return c.tool == "list_pull_requests" },
+			func(c fakeCall) bool {
+				return c.tool == "search_issues" || strings.HasPrefix(c.tool, "actions_") || slices.Contains(writeTools, c.tool)
+			}},
+		{"in the issue group",
+			func(c fakeCall) bool { return c.tool == "add_issue_comment" },
+			func(c fakeCall) bool {
+				_, body := c.args[argBody]
+				return (c.tool == "issue_write" && c.method() == "update" && body) || c.tool == "create_pull_request"
+			}},
+		{"in the reads of the pull request",
+			func(c fakeCall) bool { return c.tool == "pull_request_read" && c.method() == "get_diff" },
+			func(c fakeCall) bool {
+				_, title := c.args[argTitle]
+				return (c.tool == "update_pull_request" && title) || (c.tool == "pull_request_review_write" && c.method() == "create")
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newDriveRun(t, Plan{})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+				if tt.at(c) {
+					cancel()
+				}
+				return e2e.Reply{}, nil, false
+			}
+			res, v := r.run(ctx)
+			calls := r.fake.Calls()
+			at := slices.IndexFunc(calls, tt.at)
+			if at < 0 {
+				t.Fatal("the call of the cancel was not made")
+			}
+			for _, c := range calls[at+1:] {
+				if tt.never(c) {
+					t.Errorf("%s %s after the cancel", c.tool, c.method())
+				}
+			}
+			if !res.Interrupted || v == e2e.VerdictSuccess || openItems(r.fake) != 0 || len(res.Unrecovered) != 0 {
+				t.Errorf("Result = %+v, verdict %s, open %d", res, v, openItems(r.fake))
+			}
+		})
+	}
+}
+
+// TestDriveArtifactWithoutAnswerStops: the artifact download is not an
+// exception when it gets no answer (G-5): the read-only stage does not pass,
+// and nothing is written.
+func TestDriveArtifactWithoutAnswerStops(t *testing.T) {
+	r := newDriveRun(t, Plan{})
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+		if c.tool == "actions_get" && c.method() == "download_workflow_run_artifact" {
+			return e2e.Reply{}, errors.New("eof"), true
+		}
+		return e2e.Reply{}, nil, false
+	}
+	res, v := r.run(context.Background())
+	if res.ShapesPassed || v.ExitCode() == 0 {
+		t.Fatalf("Result = %+v, verdict %s; want the stage to stop the run", res, v)
+	}
+	if w := r.fake.writes(); len(w) != 0 || r.fake.count("list_issues", "") != 0 {
+		t.Fatalf("writes or a sweep after a download without an answer: %v", w)
+	}
+}
+
+// TestDriveExtrasAllowed: the extra stage runs only after a run whose gate
+// passed, that was not cancelled, did not stop, got an answer to every
+// request, and left nothing unrecovered (F-8).
+func TestDriveExtrasAllowed(t *testing.T) {
+	plan := Plan{WaitIdle: true, KillUpstream: true}
+	r := newDriveRun(t, plan)
+	if res := r.d.Run(context.Background(), context.Background()); !r.d.ExtrasAllowed(context.Background(), res) {
+		t.Fatalf("a run that passed: extras not allowed (%+v)\n%s", res, r.term)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	r = newDriveRun(t, plan)
+	if res := r.d.Run(context.Background(), context.Background()); r.d.ExtrasAllowed(cancelled, res) {
+		t.Error("extras allowed after a cancel that came after Run")
+	}
+	if r.d.ExtrasAllowed(context.Background(), Result{}) {
+		t.Error("extras allowed without a result of Run")
+	}
+
+	for name, o := range map[string]func(c fakeCall) (e2e.Reply, error, bool){
+		"tools/list": nil,
+		"unrecovered": func(c fakeCall) (e2e.Reply, error, bool) {
+			if c.tool == "issue_write" && c.method() == "update" && c.args[argState] == stateClosed {
+				return ghError("update issue", "/issues/100", 500, "Server Error"), nil, true
+			}
+			return e2e.Reply{}, nil, false
+		},
+		"shapes": func(c fakeCall) (e2e.Reply, error, bool) {
+			if c.tool == "search_issues" {
+				return e2e.Reply{HasResult: true, Text: "not a search"}, nil, true
+			}
+			return e2e.Reply{}, nil, false
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDriveRun(t, plan)
+			if o == nil {
+				r.d.a.(*fakeRelay).tools = toolListJSON(tableTools()[1:])
+			}
+			r.fake.override = o
+			res := r.d.Run(context.Background(), context.Background())
+			if r.d.ExtrasAllowed(context.Background(), res) {
+				t.Errorf("extras allowed after %s (%+v)", name, res)
+			}
+		})
+	}
+	t.Run("interrupted", func(t *testing.T) {
+		r := newDriveRun(t, plan)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+			if c.tool == "add_issue_comment" {
+				cancel()
+			}
+			return e2e.Reply{}, nil, false
+		}
+		if res := r.d.Run(ctx, context.Background()); r.d.ExtrasAllowed(context.Background(), res) {
+			t.Error("extras allowed after an interrupted run")
+		}
+	})
+	t.Run("timed out", func(t *testing.T) {
+		r := newDriveRunOn(t, plan, filepath.Join(t.TempDir(), "e2e-records"), newFake(), newClock(), runOpts{
+			hang: func(relay, tool string, _ map[string]any) bool { return relay == "A" && tool == "add_issue_comment" },
+		})
+		if res := r.d.Run(context.Background(), context.Background()); r.d.ExtrasAllowed(context.Background(), res) {
+			t.Error("extras allowed after a request without an answer")
+		}
+	})
+	t.Run("not run are recorded", func(t *testing.T) {
+		r := newDriveRun(t, plan)
+		res := r.d.Run(context.Background(), context.Background())
+		r.d.ExtrasNotRun()
+		if _, err := r.d.Finish(res, e2e.Versions{}, e2e.Counts{}, e2e.CleanupDone, e2e.EndNormal); err != nil {
+			t.Fatal(err)
+		}
+		rec := r.record()
+		if !strings.Contains(rec, "\nextra\twait-idle\tnot-run\n") || !strings.Contains(rec, "\nextra\tkill-upstream\tnot-run\n") {
+			t.Errorf("record:\n%s", rec)
+		}
+	})
 }
 
 func TestToTerminal(t *testing.T) {

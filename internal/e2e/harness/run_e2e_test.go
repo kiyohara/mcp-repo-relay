@@ -3,7 +3,6 @@
 package harness
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,7 +61,7 @@ func TestE2E(t *testing.T) {
 		resolveOnly(t, cfg, worktree, home)
 		return
 	}
-	r := &liveRun{t: t, cfg: cfg, worktree: worktree, home: home, in: bufio.NewReader(os.Stdin), hubs: map[int]bool{}}
+	r := &liveRun{t: t, cfg: cfg, worktree: worktree, home: home, prompt: NewPrompter(os.Stderr, os.Stdin), hubs: map[int]bool{}}
 	r.run()
 }
 
@@ -153,7 +152,7 @@ type liveRun struct {
 	cfg      RunConfig
 	worktree string
 	home     string
-	in       *bufio.Reader
+	prompt   *Prompter
 
 	opPath, dockerPath, bin string
 	// base is the environment of the commands before the temporary folder,
@@ -230,8 +229,10 @@ func (r *liveRun) run() {
 		r.fail("%v", err)
 	}
 	r.readVersions(digest)
-	if _, code, err := runCommand(r.dockerPath, []string{"image", "inspect", "--format", "{{.Id}}", image}, r.base); err != nil || code != 0 {
-		r.fail("the image of the preset is not on this Mac (docker image inspect; the E2E pulls nothing): pull it first (README §5.2)")
+	if _, code, err := runCommand(r.dockerPath, []string{"image", "inspect", "--format", "{{.Id}}", image}, r.base, CommandTimeout); err != nil || code != 0 {
+		r.fail("docker image inspect of the image of the preset did not end with 0, with the Docker settings of your HOME (no DOCKER_* variable): " +
+			"the image is not there, or that Docker does not answer (its daemon, its context). The E2E pulls nothing: pull the image first (README §5.2), " +
+			"and check `docker context show` and `docker image inspect` in a shell without DOCKER_* variables")
 	}
 
 	r.makeTemp(userTmp)
@@ -279,6 +280,16 @@ func (r *liveRun) run() {
 		_ = j.Close()
 		r.fail("the session could not be made: %s", fixedError(err))
 	}
+	// From here on, every way out ends the record once (F-6): the normal end
+	// and the abort below, and this defer for any other (a panic, which goes
+	// on after it, an early return, t.Fatal). The temporary folder is removed
+	// only by a cleanup whose checks all passed.
+	ending := d.NewEnding(EndHooks{HubLogBytes: r.hubLogBytes, Cleanup: r.cleanup, Report: r.report}, r.versions)
+	defer func() {
+		if ending.Deferred() {
+			t.Fail()
+		}
+	}()
 	d.Recovery = func() e2e.Caller {
 		if r.ra == nil || !r.ra.ended() {
 			return nil
@@ -294,53 +305,36 @@ func (r *liveRun) run() {
 	}
 
 	if !r.startRelays(ctx, la, lb, lc) {
-		// The log is read before the cleanup removes the temporary folder.
-		logBytes := r.hubLogBytes()
-		checks := r.cleanup()
-		r.report(checks)
-		r.extrasNotRun(d)
-		verdict, ferr := d.Finish(Result{}, r.versions, e2e.Counts{Approvals: -1, Hubs: len(r.hubs), HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), e2e.EndInterrupted)
-		say("verdict: %s (record: %s)", verdict, d.RecordDir())
-		if ferr != nil {
-			say("the record of the run was not written whole: %s", fixedError(ferr))
-		}
+		r.fails(ending.Abort())
 		t.Fatal("e2e: the relays did not start; nothing was called")
 	}
 	res := d.Run(ctx, context.Background())
 
 	hubs := r.checkHubAtEnd()
-	if r.cfg.Plan.PauseForPort || r.cfg.Plan.WaitIdle || r.cfg.Plan.KillUpstream {
+	if len(r.cfg.Plan.Extras()) > 0 {
 		if err := d.Stage(e2e.StageExtras); err != nil {
 			say("the record could not take the stage extras")
 		}
-		r.extras(ctx, d)
+		if d.ExtrasAllowed(ctx, res) {
+			r.extras(ctx, d)
+		} else {
+			d.ExtrasNotRun()
+		}
 	}
-	approvals := r.askCount("How many 1Password approval dialogs did you see in this run? Type the number and Enter: ")
-	logBytes := r.hubLogBytes()
-	if err := d.Stage(e2e.StageCleanup); err != nil {
-		say("the record could not take the stage cleanup")
+	approvals := -1
+	if line, ok := r.prompt.Ask(ctx, "How many 1Password approval dialogs did you see in this run? Type the number and Enter: "); ok {
+		approvals = ParseCount(line)
 	}
-	checks := r.cleanup()
-	r.report(checks)
-	end := e2e.EndNormal
-	if res.Interrupted || ctx.Err() != nil {
-		end = e2e.EndInterrupted
+	r.fails(ending.End(res, approvals, hubs, ctx.Err() != nil))
+}
+
+// fails writes what fails the run, and fails the test when anything does.
+func (r *liveRun) fails(x RunExit) {
+	for _, w := range x.Failed() {
+		say("FAIL: %s", w)
 	}
-	verdict, ferr := d.Finish(res, r.versions, e2e.Counts{Approvals: approvals, Hubs: hubs, HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), end)
-	say("verdict: %s (record: %s)", verdict, d.RecordDir())
-	if ferr != nil {
-		say("the record of the run was not written whole: %s", fixedError(ferr))
-	}
-	if verdict.ExitCode() != 0 || ferr != nil {
-		t.Fail()
-	}
-	if !checks.Confirmed() {
-		say("FAIL: the cleanup could not be confirmed")
-		t.Fail()
-	}
-	if hubs != 1 {
-		say("FAIL: the run saw %d hubs before its extra stage, not 1 (-1: a check could not be read)", hubs)
-		t.Fail()
+	if len(x.Failed()) > 0 {
+		r.t.Fail()
 	}
 }
 
@@ -350,13 +344,13 @@ func (r *liveRun) run() {
 // record.
 func (r *liveRun) readVersions(digest string) {
 	r.versions.ImageDigest = digest
-	if out, code, err := runCommand(r.bin, []string{"version"}, r.base); err == nil && code == 0 {
+	if out, code, err := runCommand(r.bin, []string{"version"}, r.base, CommandTimeout); err == nil && code == 0 {
 		r.versions.Relay = RelayVersion(out)
 	}
-	if out, code, err := runCommand(r.dockerPath, []string{"version", "--format", "{{.Server.Version}}"}, r.base); err == nil && code == 0 {
+	if out, code, err := runCommand(r.dockerPath, []string{"version", "--format", "{{.Server.Version}}"}, r.base, CommandTimeout); err == nil && code == 0 {
 		r.versions.DockerServer = VersionLine(out)
 	}
-	if out, code, err := runCommand(r.opPath, []string{"--version"}, r.base); err == nil && code == 0 {
+	if out, code, err := runCommand(r.opPath, []string{"--version"}, r.base, CommandTimeout); err == nil && code == 0 {
 		r.versions.Op = VersionLine(out)
 	}
 }
@@ -567,22 +561,6 @@ func (r *liveRun) extras(ctx context.Context, d *Driver) {
 	}
 }
 
-// extrasNotRun records the extras that the flags asked for as not run: the
-// relays did not start, and the extra stage was not reached.
-func (r *liveRun) extrasNotRun(d *Driver) {
-	for _, x := range []struct {
-		asked bool
-		e     e2e.Extra
-	}{{r.cfg.Plan.PauseForPort, e2e.ExtraPauseForPort}, {r.cfg.Plan.WaitIdle, e2e.ExtraWaitIdle}, {r.cfg.Plan.KillUpstream, e2e.ExtraKillUpstream}} {
-		if !x.asked {
-			continue
-		}
-		if err := d.RecordExtra(x.e, e2e.ExtraNotRun); err != nil {
-			say("the record could not take the result of the extra %s: %s", x.e, fixedError(err))
-		}
-	}
-}
-
 // pauseForPort shows the upstream container and waits for the user, who
 // looks at its port (§3.7). What the user sees is not checked: passed only
 // says that the pause was made.
@@ -598,12 +576,14 @@ func (r *liveRun) pauseForPort(ctx context.Context) e2e.ExtraResult {
 	say("--pause-for-port: the upstream container is %s. In another terminal, run", v.Container)
 	say("  docker port %s 8082/tcp", v.Container)
 	say("  lsof -nP -iTCP:<that port> -sTCP:LISTEN")
-	r.askLine("Press Enter when done: ")
+	if _, ok := r.prompt.Ask(ctx, "Press Enter when done: "); !ok {
+		return e2e.ExtraNotRun
+	}
 	return e2e.ExtraPassed
 }
 
 // waitIdle is #52 (§3.7): no request for 100 s, then tools/list through
-// relay A, which passes when it is answered.
+// relay A, which passes when it is answered within CallTimeout.
 func (r *liveRun) waitIdle(ctx context.Context) e2e.ExtraResult {
 	if ctx.Err() != nil {
 		return e2e.ExtraNotRun
@@ -615,7 +595,9 @@ func (r *liveRun) waitIdle(ctx context.Context) e2e.ExtraResult {
 		return e2e.ExtraNotRun
 	}
 	start := time.Now()
-	_, err := r.ra.client.ListTools(ctx)
+	lctx, cancel := context.WithTimeout(ctx, CallTimeout)
+	defer cancel()
+	_, err := r.ra.client.ListTools(lctx)
 	say("--wait-idle: tools/list after the wait: %s (%d ms)", answerWord(err), time.Since(start).Milliseconds())
 	if err != nil {
 		return e2e.ExtraFailed
@@ -638,14 +620,22 @@ func answerWord(err error) string {
 // killUpstream is #50 (§3.7): it kills the upstream container of the hub,
 // chosen by the name in meta.json and the key label, only when the docker
 // context of the harness is the one of the user's shell and exactly one
-// container matches; then relay A sends tools/list, and the relay starts the
-// hub again (one more approval). It passes when tools/list is answered and a
-// new hub of the key runs.
+// container, with its whole id, the name and the key label, matches (G-1);
+// then relay A sends tools/list, and the relay starts the hub again (one more
+// approval). It passes when tools/list is answered and a new hub of the key
+// runs.
+//
+// The choice and the kill run the same docker, with the same environment
+// (the settings of the user's HOME, no DOCKER_* variable): the same daemon,
+// as long as those settings do not change in between. The name of the
+// context alone does not show that it is the daemon of the user's shell (two
+// settings may give one name to two endpoints); the label and the name of
+// the container, which only this hub gives, are what tie it to the run.
 func (r *liveRun) killUpstream(ctx context.Context) e2e.ExtraResult {
 	if ctx.Err() != nil {
 		return e2e.ExtraNotRun
 	}
-	out, code, err := runCommand(r.dockerPath, []string{"context", "show"}, r.env)
+	out, code, err := runCommand(r.dockerPath, []string{"context", "show"}, r.env, CommandTimeout)
 	if err != nil || code != 0 || VersionLine(out) == "" || VersionLine(out) != r.cfg.DockerContext {
 		say("--kill-upstream: not run: the docker context of the harness is not the one of your shell")
 		return e2e.ExtraNotRun
@@ -655,18 +645,23 @@ func (r *liveRun) killUpstream(ctx context.Context) e2e.ExtraResult {
 		say("--kill-upstream: not run: the hub and its container could not be read")
 		return e2e.ExtraNotRun
 	}
-	out, code, err = runCommand(r.dockerPath, []string{"ps", "-aq", "--filter", "label=mcp-repo-relay.key=" + r.key, "--filter", "name=^" + before.Container + "$"}, r.env)
-	ids, ok := ContainerIDs(out)
-	if err != nil || code != 0 || !ok || len(ids) != 1 {
-		say("--kill-upstream: not run: not exactly one container has the name and the key label")
+	out, code, err = runCommand(r.dockerPath, KillTargetArgs(r.key, before.Container), r.env, CommandTimeout)
+	id, ok := KillTarget(out, before.Container, r.key)
+	if err != nil || code != 0 || !ok {
+		say("--kill-upstream: not run: not exactly one container has the whole id, the name and the key label")
 		return e2e.ExtraNotRun
 	}
-	if _, code, err := runCommand(r.dockerPath, []string{"kill", ids[0]}, r.env); err != nil || code != 0 {
-		say("--kill-upstream: docker kill did not end with 0")
+	// The last look at the cancel, right before the kill (F-8).
+	if ctx.Err() != nil {
+		return e2e.ExtraNotRun
+	}
+	if _, code, err := runCommand(r.dockerPath, []string{"kill", id}, r.env, CommandTimeout); err != nil || code != 0 {
+		say("--kill-upstream: docker kill did not end with 0 (or within its deadline)")
+		r.killed = id
 		return e2e.ExtraFailed
 	}
-	r.killed = ids[0]
-	say("--kill-upstream: killed %s; approve the 1Password prompt now (the relay starts the hub again)", ids[0])
+	r.killed = id
+	say("--kill-upstream: killed %s; approve the 1Password prompt now (the relay starts the hub again)", id)
 	start := time.Now()
 	_, lerr := r.ra.client.ListTools(ctx)
 	say("--kill-upstream: tools/list after the kill: %s (%d ms)", answerWord(lerr), time.Since(start).Milliseconds())
@@ -685,19 +680,6 @@ func (r *liveRun) killUpstream(ctx context.Context) e2e.ExtraResult {
 	}
 	return e2e.ExtraPassed
 }
-
-// askLine writes prompt to the terminal and reads one line of stdin.
-func (r *liveRun) askLine(prompt string) string {
-	fmt.Fprint(os.Stderr, prompt)
-	line, err := r.in.ReadString('\n')
-	if err != nil {
-		return ""
-	}
-	return line
-}
-
-// askCount asks for a number: -1 (unknown) when the answer is not one.
-func (r *liveRun) askCount(prompt string) int { return ParseCount(r.askLine(prompt)) }
 
 // hubLogBytes is the size of hub.log of the state directory, -1 when it
 // cannot be read.
@@ -729,23 +711,24 @@ func (r *liveRun) cleanup() CleanupChecks {
 	if _, err := r.readHub(context.Background()); err != nil {
 		say("cleanup: the hub was not read before its stop")
 	}
-	for _, p := range r.relays {
-		p.stop()
-	}
+	// Each wait below has its deadline (F-6): a relay or a command that does
+	// not end in time leaves its check not confirmed, and the folder kept.
 	c.RelaysEnded = true
-	_, code, err := runCommand(r.bin, []string{"stop", serverName, "--root", r.root}, r.env)
+	for _, p := range r.relays {
+		if !p.stop() {
+			c.RelaysEnded = false
+		}
+	}
+	_, code, err := runCommand(r.bin, []string{"stop", serverName, "--root", r.root}, r.env, StopTimeout)
 	c.StopOK = err == nil && code == 0
+	noStateDir := false
 	if home, err := state.Home(r.env); err == nil {
 		dir, err := state.Lookup(home, r.key)
 		c.LockReleased = err == nil && (dir == nil || LockReleased(dir))
+		noStateDir = err == nil && dir == nil
 	}
-	c.HubsGone = true
-	for pid := range r.hubs {
-		if !ProcessGone(pid) {
-			c.HubsGone = false
-		}
-	}
-	c.NoContainer = r.noContainer("label=mcp-repo-relay.key=" + r.key)
+	c.HubsGone = HubsGone(r.hubs, noStateDir, ProcessGone)
+	c.NoContainer = r.noContainer("label=" + KeyLabel + "=" + r.key)
 	if r.killed != "" && !r.noContainer("id="+r.killed) {
 		c.NoContainer = false
 	}
@@ -761,9 +744,12 @@ func (r *liveRun) cleanup() CleanupChecks {
 // noContainer reports whether `docker ps -aq --filter <filter>` ended with
 // 0 and printed nothing.
 func (r *liveRun) noContainer(filter string) bool {
-	out, code, err := runCommand(r.dockerPath, []string{"ps", "-aq", "--filter", filter}, r.env)
+	out, code, err := runCommand(r.dockerPath, []string{"ps", "-aq", "--filter", filter}, r.env, CommandTimeout)
+	if err != nil || code != 0 {
+		return false
+	}
 	ids, ok := ContainerIDs(out)
-	return err == nil && code == 0 && ok && len(ids) == 0
+	return ok && len(ids) == 0
 }
 
 // report writes the result of the cleanup and what is left.
@@ -775,6 +761,8 @@ func (r *liveRun) report(c CleanupChecks) {
 		say("  stop the hub and its container as README §7 says (left upstreams), then remove them with: rm -rf %s", folders)
 	case c.Removed:
 		say("cleanup: the hub is stopped and the temporary folders are removed")
+	case !r.cfg.Plan.Keep:
+		say("cleanup: the hub is stopped, but the temporary folders could not be removed: %s (remove them with: rm -rf %s)", folders, folders)
 	default:
 		say("cleanup: the hub is stopped; the temporary folders are kept: %s (remove them with: rm -rf %s)", folders, folders)
 	}

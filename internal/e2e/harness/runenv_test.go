@@ -130,6 +130,57 @@ func TestContainerIDs(t *testing.T) {
 	}
 }
 
+// TestKillTarget: the container of --kill-upstream is chosen only from one
+// line with a whole id, the exact name and the key label (G-1).
+func TestKillTarget(t *testing.T) {
+	const name, key = "mcp-repo-relay-github-0a1b2c3d", "k0123"
+	id := strings.Repeat("ab", 32)
+	args := KillTargetArgs(key, name)
+	if !slices.Contains(args, "--no-trunc") || !slices.Contains(args, "label="+KeyLabel+"="+key) || !slices.Contains(args, "name=^"+name+"$") || args[0] != "ps" {
+		t.Errorf("KillTargetArgs = %q", args)
+	}
+	if got, ok := KillTarget(id+"\t"+name+"\t"+key+"\n", name, key); !ok || got != id {
+		t.Errorf("KillTarget = %q, %t", got, ok)
+	}
+	for _, out := range []string{
+		"",
+		"\n",
+		id + "\t" + name + "\t" + key + "\n" + id + "\t" + name + "\t" + key + "\n",
+		id[:12] + "\t" + name + "\t" + key + "\n",
+		strings.ToUpper(id) + "\t" + name + "\t" + key + "\n",
+		id + "\t" + name + ",other\t" + key + "\n",
+		id + "\t" + name + "\tother-key\n",
+		id + "\t" + name + "\n",
+		"Cannot connect to the Docker daemon\n",
+	} {
+		if got, ok := KillTarget(out, name, key); ok {
+			t.Errorf("KillTarget(%q) = %q, want nothing chosen", out, got)
+		}
+	}
+}
+
+// TestHubsGone: the hubs are gone only when every pid that the run saw is
+// gone, or when no hub was started at all; with no pid and a state directory,
+// nothing shows it (G-2).
+func TestHubsGone(t *testing.T) {
+	gone := func(pid int) bool { return pid != 7 }
+	for _, tt := range []struct {
+		pids       map[int]bool
+		noStateDir bool
+		want       bool
+	}{
+		{map[int]bool{5: true}, false, true},
+		{map[int]bool{5: true, 7: true}, false, false},
+		{nil, true, true},
+		{nil, false, false},
+		{map[int]bool{7: true}, true, false},
+	} {
+		if got := HubsGone(tt.pids, tt.noStateDir, gone); got != tt.want {
+			t.Errorf("HubsGone(%v, %t) = %t, want %t", tt.pids, tt.noStateDir, got, tt.want)
+		}
+	}
+}
+
 func TestParseCount(t *testing.T) {
 	for in, want := range map[string]int{"1\n": 1, "0": 0, "\t2\n": 2, "": -1, "two": -1, "-3": -1} {
 		if got := ParseCount(in); got != want {

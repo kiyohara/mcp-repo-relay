@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
@@ -97,10 +98,18 @@ func (p *relayProc) ended() bool {
 }
 
 // stop closes the stdin of the relay, which ends it (after the requests in
-// flight), and waits for its end.
-func (p *relayProc) stop() {
+// flight), and waits for its end, at most RelayEndTimeout (F-6). It reports
+// whether the relay ended; when it did not, it is left as it is (no signal).
+func (p *relayProc) stop() bool {
 	_ = p.stdin.Close()
-	<-p.done
+	t := time.NewTimer(RelayEndTimeout)
+	defer t.Stop()
+	select {
+	case <-p.done:
+		return true
+	case <-t.C:
+		return false
+	}
 }
 
 // lateRelay is a relay of the session that is set once it has started:
@@ -134,10 +143,16 @@ func (l *lateRelay) ListTools(ctx context.Context) ([]byte, error) {
 // maxCommandOutput bounds what the harness reads of the stdout of a command.
 const maxCommandOutput = 64 << 10
 
+// errCommandTimeout: the command did not end within its deadline; it is left
+// running (no signal), and its output is not read.
+var errCommandTimeout = errors.New("the command did not end within its deadline")
+
 // runCommand runs path with args and env, its stderr to the user's terminal,
 // and returns its stdout and exit code. err is set when it could not be
-// started or waited for.
-func runCommand(path string, args, env []string) (string, int, error) {
+// started or waited for, or when it did not end within timeout (F-6): then
+// the harness stops waiting, sends no signal, and does not read the output
+// (the copy of exec may still write it).
+func runCommand(path string, args, env []string, timeout time.Duration) (string, int, error) {
 	var out bytes.Buffer
 	cmd := exec.Command(path, args...)
 	cmd.Env = env
@@ -145,7 +160,19 @@ func runCommand(path string, args, env []string) (string, int, error) {
 	cmd.Stdout = &limitWriter{w: &out, n: maxCommandOutput}
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return "", -1, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	var err error
+	select {
+	case err = <-done:
+	case <-t.C:
+		return "", -1, errCommandTimeout
+	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
