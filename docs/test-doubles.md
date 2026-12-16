@@ -205,6 +205,8 @@ MCP の部分は、本物と同じ MCP Go SDK v1.8.0 の `StreamableHTTPHandler`
 
 **本物の image に送って確かめ直すときの決まり**
 
+例外（M4 の立ち会いの回。`docs/design/m4-github-e2e.md` の J1、J2。`CLAUDE.md` の「立ち会いの回の例外」）: 本物の github-mcp-server の image を、外向きの通信を止めずに動かしてよいのは、ユーザー本人が、自分の端末で、E2E のスクリプト（`scripts/manual/e2e/run.sh`）か、手順書（`docs/manual-test.md`）の、そうすると明記した項目を実行するときだけで、送る token は E2E 用の PAT だけ（ダミーの token は送らない）。エージェント（オーケストレーターとワーカー）は、これらを実行しない。
+
 1. token は `github_pat_` で始まるダミーの値にする（§3）。この形なら、本物は scope を取りに行かない。
 2. そのうえで、コンテナの外向きの通信を止める。**本物を `--network none` で起動し、同じ network namespace に入れた別のコンテナ（sidecar）から送る。** PR #4 の再レビューが、この方法で止まることを確かめ、70 個のリクエストを送っている。この文書を書いたセッションでは、`--network none` の `golang:1.26.11` のコンテナで、下の3つの確かめが書いたとおりの結果になることだけを確かめた（本物の image は起動していない）。
 

@@ -4,11 +4,23 @@
 
 **本物の `op` を呼ぶ手順は、ユーザーの確認を得てから、ユーザーが在席しているときに行う（CLAUDE.md）。** 承認ダイアログが出る。
 
+**M4 の立ち会いの回（S1、S2、S3）は、§7 から始める。** §7 が、回ごとに、前提、行うこと（順に）、ユーザーが承認するもの、記録するもの、失敗したときの戻し方を並べ、この手順書の各番号の行と、§8（E2E の `scripts/manual/e2e/run.sh`）、§9（slapex での試し）を指す。回の手順を実行するのは、ユーザー本人だけ（設計メモ [design/m4-github-e2e.md](design/m4-github-e2e.md) の §11、J2）。エージェント（オーケストレーターとワーカー）は、実行しない。
+
+M4 の手順の行の頭には、本物に触れるものに、次の印を付ける（2026-12-16 に足した。前からある太字の注意は、そのまま）。
+
+- **【本物の op】** 本物の 1Password CLI を呼ぶ（承認のダイアログが出うる）。
+- **【E2E への write】** E2E リポジトリ（`kiyohara/mcp-repo-relay-e2e`）に書く（issue と PR を作って閉じる、ラベルを付ける）。
+- **【本物のコンテナ】** `dev` 以外のコンテナを動かす（`golang:1.26.11`、github-mcp-server の image）。
+- **【外向きを止めない】** 本物の github-mcp-server の image を、外向きの通信を止めずに動かす。`CLAUDE.md` の「立ち会いの回の例外」の、手順書が「そうすると明記した項目」は、この印のある行だけ。行うのはユーザー本人だけで、送る token は E2E 用の PAT（1Password の参照）だけ（ダミーの token は送らない）。
+- **【MCP host】** MCP host（Claude Code、Codex、Cursor、cursor-agent）を、ユーザーが起動する。
+
 MCP host（Claude Code、Codex、Cursor）が stdio の MCP server をどう起動し、最初に何を送るか（プロトコルバージョン、cwd など）を確かめる手順は、別の手順書 [host-protocol-probe.md](host-protocol-probe.md) にある（`server/discover` を扱う PR（stdio の中継）の前に行う。README §10 の D14、D54）。そのうち最小限の回と続きの回は、`scripts/manual/host-probe/run.sh` で1歩ずつ進められる（手順書の §1.3）。最小限の回と続きの回は 2026-12-06 に行い、結果は手順書の §6 と README の D14 にある（フラグの回と全部の回は、まだ）。
 
 ## 1. op のモックが想定した挙動を、本物の `op` と照合する
 
 op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `op` の出力形式、メッセージ、終了コードを想定で作ってある。hub の `op` provider とそのテストは、この想定に乗っている。本物と違っていたら、スクリプト（`internal/testutil/opmock/testdata/bin/op`）、定数（`opmock.Msg*`）、テスト、test-doubles.md の §1.3 を直す。
+
+**この節は、S1 で行う（§7.2 の 3）。この節の行は、どれも【本物の op】。** 実測の欄に本物の文を写すときは、文をそのまま写して参照を伏せるのでなく、文の形（`[ERROR] YYYY/MM/DD HH:MM:SS <メッセージ>`）とメッセージの決まった部分の型を読み取り、placeholder（`op://<vault>/<item>/<field>`、`<vault>`）を入れた例の文を作って書く（設計メモ §5.2）。照合用の項目の vault と item の名前も、実測の欄、PR、コメントに書かない（下の例の名前は、例のまま）。
 
 ### 準備
 
@@ -38,6 +50,7 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 8 | 存在しない vault、存在しない field | `op read "op://NoSuchVaultXyz/item/token"`、`op read "op://Private/mcp-repo-relay-mock-check/no-such-field"` | モックは 7 と同じ形のメッセージしか出さない。本物の文言を記録し、hub が読み分ける必要があるかを決める | |
 | 9 | アプリが lock されている、届かない（`locked`） | (a) 1Password アプリを lock して `op read "$REF"`（unlock を求められたら閉じる）。(b) アプリを終了して実行。(c) 設定の「1Password CLI と連携」を切って実行（確認後に戻す） | `connecting to desktop app: read: connection reset, make sure the CLI is correctly installed and Settings > Developer > Integrate with 1Password CLI is enabled in the 1Password app`、終了コード 1。**根拠が弱い想定。** (a)〜(c) で文言が違うはずなので、それぞれ記録する | |
 | 10 | 参照の形式が不正 | `op read "Private/item/token"`、`op read "op://Private/item"` | `could not read secret '<参照>': invalid secret reference '<参照>': secret references should match op://<vault>/<item>[/<section>]/<field>`、終了コード 1。承認ダイアログは出ない | |
+| 10a | 雛形の placeholder の参照（2026-12-16 に足した。設計メモ §15、J11 の (b)） | `op read 'op://<VAULT>/<ITEM>/<FIELD>'`（`init github` が書く雛形の文字列をそのまま。単引用符で囲む）。上の「出力の取り方」の形で実行し、**承認のダイアログが、断られる前に出たか**を書き留める | モックは何も想定していない。ダイアログが出ずに断られるなら、J11 の (b) は (i)（そのまま）。ダイアログが出てから断られるなら (iv)（hub が、雛形と完全に同じ文字列の参照だけを、`op` を呼ぶ前に断る）が候補になる。決めるのはユーザー | |
 | 11 | 承認待ちの間に kill | `op read "$REF"` を背景で実行し、ダイアログが出ている間に `kill -TERM`、別の回で `kill -KILL` | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | |
 | 12 | 複数の参照を続けて読む | 別々の参照で `op read` を2回続けて実行する（同じシェルから。次に、別々のプロセスから） | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | |
 
@@ -54,12 +67,37 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 
 M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動する（新しい session の leader で、制御端末を持たない。README §6.2）ようになったので、13 と 16 は、relay が起動した hub で行う（下の §5 の #45 の形で relay を起動すると、hub はこの形で起動される。README §11-4）。`nohup` の代用の形は、hub がなかったときのためのもの。
 
+**M4（2026-12-16。設計メモ §5.1、§15）: 13〜16 の行う場所を、次のとおりにする。** 上の表の手順は、元の文として残す。
+
+- **#13 と #16 は、S1 の E2E の最初の起動で見る**（§8 の 4。`run.sh` の relay A が、hub を切り離して起動する）。【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】
+  - #13: 端末に `approve the 1Password prompt now` の行が出た後に、承認のダイアログが出れば合格（承認すると run が先へ進む）。出ないまま run が止まったら、端末の最後の行を写さずに、「ダイアログが出なかった」と、止まるまでのおよその秒数を書き留める。
+  - #16: ダイアログが出ている間に（承認する前に）、2つ目の端末で次を実行する。`op` の行のうち、PPID が `mcp-repo-relay` の行（hub）の PID のものを見て、その STAT に `T` がなければ合格（`T` なら止まっている）。`comm` の列は実行ファイルのパスだけで、引数（参照）は出ない。`op` の行が見つからなければ、そう書き留める（hub がもう `op` を終えた、など）。
+
+    ```sh
+    ps -axo pid,ppid,pgid,stat,comm | awk 'NR == 1 || $5 ~ /(^|\/)(op|mcp-repo-relay)$/'
+    ```
+
+- **#14 と #15 は、端末で、13 の代用の形（`nohup`）で行う**（S1 の §1 の続き）。E2E の relay B と C は、relay A の hub を使い回して `op` を呼ばないので、#14 の代わりにならない。【本物の op】
+  - 照合用の `$REF`（上の「準備」）を使う。子の `sh` に渡すため、先に `export REF` を打つ（13 の元の行の形では、`export` しないと子に `$REF` が届かない）。
+  - 次のブロックを貼る。1つの切り離したプロセスが、`op read` を2回続けて行い（#14 の「同じ hub から2回目」の代わり）、その後 60 秒、group を残す（#15 を見るため）。`G` が、その group の id。
+
+    ```sh
+    export REF
+    nohup sh -c 'op read "$REF" >/dev/null 2>/tmp/op-check.err; echo "exit1=$?" >>/tmp/op-check.err; op read "$REF" >/dev/null 2>>/tmp/op-check.err; echo "exit2=$?" >>/tmp/op-check.err; sleep 60' </dev/null >/dev/null 2>&1 &
+    G=$!
+    ```
+
+  - 1回目のダイアログを承認する。2回目の `op read` でダイアログが出たかを書き留める（#14。出なければ合格の見込み。出たら、何回出たか）。`cat /tmp/op-check.err` に `exit1=0` と `exit2=0` が出たら、60 秒が過ぎる前に、`ps -axo pid,pgid,stat,comm | awk -v g="$G" 'NR == 1 || $2 == g'` を実行する（#15）。`sh` と `sleep` のほかに行があれば、`op` が補助のプロセスを残した（その行の `comm` と STAT を書き留める）。
+  - #14 の後半（別の hub から）: 上のブロックをもう一度貼り、ダイアログが出るかを書き留める。
+  - 終わったら `rm -f /tmp/op-check.err`。
+
 ## 2. 偽の `docker` コマンドが想定した挙動を、本物の Docker と照合する
 
 偽の `docker` コマンド（[test-doubles.md](test-doubles.md) の §6）は、設計メモ（[design/m1-hub.md](design/m1-hub.md) の §5.3）とそのレビューで測った Docker の挙動に合わせてあり、測っていない点は推測で作ってある。本物の Docker を hub 経由で動かすのは M4。違っていたら、偽物、テスト、test-doubles.md の §6.5 を直す。
 
 - 使う image は、合意済みのもの（`golang:1.26.11`、github-mcp-server v2.3.0 の digest 指定の image）だけにし、`--pull never` を付ける。
-- github-mcp-server の image に何かを送るときは、外向きの通信を止め、`github_pat_dummy` で始まるダミーの token だけを送る（test-doubles.md の §2.3、§3）。
+- #17〜#28 で github-mcp-server の image に何かを送るときは、外向きの通信を止め、`github_pat_dummy` で始まるダミーの token だけを送る（test-doubles.md の §2.3、§3）。`-p` が要る形は、同じ CLI の挙動を `golang:1.26.11` で見る形に替え、替えられなければ「未実施」と理由を書く（設計メモ §4.4）。#29〜#31 は、下の「hub から本物の Docker を動かす項目」の箇条のとおり（J1 の決定で、E2E 用の PAT に替えた）。
+- **#17〜#28 は、S2 で行う（§7.3）。** 【本物のコンテナ】。実行するのはユーザー（J1 の 1c の (i)、J2）。
 - 作ったコンテナは、終わったら消す。
 
 | # | 確かめること | 手順 | 想定（偽物の動き） | 実測（版、日付） |
@@ -80,15 +118,44 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
 **hub から本物の Docker を動かす項目（M4）。** ここからは、`mcp-repo-relay hub` で本物の Docker を動かす項目（設計メモ §7 の H、README §12 の M1）。手順は、まだ実行していない下書き。M4 で実行する人が、確かめながら直す。
 
 - hub は `scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を使う。`--socket` は、`$TMPDIR` の下に `mktemp -d` で作った 0700 のフォルダの中に置く（README §6.1、D33）。終わったら消す。
-- secret は `env:` の参照にし、値は `github_pat_dummy` で始めるダミーにする（`op://` を書かなければ、hub は `op` を探さない）。本物の `op` は使わない。
-- github-mcp-server の image を起動する項目（#30 と #31。#29 も、この image で行う場合は同じ）では、外向きの通信を止める必要がある（test-doubles.md の §2.3）。hub は `docker run` の引数を config から作り、`--network` を足す口を持たない（README §10 の D24）。止め方は、**M4 でユーザーが決める**。決まるまで、これらの項目は行わない。考えた案と、その難点（どれも推測で、試していない）: `--network none` では `-p` の port の公開も効かなくなる見込み。PATH の先頭に置いた `docker` の wrapper で `--network none` を足す方法も、同じ理由で使えない。`[inject.env]` で `HTTPS_PROXY` を届かない proxy に向ける方法は、server が環境変数の proxy に従う場合しか効かず、確実に止める手段ではない。
+- **J1 の決定（2026-12-10。1b は (R)）: #29〜#31 は、S1 で、E2E 用の PAT の参照（本物の `op`）で行い、外向きの通信を止めない。** 【本物の op】【本物のコンテナ】【外向きを止めない】。実行するのはユーザーだけ。ダミーの token は使わない。手順は、下の表の後の「#29〜#31 の手順（S1）」。
+  - #31 は、S1 の E2E（§8）が一部を兼ねる（ready、`tools/list` の 16 tool、止めた後にコンテナが残らない）。SIGINT と終了コード 0 は、端末の前景の hub で行ったときだけ見られる。E2E の `stop` だけで済ませた場合は、部分の確かめとして書き、完了には数えない（J12）。
+  - #29 は、github-mcp-server の image でなく、別の image で行ってもよい（表の行のとおり）。#29 と #30 は任意で、行わなければ、実測の欄に「行わなかった」と書く（設計メモ §11）。
+  - 元の文（決まる前のもの。経緯として残す）: secret は `env:` の参照にし、値は `github_pat_dummy` で始めるダミーにする。github-mcp-server の image を起動する項目では外向きの通信を止める必要があり、hub は `--network` を足す口を持たない（README §10 の D24）ので、止め方を M4 でユーザーが決める（`--network none` では `-p` が効かない見込み、`docker` の wrapper も同じ、`HTTPS_PROXY` は確実に止める手段ではない）。
 - 終わったら、`docker ps -a --filter label=mcp-repo-relay.server` で、残ったコンテナがないことを確かめる。
 
 | # | 確かめること | 手順 | 想定（偽物の動き） | 実測（版、日付） |
 |---|---|---|---|---|
 | 29 | Docker の daemon が固まったときの、hub の後始末の時間 | hub を #31 の image（または、`args` に `sh -c` で HTTP を返すものを書ける image）の docker の upstream で起動し、ready の後に daemon を止める（Docker Desktop を一時停止する、など）。hub に SIGINT を送り、終わるまでの時間と終了コード、ログの `upstream cleanup failed` の行（コンテナ名）を記録する。daemon を戻してから、残ったコンテナを `docker rm -f` で消す。`golang:1.26.11` には `--port` を受けて HTTP を返す server がなく、hub は `-v` を足せないので、自分で書いたソースも渡せない | upstream の後始末は `StopGrace` + 30 秒（既定で 35 秒）で打ち切り、hub は約 48 秒以内に終了コード 4 で終わる（README §8、D37）。偽物では、daemon が固まる場面を作れない | |
-| 30 | `upstream.port` と、upstream が実際に listen する port が食い違ったとき | #31 の image で、`port = 9000`、`args = ["http"]`（upstream は既定の 8082 で listen する）にして hub を起動する。#31 と同じく、外向きの通信を止める前提（上の箇条）が当たる | ready にならず、`ready_timeout` の後に終了コード 2。エラーの先頭に、`upstream.port` と `ready_timeout` を確かめる案内が付く（README §10 の D49）。偽物は、起動の時点で終了コード 2 で断り（`StageExited`）、案内は付かない | |
-| 31 | 本物の github-mcp-server の image を、hub から起動して使う | config は README §5.2 の例（`args = ["http"]`、`port = 8082`、`--listen-host` なし、`ready_path = "/.well-known/oauth-protected-resource"`）。外向きの通信を止めたうえで（止め方は M4 でユーザーが決める。上の箇条）起動し、socket ごしに `initialize` と `tools/list` を送る。`X-MCP-Tools` で絞った tool だけが返ることと、hub を SIGINT で止めた後にコンテナが残らないことを見る | ready になり、`tools/list` は `X-MCP-Tools` の tool だけを返す。SIGINT で終了コード 0、コンテナは残らない | |
+| 30 | `upstream.port` と、upstream が実際に listen する port が食い違ったとき | #31 の image で、`port = 9000`、`args = ["http"]`（upstream は既定の 8082 で listen する）にして hub を起動する。S1 で、E2E 用の PAT の参照で行う（上の箇条。下の「#29〜#31 の手順（S1）」） | ready にならず、`ready_timeout` の後に終了コード 2。エラーの先頭に、`upstream.port` と `ready_timeout` を確かめる案内が付く（README §10 の D49）。偽物は、起動の時点で終了コード 2 で断り（`StageExited`）、案内は付かない | |
+| 31 | 本物の github-mcp-server の image を、hub から起動して使う | config は README §5.2 の例（`args = ["http"]`、`port = 8082`、`--listen-host` なし、`ready_path = "/.well-known/oauth-protected-resource"`）。S1 で、E2E 用の PAT の参照で（外向きは止めない。上の箇条）起動し、socket ごしに `initialize` と `tools/list` を送る。`X-MCP-Tools` で絞った tool だけが返ることと、hub を SIGINT で止めた後にコンテナが残らないことを見る | ready になり、`tools/list` は `X-MCP-Tools` の tool だけを返す。SIGINT で終了コード 0、コンテナは残らない | |
+
+### #29〜#31 の手順（S1。2026-12-16 に足した）
+
+**誰も実行していない下書き。** 行う人（ユーザー）が、確かめながら直す。どの手順も【本物の op】【本物のコンテナ】【外向きを止めない】。送る token は E2E 用の PAT だけ（定義の `[secrets]` は、E2E 用の PAT の参照）。
+
+- **前提:** S1 の #57、#58（§6 の「#57、#58 の準備（S1）」）が済み、その作業用のフォルダ（`B`、`D`、`DI` の値）と、docker の定義 `$D/repo/.config/mcp-repo-relay/srv.toml`（E2E 用の PAT の参照を入れたもの）が残っている。その key の hub は `"$B/mcp-repo-relay" stop` で止めてある（前景の hub と同じ image のコンテナを、同時に動かさないため）。
+- **#31 の前景の形は任意。** S1 の E2E が #31 の一部を兼ねる（上の箇条）。SIGINT と終了コード 0 まで見て、#31 を完了に数えたいときだけ行う（J12）。
+- 前景の hub は、端末 A で動かす（stderr に hub の行が出る。生の行は、自分の画面で見るだけにし、PR やコメントに貼らない。`op` の失敗の行に参照が出うる）。端末 B は、§6 の「準備」のとおり `B`、`D`、`DI` を入れた端末。
+
+1. 端末 B で、socket のフォルダを1回だけ作る: `mkdir -m 700 "$D/s"`
+2. **【本物の op】【本物のコンテナ】【外向きを止めない】#31。** 端末 A で、次を実行し、1Password のダイアログを承認する。`hub is ready` の行を待つ。
+
+   ```sh
+   "$B/mcp-repo-relay" hub --config "$D/repo/.config/mcp-repo-relay/srv.toml" --socket "$D/s/h.sock"; echo "exit=$?"; date
+   ```
+
+3. 端末 B で、tool の数と、コンテナを見る（github-mcp-server v2.3.0 は session を持たないので、`initialize` なしの `tools/list` も通る。test-doubles.md の §2.3）。合格: `16 tools` の1行と、コンテナの1行。
+
+   ```sh
+   curl -s --unix-socket "$D/s/h.sock" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://hub/mcp | /usr/bin/perl -MJSON::PP -ne 'next unless s/^data: //; my $j = decode_json($_); print scalar(@{$j->{result}{tools}}), " tools\n"'
+   docker ps --filter label=mcp-repo-relay.server --format '{{.ID}} {{.Names}}'
+   ```
+
+4. 端末 A で Ctrl-C を押す。合格: `exit=0`。端末 B で、3 の `docker ps` の行をもう一度実行し、何も出ない。合格しなかったとき（`16 tools` でない、`exit=0` でない、コンテナが残った）は、その数と終了コードを書き留める。残ったコンテナは、その ID だけを `docker rm -f <ID>` で消す（名前で消さない）。
+5. **【本物の op】【本物のコンテナ】【外向きを止めない】#30（任意）。** port だけを変えた定義 `$D/repo/.config/mcp-repo-relay/p30.toml` を使う（§6 の「#57、#58 の準備（S1）」の 6 で作っていなければ、その 6 の `sed`、`chmod`、`grep` の3つを打って作る。参照はコマンドラインに出ない）。端末 A で、2 の行の `--config` を `"$D/repo/.config/mcp-repo-relay/p30.toml"`、`--socket` を `"$D/s/p30.sock"` に替えて実行し、承認する。合格: 30 秒（`ready_timeout`）ほどの後に hub が終わり、`exit=2`。エラーの先頭に、`upstream.port` と `ready_timeout` を確かめる案内がある（README §10 の D49）。3 の `docker ps` が何も出さない。
+6. **【本物の op】【本物のコンテナ】【外向きを止めない】#29（任意。ユーザーがその場で決める）。** Docker Desktop の一時停止は、ほかのコンテナ（`dev` を含む）にも効く。行うなら、2 の形で hub を起動し、`hub is ready` の後に Docker Desktop を一時停止（Pause）する。端末 B で `date` を打ってから、端末 A で Ctrl-C を押す。端末 A の `exit=` と `date` の時刻、`upstream cleanup failed` の行のコンテナ名を書き留める（期待は、表の #29 の行）。Docker Desktop を戻し（Resume）、3 の `docker ps` で残ったコンテナの ID を見て、その ID だけを `docker rm -f <ID>` で消す。
+7. 終わったら、`rm -rf "$D/s"` は打たない（§6 の `cleanup` が、`$D` ごと消す）。
 
 ## 3. port の窓についての Docker の前提を、本物の Docker で確かめる（M4）
 
@@ -99,12 +166,12 @@ README §7 の「docker 方式の port」の行と D52 は、次の前提に立�
 
 あわせて、host の port を持つのがどのプロセスかを記録する。README §10 の D53 の確認（listener が、hub が起動した upstream の process group のものか）は、docker ではそのままでは当たらない見込みで、その材料にする（調査メモ [investigation/m1-port-window.md](investigation/m1-port-window.md) の §9 の判断点 7）。
 
-手順は、まだ実行していない下書き。M4 で実行する人（ユーザーか、ユーザーの確認を得たワーカー）が、確かめながら直す。
+手順は、まだ実行していない下書き。M4 で実行する人が、確かめながら直す。**実行するのはユーザーだけで、S2 で行う（§7.3。J1 の 1c の (i)、J2。ワーカーは実行しない）。** 【本物のコンテナ】（`golang:1.26.11` だけ。token も github-mcp-server の image も使わない）。
 
 ### 決まり
 
 - **使う image は `golang:1.26.11` だけ**（合意済み。CLAUDE.md、README §5.2）。`--pull never` を付ける。下の小さな HTTP server（標準ライブラリだけ）を、最初に一度だけ `go build` で作り、各回はそれをコンテナの PID 1 として起動する（`go run` だと、コンテナを作るたびにコンパイルし直し、PID 1 が `go` になって止まり方も変わる）。
-- **github-mcp-server の image は使わない。token も送らない。** この節の項目は `-p`（port の公開）が要る。外向きの通信を止める方法（[test-doubles.md](test-doubles.md) の §2.3 の `--network none` と、`--internal` の network）では `-p` が効かないので、§2.3 の止め方と両立しない。代わりに、何も外へ送らない server だけを動かす。build のときは、`go` が module や toolchain を取りに行かないよう、`GOPROXY=off` と `GOTOOLCHAIN=local` を渡す（module のない1ファイルで、標準ライブラリだけなので、取りに行くものはない）。コンテナの外向きの通信そのものは止まっていない。外向きを止める決まり（§2.3）は、本物の image に何かを送るときのもので、この節は本物の image も token も使わないため、その対象に当たらない、と考えている。**この手順で進めてよいかは、M4 でユーザーが決める。**
+- **github-mcp-server の image は使わない。token も送らない。** この節の項目は `-p`（port の公開）が要る。外向きの通信を止める方法（[test-doubles.md](test-doubles.md) の §2.3 の `--network none` と、`--internal` の network）では `-p` が効かないので、§2.3 の止め方と両立しない。代わりに、何も外へ送らない server だけを動かす。build のときは、`go` が module や toolchain を取りに行かないよう、`GOPROXY=off` と `GOTOOLCHAIN=local` を渡す（module のない1ファイルで、標準ライブラリだけなので、取りに行くものはない）。コンテナの外向きの通信そのものは止まっていない。外向きを止める決まり（§2.3）は、本物の image に何かを送るときのもので、この節は本物の image も token も使わないため、その対象に当たらない、と考えている。**この手順のまま進める（J1 の 1c の (i)。2026-12-10 のユーザーの決定）。**
 - 本物の `op` と、E2E リポジトリ（`mcp-repo-relay-e2e`）には触れない。hub も使わない（Docker の挙動だけを見る）。
 - 作ったコンテナは、終わったら消す（`docker rm -f mrr-port-check mrr-port-check2`）。作業用のフォルダも消す。
 - 時刻は、host の同じ時計（perl の `Time::HiRes::time`。秒、小数6桁）で取る。macOS の `date` は ms を出せない。macOS に入っている `/usr/bin/perl` を使う。
@@ -245,11 +312,10 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 | d. server だけが閉じる（`bound` − kill の `sent`。`curl` の結果） | | | |
 | 窓があった場合: その間に `127.0.0.1:<P>` へ来た接続を、host の相手が受けられたか（`bind_poll` を listen する形に変えて測る。手順は、窓が見つかったときに足す） | | | |
 
-- **Linux の Docker Engine は、この Mac にはない。** #32 と #33 の Linux の列をどう埋めるかは、M4 でユーザーが次から選ぶ（どれも試していない）。
-  - Linux の VM で行う。ホストへの導入になるので、ユーザーの確認が要る。`userland-proxy: false` は、daemon の設定（`/etc/docker/daemon.json`）を変えて再起動する。
-  - 手動で起動する GitHub Actions の workflow（ubuntu の runner には Docker Engine がある。使い捨てなので、`userland-proxy: false` に変えても残らない）で行う。CI の workflow の変更になるので、ユーザーの確認が要る。
-  - 行わずに、README §7 に「Linux は未確認」と書く。
-- Linux では `lsof` の代わりに `ss -ltnp` が使える。
+- **Linux の列は、測らない（J8 の決定 (iii)。2026-12-10）。** #32 と #33 の Linux の2つの列は空のまま残し、README §7 に「Linux は未確認」と書く（P7）。決める前に並べた案（Linux の VM、手動で起動する GitHub Actions の workflow）は、経緯として設計メモの J8 に残っている。
+- Linux では `lsof` の代わりに `ss -ltnp` が使える（Linux の列を、後で測る場合のため）。
+- **読み方は狭く取る（設計メモ §4.2）。** #33 の `bound` − `end` が正なのは、「1 ms おきの bind の試しが、`end` より前に通らなかった」という結果で、窓がないことの証明ではない（1 ms より短い窓は見逃しうる）。実測の欄には、場面ごとに「捉えた（差 ms）」か「この間隔では捉えなかった」と書き、「窓はない」とは書かない。#33 の d は、`end` でなく kill の `sent` と比べる。#32 は、2（起動の前）、3（答えるようになった後）、`rp` の形、5（逆の向き）の、どれか1つでも bind が通れば、その場面の窓がありうる。「docker は exec と同じか、それより狭い」は、この結果だけからは決まらない（exec の窓は D52 の読みで、同じ測り方で測っていない）。勧め（exec か docker か。D74）は、結果を見てユーザーが決める。
+- **本物の github-mcp-server のコンテナの port の持ち主（S1 で1つだけ見る。設計メモ §4.2）。** S1 の E2E の追加の段 `--pause-for-port`（§8 の 5）で、端末に出たコンテナの名前を使い、2つ目の端末で `docker port <コンテナ> 8082/tcp` を実行し、出た port を `<p>` として `lsof -nP -iTCP:<p> -sTCP:LISTEN` を実行する。COMMAND、PID、USER を、#32 の 4 の行の Docker Desktop の列に「github-mcp-server の image（S1）」と添えて書く。`lsof` が何も出さなければ、そのことを書く（#35 の材料）。【本物のコンテナ】【外向きを止めない】（E2E の run の中）
 - 結果で窓が見つかったら、README §7 の「docker 方式の port」の行と D52 を直し、docker の窓への手を決める（D53 は、docker の窓への手を決めていない）。
 
 ### 調査メモ §10 の未確認のことのうち、M4 で確かめるもの
@@ -258,12 +324,116 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 
 | # | 確かめること | 手順 | 実測 |
 |---|---|---|---|
-| 34 | hub が MCP host の sandbox の中で動くとき（host が relay を起動し、relay が hub を起動する形）に、`/proc`（Linux）と `proc_info`（macOS）を読めるか。読めなければ、exec の upstream は起動できない（fail-loud） | **M4。relay（Q の PR）が入ってから手順を埋める**（host が relay を起動し、relay が hub を起動する形でしか、host の sandbox の中の hub にならないため。host ごとの手順は、いまは作らない）。**目的:** exec の hub が、その host から使えるかを知る（README §10 の D57）。**見るもの:** exec の server 定義で、host から relay ごしに hub を起動したときの hub の終了コードと、`hub.log` の行。自己試験が失敗したときは、hub は secret の解決の前に終了コード 1 で終わり（`op` の承認は出ない）、エラーに `the owner check of the upstream's port does not work on this system (<固定の語>); an exec upstream cannot be used here` が出る（`<固定の語>` は `own listener not found`、`SO_REUSEPORT not detected`、`a free port was accepted`、`not supported on this system` のどれか。設計メモ [design/m2-owner-check.md](design/m2-owner-check.md) の §5.3、§5.4）。**通ったと言える条件:** その host から起動した hub が ready になり（`hub is ready` の行）、exec の upstream への要求が通る（`upstream_not_verified` も、上の文も出ない）。通らなければ、その host では exec を使えないことを、host の名前と版、固定の語と一緒に記録する | |
+| 34 | hub が MCP host の sandbox の中で動くとき（host が relay を起動し、relay が hub を起動する形）に、`/proc`（Linux）と `proc_info`（macOS）を読めるか。読めなければ、exec の upstream は起動できない（fail-loud） | **S3 で、下の「#34 の手順（S3。host ごと）」で行う**（2026-12-16 に埋めた。host が relay を起動し、relay が hub を起動する形でしか、host の sandbox の中の hub にならない）。**目的:** exec の hub が、その host から使えるかを知る（README §10 の D57）。**見るもの:** exec の server 定義で、host から relay ごしに hub を起動したときの hub の終了コードと、`hub.log` の行。自己試験が失敗したときは、hub は secret の解決の前に終了コード 1 で終わり（`op` の承認は出ない）、エラーに `the owner check of the upstream's port does not work on this system (<固定の語>); an exec upstream cannot be used here` が出る（`<固定の語>` は `own listener not found`、`SO_REUSEPORT not detected`、`a free port was accepted`、`not supported on this system` のどれか。設計メモ [design/m2-owner-check.md](design/m2-owner-check.md) の §5.3、§5.4）。**通ったと言える条件:** その host から起動した hub が ready になり（`hub is ready` の行）、exec の upstream への要求が通る（`upstream_not_verified` も、上の文も出ない）。通らなければ、その host では exec を使えないことを、host の名前と版、固定の語と一緒に記録する | |
 | 35 | macOS で、他人のソケットが見えないのは、OS の制限か、Claude Code のセッションの sandbox か（A1c の可否。調査メモ §5.1.7） | ふつうの Terminal.app と、Claude Code のセッションのシェルの両方で、`netstat -an -p tcp` と `lsof -nP -iTCP -sTCP:LISTEN` を実行し、出る行の数を比べる（行の中身は記録しない）。#32 の 4 で `lsof` が Docker Desktop のプロセスを出せたかも、材料になる | |
 | 36 | macOS の amd64（Intel）と、ほかの版での `struct socket_fdinfo` の offset と、libproc の呼び出し | 手順は M2 の実装の後に書く（製品の確認とその自己試験を、その Mac で動かす）。PoC の libproc は arm64 だけ（[investigation/m1-port-window-poc/](investigation/m1-port-window-poc/) の README） | |
 | 37 | macOS の別のユーザーのプロセスが、upstream の `127.0.0.1:<port>` の隣に bind できるか、確認がそれを断れるか | 手順は §4 の #42〜#44（別のユーザーのアカウントが要る） | |
-| 38 | 本物の github-mcp-server を exec で起動したときに、D53 の確認が通るか（`--listen-host 127.0.0.1` が要る見込み） | **README §10 の D13 で、github-mcp-server のバイナリはホストに入れないと決めているので、ホストの exec では確かめられない。** 確かめるかどうか、どう確かめるかは、M4 でユーザーが決める。選択肢の1つ（PR #35 のレビュー役の案。試していない）: github-mcp-server の image の中で、linux 向けにクロスビルドした hub（静的なバイナリ）を `-v` で渡して起動し、exec で `github-mcp-server http --listen-host 127.0.0.1 --port ${port}` を起動させる。`-p` が要らないので、`--network none` で外向きを止められる（[test-doubles.md](test-doubles.md) の §2.3 の形）。ホストにバイナリを入れないので D13 とぶつからないが、確かめられるのは Linux の確認だけで、macOS の確認は残る。image の中のバイナリのパスと、image の中で hub を動かせるか（distroless かどうか）は確かめていない | |
-| 39 | upstream を unix socket で待たせる手（A5）を docker で使うときの、socket の bind mount が Docker Desktop の host から繋がるか | A5 を採ると決めた場合だけ。手順は、そのときに書く | |
+| 38 | 本物の github-mcp-server を exec で起動したときに、D53 の確認が通るか（`--listen-host 127.0.0.1` が要る見込み） | **S2 で、下の「#38 の手順（S2）」で行う**（J6 の決定 E1。2026-12-10。image の中で、外向きを止めて。確かめられるのは Linux の確認だけで、macOS の上の本物の exec は未確認のまま残る）。元の文（決める前のもの）: **README §10 の D13 で、github-mcp-server のバイナリはホストに入れないと決めているので、ホストの exec では確かめられない。** 確かめるかどうか、どう確かめるかは、M4 でユーザーが決める。選択肢の1つ（PR #35 のレビュー役の案。試していない）: github-mcp-server の image の中で、linux 向けにクロスビルドした hub（静的なバイナリ）を `-v` で渡して起動し、exec で `github-mcp-server http --listen-host 127.0.0.1 --port ${port}` を起動させる。`-p` が要らないので、`--network none` で外向きを止められる（[test-doubles.md](test-doubles.md) の §2.3 の形）。ホストにバイナリを入れないので D13 とぶつからないが、確かめられるのは Linux の確認だけで、macOS の確認は残る。image の中のバイナリのパスと、image の中で hub を動かせるか（distroless かどうか）は確かめていない | |
+| 39 | upstream を unix socket で待たせる手（A5）を docker で使うときの、socket の bind mount が Docker Desktop の host から繋がるか | A5 を採ると決めた場合だけ。手順は、そのときに書く。**A5 は採っていない（2026-12-16 の時点）。M4 では行わない**（設計メモ §0.8） | |
+
+### #34 の手順（S3。host ごと。2026-12-16 に足した）
+
+**誰も実行していない下書き。** 行う人（ユーザー）が、確かめながら直す。【MCP host】。本物の `op`、github-mcp-server の image、E2E リポジトリは使わない（exec の定義は偽 upstream で、token はダミーの値を直接書く。§4、§6 と同じ。設計メモ §7.1）。
+
+- **前提:** §6 の「準備」の最初の2行（`scripts/build-darwin.sh` と `scripts/test-darwin.sh ./internal/hub -- -test.run '^$'`）で、`bin/mcp-repo-relay` と `bin/darwin-test/internal/hub.test` がある。host の起動のしかたと、trust と承認の聞かれ方は、[host-protocol-probe.md](host-protocol-probe.md) の §4.1〜§4.4（host ごと）。どの端末でも、最初に `setopt INTERACTIVE_COMMENTS` を打つ（§6 の「zsh について」）。
+- **見るもの:** host から relay ごしに起動した hub が、持ち主の確認の自己試験を通って ready になり、upstream への要求が通るか（表の #34 の行の「通ったと言える条件」）。
+- **host は、ターミナルの環境（`XDG_STATE_HOME` など）を渡さないことがある**（README §5.1 の「環境」。Codex と cursor-agent）。そのとき hub の記録は、ふだんの state home（`$HOME/.local/state/mcp-repo-relay`）に出る。下の `logs` と `stop` が「ない」と言ったら、同じコマンドを `env -u XDG_STATE_HOME` を前に付けて打ち直す。§6 の `hubcheck` と `cleanup` は、この節では使わない（state home が、作業用のフォルダの下とは限らない）。
+
+1. リポジトリのフォルダで、作業用のフォルダと、使い捨ての git の repo を作る。最後の行が `B=... P=...` を出さなければ止める。
+
+   ```sh
+   B="$PWD/bin"
+   P=$(mktemp -d /tmp/mrr-host.XXXXXX) && git init -q "$P/repo" && mkdir -p "$P/repo/.config/mcp-repo-relay" "$P/repo/.codex" "$P/repo/.cursor" && echo "B=$B P=$P"
+   ```
+
+2. server の定義 `selftest`（exec。偽 upstream）と、host の設定（どれもコミットしない使い捨て。relay は PATH になくてよいように、絶対パスで書く）を書く。
+
+   ```sh
+   cat > "$P/repo/.config/mcp-repo-relay/selftest.toml" <<EOF
+   [upstream]
+   kind = "exec"
+   command = "$B/darwin-test/internal/hub.test"
+   args = ["fake-upstream", "http", "--listen-host", "127.0.0.1", "--port", "\${port}"]
+   path = "/mcp"
+   ready_path = "/.well-known/oauth-protected-resource"
+
+   [inject.headers]
+   "Authorization" = "Bearer github_pat_dummyMANUAL"
+
+   [inject.env]
+   FAKE_UPSTREAM_MAX_LIFETIME = "0"
+   EOF
+   printf '{"mcpServers":{"selftest":{"command":"%s","args":["selftest"]}}}\n' "$B/mcp-repo-relay" > "$P/repo/.mcp.json"
+   printf '[mcp_servers.selftest]\ncommand = "%s"\nargs = ["selftest"]\nstartup_timeout_sec = 150\n' "$B/mcp-repo-relay" > "$P/repo/.codex/config.toml"
+   printf '{"mcpServers":{"selftest":{"type":"stdio","command":"%s","args":["selftest"]}}}\n' "$B/mcp-repo-relay" > "$P/repo/.cursor/mcp.json"
+   ```
+
+3. host ごとに（Claude Code、Codex、Cursor（IDE）、cursor-agent の順。1つずつ）:
+   1. **【MCP host】** host を、`cd "$P/repo"` の後に起動する（Cursor（IDE）は、エディタのウィンドウの File > Open Folder で `$P/repo` を開く。開いたフォルダの名前が `repo` であること）。trust と `selftest` の承認を聞かれたら、許可する。プロンプトは送らない。
+   2. host の MCP の一覧（`/mcp` など。host-protocol-probe.md の §4.1〜§4.4）で、`selftest` が connected で、tool の一覧が出るかを見る。
+   3. 別の端末で `cd "$P/repo"` の後に、`"$B/mcp-repo-relay" logs selftest; echo "exit=$?"` を実行する。合格: `level=INFO msg="hub is ready"` の行があり、`the owner check of the upstream's port does not work on this system` の行も、`upstream_not_verified` の行もなく、2 で tool の一覧が出た。通らなければ、host の名前と版、`does not work on this system (<固定の語>)` の固定の語だけを書き留める（hub の行は写さない）。
+   4. host を閉じ、`"$B/mcp-repo-relay" stop; echo "exit=$?"` を実行する（`stopped: ...` か `not running: ...`）。
+4. 全部の host の後に、`cd /` の後に `rm -rf "$P"`（3 の 4 の `stop` が、どの key でも `stopped` か `not running` で終わったことを確かめてから）。
+
+### #38 の手順（S2。2026-12-16 に足した）
+
+**誰も実行していない下書き。** 行う人（ユーザー）が、確かめながら直す。【本物のコンテナ】（github-mcp-server の image を、外向きの通信を止めた network namespace の中で動かす。送るのは `github_pat_dummy` で始まるダミーの token だけ。test-doubles.md の §2.3 の形。設計メモ §4.3、J6）。**本物の image は、隔離の確かめ（3）が通るまで起動しない。** どの端末でも、最初に `setopt INTERACTIVE_COMMENTS` を打つ。
+
+1. リポジトリのフォルダで、linux 向けの relay を作り（静的なバイナリ）、image の設定を見る。下のブロックと 4 は Apple silicon の Mac の形。Intel の Mac では、`arm64` を3か所とも `amd64` に替える（`GOARCH=`、`bin/linux-arm64` の2か所）。
+
+   ```sh
+   scripts/dev.sh env GOOS=linux GOARCH=arm64 go build -o bin/linux-arm64/mcp-repo-relay ./cmd/mcp-repo-relay
+   G=ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6
+   docker image inspect --format '{{json .Config.Entrypoint}} user={{json .Config.User}} {{.Os}}/{{.Architecture}}' "$G"
+   ```
+
+   見込み（確かめていない。設計メモ §4.3、§16.3）: `["/server/github-mcp-server"] user="" linux/arm64`。違えば、出た値を書き留め、`/server/github-mcp-server` のパスが違うなら、ここで止める。
+2. 作業用のフォルダと、exec の定義を作る（`bin/` の下。§3 と同じく、`-v` で渡すため）。最後の行が `X=...` を出さなければ止める。
+
+   ```sh
+   X=$(mktemp -d "$PWD/bin/m4-exec.XXXXXX") && mkdir "$X/conf" && echo "X=$X"
+   cat > "$X/conf/github.toml" <<'EOF'
+   [upstream]
+   kind = "exec"
+   command = "/server/github-mcp-server"
+   args = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]
+   ready_path = "/.well-known/oauth-protected-resource"
+
+   [secrets]
+   GITHUB_TOKEN = "env:E2E_DUMMY_TOKEN"
+
+   [inject.headers]
+   "Authorization" = "Bearer ${secrets.GITHUB_TOKEN}"
+   "X-MCP-Tools" = "list_pull_requests,search_pull_requests,pull_request_read,create_pull_request,update_pull_request,issue_read,list_issues,search_issues,issue_write,add_issue_comment,add_reply_to_pull_request_comment,pull_request_review_write,add_comment_to_pending_review,actions_get,actions_list,get_job_logs"
+   EOF
+   chmod 600 "$X/conf/github.toml"
+   ```
+
+3. **【本物のコンテナ】** 隔離の入れ物を作り、側車（同じ network namespace の `golang:1.26.11`）で、外向きが止まっていることを3つとも確かめる。合格: `route` の後が見出しの1行だけ、`if_inet6` の後が `lo` の行だけ、`curl exit=7` がすぐ（4 秒より前に）出る。`curl exit=28`（timeout）か、ほかの値なら、止まっていない。**1つでも通らなければ、4 に進まず、5 で消す。**
+
+   ```sh
+   docker run -d --pull never --name mrr-exec-iso --network none golang:1.26.11 sleep 3600
+   docker run --rm --pull never --network container:mrr-exec-iso golang:1.26.11 sh -c 'echo route; cat /proc/net/route; echo if_inet6; cat /proc/net/if_inet6; curl --max-time 4 -sS -o /dev/null http://192.0.2.1/; echo "curl exit=$?"'
+   ```
+
+4. **【本物のコンテナ】**（外向きは 3 で止めてある） 同じ namespace に、本物の image を起動し、relay に `initialize`、`notifications/initialized`、`tools/list` を送る（stdin は 60 秒開けておく）。tool は呼ばない。
+
+   ```sh
+   { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 60; } | E2E_DUMMY_TOKEN=github_pat_dummyS2 docker run --rm -i --pull never --name mrr-exec-gms --network container:mrr-exec-iso --tmpfs /tmp --entrypoint /relay -v "$PWD/bin/linux-arm64/mcp-repo-relay":/relay:ro -v "$X/conf":/repo/.config/mcp-repo-relay:ro -e HOME=/tmp -e XDG_STATE_HOME=/tmp/state -e E2E_DUMMY_TOKEN "$G" github --root /repo > "$X/out.jsonl"
+   ```
+
+   60 秒の間に、2つ目の端末（`X` と `G` を入れた端末）で、hub の行を見る（state home はコンテナの中の tmpfs にあるので、同じ relay のバイナリを `docker exec` で動かして読む）。`--raw` の方は、upstream が外へ出ようとした跡（`dial`、`failed to fetch` など）があるかだけを見る（設計メモ §16.3）。
+
+   ```sh
+   docker exec -e XDG_STATE_HOME=/tmp/state mrr-exec-gms /relay logs github --root /repo
+   docker exec -e XDG_STATE_HOME=/tmp/state mrr-exec-gms /relay logs github --root /repo --raw
+   ```
+
+   relay が終わった後に、tool の数を数える: `/usr/bin/perl -MJSON::PP -ne 'my $j = decode_json($_); print scalar(@{$j->{result}{tools}}), " tools\n" if ($j->{id} // 0) == 2' "$X/out.jsonl"`
+
+   合格: `16 tools`。hub の行に `hub is ready` があり、`upstream_not_verified` の行も、`the owner check of the upstream's port does not work on this system` の行もない。通らなければ、どこで止まったか（relay が起動しない、hub が ready にならない、確認の固定の語）を書き留める。distroless の image の中で relay と hub が動くか（`/tmp` の tmpfs、root で動くこと、bind mount した定義のファイルの持ち主と mode の検査）は確かめていない（設計メモ §4.3）。ここで止まったら、その段と固定の語を書き留めて、手順の直しをオーケストレーターに頼む。
+5. 消す: `docker rm -f mrr-exec-gms mrr-exec-iso`（`mrr-exec-gms` は `--rm` で、もういないはず。いなければ、その行の誤りは無視してよい）、`docker ps -a --filter name=mrr-exec --format '{{.ID}} {{.Names}}'`（何も出ない）、`rm -rf "$X"`。
+6. 記録: 1 の出力、3 の3つの結果、`16 tools` か、hub の行に `hub is ready` と確認の失敗がないか、`--raw` に外へ出ようとした跡があったか（あった / なかった、だけ）。生の行は写さない。
 
 ## 4. exec の upstream の、前景の hub の端末と、macOS の別のユーザー（M2）
 
@@ -516,6 +686,13 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
 - E2E リポジトリへの write を伴う手順は、ここには置かない（README §12 の M4 の E2E で扱う）。
 - 終わったら、起動した hub を止める。M3 の版の relay が起動した hub は、リポジトリのフォルダで `mcp-repo-relay stop <name>` を実行して止める（README §8。下の §6 の #53）。`/_relay/stop` を受けない hub（M2 の版の hub など。`stop` は `cannot stop: ...` と終了コード 2 を返す）は、signal で止めるしかない。**記録か health の `pid` だけを根拠に signal を送らない**（pid は使い回されうる。404 の答えも、直前にその pid が health に答えたことまでしか示さない）。送ってよいのは、その手順で自分が起動した hub を、起動のときから特定していて、送る直前にも、起動の直後に控えた値と照らせたときだけ。起動の直後に、key、pid、開始時刻（`ps -p <pid> -o lstart=`。ローカルの時刻で、起動の前に `date` で控えた時刻の後であること）を控える。送る直前に、次がすべて控えと同じであることを確かめる: health が HTTP 200 で、その `key` と `pid`（`curl -s --unix-socket "<state dir>/hub.sock" http://hub/_relay/health`。socket が代わりの置き場所にあるときは、state dir の `socket-path` に書かれたパス）、`meta.json` があればその `hub_pid`、`ps -p <pid> -o lstart=` の開始時刻、実行ファイル（`ps -p <pid> -o comm=` が `mcp-repo-relay`）、`/usr/sbin/lsof -a -p <pid> -d 3 -Fin` の inode とパスが、その state dir の `hub.lock` のもの（hub は fd 3 で lock を持つ。README §6.2）。照らせたら、すぐに SIGTERM を1回だけ送る（SIGKILL は送らない）。最後の照らしの後にも、pid が使い回される隙間は 0 ではない。照らせなければ送らず、記録する。§6 の `notehub`、`hubcheck` は、この照らしの形。state dir は README §6.1。`hub.lock` は消さない。
 
+**M4 の回への割り当て（2026-12-16。設計メモ §11 の表。手順の変更を含む）:**
+
+- **#50 と #52 は、S1 の E2E の環境の、端末の relay で行う（手順の変更）。** 下の表の手順は host と本物の `op` で行う形だったが、S1 の `run.sh` の追加の段（#52 は `--wait-idle`、#50 は `--kill-upstream`。§8 の 5）に替える。host からは行わない（どの項目も、ちょうど1つの回に入れる。設計メモ §11）。【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】
+- **#45〜#49 は S3。** #47 と #48 は、`[secrets]` のない定義（#34 の `selftest` の定義の形）で、端末から行える（本物の `git` を使う。E2E は `--root` を使うので、本物の `git` を呼ばず、#47 を兼ねない）。#49 は、Command Line Tools のない Mac がなければ「確かめられない」と書く。
+- **#45 と #46 の server の定義は、S3 の前にユーザーが決める（未決。オーケストレーターが聞く）。** (a) §9 の slapex の試しと同じ github の定義（E2E 用の PAT の参照。【本物の op】【本物のコンテナ】【外向きを止めない】。host から呼ぶ tool は read だけ（J4 の (h2)））。(b) #34 の `selftest` の定義に、§1 の照合用の項目の参照を `[secrets]` で足し、`Authorization` をその参照にしたもの（【本物の op】だけ。本物の image も PAT も使わない。偽 upstream は `github_pat_` で始まる値を通す）。どちらでも、承認の回数と、2つ目のセッションが動いている hub を使うことは見られる。
+- **#51 は、S3 の終わりの数日**（日々の利用。S1 の #50 の `respawns` は材料の1つ）。
+
 ### 確かめる項目
 
 | # | 確かめること | 手順の要点 | 期待する結果 | 実測（版、日付） |
@@ -525,9 +702,9 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
 | 47 | 本物の `git` で、key が期待どおりか（worktree、サブフォルダ、submodule、symlink の root） | それぞれのフォルダを cwd にして、`--root` なしで relay を起動する（host から、または端末から。host から起動するときは、本物の host をユーザーが起動する）。できた state dir の key と、hub の数を見る | key は `git rev-parse --show-toplevel` が返すフォルダ（symlink を解いた realpath）で決まる。サブフォルダは repo root と同じ key、worktree は別の key（README §6.4）。submodule と symlink の root は、結果を記録する | |
 | 48 | macOS の大文字と小文字を区別しないファイルシステムで、`--root` の書き方で key が分かれるか | 同じフォルダを、大文字と小文字だけが違う2つの `--root` で指定して、relay を起動する | 別の key、別の hub になるかを記録する（別の key なら hub が2つになる。壊れはしない。設計メモの §16 の「key のゆれ」）。直すかは、結果を見て決める | |
 | 49 | Command Line Tools のない Mac で、relay が `/usr/bin/git` を呼んだときに何が起きるか | 本物の host は、ユーザーが起動する（`[secrets]` のない config でも要る）。GUI から起動した host（狭い PATH）から、`--root` なしで relay を起動する | 結果を記録する（Command Line Tools の案内のダイアログが出うる。推測。設計メモの §16）。`--root` を書けば、relay は `git` を呼ばない | |
-| 50 | 運転中に upstream が終わった後、tool を使ったときに承認が出て、成功する（D64） | **本物の `op`。先に確認し、ユーザーが在席しているときに行う。本物の host は、ユーザーが起動する。** 先に、起動し直しの上限に当たっていないこと（state dir の `respawns`）を確かめる。hub が動いている間に upstream を終わらせる（docker ならコンテナを止める。手順の細部は M4 で決める）。その後、すでに hub につないでいた同じ relay（host のセッションを閉じずに）から、read だけの tool を呼ぶ | tool を呼んだときに承認が出て、承認すると成功する（その relay が残っていて、起動し直しの条件（README §6.3）を通ったとき）。今回が1件として `respawns` に記録される（窓の外の古い行は書き直しで落ちるので、行の数がちょうど1つ増えるとは限らない） | |
+| 50 | 運転中に upstream が終わった後、tool を使ったときに承認が出て、成功する（D64） | **M4 の手順（2026-12-16。手順の変更）: S1 の `run.sh --kill-upstream`（§8 の 5）で行う。** ハーネスが、ユーザーのシェルと hub の環境の `docker context show` を照らし、hub の記録のコンテナ（名前と key の label で、ちょうど1つ）を `docker kill` し、relay A から `tools/list` を送る。承認が1回出る。合格: `--kill-upstream: tools/list after the kill: answered` と `--kill-upstream: a new hub runs ...` の行（§8 の 5）。`respawns` は「1件増える」と言い切らない（下の「期待する結果」）。以下は元の手順: **本物の `op`。先に確認し、ユーザーが在席しているときに行う。本物の host は、ユーザーが起動する。** 先に、起動し直しの上限に当たっていないこと（state dir の `respawns`）を確かめる。hub が動いている間に upstream を終わらせる（docker ならコンテナを止める。手順の細部は M4 で決める）。その後、すでに hub につないでいた同じ relay（host のセッションを閉じずに）から、read だけの tool を呼ぶ | tool を呼んだときに承認が出て、承認すると成功する（その relay が残っていて、起動し直しの条件（README §6.3）を通ったとき）。今回が1件として `respawns` に記録される（窓の外の古い行は書き直しで落ちるので、行の数がちょうど1つ増えるとは限らない） | |
 | 51 | 起動し直しの上限（state dir ごと（同じ state home の中の key ごと）に 10 分に 3 回）の窓の長さと回数が、本物の upstream（github-mcp-server）の落ち方に合うか | **E2E で集める分は本物の `op` を呼ぶので、先に確認し、ユーザーが在席しているときに行う。日々の利用の分は、利用者がふだん使った後に、すでにある `hub.log` と `respawns` を読むだけで、この確認のために relay や `op` を動かさない。** M4 の E2E と日々の利用で、`hub.log`（hub が終わった理由）と `respawns` を集める | 窓の長さと回数を直すかを決める（D64 の限定。README §6.3） | |
-| 52 | github-mcp-server が idle の接続を閉じる瞬間に要求が重なって、502（`upstream_unreachable`）が実際に起きるか（D66） | **本物の `op`。先に確認し、ユーザーが在席しているときに行う。本物の host は、ユーザーが起動する。** github-mcp-server の HTTP server の idle の接続の期限と、hub が upstream への idle の接続を閉じる期限（90 秒。`internal/hub/server.go` の `idleConnTimeout`）を調べ、短いほうを確かめる。同じ接続がまだ使い回される間隔で試す: github-mcp-server の期限のほうが短ければ、その期限の前後の間隔で、read だけの tool を呼ぶ。hub の 90 秒のほうが短ければ、hub が先に接続を閉じるので、この競合は起きにくい（hub が閉じた後に呼んでも、新しい接続を試すだけになる）。そのことを記録する。手順の細部は M4 で決める | 結果を記録する。起きるなら、送り直すか、hub の設定を見直すかを決める（D66 で採らなかった案） | |
+| 52 | github-mcp-server が idle の接続を閉じる瞬間に要求が重なって、502（`upstream_unreachable`）が実際に起きるか（D66） | **M4 の手順（2026-12-16。手順の変更）: S1 の `run.sh --wait-idle`（§8 の 5）で行う。** github-mcp-server v2.3.0 の HTTP server は `IdleTimeout` と `ReadTimeout` が 0（idle の接続を切らない）見込み（設計メモ §3.7。外の要約だけによる【推測】）で、hub の 90 秒が先に閉じる。ハーネスは、read だけの呼び出しの後に 100 秒あけ、`tools/list` を1回送る。合格: `--wait-idle: tools/list after the wait: answered`（502 でない）。分かるのは、hub が閉じた後の新しい接続の試しが通ることまでで、idle の切断と要求が重なる競合は確かめない（設計メモ §6.5）。以下は元の手順: **本物の `op`。先に確認し、ユーザーが在席しているときに行う。本物の host は、ユーザーが起動する。** github-mcp-server の HTTP server の idle の接続の期限と、hub が upstream への idle の接続を閉じる期限（90 秒。`internal/hub/server.go` の `idleConnTimeout`）を調べ、短いほうを確かめる。同じ接続がまだ使い回される間隔で試す: github-mcp-server の期限のほうが短ければ、その期限の前後の間隔で、read だけの tool を呼ぶ。hub の 90 秒のほうが短ければ、hub が先に接続を閉じるので、この競合は起きにくい（hub が閉じた後に呼んでも、新しい接続を試すだけになる）。そのことを記録する。手順の細部は M4 で決める | 結果を記録する。起きるなら、送り直すか、hub の設定を見直すかを決める（D66 で採らなかった案） | |
 
 ## 6. M3 の idle、残りの知らせ、運用コマンド（`ps`、`doctor`、`stop`、`logs`）
 
@@ -536,6 +713,8 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
 **手順は、まだ実行していない下書き。** 期待する行と終了コードは、コード（`internal/ops`、`internal/cli`、`internal/hub`）の文と照らして書いた。行う人（ユーザー）が、確かめながら直す。時間（「2 分 30 秒」など）は、見る目安で、期限として保証されたものではない。
 
 **いつ行うか（2026-12-09 のオーケストレーターの決め）:** #53〜#56 は、いま行える（偽 upstream を使い、本物の `op`、MCP host、upstream の Docker を使わない）。#57〜#60 は M4（本物の Docker と、本物の host を使う）。
+
+**M4（2026-12-16）: S1 の #57 で使う前に、#53〜#56 を行い、下の道具の関数（`send`、`notehub`、`hubcheck`、`killhub`、`lockstate`、`cleanup` など）の出力が、期待する結果と違ったら知らせる**（設計メモ §0.7 の K10）。関数は、#53〜#56 の結果を見てから直す（いまは直していない）。#53〜#56 は、3つの回に数えない。S1 の前提（§7.1）。
 
 ### 決まり
 
@@ -787,11 +966,251 @@ cleanup() {
 
 ### 57〜60. 本物の Docker と host（M4）
 
-**本物の Docker の項目（#57、#58）は、github-mcp-server の image を動かす。外向きの通信の止め方が M4 で決まるまで行わない**（上の §2 の「hub から本物の Docker を動かす項目」の前提と同じ）。token は `github_pat_dummy` で始まるダミーの値だけを送る。本物の `op` は使わない（`env:` の参照にする。#59 も `op://` のない定義で行う）。state home は、#53〜#56 と同じく作業用のフォルダの下に置き、hub への kill -9 は #54 の `notehub` と `killhub` の照らしを通ったときだけ送る。後始末は `cleanup` で行う。
+**J1 の決定（2026-12-10。1b は (R)）: #57、#58 は、S1 で、E2E の後に、E2E 用の PAT の参照（本物の `op`）で行い、外向きの通信を止めない。** 【本物の op】【本物のコンテナ】【外向きを止めない】。実行するのはユーザーだけ。ダミーの token は使わない。行う場所は、この節の「準備」で作る作業用のフォルダの `$D/repo`（リポジトリの外の、`git init` した使い捨ての git の repo。E2E の一時の root は git の repo でなく、いまの `doctor` が動かないため。設計メモ §3.7）。手順は、下の「#57、#58 の準備（S1）」の後、表の行のとおり（ふつうの `doctor` の「記録のコンテナ」の行と、控えた ID を照らしてから消す）。#59 は S3（表の行の「M4 の手順」）。#60 は S3 の終わりの数日。
+
+元の文（決める前のもの。経緯として残す）: 本物の Docker の項目（#57、#58）は、外向きの通信の止め方が M4 で決まるまで行わない。token は `github_pat_dummy` で始まるダミーの値だけを送り、本物の `op` は使わない（`env:` の参照。#59 も `op://` のない定義）。
+
+state home は、#53〜#56 と同じく作業用のフォルダの下に置き、hub への kill -9 は #54 の `notehub` と `killhub` の照らしを通ったときだけ送る。後始末は `cleanup` で行う。
+
+#### #57、#58 の準備（S1。2026-12-16 に足した）
+
+**誰も実行していない下書き。** 行う人（ユーザー）が、確かめながら直す。
+
+1. この節の「準備」を行う（#53〜#56 の作業用のフォルダを `cleanup` で消した後なら、新しく作る）。どの端末でも、「準備」のとおり `XDG_STATE_HOME` と `cd "$D/repo"` を済ませる。**`mkconf` は打たない**（定義 `srv.toml` を exec の形で上書きする）。
+2. docker の定義を、GitHub のプリセットから `srv` の名前で置く（`send` などの関数が `srv` を使うため）。
+
+   ```sh
+   "$B/mcp-repo-relay" init github
+   cp "$D/repo/.config/mcp-repo-relay/github.toml.example" "$D/repo/.config/mcp-repo-relay/srv.toml"
+   chmod 600 "$D/repo/.config/mcp-repo-relay/srv.toml"
+   ```
+
+3. `srv.toml` を、端末のエディタ（`vi` など。TextEdit は引用符を書き換えうるので使わない）で開き、`op://<VAULT>/<ITEM>/<FIELD>` を、参照のファイル（§7.1）の1行（E2E 用の PAT の参照）に置き換える。参照はコピーと貼り付けで入れ、コマンドラインに打たない。保存の後、`grep -c 'op://<VAULT>' "$D/repo/.config/mcp-repo-relay/srv.toml"` が `0` を出すことと、`"$B/mcp-repo-relay" doctor` の `config srv` の行が `ok` であることを見る（`doctor` は `op` を呼ばない）。`srv.toml` は `cleanup` が `$D` ごと消す。
+4. 関数の、exec を前提にした所（K10 の材料。直していない）: `send` の stderr の起動の行は、docker では `waiting up to 140s` になる見込み（exec の 131s ではない）。`send` は 140 秒（0.1 秒 × 1,400 回）で stdin を閉じるので、承認が遅れると答えが来ずに終わりうる（そのときは、もう一度 `send`）。`upstate` と `$D/obs` は使わない（docker の upstream は lock を持たない。`cleanup` の `locksfree` は、lock のファイルがなければ通る）。違う振る舞いが出たら、出た行と一緒に知らせる。
+5. **【本物の op】【本物のコンテナ】【外向きを止めない】** #57 の承認は2回の見込み（最初の `send` の hub と、kill -9 の後の `send` の hub）。#57 の最後の `stop` を `date; "$B/mcp-repo-relay" stop; echo "exit=$?"; date` の形で打てば、#58 の1つ目（動いている docker の hub の `stop` の時間）を兼ねる。
+6. **【本物の op】【本物のコンテナ】【外向きを止めない】#58 の2つ目（任意）:** 起動の途中の hub は、port の食い違い（#30 の形）で作る。`sed 's/^port       = 8082$/port       = 9000/' "$D/repo/.config/mcp-repo-relay/srv.toml" > "$D/repo/.config/mcp-repo-relay/p30.toml"`、`chmod 600 "$D/repo/.config/mcp-repo-relay/p30.toml"`、`grep -c '^port       = 9000$' "$D/repo/.config/mcp-repo-relay/p30.toml"`（`1` でなければ止める）。`sleep 200 | "$B/mcp-repo-relay" p30 > /dev/null &` で relay を起動し、承認する。承認の後 30 秒（`ready_timeout`）より前に、`date; "$B/mcp-repo-relay" stop; echo "exit=$?"; date`。出た行と時刻を書き留める（期待は表の #58 の行）。承認は1回。`p30.toml` は、§2 の「#29〜#31 の手順（S1）」の 5 でも使う。
 
 | # | 確かめること | 手順の要点 | 期待する結果 | 実測（版、日付） |
 |---|---|---|---|---|
-| 57 | docker の upstream で、hub の kill -9 の後に残るコンテナと、その確かめ方と消し方（README §7 の「残った upstream」の行） | docker の server で、#54 の 1 と同じ形で relay から hub を起動し（動いていないことを確かめ、時刻を控えてから `send`）、`ps` の `UPSTREAM` の `docker "<name>"` と `<key>` を控え、`notehub <key>` の後に `killhub`（照らしが控えと合ったときだけ kill -9）。**その hub が使った Docker の上で**（同じ `DOCKER_HOST` と context の端末で）、`docker ps --filter label=mcp-repo-relay.key=<key> --format '{{.ID}} {{.Names}}'` で残るコンテナを見て、その ID を控える（ID と名前だけを出す。既定の `COMMAND` の欄は config の引数を出しうるので使わない）。`docker ps` は CLI のプロセスを見ないので、CLI は `ps` の行の `docker CLI pid <pid> exists` / `does not exist` で見る（自動のテスト `TestAcceptKill9` が見た `exists` は、偽の `docker` の CLI が hub の後も生き続ける形を写したもの。本物の `docker run` の CLI がどちらになるかを、ここで確かめて書き留める）。`doctor` を実行し、`it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used` の行に出た名前が、控えた ID の名前と同じときだけ、同じ Docker の上で `docker rm -f <控えた ID>` で消す（名前で消さない。確かめてから消すまでに名前が使い回されれば、名前は別のコンテナを指しうる）。別の Docker（別の `DOCKER_HOST` か context）の上で同じ名前を見ても、それが残りとは言えないので消さない。この時点の手がかりは `meta.json` にあり、`leftovers` はまだない。次に `send` で新しい hub を起動し（`leftovers` に持ち越される）、`stop` で止めた後、対象の key、残りが片づいたこと、session がないことを確かめてから、案内のとおり `leftovers` を消す | kill の後、コンテナは残る（`docker ps` に名前が1つ）。`ps` は `left` と `may be left (from meta.json): ... docker container "<name>"; ...; the container is not checked (doctor checks it)`（`meta.json` からの知らせは、次の hub が起動するまで消えない）。`doctor` は「記録のコンテナ」の行（`warn`、`exit=0`）。`docker rm -f` の後の `docker ps` は何も出さない。M3 の残りの知らせ（`ps`、`doctor`、`stop` の行と、次の hub の WARN）には `docker rm -f` が出ない（hub のログには、hub 自身の後始末の結果の `docker rm -f did not confirm ...` の WARN が出うる） | |
-| 58 | `stop` の時間（本物の Docker） | 動いている docker の hub に `stop` を実行し、始めから結果の行までの時間を、利用者の側で測る（合否の基準にしない）。別に、upstream の ready を待っている（`ready_timeout` の中の）起動の途中の hub に `stop` を実行し、`waiting up to 2m20s for it to answer` の行からの時間を記録する | 結果は `stopped: ...`（`exit=0`）。58 秒（`StopBudget` + 10 秒）は POST を送った時からの期限で、コマンドの始めからの時間ではない。起動の途中の hub は、既定で 140 秒まで待つ（`ready_timeout` が上限の 5 分なら 410 秒）。待つ間に lock が空けば、POST を送らずに終わり、0 になりうる（その行を書き留める）。待つ間に起動が失敗すれば、`stopped: ...` 以外の結果も正しい（何が出たかを書き留める） | |
-| 59 | GUI から起動した host での PATH の補完（README §5.1、§12 の M4） | **本物の host は、ユーザーが起動する。** `op://` のない定義（token はダミーか `env:`）の docker の server で行う（`op://` を使うと本物の `op` を呼ぶ道になり、PATH の確かめには要らない）。前提として、`docker` が、補う先（`/opt/homebrew/bin` か `/usr/local/bin`）にだけあり、GUI の host が relay に渡す元の PATH にはないことを、記録する（元の PATH をどう見たかも）。Dock などから起動した host で server を使い、docker の upstream が起動して tool が使えることで、relay が補った PATH の `docker` が使えたことを見る。relay は補った環境を hub に渡すので、ふつうの、relay が起動した hub の `hub.log` に `added directories at the end of PATH` の行は出ない（その行は、補う前の環境で起動された hub が足したときだけ）。端末から実行した `doctor` は、host の環境を見ない | 元の PATH に `docker` がなくても、docker の upstream が起動し、tool が使える | |
+| 57 | docker の upstream で、hub の kill -9 の後に残るコンテナと、その確かめ方と消し方（README §7 の「残った upstream」の行） | **【本物の op】【本物のコンテナ】【外向きを止めない】**（S1。上の「#57、#58 の準備（S1）」の後） docker の server で、#54 の 1 と同じ形で relay から hub を起動し（動いていないことを確かめ、時刻を控えてから `send`）、`ps` の `UPSTREAM` の `docker "<name>"` と `<key>` を控え、`notehub <key>` の後に `killhub`（照らしが控えと合ったときだけ kill -9）。**その hub が使った Docker の上で**（同じ `DOCKER_HOST` と context の端末で）、`docker ps --filter label=mcp-repo-relay.key=<key> --format '{{.ID}} {{.Names}}'` で残るコンテナを見て、その ID を控える（ID と名前だけを出す。既定の `COMMAND` の欄は config の引数を出しうるので使わない）。`docker ps` は CLI のプロセスを見ないので、CLI は `ps` の行の `docker CLI pid <pid> exists` / `does not exist` で見る（自動のテスト `TestAcceptKill9` が見た `exists` は、偽の `docker` の CLI が hub の後も生き続ける形を写したもの。本物の `docker run` の CLI がどちらになるかを、ここで確かめて書き留める）。`doctor` を実行し、`it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used` の行に出た名前が、控えた ID の名前と同じときだけ、同じ Docker の上で `docker rm -f <控えた ID>` で消す（名前で消さない。確かめてから消すまでに名前が使い回されれば、名前は別のコンテナを指しうる）。別の Docker（別の `DOCKER_HOST` か context）の上で同じ名前を見ても、それが残りとは言えないので消さない。この時点の手がかりは `meta.json` にあり、`leftovers` はまだない。次に `send` で新しい hub を起動し（`leftovers` に持ち越される）、`stop` で止めた後、対象の key、残りが片づいたこと、session がないことを確かめてから、案内のとおり `leftovers` を消す | kill の後、コンテナは残る（`docker ps` に名前が1つ）。`ps` は `left` と `may be left (from meta.json): ... docker container "<name>"; ...; the container is not checked (doctor checks it)`（`meta.json` からの知らせは、次の hub が起動するまで消えない）。`doctor` は「記録のコンテナ」の行（`warn`、`exit=0`）。`docker rm -f` の後の `docker ps` は何も出さない。M3 の残りの知らせ（`ps`、`doctor`、`stop` の行と、次の hub の WARN）には `docker rm -f` が出ない（hub のログには、hub 自身の後始末の結果の `docker rm -f did not confirm ...` の WARN が出うる） | |
+| 58 | `stop` の時間（本物の Docker） | **【本物の op】【本物のコンテナ】【外向きを止めない】**（S1。上の「#57、#58 の準備（S1）」の 5、6） 動いている docker の hub に `stop` を実行し、始めから結果の行までの時間を、利用者の側で測る（合否の基準にしない）。別に、upstream の ready を待っている（`ready_timeout` の中の）起動の途中の hub に `stop` を実行し、`waiting up to 2m20s for it to answer` の行からの時間を記録する | 結果は `stopped: ...`（`exit=0`）。58 秒（`StopBudget` + 10 秒）は POST を送った時からの期限で、コマンドの始めからの時間ではない。起動の途中の hub は、既定で 140 秒まで待つ（`ready_timeout` が上限の 5 分なら 410 秒）。待つ間に lock が空けば、POST を送らずに終わり、0 になりうる（その行を書き留める）。待つ間に起動が失敗すれば、`stopped: ...` 以外の結果も正しい（何が出たかを書き留める） | |
+| 59 | GUI から起動した host での PATH の補完（README §5.1、§12 の M4） | **【本物の op】【本物のコンテナ】【外向きを止めない】【MCP host】M4 の手順（2026-12-16。J1 の 1b の決定 (R)。S3）:** 定義は、#57 の準備の 2、3 と同じ手順で、使い捨ての git の repo に置く docker の定義（E2E 用の PAT の参照）。host の設定は、#34 の手順の 2 の形（server の名前を、その定義の名前にする）。Dock などから起動した host で、承認のダイアログを承認し、read だけの tool を1つ呼ぶ（モデルを呼ぶ。J4 の (h2)）。**【本物のコンテナ】【外向きを止めない】【MCP host】(W) を選ぶ場合（ユーザーが S3 で選んでよい）:** 定義から `[secrets]` の表と `[inject.headers]` の表を消す（token を持たない。送る token はない。設計メモ §15）。確かめられるのは、補った PATH の `docker` でコンテナが起動し、認証の要らない ready の確かめが通るところまで（`logs <名前>` の `hub is ready`）の部分の確かめで、`tools/list` は 401 で通らない（設計メモ J1）。どちらで行ったかを実測の欄に書く。以下は元の手順: **本物の host は、ユーザーが起動する。** `op://` のない定義（token はダミーか `env:`）の docker の server で行う（`op://` を使うと本物の `op` を呼ぶ道になり、PATH の確かめには要らない）。前提として、`docker` が、補う先（`/opt/homebrew/bin` か `/usr/local/bin`）にだけあり、GUI の host が relay に渡す元の PATH にはないことを、記録する（元の PATH をどう見たかも）。Dock などから起動した host で server を使い、docker の upstream が起動して tool が使えることで、relay が補った PATH の `docker` が使えたことを見る。relay は補った環境を hub に渡すので、ふつうの、relay が起動した hub の `hub.log` に `added directories at the end of PATH` の行は出ない（その行は、補う前の環境で起動された hub が足したときだけ）。端末から実行した `doctor` は、host の環境を見ない | 元の PATH に `docker` がなくても、docker の upstream が起動し、tool が使える | |
 | 60 | `hub.log` の量（README の D78） | 本物の host で、ふだんどおり使った後の `hub.log` の大きさを、`doctor` の `hub.log is <size>` で記録する（きれいに止まった key は `ps` に出ないので、`doctor` で読む。使った日数と、セッションの数も）。この確かめのために relay や `op` を動かさない | 回転を入れるか、入れるならどの形かを決める材料にする（README §12 の M4） | |
+
+## 7. M4 の立ち会いの回（S1、S2、S3）
+
+**この節と §8、§9 の手順は、誰も実行していない下書き（2026-12-16 に書いた。M3 の §6 と同じ扱い）。** 期待する行と終了コードは、設計メモ [design/m4-github-e2e.md](design/m4-github-e2e.md)（§3、§4、§5、§7、§11、§15）と、`scripts/manual/e2e/run.sh` とそのハーネス（`internal/e2e`）の文と照らして書いた。行う人（ユーザー）が、確かめながら直す。直したところは、オーケストレーターに知らせる。
+
+- 回は3つ。S1（1Password と E2E）と S2（Docker の前提）は、ユーザーが Mac の前にいるときに行う。S3（host とユーザーの確かめ）は、ユーザーだけが行い、何回かに分けてよい。**どの項目も、ちょうど1つの回に入れる**（任意の項目も。行わなければ、その行に「行わなかった」と書き、ほかの回に回さない。設計メモ §11）。
+- 順: S2 は、いつ行ってもよい（この手順書が main に入った後）。S1 は、P1、P2a、P2b とこの手順書が main に入った後。S3 は S1 の後。
+- どの回も、手順を実行するのはユーザー本人。エージェントは、準備と、記録の読み取り、文書への写しを受け持つ（J2）。
+- 結果は、各番号の行の実測の欄に、ユーザーが直接書くか、記録をオーケストレーターに渡す。どちらでも、次は書かない: 参照（`op://` の実際の文字列）、vault と item の名前、ホームのパス、ユーザー名、tool の答えの本文、生の `hub.log` と端末の出力（参照や `op` の文が出うる）。E2E リポジトリの名前と、issue と PR の番号は書いてよい（設計メモ §3.10）。
+
+### 7.1 回の前に用意するもの（ユーザー）
+
+| # | 用意するもの | どの回 | 手順と、確かめ方 |
+|---|---|---|---|
+| U1 | #53〜#56（§6）を行い、結果をオーケストレーターに渡す | S1 の前 | §6 の手順のまま（本物の `op`、Docker の upstream、host は使わない）。道具の関数の出力が期待と違えば、その行と一緒に知らせる（K10。#57 で使う前に、オーケストレーターが関数を直す） |
+| U2 | E2E 用の PAT（fine-grained） | S1 | Repository access は `kiyohara/mcp-repo-relay-e2e` だけ。権限は README §14.4 の推奨（Metadata: Read、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read。Contents: No access）。有効期限は 30〜90 日。値は 1Password の item だけに置く（ほかの場所に貼らない） |
+| U3 | 参照のファイル | S1（#57〜#59 の定義にも使う） | E2E 用の PAT の item の `op://` の参照を、1行だけ書いたファイル。**このリポジトリの作業ツリーの外**（ほかの worktree と、別の clone の中にも置かない。ハーネスが見るのは、`run.sh` を実行する作業ツリーの中でないことだけ）。エディタで作り、`chmod 600 <参照のファイル>`。symlink にしない（ハーネスが断る）。確かめ: `ls -l <参照のファイル>` の mode が `-rw-------`（`-r--------` も通る）で、持ち主が自分。`wc -l < <参照のファイル>` が `0` か `1`（終わりの改行は1つまで。`internal/e2e/reffile.go`）。中身を画面に出さない |
+| U4 | 照合用の 1Password の項目 | S1（§1） | §1 の「準備」のとおり（値は `github_pat_dummy`。本物の PAT の項目は使わない） |
+| U5 | image | S1、S2 | 【本物のコンテナ】ではない（pull だけ）。`docker pull ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6` と `docker pull golang:1.26.11`（どちらも合意済み。README §5.2）。`scripts/dev-doctor.sh` で、github-mcp-server の image が手元にあると出る |
+| U6 | `dev` コンテナの image と、Docker Desktop | S1、S2 | `scripts/dev-doctor.sh`（何も入れず、`op` も実行しない）が通る。`run.sh` は、起動のたびに `dev` コンテナで vet、lint、ビルドを行う |
+| U7 | 作業する checkout と端末 | S1 | main の最新を checkout したフォルダ（P2b の入った版）。S1 の `run.sh` は、全部同じ checkout から実行する（掃き出しは、その checkout の `bin/e2e-records/` の記録に依る）。`bin/e2e-records/` を消さない。端末のウィンドウを3つ（`run.sh`、2つ目、3つ目） |
+| U8 | S3 の前に決めること | S3 | #45、#46 の server の定義（§5 の「M4 の回への割り当て」の (a) か (b)）。#59 を (R) で行うか (W) で行うか。host の確認の未測定の回（フラグの回、全部の回など。[host-protocol-probe.md](host-protocol-probe.md) の §9）を測るか（K6）。#42〜#44 の別のユーザーのアカウントを作るか（ユーザーが作る）。Intel の Mac があるか（#36）。host から relay をどう呼ぶか（PATH に置くか、コミットしない設定に絶対パスを書くか。PATH に置くのはホストへのインストールなので、ユーザーが決める） |
+
+オーケストレーターが、S1 の前に行うこと: github-mcp-server v2.3.x の patch が出ていないかを確かめる（J9。security の修正でなければ v2.3.0 のまま）。
+
+### 7.2 S1: 1Password と E2E（見込み 2〜2.5 時間。任意の項目を除く）
+
+- **前提:** P1、P2a、P2b とこの手順書が main に入っている。`CLAUDE.md` に「立ち会いの回の例外」の文がある。§7.1 の U1〜U7。
+- **行うこと（順に）:**
+  1. **パスの下見:** `scripts/manual/e2e/run.sh --resolve-only --op-ref-file <参照のファイル>`（§8.3 の 1）。出た `op` と `docker` の絶対パスが、自分の 1Password CLI と Docker の CLI でなければ、ここで止める。
+  2. **【本物の op】** `op --version` の確かめ（D18）: 1 で出た `op` のフォルダを PATH の先頭にして `PATH="<1 で出た op のフォルダ>:$PATH" scripts/dev-doctor.sh --e2e`。`op` の行の版を書き留める（§1 の #3。承認のダイアログは出ない見込み）。
+  3. **【本物の op】** §1 の #1〜#12、#10a、#14、#15（端末。#14 と #15 は §1 の「M4（2026-12-16）」の箇条の形）。
+  4. **【本物の op】【本物のコンテナ】【外向きを止めない】形の照らし（E2E リポジトリを読むだけ。何も書かない）:** `run.sh --shapes-only --op-ref-file <参照のファイル>`（§8.3 の 2）。**形が合わなければ、5 と 6 は行わない。** 合わなかった行の分類（`summary.tsv`）をオーケストレーターに渡す（P6 で読み方を直す）。7、8 は、5 と 6 に依らないので行ってよい。
+  5. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】記録の型の1回目:** `run.sh --op-ref-file <参照のファイル> --pause-for-port --wait-idle --kill-upstream`（§8.3 の 3）。#13 と #16 は、この最初の起動で見る（§1 の「M4（2026-12-16）」の箇条）。追加の段で、#32 の github-mcp-server の port の持ち主（§3）、#52、#50 を見る。
+  6. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】権限の 403 があれば:** PAT の権限を変えて、`--only <組>` で2回目（§8.5）。想定外の失敗（`unexpected`）では、権限を変えない。
+  7. **【本物の op】【本物のコンテナ】【外向きを止めない】#57、#58:** §6 の「#57、#58 の準備（S1）」の後、表の行のとおり。
+  8. **【本物の op】【本物のコンテナ】【外向きを止めない】任意:** #31 の前景の形（SIGINT と終了コード 0。J12）、#30、#29（§2 の「#29〜#31 の手順（S1）」）。行わなければ、その行に「行わなかった」と書く。
+  9. **終わり:** 5、6 の後の `bin/e2e-records/` の記録をオーケストレーターに渡す（§8.8）。PAT の権限を変えたなら、元に戻すか、推奨に入れるかを決める（§8.5）。#57 の作業用のフォルダは `cleanup` で消す（§6 の「後始末」）。
+- **ユーザーが承認するもの:**
+  - `run.sh` の起動ごとの、パスとこの run が行うことの確かめ（`y`）。`--sweep-run`、`--settle`、`--settle-none` は、さらに1つずつ問いがある（§8.6）。
+  - E2E リポジトリへの write（5、6 と、要れば §8.6 の `--sweep-only` などの実行そのもの）。
+  - 1Password のダイアログ（数は推測）: 2 は 0。3 は 10 回前後（1Password の設定と版で変わる）。4 は 1。5 は 2（最初の hub と、`--kill-upstream` の後の hub。後片づけの relay が hub を起動し直したら、もう1回）。6 は組ごとの run に 1。7 は 2（`send` の最初の hub と、kill -9 の後の hub）と、#58 の2つ目で 1。8 は #31 で 1、#30 で 1、#29 で 1。合わせて、任意を除いて 15 回前後。
+  - PAT の権限の変更（6。GitHub の画面で、ユーザーが行う）。
+- **記録:** §1 の実測の欄（文の型と終了コード）。§1 の #13〜#16、§3 の #32 の4（持ち主）、§5 の #50、#52 の実測の欄（端末に出た固定の行を、§8.3 の 3 のとおり写す。記録のファイルには入らない）。`bin/e2e-records/<時刻>/` の `run.txt` と `summary.tsv`。#57、#58（と任意の #29〜#31）の実測の欄。承認のダイアログの回数（5 の終わりにハーネスが聞く）。
+- **失敗したときの戻し方:** §8.6（掃き出しが止まった、未回収、未解決の作成、行き止まり）と §8.7（異常な終わりで残るもの）。#57、#58 は §6 の「後始末」。PAT の権限を変えたまま終わらない。
+
+### 7.3 S2: Docker の前提（見込み 1〜1.5 時間。`op` なし、E2E リポジトリなし）
+
+- **前提:** この手順書が main に入っている。§7.1 の U5、U6。
+- **行うこと:** §2 の #17〜#28。§3 の #32、#33（Docker Desktop の列だけ。Linux の列は測らない。J8）。§3 の「#38 の手順（S2）」。どれも【本物のコンテナ】。
+- **ユーザーが承認するもの:** 回のはじめに1回、この回で動かす image（`golang:1.26.11`、github-mcp-server の image を `--network none` の namespace の中でだけ）と、この一覧の手順。1Password のダイアログは出ない。
+- **記録:** §2、§3 の実測の欄。#38 の結果（§3 の「#38 の手順」の 6）。
+- **失敗したときの戻し方:** §3 の「決まり」のとおり `docker rm -f mrr-port-check mrr-port-check2` と作業用のフォルダ。#38 は `docker rm -f mrr-exec-gms mrr-exec-iso` と `rm -rf "$X"`。残ったものは `docker ps -a --format '{{.ID}} {{.Names}}'` で名前を見て、自分が作ったもの（`mrr-` で始まる名前）だけを ID で消す。
+
+### 7.4 S3: host とユーザーの確かめ（何回かに分けてよい。見込み: 合わせて 4〜6 時間【推測。測っていない】と、終わりの数日の日々の利用）
+
+- **前提:** S1 が済んでいる（E2E 用の PAT で tool が通る）。P1 とこの手順書が main に入っている。§7.1 の U8 を決めてある。
+- **行うこと（どの順でもよい。1回に1つの host で）:**
+  - #34（§3 の「#34 の手順」）。#35（§3 の表。行の数だけ）。#36（Intel の Mac がなければ「確かめられない」と書く）。
+  - #37、#42〜#44（§4。別のユーザーのアカウント）。
+  - #45〜#49（§5。#45、#46 の定義は U8 で決めたもの）。
+  - #59（§6 の表の「M4 の手順」。(R) か (W)）。
+  - host の確認: [host-protocol-probe.md](host-protocol-probe.md) の §4.5、§4.6（cwd。サブフォルダ、worktree、GUI）。U8 で測ると決めた回（§4.7〜§4.9）。
+  - slapex での試し（§9）。
+  - **終わりの数日:** ふだんどおり使い、#51、#60 と `idle_timeout`（README §6.3）の材料を集める（この確かめのために relay や `op` を動かさない）。
+- **ユーザーが承認するもの:** 1Password のダイアログ（host から起動した最初の hub ごと。#34、#47、#48 の定義は `op` を呼ばない）。host の trust と承認（host の画面）。【MCP host】の行は、どれもユーザーが host を起動する。
+- **記録:** 各番号の行の実測の欄。probe の結果は [host-protocol-probe.md](host-protocol-probe.md) の §6（観測の結果だけ。probe の生の記録は、環境変数の名前の全部や `HOME` のパスを含むので写さない。設計メモ §7.1）。slapex の試しは §9 の表。
+- **失敗したときの戻し方:** host の設定は、どれもコミットしない使い捨てなので、消せば元に戻る。hub は、その repo で `mcp-repo-relay stop`（host が `XDG_STATE_HOME` を渡さないときは、§3 の「#34 の手順」の注意のとおり）。別のユーザーの回は §4 の「後始末」。
+
+## 8. E2E（`scripts/manual/e2e/run.sh`。S1）
+
+**誰も実行していない下書き**（§7 の頭と同じ）。フラグと端末の行は、PR #91（P2b）の `scripts/manual/e2e/run.sh` と `internal/e2e` の、`1ab0d9c` の時点のもの（この手順書を書いた時点で、PR #91 はまだ main に入っていない。入る前に名前が変わったら、この節を直す）。E2E の設計は、設計メモ §3。
+
+### 8.1 決まり
+
+- **実行するのはユーザー本人だけ**（J2）。端末から実行する（`run.sh` は stdin で問いを出すので、端末でないと何もせずに終わる）。エージェントは実行しない。
+- `run.sh` を実行すると、何をするかを出して `y` を待つ。`y` の後は、【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】（`--resolve-only` と `--help` を除く。`--shapes-only` は E2E リポジトリを読むだけで、書かない）。送る token は、参照のファイルの E2E 用の PAT だけ。merge はしない。`main` と `e2e-fixture` は変えない（PAT に Contents の権限がない）。
+- **起動のたびに、新しい一時の state home と、新しい hub が立つ。** `--resolve-only` と `--help` のほかは、どの起動でも承認のダイアログが1回出る（`--kill-upstream` では、もう1回）。
+- 起動のたびに、`dev` コンテナで vet と lint とビルドを行う（数分かかりうる）。
+- **同時に2つ走らせない。** S1 の `run.sh` は、全部同じ checkout から実行し、`bin/e2e-records/` を消さない（掃き出しと決着は、この記録に依る。設計メモ §3.9）。
+- relay の stderr と hub の行は、端末にだけ出る。端末の内容を、PR やコメントに貼らない（参照や `op` の文が出うる）。
+
+### 8.2 フラグ（PR #91 の本文の一覧）
+
+| フラグ | 意味 |
+|---|---|
+| `--op-ref-file <path>` | 必須。参照のファイル（§7.1 の U3）。ハーネスに渡るのはパスだけ |
+| `--help` | フラグを出して終わる。何もビルドせず、何も実行しない |
+| `--resolve-only` | ビルドし、run が使う `op` と `docker` の絶対パスを出して終わる（`op` と `docker` は実行しない） |
+| `--shapes-only` | 表の 1、1a と、2〜5 の読みだけ。何も書かない |
+| `--only <組>` | `read`、`actions`、`issue`、`pr`、`review`（`review` は `pr` も行う）。くり返してよい |
+| `--sweep-only` | 1、1a と掃き出し（表の 0）だけ。前の run が残したものを閉じる（書く。作らない） |
+| `--sweep-run <run id>` | 終わりの行のない run を、掃き出しの対象にしてよい（動いていないことを問われる）。くり返してよい。`--sweep-only` を含む |
+| `--settle <run id> <issue\|pr> <number>` | その run の、番号の分からない作成は `<number>` だった、と決着する。その後に掃き出し。`--sweep-only` を含む |
+| `--settle-none <run id> <issue\|pr>` | その run の、番号の分からない作成は、作られなかった、と決着する。その後に掃き出し。`--sweep-only` を含む |
+| `--keep` | ふつうに終わっても、一時のフォルダを消さない |
+| `--pause-for-port` | 追加の段: upstream のコンテナを出して、Enter を待つ（`docker port`、`lsof`） |
+| `--wait-idle` | 追加の段: 100 秒、要求を送らず、その後に `tools/list`（#52） |
+| `--kill-upstream` | 追加の段: upstream のコンテナを `docker kill` し、その後に `tools/list`（#50。承認がもう1回） |
+
+- run id は、印 `[mcp-repo-relay-e2e run <UTC の時刻>-<乱数>]` の `run ` と `]` の間（例: `20261216T120000Z-0a1b2c3d`）。
+- `--shapes-only` と `--sweep-only` には、`--only` と追加の段を付けない。`--settle` と `--settle-none` は、合わせて1つまで。
+
+### 8.3 順: `--resolve-only` → `--shapes-only` → 全体
+
+1. **パスの下見。** `scripts/manual/e2e/run.sh --resolve-only --op-ref-file <参照のファイル>`
+   - 合格: `The run would use (resolved with the PATH that the relay completes; nothing was run):` の後に `op:` と `docker:` の絶対パスが出て、`e2e-run: --resolve-only: nothing else is done. ...` で終わる。2つのパスが、自分の 1Password CLI と Docker の CLI であることを見る（違えば止める）。この結果は後の起動に引き継がれない（どの起動も、もう一度見せて `y` を待つ）。
+   - `op, docker, the reference file or the relay binary did not pass the checks (see above)` で終わったら、その上の固定の行を見て直す。参照のファイルの段なら `the reference file is not usable: <語>` で、語は `open`（ないか、symlink）、`not-regular`、`owner`、`mode`（0600 か 0400 でない）、`resolve`、`inside-worktree`、`read`、`not-one-line`、`form`（`op://` の参照の形でない）のどれか（`internal/e2e/reffile.go`）。
+2. **【本物の op】【本物のコンテナ】【外向きを止めない】形の照らし（何も書かない）。** E2E リポジトリは読むだけ。`scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`
+   - `y` の後、`approve the 1Password prompt now` が出たら承認する。終わりに、見たダイアログの数を聞かれたら、数を打つ。
+   - 合格（見込み）: `row 1 (tools/list): passed`、`--shapes-only: the read-only stage passed; the run ends before any write`、`verdict: success (record: <記録のフォルダ>)`、`cleanup: the hub is stopped and the temporary folders are removed`、`e2e-run: the test binary ended with 0`。
+   - **それ以外なら、全体の run（3）に進まない。** その記録の `summary.tsv` の、結果の欄が `ok` と `expected-rejection` でない行（行の番号、tool、メソッド、結果の分類、HTTP の3桁）を、オーケストレーターに渡す。端末に出た答えの文は渡さない。
+   - `--shapes-only` が見ないもの（PR #91 の本文）: issue と PR の同一性の欄（リポジトリ、branch、題）とページ分け、`list_pull_requests` の答えの形。これらは、全体の run の最初の作成で初めて読まれる（合わなかったときは §8.6 の (g)）。
+3. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】全体（記録の型の1回目）。** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --pause-for-port --wait-idle --kill-upstream`
+   - 始めに `temporary folder: <パス>`（と、短い socket の置き場所を使うときは `temporary folder for the socket: <パス>`）が出る。異常な終わりのときのため、控える。前の run の一時のフォルダが残っていれば、その一覧も出る（§8.7）。
+   - `approve the 1Password prompt now` の後: #13 と #16 を見てから承認する（§1 の「M4（2026-12-16）」の箇条）。
+   - 追加の段（作ったものの回収の後、hub の後片づけの前。この順）:
+     - `--pause-for-port: the upstream container is <名前>. In another terminal, run` の後、2つ目の端末で、出た2つのコマンド（`docker port <名前> 8082/tcp`、`lsof -nP -iTCP:<その port> -sTCP:LISTEN`）を実行し、COMMAND、PID、USER を §3 の #32 の 4 の行に書く。`Press Enter when done:` で Enter。
+     - `--wait-idle: no request for 100 s (#52)` の後、100 秒待つ。`--wait-idle: tools/list after the wait: answered (<ms> ms)` なら #52 は合格（`answered with an error` か `no answer (...)` なら、その固定の語を #52 の実測の欄に書く）。
+     - `--kill-upstream: killed <ID>; approve the 1Password prompt now ...` の後、承認する。`--kill-upstream: tools/list after the kill: answered (<ms> ms)` と `--kill-upstream: a new hub runs ...` なら #50 は合格。`not run: ...` の行（docker の context が違う、コンテナがちょうど1つでない）なら、#50 は未実施で、その固定の語を書く（記録のファイルには入らない）。`respawns` の数は、run の間に、2つ目の端末で `ps` を見て書いてよい（「1件増える」とは言い切らない）。
+   - 終わりに `How many 1Password approval dialogs did you see in this run? Type the number and Enter:` が出たら、この run で見たダイアログの数を打つ（期待は 2。後片づけの relay が hub を起動し直したら 3）。
+   - 結果: `verdict: <語> (record: <記録のフォルダ>)` と、`e2e-run: the test binary ended with <n>`。読み方は §8.4。
+
+### 8.4 結果の読み方
+
+| `verdict:` の語 | 意味（設計メモ §3.8） | 次にすること |
+|---|---|---|
+| `success` | 1 と 1a が合格し、作ったものの回収が全部確かめられ、表に `unexpected` と `permission-403` がない | 終了コードが 0 なら済み。0 でなければ、`FAIL: the cleanup could not be confirmed` か `FAIL: the run saw <n> hubs ...` の行を見る（§8.7） |
+| `permission-403` | 権限の 403 の行がある | §8.5 |
+| `failed` | 想定外の失敗（`unexpected`）の行がある | 権限は変えない。`summary.tsv` の `unexpected` の行（番号、tool、メソッド、HTTP の3桁）をオーケストレーターに渡す |
+| `stopped` | 1 か 1a が通らなかった、または掃き出しか同一性の確かめで止まった（止まったときは、write を1つもしていないか、止まった所までの回収を済ませている） | 端末に出た番号と印を見て §8.6 |
+| `unrecovered` | 作ったものの回収を確かめられなかったものがある | §8.6 の (a) |
+
+- `unfixable-403`（Checks の `get_check_runs` など。足せる権限がない）と `not-run`（依存で飛ばした、前提が整わない）は、それだけでは run を失敗にしない。数は `run.txt` にある。完了には数えない（J12）。
+- `the record of the run was not written whole: ...` が出たら、記録が欠けている。その記録のフォルダと、出た固定の行を、オーケストレーターに知らせる。
+
+### 8.5 権限の 403 のとき（設計メモ §3.8、J7、J12）
+
+1. その run の `summary.tsv` で、結果が `permission-403` の行の番号を見て、組を決める: 2 は `read`、3〜5 は `actions`、6〜10 と 23 は `issue`、11〜15 と 22 は `pr`、16〜21 は `review`。0（掃き出し）の 403 は、回収の失敗でもある（下の 4）。
+2. GitHub の画面で、E2E 用の PAT の権限を足す（fine-grained の token の編集の画面の Repository permissions。足すのは、その 403 に要る権限だけ。たとえば Contents: Read）。Contents: write、Actions: write、Administration、Secrets、Workflows は足さない（README §14.4）。権限を変えても token の値は変わらない見込み【推測】。変わったら、1Password の item を直してから進む。
+3. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --only <組>`（別の run。新しい hub と承認。組は自分の前提（作成、ラベル、pending の review）を作り直す）。
+4. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】** 掃き出しや回収の呼び出しの 403 で、閉じられなかったものが残ったら、権限を直した後に `run.sh --op-ref-file <参照のファイル> --sweep-only`。
+5. **終わりに、足した権限を外すか、推奨に入れるかを決める**（J12 の (q1)。入れるなら、P7 で README §14.4 と雛形の注記に入れる）。権限を変えたまま S1 を終えない。
+- `unfixable-403` の行は、やり直さない。`unexpected` の行では、権限を変えない（PAT を広げる根拠にならない）。
+
+### 8.6 掃き出しが止まったとき、未回収、未解決の作成
+
+E2E が自分で閉じるのは、この checkout の記録に保存した、終わった run の印と完全に同じ印を持つものだけ（設計メモ §3.9）。それ以外を見つけると、何も閉じずに止まり、`sweep: may not close <issue か PR と番号> (<理由の語>)` の行を、見つけたものの数だけ出し、`the sweep stopped: look at the items above on GitHub; see the steps of docs/manual-test.md (--sweep-run, --settle, --settle-none)` で終わる。どの場合も、E2E リポジトリの GitHub の画面で見て、ユーザーが決める。**PR は merge しない。`main` と `e2e-fixture` は変えない。**
+
+理由の語と、下の場合の対応（`internal/e2e/sweep.go`）:
+
+| 理由の語 | 意味 | 場合 |
+|---|---|---|
+| `no-marker` | 題が run の印で始まらない | (b) |
+| `unknown-marker` | 印が、この checkout の記録にない | (c) |
+| `run-not-ended` | その印の run に終わりの行がない | (d) |
+| `marker-search` | 番号の分からない作成の印で、ちょうど1件が見つからない | (e) |
+| `unverified`、`marker-mismatch`、`number-mismatch`、`kind-mismatch`、`recovery-unverified` | 読み直しで、E2E リポジトリのものと確かめられない、記録と印か番号が合わない、など | 同じ語が2回続けば (f)。作成の直後なら (g) |
+| `list-unreadable` | 一覧を終わりまで読めなかった | 時間をおいて `--sweep-only`（【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】）。続けば、その語をオーケストレーターに知らせる |
+| `records-unreadable`、`marker-reused`、`record-write`、`gate-closed` | 記録が読めない、2つの run が同じ印、記録に書けない、1 と 1a が通る前 | 何も閉じていない。その語と記録のフォルダをオーケストレーターに知らせる（記録のフォルダは消さない） |
+
+- **(a) 未回収（`verdict: unrecovered`）。** 端末に、未回収の番号が出る。**【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --sweep-only`（承認1回。記録から、ラベル、closed、pending の review なしの3つを読み直し、足りないものだけを直す）。それでも残れば、GitHub の画面で、その番号の issue か PR に `e2e` ラベルを付けて閉じる（pending の review があれば消す）。
+- **(b) 印のない、`e2e` ラベルの開いた issue か PR、または `e2e-fixture` を head にした開いた PR。** E2E が作ったものではない（別の人か、手で作ったもの）。使っている人がいないことを確かめてから、GitHub の画面で閉じるか、`e2e` ラベルを外すかを、ユーザーが決める。E2E は閉じない。
+- **(c) 記録にない印**（別の checkout か、別の Mac の run）。その run が動いていないことを確かめてから、GitHub の画面で `e2e` ラベルを付けて閉じる（E2E は閉じない）。
+- **(d) 終わりの行のない run の印**（2回目の Ctrl-C、SIGKILL、または、まだ動いている run）。どの端末でも `run.sh` が動いていないことを確かめる（`ps -axo pid,comm | grep -E 'e2e\.test$'` が何も出さない）。その後、**【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --sweep-run <run id>`。`Run <run id> has no end line. Have you confirmed that it is not running (no terminal runs it)? [y/N]` に `y`。
+- **(e) 未解決の作成**（作成の答えが失われた、読めなかった、など。記録の `run.txt` に `creating <issue|pr>` の行があり、その後に `created` か `notcreated` の行がない）。掃き出しが、印でちょうど1件見つければ、自分で番号を記録して回収する。0 件か2件以上で止まったときは、次のとおり決着する。
+  1. run id は、その記録のフォルダの `run.txt` の `marker` の行の印から読む。
+  2. GitHub の画面の検索で、題に印を含むものを、開いたものと閉じたものの両方で探す（例: `"mcp-repo-relay-e2e run <run id>" in:title` を `is:issue` と `is:pr` で。検索の反映は遅れうるので、数分おいて、もう一度見る）。
+  3. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】** ちょうど1件なら: `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --settle <run id> <issue|pr> <番号>`。`This settles: the <kind> #<番号> is the one that run <run id> made; ...` の後の `Is that right? [y/N]` に `y`。続く掃き出しが、同一性を確かめてから回収する。
+  4. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】画面で探して、1件もないと確かめたときだけ:** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --settle-none <run id> <issue|pr>`。`Have you looked at the E2E repository and confirmed that no <kind> with this marker was made? [y/N]` に `y`。確かめていなければ `y` を打たない。
+  5. 2件以上あるときは、決着の入口では直せない。番号と印をオーケストレーターに知らせる。
+- **(f) 行き止まり**（同じ番号の同一性の確かめで、掃き出しが毎回止まる。作成の答えの番号がずっと誤っている場合と、誤った番号に1回だけ合う読みが返った後の決着。PR #89 の本文の Known limits）。決着の入口では直せない。
+  1. GitHub の画面で、その run の印を持つ issue と PR を探し、開いているものがあれば、`e2e` ラベルを付けて閉じる。
+  2. その run の記録のフォルダを、記録の置き場所の外へ移す（消さない。オーケストレーターが後で見る）: `mkdir -p bin/e2e-records-aside`、続けて `mv bin/e2e-records/<その run の時刻> bin/e2e-records-aside/`。
+  3. 移したことと、run id、番号を、オーケストレーターに知らせる。
+- **(g) 最初の作成の後に、同一性の読みが合わない。** 端末に `row 6 (create the issue): the item is not one of this run that the session holds, confirmed in the E2E repository`（PR は `rows 11 and 12 (create and label the pull request): ...`）が出て、run は止まる。作ったものには何も書いていない（`e2e` ラベルが付いていないことがある）。`--shapes-only` は、この読み（同一性の欄）を見ないので、全体の run の最初の作成で初めて当たりうる（§8.3 の 2）。
+  1. GitHub の画面で、その run の印（端末の始めの方と、記録の `run.txt` の `marker` の行）を題に持つ issue（か PR）を探し、`e2e` ラベルを付けて閉じる（PR は merge しない）。
+  2. 次の run の掃き出しは、記録の番号を読み直して、同じ理由で止まりうる。止まったら (f) の 2、3（記録のフォルダを退ける）。
+  3. 読みの形の直しが要るので、`summary.tsv` と、出た固定の行をオーケストレーターに渡す。全体の run は、直った版が入るまで行わない。
+
+### 8.7 異常な終わりで残るもの
+
+- **1回目の Ctrl-C:** `interrupted: the run stops its calls, recovers what it made and stops the hub (Ctrl-C again ends at once, leaving them)` が出て、ハーネスが回収と後片づけを行ってから終わる。**2回目の Ctrl-C** はすぐに終わり、issue と PR、hub、コンテナ、一時のフォルダが残りうる（記録に終わりの行が残らない）。
+- **後片づけを確かめられなかったとき:** `cleanup: not confirmed (...). Left the temporary folders: <パス>` と、README §7 の「残った upstream」の手順で止めてから `rm -rf <パス>` で消す案内が出る。手順（下書き）:
+  1. hub を止める: 一時のフォルダの `s` が state home、`r` が repo root、`t` が relay の TMPDIR（`internal/e2e/run_e2e_test.go` の `makeTemp`）。`TMPDIR=<一時のフォルダ>/t XDG_STATE_HOME=<一時のフォルダ>/s bin/mcp-repo-relay stop github --root <一時のフォルダ>/r; echo "exit=$?"`（`stopped: ...` か `not running: ...`）。短い socket の置き場所（`temporary folder for the socket:`）が出た run では、`TMPDIR=` を、その置き場所にする。
+  2. コンテナ: `docker ps -a --filter label=mcp-repo-relay.server --format '{{.ID}} {{.Names}} {{.Label "mcp-repo-relay.key"}}'` で残ったものを見て、その run の key（1 と同じ前置きで `bin/mcp-repo-relay ps` を打つと出る）のものだけを、ID で `docker rm -f <ID>`。
+  3. どちらも済んでから、`rm -rf <パス>`（出たパスの全部）。
+  4. E2E リポジトリに残ったものは、次の run の掃き出しか、`--sweep-only`、`--sweep-run`（§8.6 の (d)）で直す。
+- 次の run は、前の run の一時のフォルダが残っていれば、`a temporary folder of an earlier run is still there: <パス> ...` を出す。上の 1〜3 で片づける。
+- `--keep` を付けた run は、ふつうに終わっても一時のフォルダを残す（`cleanup: the hub is stopped; the temporary folders are kept: ...`）。中に参照の入った `github.toml` と生の `hub.log` があるので、見終わったら `rm -rf` で消す。中身を貼らない。
+
+### 8.8 記録と、オーケストレーターに渡してよいもの
+
+- 記録は `bin/e2e-records/<UTC の時刻>/` の `run.txt` と `summary.tsv`（`bin/` は gitignore 済み）。どちらも、ハーネスが許した欄（固定の語、数、時間、番号、run の印、版の文字列）だけでできている（設計メモ §3.10）。**この2つのファイルは、そのままオーケストレーターに渡してよい**（`summary.tsv` の表と、`run.txt` の版、数、合否、時間は、PR やコメントに書いてよい。設計メモ §3.10）。
+- 渡さないもの: 端末の出力（relay の stderr、hub の行、答えの文）、一時のフォルダの中身（参照の入った `github.toml`、生の `hub.log`）、参照のファイル、vault と item の名前、ホームのパス。
+- 記録のファイルに入らないもの（端末にだけ出る）: 追加の段の結果（#32 の持ち主、#52、#50。§8.3 の 3 のとおり、固定の行を、この手順書の実測の欄に写す）、`--kill-upstream` の未実施。
+
+## 9. slapex での試し（S3。設計メモ §7.2、J4）
+
+**誰も実行していない下書き**（§7 の頭と同じ）。【本物の op】【本物のコンテナ】【外向きを止めない】【MCP host】。
+
+- **何を確かめるか（J4 の F3 と (h2)）:** slapex の worktree で、コミットしない設定で relay の `github` の server を足し、各 host（Claude Code、Codex、Cursor（IDE）、cursor-agent）から、PR、issue、CI の **read** ができること。host からは write しない（write の通り方は、S1 の E2E で確かめた）。slapex へのコミットは、M5 の後（README §13）。slapex に既にある GitHub の server の設定は、そのまま残す（消さない、書き換えない）。
+- **token と、読む相手:** `CLAUDE.md` の「立ち会いの回の例外」は、外向きを止めずに本物の image に送る token を、E2E 用の PAT だけとしている。それで、この試しの定義の参照は、E2E 用の PAT の参照にする（§7.1 の U3 と同じ）。E2E 用の PAT が読めるのは E2E リポジトリだけなので、host から読む相手は、E2E リポジトリ（`kiyohara/mcp-repo-relay-e2e`）の PR、issue、Actions の run。**slapex のリポジトリそのものを読む形（slapex で使っている別の PAT）で試すかは、未決**（`CLAUDE.md` の例外の外。オーケストレーターがユーザーに聞く）。
+- **書かないもの:** slapex の中の名前（組織、リポジトリ、パス、ファイル、server 名）を、この手順書、PR、コメントに書かない。結果は、下の表の、host ごとの「できた / できなかった」と、host の版だけ。
+
+1. relay を、host から呼べるようにする（§7.1 の U8 で決めた形。PATH に置くか、コミットしない host の設定に `bin/mcp-repo-relay` の絶対パスを書く）。
+2. slapex の worktree（ユーザーが選ぶ）で、`mcp-repo-relay init github` を実行する（`.config/mcp-repo-relay/github.toml.example` ができる）。`github.toml.example` を `github.toml` に写し、`chmod 600`、端末のエディタで placeholder を E2E 用の PAT の参照に置き換える（§6 の「#57、#58 の準備（S1）」の 3 と同じやり方）。
+3. **コミットしないことを確かめる:** `git status --short` に、`.config/mcp-repo-relay/` と、足した host の設定が出たら、コミットしない形にする（host の user scope の設定を使う、`.git/info/exclude` に足す、など。どれにするかは、ユーザーが決める）。終わるまで、`git add` しない。
+4. host の設定に、`github` の server（`command` は relay、`args` は `["github"]`。README §5.1 の形）を、コミットしない形で足す。Codex は `startup_timeout_sec = 150` 以上にする（relay の待ちは docker で最大 140 秒。設計メモ §7.2。既にある設定の値は写さない）。Codex の tool の待ち（`tool_timeout_sec`）で `get_job_logs` が足りるかも見る【推測】。
+5. **【本物の op】【本物のコンテナ】【外向きを止めない】【MCP host】** host ごとに: host を起動し（host-protocol-probe.md の §4.1〜§4.4 の起動のしかた）、最初の hub の承認のダイアログを承認する。host に、E2E リポジトリの PR の一覧、issue を1つ読むこと、Actions の run の一覧を頼む（モデルを呼ぶ。read だけの tool。`issue_write`、`create_pull_request` など write の tool を呼ばせない）。2つ目の host は、動いている hub を使い、承認が出ない見込み（#45 の材料。state dir が分かれれば、承認は2回）。
+6. 終わったら: 足した host の設定と `github.toml` を消す（`git status --short` が元に戻る）。hub は、その worktree で `mcp-repo-relay stop github`。
+
+| host（版） | PR の read | issue の read | CI（Actions）の read | 承認の数、気づいたこと（slapex の中の名前は書かない） |
+|---|---|---|---|---|
+| Claude Code | | | | |
+| Codex | | | | |
+| Cursor（IDE） | | | | |
+| cursor-agent | | | | |
