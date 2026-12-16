@@ -66,6 +66,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
     - **ほかの決め:** 呼び出しごとの期限を足す（120 秒ほど。来たら「答えがない」）。`--only` のときも、write の前に、いつも、tool の一覧、probe、形の照らしを通す。artifact の id 1 → 404 は、形の門に入れず、ふつうの行として記録する。relay を別の process group にする、`ShortTempDir`、relay が起動しなかった回の終わりの行は、そのままでよい。
     - `run.sh` のフラグ（P4 の材料）: `--op-ref-file <path>`（必須）、`--help`、`--resolve-only`、`--shapes-only`、`--only <read|actions|issue|pr|review>`、`--sweep-only`、`--sweep-run <run id>`、`--settle <run id> <issue|pr> <number>`、`--settle-none <run id> <issue|pr>`、`--keep`、`--pause-for-port`、`--wait-idle`、`--kill-upstream`。
     - 同じ作者（`a5e7f9dea23479df4`）に頼んだ。直しの後、Codex のレビュー。
+  - **P4（手順書）を始めた（2026-12-16 の 10:16）:** ワーカー `afe534314068f0e36`、ブランチ `m4-manual-steps`、依頼文 `.git/orch-notes/briefs/M4-P4.md`。`docs/manual-test.md`（S1〜S3 の回ごとの手順、`run.sh` の使い方（`--resolve-only` → `--shapes-only` → 全体）、掃き出しが止まったときと未解決の決着の手順、メモ §15 の案、#34、slapex の試し）、`docs/test-doubles.md` §2.3 の1文、K6（host の確認のスクリプトの、特定できる直しだけ）。K10（§6 の helper）は、ユーザーの #53〜#56 の結果がまだないので、直さない。**ワーカーは、手順を1つも実行しない。** `run.sh` のフラグは PR #91 の本文から引く（PR #91 の直しで名前が変わったら、知らせる）。
   - **この後:** P2b が届いたら、Codex のレビュー（走らせられないコードなので、読んで確かめる比重が大きい）。P4（手順書。P2b の `run.sh` のフラグの一覧の後。K6、K10、#34、S1 の最初の読むだけの段、未解決の決着の手順を含む）。運用コマンドの SIGPIPE と `--root` の案内の候補は、P4 と並行の小さな PR にするかを、P2b の後に決める。その後、立ち会いの回 S2、S1 をユーザーにお願いする（その前に、ユーザーが #53〜#56 を行う）。
 - **メモに足す注（オーケストレーター。まだ。小さな文書の PR にまとめる）:** `init`（§2.2 の開き方、§2.1 の終了コード、守る範囲、SIGPIPE と `--root` の候補）。E2E（作成の決まりと未解決の決着、守る相手と害の上限、S1 の最初の「読むだけで形を照らす段」）。PR #89 の形が固まってから書く。
 
