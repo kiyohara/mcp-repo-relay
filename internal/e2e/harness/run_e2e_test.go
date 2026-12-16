@@ -298,6 +298,7 @@ func (r *liveRun) run() {
 		logBytes := r.hubLogBytes()
 		checks := r.cleanup()
 		r.report(checks)
+		r.extrasNotRun(d)
 		verdict, ferr := d.Finish(Result{}, r.versions, e2e.Counts{Approvals: -1, Hubs: len(r.hubs), HubLogBytes: logBytes}, checks.Class(r.cfg.Plan.Keep), e2e.EndInterrupted)
 		say("verdict: %s (record: %s)", verdict, d.RecordDir())
 		if ferr != nil {
@@ -563,6 +564,22 @@ func (r *liveRun) extras(ctx context.Context, d *Driver) {
 	}
 	if r.cfg.Plan.KillUpstream {
 		record(e2e.ExtraKillUpstream, r.killUpstream(ctx))
+	}
+}
+
+// extrasNotRun records the extras that the flags asked for as not run: the
+// relays did not start, and the extra stage was not reached.
+func (r *liveRun) extrasNotRun(d *Driver) {
+	for _, x := range []struct {
+		asked bool
+		e     e2e.Extra
+	}{{r.cfg.Plan.PauseForPort, e2e.ExtraPauseForPort}, {r.cfg.Plan.WaitIdle, e2e.ExtraWaitIdle}, {r.cfg.Plan.KillUpstream, e2e.ExtraKillUpstream}} {
+		if !x.asked {
+			continue
+		}
+		if err := d.RecordExtra(x.e, e2e.ExtraNotRun); err != nil {
+			say("the record could not take the result of the extra %s: %s", x.e, fixedError(err))
+		}
 	}
 }
 
