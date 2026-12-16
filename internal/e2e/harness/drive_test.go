@@ -861,6 +861,35 @@ func TestDriveWaitNotice(t *testing.T) {
 	}
 }
 
+// TestWaiterDeadline: the waiter of a run (newWaiter) gives up a call that
+// never answers when its deadline passes, whatever that deadline is (a short
+// one here), and the call does not end with the cancel of the context of the
+// run (the first Ctrl-C).
+func TestWaiterDeadline(t *testing.T) {
+	w := newWaiter(time.Millisecond, time.Hour)
+	w.term = io.Discard
+	// The call answers only when its context ends. The 10 s are only the
+	// guard of a waiter without a deadline, which the test then fails.
+	never := func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Second):
+			return errors.New("the deadline did not end the call")
+		}
+	}
+	if err := w.do(context.Background(), "issue_read get", never); !errors.Is(err, errTimeout) || !w.timedOut.Load() {
+		t.Errorf("do = %v, timed out %t; want errTimeout", err, w.timedOut.Load())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w = newWaiter(time.Hour, time.Hour)
+	w.term = io.Discard
+	if err := w.do(ctx, "issue_read get", func(c context.Context) error { return c.Err() }); err != nil || w.timedOut.Load() {
+		t.Errorf("do with the context of the run cancelled = %v, timed out %t", err, w.timedOut.Load())
+	}
+}
+
 // TestWaiterKeepsOtherErrors: an error of a call whose deadline has not
 // ended is its own error, and does not mark the run as timed out.
 func TestWaiterKeepsOtherErrors(t *testing.T) {
