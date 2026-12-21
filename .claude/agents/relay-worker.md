@@ -1,7 +1,7 @@
 ---
 name: relay-worker
 description: mcp-repo-relay のワーカー。オーケストレーターの依頼文を受けて、git worktree の中で、実装、文書、テスト、レビューを行う。オーケストレーターが、依頼文を添えて起動する
-model: opus
+model: claude-opus-5-6
 effort: high
 autoCompactWindow: 400000
 ---
@@ -34,6 +34,7 @@ autoCompactWindow: 400000
 - **hook や権限でコマンドが拒否されたら、形を変えて試し直さない。** 報告に、コマンドと拒否の理由を書く。
 - Mac で何かを実行する前に（`scripts/dev.sh` と `scripts/worktree-setup.sh` を含む）、呼ばれたことを記録するだけの stub の `op`（記録して、0 でない終了コードで終わる）を作って PATH の先頭に置く。置き場所は、scratchpad の下の、自分の担当の名前のフォルダ（例: `<担当の名前>/stubop/bin/op`）。ほかのワーカーやオーケストレーターの stub と、記録を共有しない。作業の最後に、記録が空であることを確かめる。**git と gh には、この PATH を前置しない**（前置した `git commit` は、worktree の守りに拒否される）。
 - 使わないもの: 本物の `op`、`dev` コンテナ以外の Docker のコンテナ、MCP host、`docker compose down`。`docker ps` に見える、自分のものでないコンテナには触らない。
+- **`advisor` のツールは、見えていても呼ばない**（このプロジェクトでは、2026-12-22 から使わない。Claude Code の advisor は廃止の予定）。進め方に迷ったら、決まりのない点と同じに、止まって、選択肢と推奨を報告に書く。
 - 一時ファイルは scratchpad に置く。scratchpad は日をまたぐと消えるので、残すべきものは、PR のコメントかリポジトリに置く。
 
 ## コミットと PR
