@@ -55,6 +55,13 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
   - **切り替えの前に調べたこと（どれも、止める理由は見つからなかった）:** 全履歴（PR の head 93 本を含む 752 コミット）と、PR 93 本の本文とコメント 135 件に、token の形の文字列は `github_pat_dummy` などの試験用の値だけ。`op://` の参照は、例示とテスト用の値だけ（照合用の項目の参照は、手順書に載せる前提のもの）。ユーザーのホームのパスと、メールアドレスは、本文にない。コミットの作者のアドレスは、public の slapex と同じもの。Actions の secret と変数はない。workflow は `pull_request` と `push` だけで、runner は GitHub のもの。tag、release、issue はない。
   - **public になったもの:** 全履歴、全 PR とコメント、過去の Actions の実行ログ、`progress.md`。E2E リポジトリ（`kiyohara/mcp-repo-relay-e2e`）は private のまま（変えていない）。
   - **残っていること（ユーザーに伝えた。GitHub の設定変更と方針は、ユーザーの確認が要る）:** (1) ライセンスのファイルがない（このままだと、読めるが、使う権利は与えていない状態）。(2) ~~secret scanning と push protection が無効~~ → **有効にした**（2026-12-22。ユーザーの確認「有効にする」。`gh api -X PATCH` で、`secret_scanning` と `secret_scanning_push_protection` を enabled に。読み直して確かめた）。(3) main に branch protection がない。fork からの PR の workflow は、初めての人の分は承認が要る設定（既定）。(4) `progress.md` だけの push でも CI が走る（`paths-ignore` を入れるかは、CI の workflow の変更なので確認が要る）。(5) README の公開に関わる文の見直しは、P7 で。レポートの役の表も合わせた。
+- **2026-12-22: ユーザーが、目標を1つ述べた。採用したアーキテクチャに関する知見を、技術コミュニティに還元する**（meetup などでの発表。「こういう仕組みを使って実装をしたのだ」と説明したい）。**そのため、関連するリポジトリは、第三者が参照できる状態にしておきたい。** README への反映は、P7 で（README は仕様書なので、文面はユーザーに見せてから）。
+- **2026-12-22: E2E リポジトリも public にするか（ユーザーの問い。まだ決まっていない。変えていない）。** オーケストレーターが調べたこと:
+  - 中身に漏れはない（コミット2つ、README、echo だけの workflow、`e2e-fixture` の1行。issue と PR は、まだ1つもない。Actions の secret はない）。
+  - **README §14.4 は「private」と書いているが、private であることを理由にした判断は、README §10 にも設計メモにもない**（D11 の理由は、本体の履歴を汚さないことと、token が漏れたときの影響を限ること）。
+  - **ただし、`internal/e2e` は、「このリポジトリに書き込むのは自分たちだけ」を暗黙の前提にしている。** だれが作ったかを確かめる処理はない（`doc.go` の「守る相手」は、server の答え、crash、呼び手の誤り。ほかの人の書き込みは入っていない）。public にすると、だれでも issue、コメント、fork からの PR を作れる。一覧と検索に他人のものが混ざる（ページ分けは Known limits）、見えている印をまねた題の issue を作られる、E2E の PR に他人の review が付く、が起こりうる。害は、E2E の判定が乱れることと、fixture のリポジトリの中の誤った close まで（PAT の範囲は変わらない）。
+  - **手当て: GitHub の interaction limits**（リポジトリごと。`collaborators_only`。最長 6 か月で、切れる前に掛け直す。private のリポジトリには設定できないので、public にした直後に掛ける）。これで、読めるのはだれでも、書けるのは自分だけ、になる。
+  - **オーケストレーターの推奨: public にして、すぐ interaction limits を掛ける。** README §14.4 の「private」と、`doc.go` の前提の1文は、P7 か小さな PR で直す。
 
 
 ### 再開の後（2026-12-16）
