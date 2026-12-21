@@ -366,12 +366,15 @@ if [ "${kill_upstream}" = 1 ]; then
   echo "    1Password asks for one more approval" >&2
 fi
 echo "  - gives up a request that gets no answer within 120 s. The waits for your 1Password approval" >&2
-echo "    have no deadline (Ctrl-C ends them): the start of each relay" >&2
 if [ "${kill_upstream}" = 1 ]; then
-  echo "    and tools/list after the kill of --kill-upstream" >&2
+  echo "    have no deadline (Ctrl-C ends them): the start of each relay, and tools/list after the" >&2
+  echo "    kill of --kill-upstream." >&2
+else
+  echo "    have no deadline (Ctrl-C ends them): the start of each relay." >&2
 fi
-echo "    A new relay for the recovery (when relay A has ended or gives no answer) waits on after" >&2
-echo "    the first Ctrl-C; a second one ends the run at once and leaves what it made" >&2
+echo "    One start is different: the new relay that the recovery starts when relay A has ended or" >&2
+echo "    gives no answer. The first Ctrl-C does not end that wait. A second one does, and it ends" >&2
+echo "    the whole run at once: what the run made stays open" >&2
 echo "  - makes its temporary folder in ${user_tmp} (mrr-e2e-*) and, when the socket path of the" >&2
 echo "    hub would be too long there, one more below /tmp (/tmp/mrr-e2e-*)" >&2
 if [ "${keep}" = 1 ]; then
