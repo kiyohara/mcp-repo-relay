@@ -54,7 +54,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 - **2026-12-22: リポジトリを public にした（ユーザーの指示。GitHub Actions の利用枠が上限に近く、public なら標準の runner が無料になるため。「現段階で public にすることにデメリットはないと考えている。切り替えてほしい」）。** `gh repo edit --visibility public`。認証なしで読めることを確かめた。
   - **切り替えの前に調べたこと（どれも、止める理由は見つからなかった）:** 全履歴（PR の head 93 本を含む 752 コミット）と、PR 93 本の本文とコメント 135 件に、token の形の文字列は `github_pat_dummy` などの試験用の値だけ。`op://` の参照は、例示とテスト用の値だけ（照合用の項目の参照は、手順書に載せる前提のもの）。ユーザーのホームのパスと、メールアドレスは、本文にない。コミットの作者のアドレスは、public の slapex と同じもの。Actions の secret と変数はない。workflow は `pull_request` と `push` だけで、runner は GitHub のもの。tag、release、issue はない。
   - **public になったもの:** 全履歴、全 PR とコメント、過去の Actions の実行ログ、`progress.md`。E2E リポジトリ（`kiyohara/mcp-repo-relay-e2e`）は private のまま（変えていない）。
-  - **残っていること（ユーザーに伝えた。GitHub の設定変更と方針は、ユーザーの確認が要る）:** (1) ライセンスのファイルがない（このままだと、読めるが、使う権利は与えていない状態）。(2) secret scanning と push protection が無効（public では無料）。(3) main に branch protection がない。fork からの PR の workflow は、初めての人の分は承認が要る設定（既定）。(4) `progress.md` だけの push でも CI が走る（`paths-ignore` を入れるかは、CI の workflow の変更なので確認が要る）。(5) README の公開に関わる文の見直しは、P7 で。レポートの役の表も合わせた。
+  - **残っていること（ユーザーに伝えた。GitHub の設定変更と方針は、ユーザーの確認が要る）:** (1) ライセンスのファイルがない（このままだと、読めるが、使う権利は与えていない状態）。(2) ~~secret scanning と push protection が無効~~ → **有効にした**（2026-12-22。ユーザーの確認「有効にする」。`gh api -X PATCH` で、`secret_scanning` と `secret_scanning_push_protection` を enabled に。読み直して確かめた）。(3) main に branch protection がない。fork からの PR の workflow は、初めての人の分は承認が要る設定（既定）。(4) `progress.md` だけの push でも CI が走る（`paths-ignore` を入れるかは、CI の workflow の変更なので確認が要る）。(5) README の公開に関わる文の見直しは、P7 で。レポートの役の表も合わせた。
 
 
 ### 再開の後（2026-12-16）
