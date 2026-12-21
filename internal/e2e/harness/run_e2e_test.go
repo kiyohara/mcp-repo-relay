@@ -166,7 +166,9 @@ type liveRun struct {
 	key      string
 	versions e2e.Versions
 
-	relays []*relayProc
+	// relays are the relays whose process was started, each from before its
+	// initialize; ra is relay A, once it answered its initialize.
+	relays startedRelays
 	ra     *relayProc
 	// hubs are the pids of the hubs that the run saw; killed is the
 	// container that --kill-upstream killed.
@@ -295,16 +297,15 @@ func (r *liveRun) run() {
 		}
 	}()
 	d.Recovery = func() e2e.Caller {
-		if r.ra == nil || !r.ra.ended() {
+		if r.ra == nil || (!r.ra.ended() && r.ra.client.Usable()) {
 			return nil
 		}
-		say("relay A has ended; a new relay is started for the recovery (approve the 1Password prompt if one opens)")
-		rd, err := startRelay(context.Background(), r.bin, r.root, r.env)
+		say("relay A has ended, or gives no answer any more; a new relay is started for the recovery (approve the 1Password prompt if one opens)")
+		rd, err := r.launch(context.Background())
 		if err != nil {
 			say("the relay for the recovery did not start: %s", fixedClientError(err))
 			return nil
 		}
-		r.relays = append(r.relays, rd)
 		return rd.client
 	}
 
@@ -315,21 +316,19 @@ func (r *liveRun) run() {
 	res := d.Run(ctx, context.Background())
 
 	hubs := r.checkHubAtEnd()
-	if len(r.cfg.Plan.Extras()) > 0 {
-		if err := d.Stage(e2e.StageExtras); err != nil {
-			say("the record could not take the stage extras")
-		}
-		if d.ExtrasAllowed(ctx, res) {
-			r.extras(ctx, d)
-		} else {
-			d.ExtrasNotRun()
-		}
-	}
+	// The guards and the order of the extra stage are RunExtras's.
+	d.RunExtras(ctx, res, r.extraHooks())
 	approvals := -1
 	if line, ok := r.prompt.Ask(ctx, "How many 1Password approval dialogs did you see in this run? Type the number and Enter: "); ok {
 		approvals = ParseCount(line)
 	}
-	r.fails(ending.End(res, approvals, hubs, ctx.Err() != nil))
+	r.fails(ending.End(ctx, res, approvals, hubs))
+}
+
+// launch starts a relay on the hub of the run, on the list of the started
+// ones before its initialize (launchRelay).
+func (r *liveRun) launch(ctx context.Context) (*relayProc, error) {
+	return launchRelay(ctx, &r.relays, func() (*relayProc, error) { return startRelay(r.bin, r.root, r.env) })
 }
 
 // fails writes what fails the run, and fails the test when anything does.
@@ -408,15 +407,16 @@ func (r *liveRun) makeTemp(userTmp string) {
 // startRelays starts relay A (the hub and its approval), then B and C, checks
 // that they share one hub, and sets them into la, lb and lc. It returns false
 // when a relay did not start or the hub was not one: then nothing was called.
+// Every relay whose process was started is on r.relays, whatever became of
+// its initialize: the cleanup ends it.
 func (r *liveRun) startRelays(ctx context.Context, la, lb, lc *lateRelay) bool {
 	say("approve the 1Password prompt now")
-	ra, err := startRelay(ctx, r.bin, r.root, r.env)
+	ra, err := r.launch(ctx)
 	if err != nil {
 		say("relay A did not start: %s", fixedClientError(err))
 		return false
 	}
 	r.ra = ra
-	r.relays = append(r.relays, ra)
 	first, err := r.readHub(ctx)
 	if err != nil || first.Problem() != "" {
 		say("the hub after relay A is not one hub of the key: %s", hubProblem(first, err))
@@ -425,13 +425,7 @@ func (r *liveRun) startRelays(ctx context.Context, la, lb, lc *lateRelay) bool {
 	r.firstHub = first
 	var rb, rc *relayProc
 	var errB, errC error
-	both(func() { rb, errB = startRelay(ctx, r.bin, r.root, r.env) },
-		func() { rc, errC = startRelay(ctx, r.bin, r.root, r.env) })
-	for _, p := range []*relayProc{rb, rc} {
-		if p != nil {
-			r.relays = append(r.relays, p)
-		}
-	}
+	both(func() { rb, errB = r.launch(ctx) }, func() { rc, errC = r.launch(ctx) })
 	if errB != nil || errC != nil {
 		say("relay B or C did not start: %s / %s", fixedClientError(errB), fixedClientError(errC))
 		return false
@@ -549,25 +543,21 @@ func health(ctx context.Context, path string) (hub.Health, error) {
 // errHealth: the health of the hub is not an answer of a hub that is ok.
 var errHealth = errors.New("the health of the hub is not ok")
 
-// extras runs the extra stage (§3.7), in its order: the port of the
-// upstream, the idle wait (#52), and the kill of the upstream (#50). The
-// details go to the terminal; the result of each extra that the flags asked
-// for goes to the record (Session.RecordExtra: passed, failed or not-run).
-// They are not part of the verdict, nor of the exit code.
-func (r *liveRun) extras(ctx context.Context, d *Driver) {
-	record := func(e e2e.Extra, res e2e.ExtraResult) {
-		if err := d.RecordExtra(e, res); err != nil {
-			say("the record could not take the result of the extra %s: %s", e, fixedError(err))
-		}
-	}
-	if r.cfg.Plan.PauseForPort {
-		record(e2e.ExtraPauseForPort, r.pauseForPort(ctx))
-	}
-	if r.cfg.Plan.WaitIdle {
-		record(e2e.ExtraWaitIdle, r.waitIdle(ctx))
-	}
-	if r.cfg.Plan.KillUpstream {
-		record(e2e.ExtraKillUpstream, r.killUpstream(ctx))
+// extraHooks are the steps of the extra stage (§3.7) that read the hub, run
+// docker or ask the user: the port of the upstream, the idle wait (#52), and
+// the kill of the upstream (#50). Their order, their guards, tools/list and
+// the results in the record are extras.go's.
+func (r *liveRun) extraHooks() ExtraHooks {
+	var before HubView
+	return ExtraHooks{
+		PauseForPort: r.pauseForPort,
+		Idle:         idle,
+		Kill: func(ctx context.Context) e2e.ExtraResult {
+			var res e2e.ExtraResult
+			before, res = r.killUpstream(ctx)
+			return res
+		},
+		NewHub: func(ctx context.Context) bool { return r.newHub(ctx, before) },
 	}
 }
 
@@ -575,9 +565,6 @@ func (r *liveRun) extras(ctx context.Context, d *Driver) {
 // looks at its port (§3.7). What the user sees is not checked: passed only
 // says that the pause was made.
 func (r *liveRun) pauseForPort(ctx context.Context) e2e.ExtraResult {
-	if ctx.Err() != nil {
-		return e2e.ExtraNotRun
-	}
 	v, err := r.readHub(ctx)
 	if err != nil || !ValidContainerName(v.Container) {
 		say("--pause-for-port: the container of the hub could not be read; not run")
@@ -592,48 +579,23 @@ func (r *liveRun) pauseForPort(ctx context.Context) e2e.ExtraResult {
 	return e2e.ExtraPassed
 }
 
-// waitIdle is #52 (§3.7): no request for 100 s, then tools/list through
-// relay A, which passes when it is answered within CallTimeout.
-func (r *liveRun) waitIdle(ctx context.Context) e2e.ExtraResult {
-	if ctx.Err() != nil {
-		return e2e.ExtraNotRun
-	}
-	say("--wait-idle: no request for 100 s (#52)")
+// idle is the wait of #52 (§3.7): 100 s without a request; false when ctx
+// ended first.
+func idle(ctx context.Context) bool {
 	select {
 	case <-time.After(100 * time.Second):
+		return true
 	case <-ctx.Done():
-		return e2e.ExtraNotRun
+		return false
 	}
-	start := time.Now()
-	lctx, cancel := context.WithTimeout(ctx, CallTimeout)
-	defer cancel()
-	_, err := r.ra.client.ListTools(lctx)
-	say("--wait-idle: tools/list after the wait: %s (%d ms)", answerWord(err), time.Since(start).Milliseconds())
-	if err != nil {
-		return e2e.ExtraFailed
-	}
-	return e2e.ExtraPassed
 }
 
-// answerWord is the fixed word of the result of a request of the extra
-// stage.
-func answerWord(err error) string {
-	switch {
-	case err == nil:
-		return "answered"
-	case errors.Is(err, errRPC):
-		return "answered with an error"
-	}
-	return "no answer (" + fixedClientError(err) + ")"
-}
-
-// killUpstream is #50 (§3.7): it kills the upstream container of the hub,
-// chosen by the name in meta.json and the key label, only when the docker
-// context of the harness is the one of the user's shell and exactly one
-// container, with its whole id, the name and the key label, matches (G-1);
-// then relay A sends tools/list, and the relay starts the hub again (one more
-// approval). It passes when tools/list is answered and a new hub of the key
-// runs.
+// killUpstream is the kill of #50 (§3.7): it kills the upstream container of
+// the hub, chosen by the name in meta.json and the key label, only when the
+// docker context of the harness is the one of the user's shell and exactly
+// one container, with its whole id, the name and the key label, matches
+// (G-1). It returns the hub before the kill; passed means that the container
+// was killed.
 //
 // The choice and the kill run the same docker, with the same environment
 // (the settings of the user's HOME, no DOCKER_* variable): the same daemon,
@@ -641,54 +603,50 @@ func answerWord(err error) string {
 // context alone does not show that it is the daemon of the user's shell (two
 // settings may give one name to two endpoints); the label and the name of
 // the container, which only this hub gives, are what tie it to the run.
-func (r *liveRun) killUpstream(ctx context.Context) e2e.ExtraResult {
-	if ctx.Err() != nil {
-		return e2e.ExtraNotRun
-	}
+func (r *liveRun) killUpstream(ctx context.Context) (before HubView, res e2e.ExtraResult) {
 	out, code, err := runCommand(r.dockerPath, []string{"context", "show"}, r.env, CommandTimeout)
 	if err != nil || code != 0 || VersionLine(out) == "" || VersionLine(out) != r.cfg.DockerContext {
 		say("--kill-upstream: not run: the docker context of the harness is not the one of your shell")
-		return e2e.ExtraNotRun
+		return before, e2e.ExtraNotRun
 	}
-	before, err := r.readHub(ctx)
+	before, err = r.readHub(ctx)
 	if err != nil || before.Problem() != "" || !ValidContainerName(before.Container) {
 		say("--kill-upstream: not run: the hub and its container could not be read")
-		return e2e.ExtraNotRun
+		return before, e2e.ExtraNotRun
 	}
 	out, code, err = runCommand(r.dockerPath, KillTargetArgs(r.key, before.Container), r.env, CommandTimeout)
 	id, ok := KillTarget(out, before.Container, r.key)
 	if err != nil || code != 0 || !ok {
 		say("--kill-upstream: not run: not exactly one container has the whole id, the name and the key label")
-		return e2e.ExtraNotRun
+		return before, e2e.ExtraNotRun
 	}
 	// The last look at the cancel, right before the kill (F-8).
 	if ctx.Err() != nil {
-		return e2e.ExtraNotRun
-	}
-	if _, code, err := runCommand(r.dockerPath, []string{"kill", id}, r.env, CommandTimeout); err != nil || code != 0 {
-		say("--kill-upstream: docker kill did not end with 0 (or within its deadline)")
-		r.killed = id
-		return e2e.ExtraFailed
+		return before, e2e.ExtraNotRun
 	}
 	r.killed = id
-	say("--kill-upstream: killed %s; approve the 1Password prompt now (the relay starts the hub again)", id)
-	start := time.Now()
-	_, lerr := r.ra.client.ListTools(ctx)
-	say("--kill-upstream: tools/list after the kill: %s (%d ms)", answerWord(lerr), time.Since(start).Milliseconds())
+	if _, code, err := runCommand(r.dockerPath, []string{"kill", id}, r.env, CommandTimeout); err != nil || code != 0 {
+		say("--kill-upstream: docker kill did not end with 0 (or within its deadline)")
+		return before, e2e.ExtraFailed
+	}
+	say("--kill-upstream: killed %s", id)
+	return before, e2e.ExtraPassed
+}
+
+// newHub reports whether a hub of the key runs that is not before, the one
+// before the kill of --kill-upstream.
+func (r *liveRun) newHub(ctx context.Context, before HubView) bool {
 	after, err := r.readHub(ctx)
 	switch {
 	case err != nil || after.Problem() != "":
 		say("--kill-upstream: the hub after the kill is not one hub of the key: %s", hubProblem(after, err))
-		return e2e.ExtraFailed
+		return false
 	case SameHub(before, after):
 		say("--kill-upstream: the hub is the same as before the kill")
-		return e2e.ExtraFailed
+		return false
 	}
 	say("--kill-upstream: a new hub runs (see the respawns in `mcp-repo-relay ps` and hub.log on your screen)")
-	if lerr != nil {
-		return e2e.ExtraFailed
-	}
-	return e2e.ExtraPassed
+	return true
 }
 
 // hubLogBytes is the size of hub.log of the state directory, -1 when it
@@ -723,12 +681,7 @@ func (r *liveRun) cleanup() CleanupChecks {
 	}
 	// Each wait below has its deadline (F-6): a relay or a command that does
 	// not end in time leaves its check not confirmed, and the folder kept.
-	c.RelaysEnded = true
-	for _, p := range r.relays {
-		if !p.stop() {
-			c.RelaysEnded = false
-		}
-	}
+	c.RelaysEnded = r.relays.endAll()
 	_, code, err := runCommand(r.bin, []string{"stop", serverName, "--root", r.root}, r.env, StopTimeout)
 	c.StopOK = err == nil && code == 0
 	noStateDir := false

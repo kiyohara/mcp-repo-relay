@@ -19,16 +19,48 @@ import (
 type relayPipe struct {
 	t    *testing.T
 	c    *Client
+	in   *io.PipeReader
 	reqs *bufio.Reader
 	out  *io.PipeWriter
 }
+
+// testGuard is how long a wait of the tests may take before the test fails
+// instead of holding the suite. No test passes because of it: a run that
+// works never waits that long.
+const testGuard = 30 * time.Second
 
 func newRelayPipe(t *testing.T) *relayPipe {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	t.Cleanup(func() { _ = outW.Close(); _ = inR.Close() })
-	return &relayPipe{t: t, c: NewClient(outR, inW), reqs: bufio.NewReader(inR), out: outW}
+	closeBoth := func() { _ = outW.Close(); _ = inR.Close() }
+	// A client that waits for ever, or that does not read, would hold the
+	// test: the end of both pipes frees every wait on them.
+	guard := time.AfterFunc(testGuard, func() {
+		t.Error("the client and the fake relay wait for each other")
+		closeBoth()
+	})
+	t.Cleanup(func() { guard.Stop(); closeBoth() })
+	return &relayPipe{t: t, c: NewClient(outR, inW), in: inR, reqs: bufio.NewReader(inR), out: outW}
+}
+
+// holdAnswer sends a ping to the client and returns once the client is in
+// the middle of writing its answer: it stays there until the test reads the
+// rest (the pipe has no buffer). The request of the client must have been
+// read.
+func (p *relayPipe) holdAnswer() {
+	p.t.Helper()
+	p.write(`{"jsonrpc":"2.0","id":"hold","method":"ping"}`)
+	if _, err := io.ReadFull(p.in, make([]byte, 1)); err != nil {
+		p.t.Fatalf("reading the start of the answer to ping: %v", err)
+	}
+}
+
+// settle returns once the reader of the client has handled every line
+// written before: it reads the next line (a notification, which it drops)
+// only then.
+func (p *relayPipe) settle() {
+	p.write(`{"jsonrpc":"2.0","method":"notifications/message","params":{}}`)
 }
 
 // request reads the next request of the client.
@@ -170,6 +202,40 @@ func TestClientAnswersServerRequests(t *testing.T) {
 	}
 }
 
+// TestClientServerRequestID: a request of the server whose id is neither a
+// string nor a number is not a message that the client reads: it ends the
+// request that waits, and nothing is sent back, the id least of all (S3 of
+// the second review).
+func TestClientServerRequestID(t *testing.T) {
+	for _, id := range []string{`true`, `false`, `null`, `{"a":1}`, `[1]`} {
+		for _, method := range []string{"ping", "roots/list"} {
+			p := newRelayPipe(t)
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.c.CallTool(context.Background(), "issue_read", nil)
+				done <- err
+			}()
+			own, _ := json.Marshal(p.request()["id"])
+			back := make(chan string, 1)
+			go func() {
+				line, _ := p.reqs.ReadString('\n')
+				back <- line
+			}()
+			// The answer to the request comes after it: a client that took the
+			// request of the server would go on to it.
+			p.write(`{"jsonrpc":"2.0","id":`+id+`,"method":"`+method+`"}`,
+				`{"jsonrpc":"2.0","id":`+string(own)+`,"result":{}}`)
+			if err := <-done; !errors.Is(err, errEnvelope) {
+				t.Errorf("%s with the id %s: CallTool = %v, want errEnvelope", method, id, err)
+			}
+			_ = p.in.Close()
+			if line := <-back; line != "" {
+				t.Errorf("%s with the id %s: the client sent %q", method, id, line)
+			}
+		}
+	}
+}
+
 // TestClientIDByValue: the ids are compared by their exact value (F-3).
 func TestClientIDByValue(t *testing.T) {
 	for _, form := range []string{`ID.0`, `ID0e-1`, `IDe0`, `ID.00E+0`} {
@@ -188,13 +254,15 @@ func TestExactInt(t *testing.T) {
 		"1": 1, "1.0": 1, "10e-1": 1, "1E0": 1, "1e+0": 1, "-0": 0, "0.0": 0, "0e5": 0,
 		"-32602": -32602, "-32602.0": -32602, "-3260.2e1": -32602, "\t7\n": 7,
 		"9223372036854775807": 9223372036854775807, "-9223372036854775808": -9223372036854775808,
+		// The bound of the exponent is the one of internal/relay.
+		"0e1001": 0, "0e1000000000": 0, "0e-1000000000": 0, "1" + strings.Repeat("0", 1001) + "e-1001": 1,
 	} {
 		if got, ok := exactInt(json.RawMessage(in)); !ok || got != want {
 			t.Errorf("exactInt(%s) = %d, %t; want %d", in, got, ok, want)
 		}
 	}
 	for _, in := range []string{
-		"1.0000000000000001", "-32602.000000000001", "1e-1", "0.5", "1e1001", "1e19",
+		"1.0000000000000001", "-32602.000000000001", "1e-1", "0.5", "1e1001", "1e19", "1e1000000000", "0e1000000001", "0e-1000000001",
 		"9223372036854775808", "-9223372036854775809", `"1"`, "null", "true", "01", "1.", "+1", ".5", "", "1 2", "[1]",
 	} {
 		if got, ok := exactInt(json.RawMessage(in)); ok {
@@ -232,6 +300,118 @@ func TestClientFlooded(t *testing.T) {
 	// Nobody reads the requests: a CallTool that wrote one would not return.
 	if _, err := p.c.CallTool(context.Background(), "x", nil); !errors.Is(err, errFlooded) {
 		t.Fatalf("CallTool = %v, want errFlooded", err)
+	}
+}
+
+// TestClientFloodedInFlight: when the answer to the request that is out is
+// the line that the reader drops, the request has no answer: it is not a
+// timeout, and the write is remembered as one that GitHub may have applied.
+// A write that is asked for after it is not sent, and not remembered (M4 of
+// the second review).
+func TestClientFloodedInFlight(t *testing.T) {
+	p := newRelayPipe(t)
+	w := testWaiter(time.Hour)
+	w.term = io.Discard
+	caller := &echoCaller{inner: p.c, log: &answerLog{}, wait: w}
+	comment := map[string]any{argIssueNumber: 5}
+	done := make(chan error, 1)
+	go func() {
+		_, err := caller.CallTool(context.Background(), "add_issue_comment", comment)
+		done <- err
+	}()
+	id, _ := json.Marshal(p.request()["id"])
+	p.holdAnswer()
+	for range queueLines {
+		p.write(`{"jsonrpc":"2.0","id":"more","method":"ping"}`)
+	}
+	p.write(`{"jsonrpc":"2.0","id":` + string(id) + `,"result":{}}`)
+	p.settle()
+	go func() { _, _ = io.Copy(io.Discard, p.reqs) }()
+	if err := <-done; !errors.Is(err, errFlooded) {
+		t.Fatalf("CallTool = %v, want errFlooded", err)
+	}
+	if !w.unanswered.Load() || w.timedOut.Load() {
+		t.Errorf("unanswered %t, timed out %t; want a request without an answer that is no timeout", w.unanswered.Load(), w.timedOut.Load())
+	}
+	if p.c.Usable() {
+		t.Error("the client is usable after it dropped a line")
+	}
+	if _, err := caller.CallTool(context.Background(), "add_issue_comment", comment); !errors.Is(err, errFlooded) {
+		t.Errorf("CallTool after the flood = %v, want errFlooded", err)
+	}
+	if late := w.lateWrites(); len(late) != 1 || late[0].number != 5 || late[0].tool != "add_issue_comment" {
+		t.Errorf("writes without an answer = %+v, want the one that was sent", late)
+	}
+}
+
+// TestClientDeadlineAtReceipt: an answer that is taken once the deadline of
+// its request has passed is no answer, even when both are there when the
+// client looks: here, the client is held in its answer to a ping while the
+// answer comes and the deadline passes (M5 of the second review). select
+// takes one of the two at random: the rounds make a client that looks at the
+// deadline only there fail.
+func TestClientDeadlineAtReceipt(t *testing.T) {
+	for range 64 {
+		p := newRelayPipe(t)
+		w := newWaiter(time.Hour, time.Hour)
+		w.term = io.Discard
+		var end context.CancelCauseFunc
+		w.withDeadline = func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancelCause(ctx)
+			end = cancel
+			return ctx, func() { cancel(context.Canceled) }
+		}
+		caller := &echoCaller{inner: p.c, log: &answerLog{}, wait: w}
+		done := make(chan error, 1)
+		go func() {
+			_, err := caller.CallTool(context.Background(), "add_issue_comment", map[string]any{argIssueNumber: 5})
+			done <- err
+		}()
+		id, _ := json.Marshal(p.request()["id"])
+		p.holdAnswer()
+		p.write(`{"jsonrpc":"2.0","id":` + string(id) + `,"result":{}}`)
+		p.settle()
+		end(errDeadline)
+		if _, err := p.reqs.ReadString('\n'); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, errTimeout) || !w.timedOut.Load() || len(w.lateWrites()) != 1 {
+			t.Fatalf("CallTool = %v, timed out %t, %d writes without an answer; want a timeout", err, w.timedOut.Load(), len(w.lateWrites()))
+		}
+	}
+}
+
+// TestWriteDeadline: a write to the relay has the time that is left of its
+// request, at most writeTimeout.
+func TestWriteDeadline(t *testing.T) {
+	now := time.Now()
+	if got := writeDeadline(context.Background(), now); !got.Equal(now.Add(writeTimeout)) {
+		t.Errorf("writeDeadline without a deadline = %s after now", got.Sub(now))
+	}
+	for left, want := range map[time.Duration]time.Duration{time.Second: time.Second, -time.Second: -time.Second, time.Hour: writeTimeout} {
+		ctx, cancel := context.WithDeadline(context.Background(), now.Add(left))
+		if got := writeDeadline(ctx, now); !got.Equal(now.Add(want)) {
+			t.Errorf("writeDeadline with %s left = %s after now, want %s", left, got.Sub(now), want)
+		}
+		cancel()
+	}
+}
+
+// TestClientLateAnswerAfterAnotherLine: a request that another line ended
+// may still be answered: the next request (of the recovery) skips that
+// answer, and gets its own.
+func TestClientLateAnswerAfterAnotherLine(t *testing.T) {
+	p := newRelayPipe(t)
+	if _, err := p.call(`not JSON`); !errors.Is(err, errEnvelope) {
+		t.Fatalf("CallTool = %v, want errEnvelope", err)
+	}
+	if !p.c.Usable() {
+		t.Error("the client is not usable after a line that it could not read")
+	}
+	got, err := p.call(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"late"}]}}`,
+		`{"jsonrpc":"2.0","id":ID,"result":{"content":[{"type":"text","text":"own"}]}}`)
+	if err != nil || got.Text != "own" {
+		t.Fatalf("CallTool = %+v, %v; want its own answer", got, err)
 	}
 }
 
@@ -279,6 +459,9 @@ func TestClientRelayEnds(t *testing.T) {
 	_ = p.out.Close()
 	if err := <-done; !errors.Is(err, errRelayClosed) {
 		t.Fatalf("CallTool = %v, want errRelayClosed", err)
+	}
+	if p.c.Usable() {
+		t.Error("the client is usable after the end of the relay")
 	}
 }
 

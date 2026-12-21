@@ -44,11 +44,10 @@ type relayProc struct {
 	done   chan struct{}
 }
 
-// startRelay starts `<bin> github --root <root>` with env, and sends
-// initialize. It returns when the relay answered it (the hub is ready; for
-// the first relay, after the approval of 1Password), or with the error of the
-// start or of initialize (the relay is ended then).
-func startRelay(ctx context.Context, bin, root string, env []string) (*relayProc, error) {
+// startRelay starts `<bin> github --root <root>` with env. It sends nothing:
+// launchRelay puts the relay on the list of the started ones, and then
+// initializes it. An error means that no process runs.
+func startRelay(bin, root string, env []string) (*relayProc, error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -80,12 +79,13 @@ func startRelay(ctx context.Context, bin, root string, env []string) (*relayProc
 		_ = outR.Close()
 		close(p.done)
 	}()
-	if err := p.client.Initialize(ctx); err != nil {
-		p.stop()
-		return nil, err
-	}
 	return p, nil
 }
+
+// initialize sends initialize and waits for its answer (the hub is ready;
+// for the first relay, after the approval of 1Password). It has no deadline
+// but ctx.
+func (p *relayProc) initialize(ctx context.Context) error { return p.client.Initialize(ctx) }
 
 // ended reports whether the relay has ended.
 func (p *relayProc) ended() bool {

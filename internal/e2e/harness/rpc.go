@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
@@ -31,16 +32,24 @@ import (
 //     server: the reader drops it;
 //   - a message with a "method" member and an "id" is a request of the
 //     server: the client answers ping with an empty result, and any other
-//     request with the error "method not found" (G-3);
+//     request with the error "method not found" (G-3). The id must be a
+//     string or a number, the ids that JSON-RPC has for a request: with
+//     anything else (true, null, an object) the line is not a message that
+//     the client can read, and nothing of it is sent back;
 //   - an answer has an "id" equal to the id of the request and an "error"
 //     member, a "result" member, or both. The ids are compared by their exact
 //     value, as internal/relay compares them: 1, 1.0 and 10e-1 are the same
 //     id, and 1.0000000000000001 is not 1 (F-3);
 //   - the members are matched by their exact names, and a name given twice
 //     makes the line unreadable.
+//
+// The client handles the lines of the relay only while one of its requests
+// is out: a request of the server that comes in between waits for the next
+// one (Known limits of PR #91).
 
 // The errors of the client. Each is a fixed text: nothing of a line of the
-// relay reaches one.
+// relay reaches one. Only errRPC and errProtocolVersion come after an answer;
+// with any other one, the request has no answer (the waiter of drive.go).
 var (
 	// errRelayClosed: the relay closed its stdout (it ended), or a line of
 	// it could not be read.
@@ -63,6 +72,14 @@ var (
 	errFlooded = errors.New("the relay wrote more lines than the client could keep")
 )
 
+// notSentError is the error of a request of which nothing was written to the
+// relay: a write that got it cannot have been applied. Its text is the one
+// of err, an error of the client.
+type notSentError struct{ err error }
+
+func (e *notSentError) Error() string { return e.err.Error() }
+func (e *notSentError) Unwrap() error { return e.err }
+
 // maxLineBytes bounds one line of the relay: the hub refuses bodies above 64
 // MiB (internal/hub), and an answer may be long (a diff, a job log).
 const maxLineBytes = 64 << 20
@@ -79,8 +96,9 @@ const queueLines = 16
 const writeTimeout = 60 * time.Second
 
 // maxNumberExponent bounds the exponent of a number that the client reads
-// (an id, a code): a larger one is not an integer that the client sent.
-const maxNumberExponent = 1000
+// (an id, a code): the bound of internal/relay (maxIDExponent of message.go),
+// so that the client reads every id that the relay takes as a number.
+const maxNumberExponent = 1_000_000_000
 
 // The protocol version and the client info that initialize sends.
 const (
@@ -99,13 +117,22 @@ type Client struct {
 	// broken is closed when the reader dropped a line (errFlooded).
 	broken     chan struct{}
 	brokenOnce sync.Once
+	// unusable is set when no request can get an answer any more: the output
+	// of the relay ended, the reader dropped a line, or a write failed.
+	unusable atomic.Bool
 
 	mu   sync.Mutex
 	next int64
 	// abandoned are the ids of the requests that were given up (their ctx
-	// ended): a late answer to one of them is skipped.
+	// ended, or another line ended them): a late answer to one of them is
+	// skipped.
 	abandoned map[int64]bool
 }
+
+// Usable reports whether a request may still get an answer. It is false once
+// the relay closed its output, a line was dropped (errFlooded) or a write to
+// the relay failed: the recovery then needs a new relay.
+func (c *Client) Usable() bool { return !c.unusable.Load() }
 
 // readItem is one line of the relay, as the reader read it.
 type readItem struct {
@@ -129,6 +156,7 @@ func NewClient(r io.Reader, w io.Writer) *Client {
 // client.
 func (c *Client) read(r io.Reader) {
 	defer close(c.lines)
+	defer c.unusable.Store(true)
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := readLine(br, maxLineBytes)
@@ -145,23 +173,37 @@ func (c *Client) read(r io.Reader) {
 		select {
 		case c.lines <- readItem{e, perr}:
 		default:
+			c.unusable.Store(true)
 			c.brokenOnce.Do(func() { close(c.broken) })
 		}
 	}
 }
 
-// write writes b to the relay, within writeTimeout when the writer takes a
-// deadline. The caller holds c.mu.
-func (c *Client) write(b []byte) error {
+// write writes b to the relay, within writeTimeout and the time that is left
+// of ctx, whichever is shorter, when the writer takes a deadline. The caller
+// holds c.mu.
+func (c *Client) write(ctx context.Context, b []byte) error {
 	if d, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		if d.SetWriteDeadline(time.Now().Add(writeTimeout)) == nil {
+		if d.SetWriteDeadline(writeDeadline(ctx, time.Now())) == nil {
 			defer func() { _ = d.SetWriteDeadline(time.Time{}) }()
 		}
 	}
 	if _, err := c.w.Write(b); err != nil {
+		c.unusable.Store(true)
 		return errRelayWrite
 	}
 	return nil
+}
+
+// writeDeadline is the deadline of a write that starts at now for a request
+// with ctx: writeTimeout from now, or the deadline of ctx when it is earlier
+// (an answer to the server does not hold the request past its own deadline).
+func writeDeadline(ctx context.Context, now time.Time) time.Time {
+	t := now.Add(writeTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(t) {
+		return d
+	}
+	return t
 }
 
 // readLine returns the next line of br without its line break. A line longer
@@ -206,7 +248,8 @@ type envelope struct {
 
 // parseEnvelope reads one line of the relay. It fails on a line that is not
 // one JSON object (a batch included: the client sends no batch), on a member
-// name given twice, and on an object that is neither a message of the server
+// name given twice, on a request of the server whose id is neither a string
+// nor a number, and on an object that is neither a message of the server
 // with a method nor an answer with an id and an error or a result.
 func parseEnvelope(line []byte) (envelope, error) {
 	members, err := objectMembers(line)
@@ -217,7 +260,7 @@ func parseEnvelope(line []byte) (envelope, error) {
 	if m, ok := members["method"]; ok {
 		e.isRequest = true
 		e.id = members["id"]
-		if !jsonString(m, &e.method) {
+		if !jsonString(m, &e.method) || (e.id != nil && !requestID(e.id)) {
 			return envelope{}, errEnvelope
 		}
 		return e, nil
@@ -233,6 +276,13 @@ func parseEnvelope(line []byte) (envelope, error) {
 		return envelope{}, errEnvelope
 	}
 	return e, nil
+}
+
+// requestID reports whether raw, one JSON value, may be the id of a request:
+// a string or a number.
+func requestID(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && (t[0] == '"' || t[0] == '-' || ('0' <= t[0] && t[0] <= '9'))
 }
 
 // objectMembers returns the members of the JSON object text, by their exact
@@ -414,32 +464,50 @@ func callResult(raw json.RawMessage) (text string, isError bool, ok bool) {
 // roundTrip sends the request method with params and returns the envelope
 // of its answer. It answers the requests of the server (answerServer), and
 // skips the late answers to requests that were given up; any other line ends
-// the request with errEnvelope. A broken client sends nothing.
+// the request with errEnvelope. A broken client sends nothing (notSentError).
+// ctx counts at the moment a line is taken too: an answer that is taken once
+// ctx has ended is no answer (the request is given up, errCanceled), whichever
+// of the two came first.
 func (c *Client) roundTrip(ctx context.Context, method string, params any) (envelope, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	select {
 	case <-c.broken:
-		return envelope{}, errFlooded
+		return envelope{}, &notSentError{errFlooded}
 	default:
 	}
 	c.next++
 	id := c.next
 	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
-		return envelope{}, errRelayWrite
+		return envelope{}, &notSentError{errRelayWrite}
 	}
-	if err := c.write(append(msg, '\n')); err != nil {
+	e, err := c.exchange(ctx, id, append(msg, '\n'))
+	if err != nil {
+		// Its answer may still come: the next request skips it.
+		c.abandoned[id] = true
+	}
+	return e, err
+}
+
+// exchange writes msg, the request id, and waits for its answer (roundTrip).
+// The caller holds c.mu.
+func (c *Client) exchange(ctx context.Context, id int64, msg []byte) (envelope, error) {
+	if err := c.write(ctx, msg); err != nil {
 		return envelope{}, err
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			c.abandoned[id] = true
 			return envelope{}, errCanceled
 		case <-c.broken:
 			return envelope{}, errFlooded
 		case it, ok := <-c.lines:
+			// select takes any of the cases that are ready: the end of ctx is
+			// looked at again for the line that it took.
+			if ctx.Err() != nil {
+				return envelope{}, errCanceled
+			}
 			if !ok {
 				return envelope{}, errRelayClosed
 			}
@@ -448,7 +516,7 @@ func (c *Client) roundTrip(ctx context.Context, method string, params any) (enve
 			}
 			e := it.e
 			if e.isRequest {
-				if err := c.answerServer(e); err != nil {
+				if err := c.answerServer(ctx, e); err != nil {
 					return envelope{}, err
 				}
 				continue
@@ -472,9 +540,10 @@ const codeMethodNotFound = -32601
 
 // answerServer answers a request of the server (G-3): ping with an empty
 // result, anything else with the error "method not found". The id goes back
-// as the server wrote it (it is valid JSON: the line was parsed). The caller
-// holds c.mu.
-func (c *Client) answerServer(e envelope) error {
+// as the server wrote it (a string or a number: parseEnvelope). ctx is the
+// one of the request that waits: the write has only the time that it has
+// left. The caller holds c.mu.
+func (c *Client) answerServer(ctx context.Context, e envelope) error {
 	var answer map[string]any
 	if e.method == "ping" {
 		answer = map[string]any{"jsonrpc": "2.0", "id": e.id, "result": map[string]any{}}
@@ -485,18 +554,18 @@ func (c *Client) answerServer(e envelope) error {
 	if err != nil {
 		return errRelayWrite
 	}
-	return c.write(append(msg, '\n'))
+	return c.write(ctx, append(msg, '\n'))
 }
 
 // notify sends a notification (no id, no answer).
-func (c *Client) notify(method string) error {
+func (c *Client) notify(ctx context.Context, method string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
 	if err != nil {
 		return errRelayWrite
 	}
-	return c.write(append(msg, '\n'))
+	return c.write(ctx, append(msg, '\n'))
 }
 
 // Initialize sends initialize and, after its answer, the initialized
@@ -524,7 +593,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if !jsonString(m["protocolVersion"], &v) || v != clientProtocolVersion {
 		return errProtocolVersion
 	}
-	return c.notify("notifications/initialized")
+	return c.notify(ctx, "notifications/initialized")
 }
 
 // ListTools sends tools/list and returns its result as it came, for
@@ -561,7 +630,8 @@ func typeName(err error) string { return fmt.Sprintf("%T", err) }
 // CallTool sends tools/call and returns its answer as a Reply. An error means
 // that no answer came (the relay ended or wrote something else, the request
 // could not be written, or ctx ended): it is one of the fixed errors of this
-// file, never a text of the relay.
+// file, never a text of the relay. With a notSentError, nothing of the
+// request was written; with any other one, the server may have got it.
 func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (e2e.Reply, error) {
 	e, err := c.roundTrip(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {

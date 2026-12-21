@@ -65,14 +65,20 @@ import (
 // entry, with every close of it.
 //
 // Every request has a deadline (CallTimeout). A call that gets no answer by
-// then is a call without an answer: a creation is unresolved (e2e handles
-// it), any other call is an unexpected failure, and the run stops after it
-// (only the recovery goes on, each of its calls with the same deadline).
+// then, or whose answer is lost before (the relay ended, or its output could
+// not be read), is a call without an answer: a creation is unresolved (e2e
+// handles it), any other call is an unexpected failure, and the run stops
+// after it (only the recovery goes on, each of its calls with the same
+// deadline). The writes among them are shown at the end: GitHub may have
+// applied them, or apply them later.
 
 // CallTimeout is the deadline of one request to a relay. A call of the table
 // that GitHub answers takes seconds; the first request of a relay waits for
 // the hub, which the harness starts before it asks.
 const CallTimeout = 120 * time.Second
+
+// toolsListMethod names tools/list on the terminal.
+const toolsListMethod = "tools/list"
 
 // waitNotice is how long a request runs before the terminal shows what it
 // waits for.
@@ -97,6 +103,9 @@ type Result struct {
 	Interrupted bool
 	// TimedOut is true when a request got no answer by its deadline.
 	TimedOut bool
+	// Unanswered is true when a request got no answer for another reason than
+	// its deadline.
+	Unanswered bool
 	// Unrecovered are the items whose recovery was not confirmed.
 	Unrecovered []e2e.Item
 	// complete is set when Run returned it (a zero Result is the one of a
@@ -119,9 +128,9 @@ type Driver struct {
 	selected map[e2e.Group]bool
 	// depFailed are the groups whose premise (a creation) failed.
 	depFailed map[e2e.Group]bool
-	// artifactNoAnswer is set when the artifact download got no answer
-	// (shapeFailed). It is set from the goroutine of relay C.
-	artifactNoAnswer atomic.Bool
+	// marker is the marker of the run, once it is saved (the zero Marker
+	// before).
+	marker e2e.Marker
 	// finished is set once Finish has been called.
 	finished bool
 	// notVerified is set when a creation was not confirmed by the get that
@@ -133,7 +142,7 @@ type Driver struct {
 
 	// Recovery, when set, is called before the recovery: when it returns a
 	// Caller, the recovery goes through it (a new relay, when relay A has
-	// ended). The harness sets it.
+	// ended or its client gets no answer any more). The harness sets it.
 	Recovery func() e2e.Caller
 }
 
@@ -201,32 +210,6 @@ func (d *Driver) Finish(res Result, v e2e.Versions, c e2e.Counts, cleanup e2e.Cl
 // (Session.Unrecovered).
 func (d *Driver) Unrecovered() []e2e.Item { return d.s.Unrecovered() }
 
-// ExtrasAllowed reports whether the extra stage (§3.7) may run after Run
-// returned res (F-8): the gate passed, the run was not cancelled and did not
-// stop, no request went without an answer, and every item is recovered. The
-// extra stage breaks the hub on purpose (--kill-upstream): it runs only
-// after a run that is known to have left nothing open.
-func (d *Driver) ExtrasAllowed(ctx context.Context, res Result) bool {
-	return res.complete && ctx.Err() == nil &&
-		res.ToolList.Passed && res.Probe == e2e.ProbePassed &&
-		!res.Interrupted && !res.TimedOut && !d.wait.timedOut.Load() &&
-		len(res.Unrecovered) == 0 && len(d.s.Unrecovered()) == 0 &&
-		!d.s.Stopped()
-}
-
-// ExtrasNotRun records the checks of the extra stage that the flags asked
-// for as not run (the stage was not reached, or ExtrasAllowed was false).
-// A check that is recorded already is left as it is.
-func (d *Driver) ExtrasNotRun() {
-	asked := d.plan.Extras()
-	if len(asked) > 0 {
-		d.say("the extra stage does not run: the run did not pass, stopped, was interrupted, got no answer to a request, or left an item unrecovered")
-	}
-	for _, e := range asked {
-		_ = d.s.RecordExtra(e, e2e.ExtraNotRun)
-	}
-}
-
 // say writes a line of the harness to the terminal: fixed words, constants
 // and numbers only.
 func (d *Driver) say(format string, args ...any) {
@@ -242,11 +225,17 @@ func (d *Driver) stage(st e2e.Stage) {
 }
 
 // goOn reports whether the calls of the table may go on. A request that got
-// no answer by its deadline stops the run here.
+// no answer, by its deadline or for another reason, stops the run here.
 func (d *Driver) goOn(ctx context.Context) bool {
-	if d.wait.timedOut.Load() && !d.s.Stopped() {
-		d.say("a request got no answer within %s: the run stops (the recovery goes on)", d.wait.timeout)
-		d.s.Stop()
+	if !d.s.Stopped() {
+		switch {
+		case d.wait.timedOut.Load():
+			d.say("a request got no answer within %s: the run stops (the recovery goes on)", d.wait.timeout)
+			d.s.Stop()
+		case d.wait.unanswered.Load():
+			d.say("a request got no answer: the run stops (the recovery goes on)")
+			d.s.Stop()
+		}
 	}
 	return ctx.Err() == nil && !d.s.Stopped()
 }
@@ -298,15 +287,17 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 
 	// The read-only stage runs before every write of every mode (F-1): the
 	// settling, the sweep and the groups. Its searches need the marker.
-	if _, err := d.s.SaveMarker(d.rnd); err != nil {
+	m, err := d.s.SaveMarker(d.rnd)
+	if err != nil {
 		d.say("the run marker could not be saved: nothing is written")
 		return d.end(ctx, rctx, res)
 	}
+	d.marker = m
 	d.stage(e2e.StageCalls)
 	shapes := len(d.s.Rows())
 	d.readStage(ctx)
 	rows := d.s.Rows()[shapes:]
-	res.ShapesPassed = ctx.Err() == nil && !d.wait.timedOut.Load() && !shapeFailed(rows, d.artifactNoAnswer.Load())
+	res.ShapesPassed = ctx.Err() == nil && !d.wait.noAnswer() && !shapeFailed(rows)
 	d.printRows(shapes)
 	if !res.ShapesPassed {
 		d.say("the read-only stage did not pass: nothing is written (no settling, no sweep, no group)")
@@ -332,6 +323,12 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 		return d.end(ctx, rctx, res)
 	}
 	d.stage(e2e.StageSweep)
+	// The stage is written to the record and synced, which takes a moment: a
+	// run that was cancelled meanwhile does not start the sweep, whose closes
+	// do not look at the cancel once it has started.
+	if !d.goOn(ctx) {
+		return d.end(ctx, rctx, res)
+	}
 	sw := d.s.Sweep(ctx, d.plan.Named)
 	d.showSweep(sw)
 	if sw.Stopped() || d.plan.SweepOnly {
@@ -349,18 +346,12 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 // failure. The artifact download is the one exception, and only when it was
 // answered (G-5): an answer that is not the 404 that the table expects reads
 // nothing that a write uses (the id that it gets with no artifact is a
-// guess). A download without an answer (no answer, a failure of the relay,
-// its deadline) stops the run as any other row: noAnswer.
-func shapeFailed(rows []e2e.RowResult, artifactNoAnswer bool) bool {
-	for _, r := range rows {
-		if r.Outcome != e2e.OutcomeUnexpected {
-			continue
-		}
-		if r.Step != e2e.StepActionsDownloadArtifact || artifactNoAnswer {
-			return true
-		}
-	}
-	return false
+// guess). A download without an answer stops the run as any other request:
+// the caller looks at waiter.noAnswer as well.
+func shapeFailed(rows []e2e.RowResult) bool {
+	return slices.ContainsFunc(rows, func(r e2e.RowResult) bool {
+		return r.Outcome == e2e.OutcomeUnexpected && r.Step != e2e.StepActionsDownloadArtifact
+	})
 }
 
 // end runs the recovery and fills the rest of res.
@@ -379,7 +370,7 @@ func (d *Driver) end(ctx, rctx context.Context, res Result) Result {
 	}
 	from := len(d.s.Rows())
 	res.Unrecovered = rec.RecoverAll(rctx)
-	res.TimedOut = d.wait.timedOut.Load()
+	res.TimedOut, res.Unanswered = d.wait.timedOut.Load(), d.wait.unanswered.Load()
 	// The steps that have no row now did not run: those of the groups that
 	// were not selected (the closes of rows 22 and 23 included, when nothing
 	// of their kind was closed), and the rest of the selected groups, which
@@ -435,22 +426,34 @@ func (d *Driver) showUnrecovered(items []e2e.Item) {
 	d.say("close them by hand on GitHub (label %s, then close; never merge), or run scripts/manual/e2e/run.sh --sweep-only", e2e.Label)
 }
 
-// showLateWrites writes, once, the writes that got no answer within their
-// deadline, and records the note (F-5): the relay gives up the request, but
-// GitHub may still apply it, after the recovery. The run is not a success
-// (RunExit: request-without-answer).
+// showLateWrites writes, once, the writes that may have been sent and got no
+// answer (by their deadline, or lost with the relay or its output), and
+// records the note (F-5): the relay gives up the request, but GitHub may
+// still apply it, after the recovery. The run is not a success (RunExit:
+// request-without-answer).
+//
+// A creation has no number yet, and a pull request that is made late has no
+// label (row 12 would put it): its title, which starts with the marker of the
+// run, is what the user looks for.
 func (d *Driver) showLateWrites() {
 	late := d.wait.lateWrites()
 	if len(late) == 0 || d.lateShown {
 		return
 	}
 	d.lateShown = true
-	d.say("a write got no answer within its deadline: GitHub may still apply it later, after the recovery. Look at these on the GitHub page:")
+	d.say("a write got no answer: GitHub may still apply it later, after the recovery. Look at these on the GitHub page:")
 	for _, l := range late {
-		if l.number > 0 {
+		switch {
+		case l.number > 0:
 			d.say("  %s on #%d of %s/%s", l.what, l.number, e2e.Owner, e2e.Repo)
-		} else {
-			d.say("  %s (the item that it would make: the issues and pull requests with the label %s)", l.what, e2e.Label)
+		case l.tool == e2e.StepPullCreate.Tool():
+			d.say("  %s: look in %s/%s for a pull request from %s to %s, also one without the label %s, whose title starts with %s",
+				l.what, e2e.Owner, e2e.Repo, e2e.HeadBranch, e2e.BaseBranch, e2e.Label, d.marker)
+			d.say("    if there is one and it is open, close it on the GitHub page (never merge)")
+		default:
+			d.say("  %s: look in %s/%s for an issue, also one without the label %s, whose title starts with %s",
+				l.what, e2e.Owner, e2e.Repo, e2e.Label, d.marker)
+			d.say("    if there is one and it is open, close it on the GitHub page")
 		}
 	}
 	if err := d.s.RecordNote(e2e.NoteWriteMayApplyLate); err != nil {
@@ -582,17 +585,9 @@ func (d *Driver) actions(ctx context.Context) {
 			_, _ = call(d.b, e2e.ActionsJobLogs, job)
 		}
 	}
-	// download sends the download of the artifact id, and remembers when it
-	// got no answer (shapeFailed).
+	// download sends the download of the artifact id.
 	download := func(id int64) func() {
-		return func() {
-			if !d.goOn(ctx) {
-				return
-			}
-			if _, err := d.c.Actions(ctx, e2e.ActionsDownloadArtifact, id); err != nil {
-				d.artifactNoAnswer.Store(true)
-			}
-		}
+		return func() { _, _ = call(d.c, e2e.ActionsDownloadArtifact, id) }
 	}
 	switch {
 	case !artifactsSent:
@@ -697,7 +692,7 @@ func (d *Driver) pullGroup(ctx context.Context) *e2e.Verified {
 	read := func(s *e2e.Session, ms ...e2e.PullRead) func() {
 		return func() {
 			for _, m := range ms {
-				if ctx.Err() != nil || d.wait.timedOut.Load() {
+				if ctx.Err() != nil || d.wait.noAnswer() {
 					return
 				}
 				_, _ = s.ReadPull(ctx, v, m)
@@ -767,7 +762,11 @@ func both(f, g func()) {
 }
 
 // notVerifiedText is the text of the error of package e2e of a creation that
-// the get after it did not confirm (errNotVerified of session.go).
+// the get after it did not confirm (errNotVerified of session.go, which is
+// not exported). Telling the error by its whole text is fragile, and a known
+// limit of PR #91: if that text changes there, a creation that was not
+// confirmed gets the general guidance of showUnrecovered instead of the one
+// for it. Nothing else depends on it: the item is unrecovered either way.
 const notVerifiedText = "the item is not one of this run that the session holds, confirmed in the E2E repository"
 
 // noteNotVerified remembers a creation that the get did not confirm (F-2).
@@ -979,7 +978,10 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 }
 
 // waiter puts the deadline on every request, shows what a request waits for
-// when it takes long, and remembers that one got no answer in time.
+// when it takes long, and remembers that one got no answer: by its deadline
+// (timedOut), or for another reason (unanswered: the relay ended, its output
+// could not be read, too many lines, a write that failed). Both are treated
+// alike (noAnswer).
 type waiter struct {
 	term    io.Writer
 	timeout time.Duration
@@ -990,29 +992,33 @@ type waiter struct {
 	// that they do not depend on the time a call takes.
 	withDeadline func(context.Context) (context.Context, context.CancelFunc)
 	timedOut     atomic.Bool
+	unanswered   atomic.Bool
 
-	// late are the writes that got no answer within their deadline (F-5),
+	// late are the writes that may have been sent and got no answer (F-5),
 	// in their order.
 	lateMu sync.Mutex
 	late   []lateWrite
 }
 
-// lateWrite is a write that got no answer within its deadline: what (the
-// tool and its method, constants of the table) and the number of its item,
-// 0 when it has none (a creation).
+// noAnswer reports whether a request got no answer, for any reason.
+func (w *waiter) noAnswer() bool { return w.timedOut.Load() || w.unanswered.Load() }
+
+// lateWrite is a write that got no answer: its tool, what (the tool and its
+// method, constants of the table) and the number of its item, 0 when it has
+// none (a creation).
 type lateWrite struct {
-	what   string
-	number int64
+	tool, what string
+	number     int64
 }
 
-// noteLate remembers a write that got no answer within its deadline.
-func (w *waiter) noteLate(what string, number int64) {
+// noteLate remembers a write that got no answer.
+func (w *waiter) noteLate(l lateWrite) {
 	w.lateMu.Lock()
 	defer w.lateMu.Unlock()
-	w.late = append(w.late, lateWrite{what, number})
+	w.late = append(w.late, l)
 }
 
-// lateWrites returns the writes that got no answer within their deadline.
+// lateWrites returns the writes that got no answer.
 func (w *waiter) lateWrites() []lateWrite {
 	w.lateMu.Lock()
 	defer w.lateMu.Unlock()
@@ -1027,6 +1033,12 @@ func newWaiter(timeout, notice time.Duration) *waiter {
 	}}
 }
 
+// fresh returns a waiter with the terminal and the deadlines of w that has
+// seen no request.
+func (w *waiter) fresh() *waiter {
+	return &waiter{term: w.term, timeout: w.timeout, notice: w.notice, withDeadline: w.withDeadline}
+}
+
 // errTimeout: a request got no answer within its deadline.
 var errTimeout = errors.New("the request got no answer within its deadline")
 
@@ -1039,25 +1051,37 @@ var errDeadline = errors.New("the deadline of the request has passed")
 // its answer, the number of a creation for the recovery). what names the
 // request on the terminal: the tool and its method, constants of the table.
 func (w *waiter) do(ctx context.Context, what string, call func(context.Context) error) error {
-	cctx, cancel := w.withDeadline(context.WithoutCancel(ctx))
+	return w.request(context.WithoutCancel(ctx), what, call)
+}
+
+// request is do with a context that keeps the cancel of ctx. An error of
+// call means that the request got no answer, but for errRPC, the answer that
+// is an error (ListTools).
+func (w *waiter) request(ctx context.Context, what string, call func(context.Context) error) error {
+	cctx, cancel := w.withDeadline(ctx)
 	defer cancel()
 	t := time.AfterFunc(w.notice, func() {
 		fmt.Fprintf(w.term, "e2e: waiting for the answer to %s (it is given up after %s)\n", what, w.timeout)
 	})
 	defer t.Stop()
 	err := call(cctx)
-	if err != nil && errors.Is(context.Cause(cctx), errDeadline) {
+	switch {
+	case err == nil || errors.Is(err, errRPC):
+		return err
+	case errors.Is(context.Cause(cctx), errDeadline):
 		w.timedOut.Store(true)
 		fmt.Fprintf(w.term, "e2e: no answer to %s within %s: taken as no answer\n", what, w.timeout)
 		return errTimeout
 	}
+	w.unanswered.Store(true)
+	fmt.Fprintf(w.term, "e2e: no answer to %s: %s\n", what, fixedError(err))
 	return err
 }
 
 // listTools is tools/list of a with the deadline.
 func (w *waiter) listTools(ctx context.Context, a Relay) ([]byte, error) {
 	var raw []byte
-	err := w.do(ctx, "tools/list", func(c context.Context) error {
+	err := w.do(ctx, toolsListMethod, func(c context.Context) error {
 		var err error
 		raw, err = a.ListTools(c)
 		return err
@@ -1087,8 +1111,9 @@ func (e *echoCaller) CallTool(ctx context.Context, name string, args map[string]
 	if err != nil {
 		r = e2e.Reply{}
 	}
-	if errors.Is(err, errTimeout) && writeToolSet[name] {
-		e.wait.noteLate(what, itemNumber(args))
+	var notSent *notSentError
+	if err != nil && writeToolSet[name] && !errors.As(err, &notSent) {
+		e.wait.noteLate(lateWrite{tool: name, what: what, number: itemNumber(args)})
 	}
 	e.log.add(name, args, r, err)
 	return r, err

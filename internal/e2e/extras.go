@@ -193,9 +193,9 @@ const (
 	// NotePagingNotChecked: the read-only stage saw one page of each list
 	// and search; the form of a next page was not checked.
 	NotePagingNotChecked
-	// NoteWriteMayApplyLate: a write got no answer within its deadline. The
-	// relay gives up its id, but the operation may still be applied on
-	// GitHub later, after the recovery.
+	// NoteWriteMayApplyLate: a write that may have been sent got no answer
+	// (by its deadline, or lost with the relay or its output). The operation
+	// may still be applied on GitHub later, after the recovery.
 	NoteWriteMayApplyLate
 )
 

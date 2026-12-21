@@ -56,10 +56,12 @@ func (e *Ending) Ended() bool { return e.ended }
 
 // End is the normal end, after Run, the check of the hub and the extra
 // stage: the cleanup, then Finish. approvals is the answer of the user (-1
-// unknown), hubs the number of hubs the run saw (-1 unknown), and
-// interrupted is set when the context of the run ended (the first Ctrl-C),
-// before or after Run. A second end returns the first one's exit.
-func (e *Ending) End(res Result, approvals, hubs int, interrupted bool) RunExit {
+// unknown), hubs the number of hubs the run saw (-1 unknown), and ctx the
+// context of the run, which the first Ctrl-C ends: it is looked at after the
+// cleanup, right before Finish, so that a Ctrl-C at any time before (during
+// the cleanup too) makes the run an interrupted one. A second end returns
+// the first one's exit.
+func (e *Ending) End(ctx context.Context, res Result, approvals, hubs int) RunExit {
 	if e.ended {
 		return e.exit
 	}
@@ -70,14 +72,14 @@ func (e *Ending) End(res Result, approvals, hubs int, interrupted bool) RunExit 
 	}
 	checks := e.hooks.Cleanup()
 	e.hooks.Report(checks)
-	interrupted = interrupted || res.Interrupted
+	interrupted := ctx.Err() != nil || res.Interrupted
 	end := e2e.EndNormal
 	if interrupted {
 		end = e2e.EndInterrupted
 	}
 	keep := e.d.plan.Keep
 	verdict, ferr := e.d.Finish(res, e.v, e2e.Counts{Approvals: approvals, Hubs: hubs, HubLogBytes: logBytes}, checks.Class(keep), end)
-	e.exit = RunExit{Verdict: verdict, FinishErr: ferr, Checks: checks, Keep: keep, Hubs: hubs, Interrupted: interrupted, TimedOut: res.TimedOut || e.d.wait.timedOut.Load()}
+	e.exit = RunExit{Verdict: verdict, FinishErr: ferr, Checks: checks, Keep: keep, Hubs: hubs, Interrupted: interrupted, NoAnswer: e.d.wait.noAnswer()}
 	e.say()
 	return e.exit
 }
@@ -114,7 +116,7 @@ func (e *Ending) Abort() RunExit {
 	} else {
 		verdict, ferr = e.d.Finish(Result{}, e.v, e2e.Counts{Approvals: -1, Hubs: -1, HubLogBytes: logBytes}, checks.Class(keep), e2e.EndInterrupted)
 	}
-	e.exit = RunExit{Verdict: verdict, FinishErr: ferr, Checks: checks, Keep: keep, Hubs: -1, Interrupted: true, Aborted: true, TimedOut: e.d.wait.timedOut.Load()}
+	e.exit = RunExit{Verdict: verdict, FinishErr: ferr, Checks: checks, Keep: keep, Hubs: -1, Interrupted: true, Aborted: true, NoAnswer: e.d.wait.noAnswer()}
 	e.say()
 	return e.exit
 }
@@ -155,7 +157,9 @@ type RunExit struct {
 	// unknown).
 	Hubs        int
 	Interrupted bool
-	TimedOut    bool
+	// NoAnswer is set when a request of the run (not of the extra stage) got
+	// no answer, by its deadline or for another reason.
+	NoAnswer bool
 	// Aborted is set by Abort.
 	Aborted bool
 }
@@ -178,7 +182,7 @@ func (x RunExit) Failed() []string {
 	add(x.Checks.Confirmed() && !x.Keep && !x.Checks.Removed, "temporary-folder-not-removed")
 	add(x.Hubs != 1, "hubs-not-one")
 	add(x.Interrupted, "interrupted")
-	add(x.TimedOut, "request-without-answer")
+	add(x.NoAnswer, "request-without-answer")
 	add(x.Aborted, "aborted")
 	return out
 }

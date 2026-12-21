@@ -7,48 +7,82 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
 // TestBothPanics: a panic of a worker of both does not end the process from
 // its goroutine; both returns it on the goroutine of its caller, once the
-// other worker has returned (F-6).
+// other worker has returned (F-6). The other worker is held until every
+// goroutine of the bubble waits: a both that panics before it returned has
+// done so by then, whatever the scheduling. A both that never returns is a
+// deadlock of the bubble, which fails the test at once.
 func TestBothPanics(t *testing.T) {
-	var other atomic.Bool
-	release := make(chan struct{})
-	got := func() (p any) {
-		defer func() { p = recover() }()
-		both(func() {
-			defer close(release)
-			panic("worker")
-		}, func() {
-			<-release
-			other.Store(true)
-		})
-		return nil
-	}()
-	if got != "worker" {
-		t.Fatalf("both panicked with %v, want the panic of the worker", got)
-	}
-	if !other.Load() {
-		t.Error("both returned before the other worker")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var returned atomic.Bool
+		got := make(chan any, 1)
+		go func() {
+			defer func() {
+				p := recover()
+				returned.Store(true)
+				got <- p
+			}()
+			both(func() { panic("worker") }, func() { <-release })
+		}()
+		synctest.Wait()
+		if returned.Load() {
+			t.Error("both returned before the other worker")
+		}
+		close(release)
+		if p := <-got; p != "worker" {
+			t.Errorf("both panicked with %v, want the panic of the worker", p)
+		}
+	})
 }
 
 // endHooks are EndHooks of the tests: the cleanup returns checks, and counts
-// its calls.
+// its calls; onCleanup, when set, is called in it.
 type endHooks struct {
-	checks   CleanupChecks
-	cleanups int
-	reports  int
+	checks    CleanupChecks
+	cleanups  int
+	reports   int
+	onCleanup func()
 }
 
 func (h *endHooks) hooks() EndHooks {
 	return EndHooks{
 		HubLogBytes: func() int64 { return 10 },
-		Cleanup:     func() CleanupChecks { h.cleanups++; return h.checks },
-		Report:      func(CleanupChecks) { h.reports++ },
+		Cleanup: func() CleanupChecks {
+			h.cleanups++
+			if h.onCleanup != nil {
+				h.onCleanup()
+			}
+			return h.checks
+		},
+		Report: func(CleanupChecks) { h.reports++ },
+	}
+}
+
+// TestEndingInterruptedDuringCleanup: a Ctrl-C that comes during the cleanup
+// of a run that passed makes it an interrupted run, in the record and in the
+// exit (S1 of the second review).
+func TestEndingInterruptedDuringCleanup(t *testing.T) {
+	r := newDriveRun(t, Plan{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := &endHooks{checks: cleanChecks, onCleanup: cancel}
+	e := r.d.NewEnding(h.hooks(), e2e.Versions{})
+	res := r.d.Run(ctx, context.Background())
+	if res.Interrupted {
+		t.Fatal("the run was interrupted before its cleanup")
+	}
+	if f := e.End(ctx, res, 1, 1).Failed(); !slices.Equal(f, []string{"interrupted"}) {
+		t.Errorf("Failed = %v, want interrupted", f)
+	}
+	if !strings.Contains(r.record(), "\nend\tinterrupted\t") {
+		t.Errorf("record:\n%s", r.record())
 	}
 }
 
@@ -118,7 +152,7 @@ func TestEndingNormalOnce(t *testing.T) {
 	h := &endHooks{checks: cleanChecks}
 	e := r.d.NewEnding(h.hooks(), e2e.Versions{})
 	res := r.d.Run(context.Background(), context.Background())
-	x := e.End(res, 1, 1, false)
+	x := e.End(context.Background(), res, 1, 1)
 	if e.Deferred() {
 		t.Error("Deferred ended a run that had ended")
 	}
@@ -157,7 +191,7 @@ func TestRunExitFailed(t *testing.T) {
 		{func(x *RunExit) { x.Hubs = 2 }, "hubs-not-one"},
 		{func(x *RunExit) { x.Hubs = -1 }, "hubs-not-one"},
 		{func(x *RunExit) { x.Interrupted = true }, "interrupted"},
-		{func(x *RunExit) { x.TimedOut = true }, "request-without-answer"},
+		{func(x *RunExit) { x.NoAnswer = true }, "request-without-answer"},
 		{func(x *RunExit) { x.Aborted = true }, "aborted"},
 	} {
 		x := good
