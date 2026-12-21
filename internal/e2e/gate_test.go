@@ -366,6 +366,9 @@ func TestBuildsWith(t *testing.T) {
 		"//go:build e2e && ignore":            false,
 		"//go:build e2e && !e2e":              false,
 		"//go:build e2e && cgo":               false,
+		"//go:build e2e && go1.26":            true,
+		"//go:build e2e && go1.999":           false,
+		"//go:build e2e && !go1.26":           false,
 	} {
 		e, err := constraint.Parse(line)
 		if err != nil {
@@ -378,14 +381,14 @@ func TestBuildsWith(t *testing.T) {
 }
 
 // buildsWith reports whether a file with the constraint e builds with tag on
-// goos/goarch, with the tags that the go command sets there (unix, gc, the
-// release tags).
+// goos/goarch, with the tags that the go command sets there (unix, gc, and
+// the release tags of the Go that built this test, go1.1 up to its own).
 func buildsWith(e constraint.Expr, tag, goos, goarch string) bool {
 	if e == nil {
 		return true
 	}
 	return e.Eval(func(t string) bool {
-		return t == tag || t == goos || t == goarch || t == "unix" || t == "gc" || strings.HasPrefix(t, "go1.")
+		return t == tag || t == goos || t == goarch || t == "unix" || t == "gc" || slices.Contains(build.Default.ReleaseTags, t)
 	})
 }
 
