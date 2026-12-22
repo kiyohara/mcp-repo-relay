@@ -142,7 +142,7 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
 - **止める、消す相手は、自分がいま作ったコンテナの、控えた完全な ID だけ。** 名前や、名前の前置きは、持ち主の証拠にならない（同じ名前のコンテナが、前からありうる）。
   - **S2 の `docker run`、`docker stop`、`docker kill`、`docker rm -f` には、どれも、頭に `samed &&` を付ける**（下の道具。S2 の始めに控えた daemon と同じときだけ、作る、止める、消す）。表の行にも当てはまる（#24 は `samed && FOO=x docker run ...`）。`not the docker daemon ...` が出たら、何も作らず、消さずに、止める。
   - `docker run` には、必ず `--name "$S2N-<番号>"` と `--cidfile "$S2/<番号>.cid"` を足す（#22 の、image がない場合を除く）。作れたときに、完全な ID がそのファイルに入る。やり直すときは、番号を `18b` のように変える（試しごとに、新しい名前と、新しい `.cid`）。
-  - 表の `docker stop`、`docker kill`、`docker rm -f` の相手は、`<n>` でなく、`ID=$(cidof "$S2/<番号>.cid")` で控えた `"$ID"`。`cidof` が失敗したら、続きを行わない。
+  - 表の `docker stop`、`docker kill`、`docker rm -f` の相手は、`<n>` でなく、`ID=$(s2id <番号>)` で控えた `"$ID"`（`s2id` は、始めに作ったフォルダであることを確かめてから読む）。`s2id` が失敗したら、続きを行わない。
   - **`docker run` が失敗して、`.cid` のファイルがないか、中身が ID でないとき:** コンテナが作られなかった証拠にはならない。片づけが未解決。名前で消さずに、フォルダ（`$S2` など）を残し、その番号をオーケストレーターに知らせる。
   - 「いない名前」の項目は、`"$S2N-none"` を使い、先に `samed && docker ps -a --filter "name=$S2N-none" --format '{{.ID}}'; echo "exit=$?"` が、`exit=0` だけを出すことを見る。
 
@@ -173,6 +173,8 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
     [ -z "$left" ] || { echo "STILL THERE: $f is kept"; return 1; }
     rm -f "$f" && echo "gone: $f"
   }
+  # the complete id of the container of the number $1; read only in the folder made here
+  s2id() { samef "$S2" "$S2I" && cidof "$S2/$1.cid"; }
   s2rm() { cidrm "$S2" "$S2I" "$1"; }
   # the folder $1 is the one made here ($2 = its device and inode), it holds no .cid file, and no container has the name part $3
   nothingleft() {
@@ -209,7 +211,7 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
 samed && { docker run --rm --pull never --name "$S2N-18" --cidfile "$S2/18.cid" golang:1.26.11 sleep 300 >/dev/null 2>&1 & P18=$!; echo "P18=$P18"; }
 ```
 
-数秒おいて `ID=$(cidof "$S2/18.cid") && ps -p "$P18" -o ppid=,comm=; echo "shell=$$"`。`comm` が `docker` で終わり、`ppid` が `shell=` の値と同じときだけ、`kill -KILL "$P18"`。続けて `samed && docker ps --no-trunc --filter "id=${ID:?}" --format '{{.Status}}'; echo "exit=$?"`（`Up ...` の1行と `exit=0` なら、残っている）。`s2rm 18`。
+数秒おいて `ID=$(s2id 18) && ps -p "$P18" -o ppid=,comm=; echo "shell=$$"`。`comm` が `docker` で終わり、`ppid` が `shell=` の値と同じときだけ、`kill -KILL "$P18"`。続けて `samed && docker ps --no-trunc --filter "id=${ID:?}" --format '{{.Status}}'; echo "exit=$?"`（`Up ...` の1行と `exit=0` なら、残っている）。`s2rm 18`。
 
 ```sh
 # 25, terminal A: attached; prints the exit status of the CLI
@@ -218,7 +220,7 @@ samed && docker run --rm --pull never --name "$S2N-25" --cidfile "$S2/25.cid" go
 
 ```sh
 # 25, terminal B: stop it by its id, and look whether it is gone
-samed && ID=$(cidof "$S2/25.cid") && docker stop -t 1 "$ID" && samed && docker ps -a --no-trunc --filter "id=$ID" --format '{{.Status}}'; echo "exit=$?"
+samed && ID=$(s2id 25) && docker stop -t 1 "$ID" && samed && docker ps -a --no-trunc --filter "id=$ID" --format '{{.Status}}'; echo "exit=$?"
 ```
 
 その後 `s2rm 25`。
@@ -226,10 +228,10 @@ samed && ID=$(cidof "$S2/25.cid") && docker stop -t 1 "$ID" && samed && docker p
 ```sh
 # 26: one try; use a new number for each try (26a, 26b, ...) and change the length of the sleep a little
 N=26a
-samed && docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1.26.11 sleep 3 && ID=$(cidof "$S2/$N.cid") && sleep 2.5 && samed && { docker stop -t 1 "$ID"; echo "stop exit=$?"; } && samed && { docker rm -f "$ID"; echo "rm exit=$?"; }
+samed && docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1.26.11 sleep 3 && ID=$(s2id "$N") && sleep 2.5 && samed && { docker stop -t 1 "$ID"; echo "stop exit=$?"; } && samed && { docker rm -f "$ID"; echo "rm exit=$?"; }
 ```
 
-1回ごとに `s2rm "$N"`。
+1回ごとに `s2rm "$N"`。`stop` と `rm` の間に `samed`（`docker info`）が入るので、`rm -f` が自動の削除と重なりにくいかもしれない（測っていない）。重ならなければ、`sleep` の長さを変えて試す。
 
 **hub から本物の Docker を動かす項目（M4）。** ここからは、`mcp-repo-relay hub` で本物の Docker を動かす項目（設計メモ §7 の H、README §12 の M1）。手順は、まだ実行していない下書き。M4 で実行する人が、確かめながら直す。
 
@@ -411,7 +413,7 @@ portid() { samef "$WORK" "$WI" && cidof "$WORK/$1.cid"; }
 # remove that container, by its id; the .cid file goes only after the daemon says that it is gone
 portrm() { cidrm "$WORK" "$WI" "$1"; }
 # start the server container, attached; the arguments are -e NAME=value
-portrun() { [ ! -e "$WORK/port.cid" ] || { echo "run portrm port first"; return 1; }; samed || return 1; timed docker run --rm --pull never --cidfile "$WORK/port.cid" --name "mrr-port-$PN" -p 127.0.0.1::8080 -v "$WORK":/src:ro "$@" golang:1.26.11 /src/server; }
+portrun() { [ ! -e "$WORK/port.cid" ] || { echo "run portrm port first"; return 1; }; samef "$WORK" "$WI" && samed || return 1; timed docker run --rm --pull never --cidfile "$WORK/port.cid" --name "mrr-port-$PN" -p 127.0.0.1::8080 -v "$WORK":/src:ro "$@" golang:1.26.11 /src/server; }
 # wait for the host port of that container (up to 60 s), try both binds at once, set P; takes exactly one binding, to 127.0.0.1
 portwait() {
   local id out end=$((SECONDS+60))
@@ -571,7 +573,7 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 
    ```sh
    mkdir -p bin && X=$(mktemp -d "$PWD/bin/m4-exec.XXXXXX") && XI=$(stat -f '%d:%i' "$X") && XN=$(/usr/bin/openssl rand -hex 6) && mkdir "$X/conf" && echo "X=$X XI=$XI XN=$XN"
-   xid() { cidof "$X/$1.cid"; }
+   xid() { samef "$X" "$XI" && cidof "$X/$1.cid"; }
    xrm() { cidrm "$X" "$XI" "$1"; }
    ```
 
@@ -619,7 +621,7 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
    samef "$X" "$XI" && [ -s "$X/relay" ] && samed && { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 60; } | E2E_DUMMY_TOKEN=github_pat_dummyS2 docker run --rm -i --pull never --cidfile "$X/gms.cid" --name "mrr-gms-$XN" --network "container:${I:?}" --tmpfs /tmp --entrypoint /relay -v "$X/relay":/relay:ro -v "$X/conf":/repo/.config/mcp-repo-relay:ro -e HOME=/tmp -e XDG_STATE_HOME=/tmp/state -e E2E_DUMMY_TOKEN "$G" github --root /repo > "$X/out.jsonl"
    ```
 
-   60 秒の間に、2つ目の端末（`X` に 2 の値を入れ、「S2 の道具」と `xid` の関数を貼った端末）で、hub の行を見る（state home はコンテナの中の tmpfs にあるので、同じ relay のバイナリを `docker exec` で動かして読む）。`--raw` の方は、upstream が外へ出ようとした跡（`dial`、`failed to fetch` など）があるかだけを見る（設計メモ §16.3）。
+   60 秒の間に、2つ目の端末（`X` と `XI` に 2 の値を入れ、「S2 の道具」と `xid` の関数を貼った端末）で、hub の行を見る（state home はコンテナの中の tmpfs にあるので、同じ relay のバイナリを `docker exec` で動かして読む）。`--raw` の方は、upstream が外へ出ようとした跡（`dial`、`failed to fetch` など）があるかだけを見る（設計メモ §16.3）。
 
    ```sh
    samed && C=$(xid gms) && docker exec -e XDG_STATE_HOME=/tmp/state "$C" /relay logs github --root /repo
