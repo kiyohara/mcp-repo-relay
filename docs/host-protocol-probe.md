@@ -434,6 +434,8 @@ cat "${CHECK:?}/.mcp.json" "${CHECK:?}/.codex/config.toml" "${CHECK:?}/.cursor/m
 
 **先に §1 を読む。** どの host も、手順の形は同じ。
 
+**M4 の S3 では、Cursor（IDE と cursor-agent）は、既定を「未測定」とする（2026-12-22。[manual-test.md](manual-test.md) の §7.4、§9）。** ユーザーの Cursor の設定ファイル（`~/.cursor/mcp.json`）を変える手順は、ユーザーが選んだときだけ、S3 の前の PR で書く。
+
 1. `CHECK` のフォルダで host を起動し、求められたら、フォルダの trust と、`probe` の承認（または有効化）を許可する。
 2. host の画面で、MCP server の状態を見る。**プロンプトは送らない。**
 3. host を終了する。
