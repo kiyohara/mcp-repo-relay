@@ -1,0 +1,32 @@
+#!/bin/bash
+# A fake docker for test/s3.sh: a container is a file <scene>/ct/<id> that
+# holds its key. It answers only what s3.sh and doctor ask.
+scene=${0%/bin/docker}
+case "$scene" in
+  */mrr-s3-test.??????/*) ;;
+  *) echo "fake docker: not in a scene" >&2; exit 99 ;;
+esac
+if [ "$1" = --context ]; then
+  [ "$2" = fake ] || exit 98
+  shift 2
+fi
+echo "docker $*" >>"$scene/docker-calls"
+case "$1" in
+  context) echo fake ;;
+  info) cat "$scene/daemon" ;;
+  image) exit 0 ;;
+  ps)
+    filter=
+    while [ $# -gt 0 ]; do
+      [ "$1" != --filter ] || filter=$2
+      shift
+    done
+    for f in "$scene"/ct/*; do
+      [ -f "$f" ] || continue
+      case "$filter" in
+        "label=mcp-repo-relay.key=$(cat "$f")" | "id=${f##*/}") echo "${f##*/}" ;;
+      esac
+    done
+    ;;
+  *) echo "fake docker: not expected" >&2; exit 97 ;;
+esac

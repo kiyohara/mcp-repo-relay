@@ -1,0 +1,64 @@
+#!/usr/bin/perl
+# A fake MCP host for test/s3.sh: claude, codex, cursor-agent or cursor, by its
+# name in <scene>/bin. It reads the configuration of the folder that it is in,
+# starts every server there, sends two requests to each, and closes them.
+# cursor keeps them open until <scene>/quit is there.
+use strict;
+use warnings;
+use IPC::Open2;
+use JSON::PP ();
+
+my ($scene, $me) = $0 =~ m{\A(.*/mrr-s3-test\.\w{6}/[^/]+)/bin/([a-z-]+)\z} or die "fake host: not in a scene\n";
+if (@ARGV && $ARGV[0] eq '--version') { print "$me 1.2.3 (fake) SECRETMARK\n"; exit 0 }
+open(my $c, '>>', "$scene/calls") or die;
+print $c "$me\n";
+close $c;
+$SIG{PIPE} = 'IGNORE'; # a server may end before it was asked anything
+sub knob { -e "$scene/knob/$_[0]" }
+# a host that opens, but does not start its servers; once: only the first time
+if (knob("no-start-$me")) { exit 0 }
+if (knob("no-start-once-$me")) { unlink "$scene/knob/no-start-once-$me"; exit 0 }
+
+my @servers;
+if ($me eq 'codex') {
+    my $t = slurp('.codex/config.toml');
+    while ($t =~ /^\[mcp_servers\.([\w-]+)\]\ncommand = "([^"]*)"\nargs = \["([^"]*)", "([^"]*)"\]\nstartup_timeout_sec = 150$/mg) { push @servers, [$1, $2, $3, $4] }
+} else {
+    my $s = JSON::PP::decode_json(slurp($me eq 'claude' ? '.mcp.json' : '.cursor/mcp.json'))->{mcpServers};
+    push @servers, [$_, $s->{$_}{command}, @{ $s->{$_}{args} }] for sort keys %$s;
+}
+open(my $n, '>>', "$scene/servers") or die;
+print $n "$me ", join(' ', map { $_->[0] } @servers), "\n";
+close $n;
+
+my @open;
+for my $s (@servers) {
+    my ($name, @cmd) = @$s;
+    my $pid = open2(my $out, my $in, @cmd);
+    print $in qq({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n), qq({"jsonrpc":"2.0","id":3,"method":"ping"}\n);
+    $in->flush;
+    push @open, [$pid, $out, $in];
+}
+for my $o (@open) { my $l = readline $o->[1]; $l = readline $o->[1] if defined $l }
+
+# what happens while the host is open
+my ($running) = map { s{/name\z}{/running}r } grep { slurp($_) eq "github\n" } glob("$scene/home/.local/state/mcp-repo-relay/*/name");
+if (knob("hub-ends-$me")) { unlink $running }
+if (knob("hub-changes-$me")) { open(my $h, '>', $running) or die; print $h "2030-01-01T00:00:00Z\n"; close $h }
+if (knob("changes-slapex-$me")) { open(my $h, '>', "$scene/slapex/new") or die; close $h }
+if (knob("changes-daemon-$me")) { open(my $h, '>', "$scene/daemon") or die; print $h "daemon-B\n"; close $h }
+if (knob("changes-mark-$me")) { my ($m) = glob("$scene/home/mrr-s3.*/mark"); open(my $h, '>', $m) or die; print $h "other\n"; close $h }
+if (knob("loses-summary-$me")) { my ($m) = glob("$scene/results/s3-*"); mkdir "$m/summary.txt" or die }
+
+# cursor stays open, and asks now and then (as when the question is pasted)
+if ($me eq 'cursor') {
+    for my $i (1 .. 900) {
+        last if -e "$scene/quit" || !-d $scene;
+        for my $o ($i % 5 ? () : @open) { print { $o->[2] } qq({"jsonrpc":"2.0","id":3,"method":"ping"}\n); $o->[2]->flush }
+        select undef, undef, undef, 0.1;
+    }
+}
+for my $o (@open) { close $o->[2]; waitpid $o->[0], 0 }
+exit 0;
+
+sub slurp { open(my $h, '<', $_[0]) or die "fake host: $_[0]\n"; local $/; return scalar <$h> }
