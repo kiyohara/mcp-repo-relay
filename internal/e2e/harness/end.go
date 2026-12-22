@@ -86,16 +86,18 @@ func (e *Ending) End(ctx context.Context, res Result, approvals, hubs int) RunEx
 
 // Abort ends a run that cannot reach its normal end: the relays did not
 // start, or the harness leaves early (Deferred). Nothing is called on
-// GitHub: the items of the run whose recovery is not confirmed are shown
-// with the steps to close them by hand, the extras that the flags asked for
-// are recorded as not run, the cleanup is tried, and the record ends as
-// interrupted, with the counts that are not known as unknown. A second end
-// returns the first one's exit.
+// GitHub: the items of the run whose recovery is not confirmed are shown,
+// the extras that the flags asked for are recorded as not run, the cleanup
+// is tried, and the record ends as interrupted, with the counts that are not
+// known as unknown. The session is stopped first, so that the verdict of the
+// record is never a success, even when every call so far passed. A second
+// end returns the first one's exit.
 func (e *Ending) Abort() RunExit {
 	if e.ended {
 		return e.exit
 	}
 	e.ended = true
+	e.d.s.Stop()
 	if unrecovered := e.d.Unrecovered(); len(unrecovered) > 0 {
 		e.d.say("the run ended before its recovery")
 		e.d.showUnrecovered(unrecovered)

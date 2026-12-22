@@ -507,6 +507,7 @@ func TestDriveSweepStopsBeforeWrites(t *testing.T) {
 	if w := r.fake.writes(); len(w) != 0 {
 		t.Fatalf("writes after the sweep stopped: %v", w)
 	}
+	checkGuidance(t, r.term.String())
 
 	named := newDriveRun(t, Plan{SweepOnly: true, Named: []e2e.Marker{m}}, openRun(m, e2e.Item{Kind: e2e.KindIssue, Number: 5}))
 	leftIssue(named.fake, 5, m)
@@ -1317,8 +1318,8 @@ func TestDriveSweepUnrecoveredStopsTheRun(t *testing.T) {
 			if open := !r.fake.item(e2e.KindIssue, 5).closed; open != tt.open || (len(res.Unrecovered) != 0) != tt.open {
 				t.Errorf("open after the recovery %t, unrecovered %v; want open %t", open, res.Unrecovered, tt.open)
 			}
-			if tt.open && !strings.Contains(term, "or run scripts/manual/e2e/run.sh --op-ref-file <file> --sweep-only\n") {
-				t.Errorf("no command for the item that is left:\n%s", term)
+			if tt.open {
+				checkGuidance(t, term)
 			}
 			if v.ExitCode() == 0 || r.d.ExtrasAllowed(context.Background(), res) {
 				t.Errorf("verdict %s, extras allowed %t; want a run that failed or stopped", v, r.d.ExtrasAllowed(context.Background(), res))
@@ -1380,6 +1381,21 @@ func TestDriveUnansweredStopsTheRun(t *testing.T) {
 	}
 }
 
+// checkGuidance checks what the terminal of a run says about something left
+// on GitHub: it points to the runbook, and tells neither to change an item by
+// hand nor which run comes next.
+func checkGuidance(t *testing.T, term string) {
+	t.Helper()
+	if !strings.Contains(term, "\ne2e: change nothing on GitHub by hand yet, and start no other run: follow docs/manual-test.md §8.6 (never merge)\n") {
+		t.Errorf("the terminal does not point to the runbook:\n%s", term)
+	}
+	for _, bad := range []string{"close it", "close them", "close each", "then close", "run.sh", "--sweep-only", "--sweep-run", "--settle"} {
+		if strings.Contains(term, bad) {
+			t.Errorf("the terminal says %q:\n%s", bad, term)
+		}
+	}
+}
+
 // TestDriveLateCreationGuidance: a creation without an answer that the
 // search by the marker does not find may still be made later, and a pull
 // request then has no label: the terminal names the repository, the kind and
@@ -1392,7 +1408,6 @@ func TestDriveLateCreationGuidance(t *testing.T) {
 		{"issue", "issue_write", []string{"look in " + e2e.Owner + "/" + e2e.Repo + " for an issue, also one without the label " + e2e.Label}},
 		{"pull request", "create_pull_request", []string{
 			"look in " + e2e.Owner + "/" + e2e.Repo + " for a pull request from " + e2e.HeadBranch + " to " + e2e.BaseBranch + ", also one without the label " + e2e.Label,
-			"never merge",
 		}},
 	} {
 		for _, lost := range []bool{false, true} {
@@ -1419,6 +1434,7 @@ func TestDriveLateCreationGuidance(t *testing.T) {
 						t.Errorf("the terminal has no %q:\n%s", want, term)
 					}
 				}
+				checkGuidance(t, term)
 			})
 		}
 	}
@@ -1727,6 +1743,7 @@ func TestDriveLateWrites(t *testing.T) {
 			if !strings.Contains(term, "GitHub may still apply it later") {
 				t.Errorf("the write without an answer is not shown:\n%s", term)
 			}
+			checkGuidance(t, term)
 			if tt.number && !strings.Contains(term, " on #") {
 				t.Errorf("the number of the item of the write is not shown:\n%s", term)
 			}
@@ -1739,8 +1756,8 @@ func TestDriveLateWrites(t *testing.T) {
 
 // TestDriveCreationNotVerified: when the get after the creation does not
 // confirm the issue, the run stops, writes nothing more to it, and tells the
-// user to close it on the GitHub page, not to sweep it (F-2). The notes of
-// what the read-only stage did not check are in the record.
+// user that it may still be open, without its label (F-2). The notes of what
+// the read-only stage did not check are in the record.
 func TestDriveCreationNotVerified(t *testing.T) {
 	r := newDriveRun(t, Plan{Only: []e2e.Group{e2e.GroupIssue}})
 	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
@@ -1757,12 +1774,10 @@ func TestDriveCreationNotVerified(t *testing.T) {
 		t.Errorf("%d comments on an issue that was not confirmed", n)
 	}
 	term := r.term.String()
-	if !strings.Contains(term, "could not confirm it by reading it again") || !strings.Contains(term, "look at each item above on the GitHub page, and close it there if it is open") {
-		t.Errorf("no guidance for the item that was not confirmed:\n%s", term)
+	if !strings.Contains(term, "could not confirm it by reading it again: it may still be open, and it may not have the label "+e2e.Label+"\n") {
+		t.Errorf("the item that was not confirmed is not explained:\n%s", term)
 	}
-	if strings.Contains(term, "or run scripts/manual/e2e/run.sh") {
-		t.Errorf("the sweep is suggested for an item that it may not be able to close:\n%s", term)
-	}
+	checkGuidance(t, term)
 	rec := r.record()
 	for _, n := range []string{"identity-not-checked", "paging-not-checked"} {
 		if !strings.Contains(rec, "\nnote\t"+n+"\n") {

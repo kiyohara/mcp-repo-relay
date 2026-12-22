@@ -146,6 +146,48 @@ func TestEndingDeferredOnPanic(t *testing.T) {
 	}
 }
 
+// TestEndingAbortIsNoSuccess: the record of a run that the harness left
+// before its normal end is not one of a success, even when every row so far
+// passed and nothing is left open.
+func TestEndingAbortIsNoSuccess(t *testing.T) {
+	for name, tt := range map[string]struct {
+		plan Plan
+		// panics, when set, is the call that panics in Run.
+		panics string
+	}{
+		"in the sweep, before any creation": {Plan{}, "list_issues"},
+		"after every call":                  {Plan{}, ""},
+		"after the reads of --shapes-only":  {Plan{ShapesOnly: true}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDriveRun(t, tt.plan)
+			r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+				if tt.panics != "" && c.tool == tt.panics {
+					panic("in the middle of the run")
+				}
+				return e2e.Reply{}, nil, false
+			}
+			h := &endHooks{checks: cleanChecks}
+			e := r.d.NewEnding(h.hooks(), e2e.Versions{})
+			var x RunExit
+			func() {
+				defer func() { _ = recover() }()
+				defer func() { x, _ = e.Deferred() }()
+				r.d.Run(context.Background(), context.Background())
+			}()
+			if n := len(r.d.Unrecovered()); n != 0 || openItems(r.fake) != 0 {
+				t.Fatalf("%d items unrecovered; want a run that left nothing", n)
+			}
+			if x.Verdict != e2e.VerdictStopped {
+				t.Errorf("verdict = %s, want stopped", x.Verdict)
+			}
+			if rec := r.record(); !strings.Contains(rec, "\nverdict\tstopped\n") || !strings.Contains(rec, "\nend\tinterrupted\t") {
+				t.Errorf("record:\n%s", rec)
+			}
+		})
+	}
+}
+
 // TestEndingNormalOnce: the normal end runs the cleanup and Finish once, and
 // the defer after it does nothing.
 func TestEndingNormalOnce(t *testing.T) {

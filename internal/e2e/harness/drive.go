@@ -414,11 +414,15 @@ func (d *Driver) showUnchecked() {
 	}
 }
 
+// nextStep is what the user does about anything that a run may have left on
+// GitHub. The terminal never tells to close, to label or to delete by hand,
+// nor which run comes next: whose item it is has to be checked first, and the
+// runbook says how.
+const nextStep = "change nothing on GitHub by hand yet, and start no other run: follow docs/manual-test.md §8.6 (never merge)"
+
 // showUnrecovered writes the items whose recovery was not confirmed, and
-// what the user does about them. After a creation that the get did not
-// confirm (F-2), it is not known whether the item has its label, nor whether
-// a later sweep can close it (the sweep reads it in the same way): the user
-// looks at it on the GitHub page.
+// where the next step is. After a creation that the get did not confirm
+// (F-2), it is not known whether the item is open or has its label.
 func (d *Driver) showUnrecovered(items []e2e.Item) {
 	if len(items) == 0 {
 		return
@@ -428,11 +432,9 @@ func (d *Driver) showUnrecovered(items []e2e.Item) {
 		d.say("  %s of %s/%s", it, e2e.Owner, e2e.Repo)
 	}
 	if d.notVerified {
-		d.say("the run made an item and could not confirm it by reading it again: it may still be open, and a later --sweep-only may not be able to close it")
-		d.say("look at each item above on the GitHub page, and close it there if it is open (never merge). It may not have the label %s", e2e.Label)
-		return
+		d.say("the run made an item and could not confirm it by reading it again: it may still be open, and it may not have the label %s", e2e.Label)
 	}
-	d.say("close them by hand on GitHub (label %s, then close; never merge), or run scripts/manual/e2e/run.sh --op-ref-file <file> --sweep-only", e2e.Label)
+	d.say(nextStep)
 }
 
 // showLateWrites writes, once, the writes that may have been sent and got no
@@ -458,13 +460,12 @@ func (d *Driver) showLateWrites() {
 		case l.tool == e2e.StepPullCreate.Tool():
 			d.say("  %s: look in %s/%s for a pull request from %s to %s, also one without the label %s, whose title starts with %s",
 				l.what, e2e.Owner, e2e.Repo, e2e.HeadBranch, e2e.BaseBranch, e2e.Label, d.marker)
-			d.say("    if there is one and it is open, close it on the GitHub page (never merge)")
 		default:
 			d.say("  %s: look in %s/%s for an issue, also one without the label %s, whose title starts with %s",
 				l.what, e2e.Owner, e2e.Repo, e2e.Label, d.marker)
-			d.say("    if there is one and it is open, close it on the GitHub page")
 		}
 	}
+	d.say(nextStep)
 	if err := d.s.RecordNote(e2e.NoteWriteMayApplyLate); err != nil {
 		d.say("the record could not take the note %s: %s", e2e.NoteWriteMayApplyLate, fixedError(err))
 	}
@@ -900,7 +901,8 @@ func (d *Driver) showSweep(r e2e.SweepResult) {
 		d.say("sweep: the recovery of %s was not confirmed", it)
 	}
 	if len(r.Blocked) > 0 {
-		d.say("the sweep stopped: look at the items above on GitHub; see the steps of docs/manual-test.md (--sweep-run, --settle, --settle-none)")
+		d.say("the sweep stopped at the items above")
+		d.say(nextStep)
 	}
 }
 
