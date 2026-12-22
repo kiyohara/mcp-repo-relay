@@ -51,7 +51,7 @@ var strictNames = []string{
 	"endCursor", "total_count", "incomplete_results", "items", "issues",
 	"tools", "nextCursor", "inputSchema", "properties", "enum", "id", "body",
 	"comments", "workflows", "workflow_runs", "path", "status", "jobs",
-	"artifacts", "review_threads",
+	"artifacts", "review_threads", "totalCount",
 }
 
 // decodeJSON reads text as one JSON value: objects as map[string]any, arrays
@@ -336,6 +336,42 @@ func omittedList(obj map[string]any, key string) ([]map[string]any, error) {
 	return nil, nil
 }
 
+// countedList returns obj[key], a page of a list that is always there, next
+// to total_count, the number of the items of all pages. An empty page with a
+// count, and a count below the page, are refused: "none" must not be read from
+// an answer that says that there are some.
+func countedList(obj map[string]any, key string) ([]map[string]any, error) {
+	list, err := listField(obj, key)
+	if err != nil {
+		return nil, err
+	}
+	total, err := intField(obj, "total_count")
+	if err != nil {
+		return nil, err
+	}
+	if total < len(list) || (total > 0 && len(list) == 0) {
+		return nil, AnswerFailure{kind: failCount}
+	}
+	return list, nil
+}
+
+// wholeList returns obj[key], a list that must be all there: as long as the
+// count obj[count].
+func wholeList(obj map[string]any, key, count string) ([]map[string]any, error) {
+	list, err := listField(obj, key)
+	if err != nil {
+		return nil, err
+	}
+	total, err := intField(obj, count)
+	if err != nil {
+		return nil, err
+	}
+	if total != len(list) {
+		return nil, AnswerFailure{kind: failCount}
+	}
+	return list, nil
+}
+
 // itemView is what the harness reads of the answer of issue_read get or
 // pull_request_read get.
 type itemView struct {
@@ -434,7 +470,8 @@ func refInRepo(obj map[string]any, side, ref string) error {
 // hasLabelName reports whether Label is one of the labels of obj, an issue or
 // a pull request. [read] MinimalIssue and MinimalPullRequest: "labels" is a
 // list of names, dropped when there is none (omitempty), so a missing field
-// is no label; null and a list of anything else fail.
+// is no label; null, an empty list (never written) and a list of anything
+// else fail.
 func hasLabelName(obj map[string]any) (bool, error) {
 	if _, has := obj["labels"]; !has {
 		return false, nil
@@ -442,6 +479,9 @@ func hasLabelName(obj map[string]any) (bool, error) {
 	list, err := fieldOf[[]any](obj, "labels")
 	if err != nil {
 		return false, err
+	}
+	if len(list) == 0 {
+		return false, badValue("labels")
 	}
 	found := false
 	for _, e := range list {
@@ -455,15 +495,16 @@ func hasLabelName(obj map[string]any) (bool, error) {
 }
 
 // readLabels reads the answer of issue_read get_labels and reports whether
-// Label is one of the labels: {"labels": [{"name": s}...]}. [read]
-// GetIssueLabels (pkg/github/issues.go): always an object with the list, []
-// when there is none.
+// Label is one of the labels: {"labels": [{"name": s}...], "totalCount": n}.
+// [read] GetIssueLabels (pkg/github/issues.go): always an object with the
+// list, [] when there is none, of the first 100 labels; totalCount counts all
+// of them, so another count is a list that is not all there.
 func readLabels(text string) (bool, error) {
 	obj, err := parseObject(text)
 	if err != nil {
 		return false, err
 	}
-	list, err := listField(obj, "labels")
+	list, err := wholeList(obj, "labels", "totalCount")
 	if err != nil {
 		return false, err
 	}
@@ -534,43 +575,57 @@ func readCreated(k Kind, text string) (int, error) {
 	return n, nil
 }
 
+// issuePage is a page of list_issues.
+type issuePage struct {
+	numbers []int
+	// total is the number of the issues of all pages.
+	total int
+	// more is true when there is a next page, whose cursor is next.
+	more bool
+	next string
+}
+
 // readIssueList reads a page of list_issues: {"issues": [{"number": n}...],
-// "pageInfo": {"hasNextPage": bool, "endCursor": string}}. [read]
-// MinimalIssuesResponse: issues is [] when there is none.
-func readIssueList(text string) (numbers []int, next string, more bool, err error) {
+// "totalCount": n, "pageInfo": {"hasNextPage": bool, "endCursor": string}}.
+// [read] MinimalIssuesResponse: issues is [] when there is none, and
+// totalCount is the one of the GraphQL connection with the state and the
+// labels of the call (ListIssuesQueryTypeWithLabels, pkg/github/issues.go).
+func readIssueList(text string) (issuePage, error) {
 	obj, err := parseObject(text)
 	if err != nil {
-		return nil, "", false, err
+		return issuePage{}, err
 	}
 	list, err := listField(obj, "issues")
 	if err != nil {
-		return nil, "", false, err
+		return issuePage{}, err
 	}
+	var p issuePage
 	for _, item := range list {
 		n, err := numberField(item)
 		if err != nil {
-			return nil, "", false, err
+			return issuePage{}, err
 		}
-		numbers = append(numbers, n)
+		p.numbers = append(p.numbers, n)
 	}
-	page, err := objectField(obj, "pageInfo")
+	if p.total, err = intField(obj, "totalCount"); err != nil {
+		return issuePage{}, err
+	}
+	info, err := objectField(obj, "pageInfo")
 	if err != nil {
-		return nil, "", false, err
+		return issuePage{}, err
 	}
-	more, err = fieldOf[bool](page, "hasNextPage")
-	if err != nil {
-		return nil, "", false, err
+	if p.more, err = fieldOf[bool](info, "hasNextPage"); err != nil {
+		return issuePage{}, err
 	}
-	if more {
-		next, err = stringField(page, "endCursor")
-		if err != nil {
-			return nil, "", false, err
+	if p.more {
+		if p.next, err = stringField(info, "endCursor"); err != nil {
+			return issuePage{}, err
 		}
-		if next == "" {
-			return nil, "", false, badValue("endCursor")
+		if p.next == "" {
+			return issuePage{}, badValue("endCursor")
 		}
 	}
-	return numbers, next, more, nil
+	return p, nil
 }
 
 // listedPull is what the harness reads of one pull request of a list.
@@ -720,13 +775,13 @@ func readWorkflows(text string) ([]Workflow, error) {
 
 // readWorkflowRuns reads list_workflow_runs: {"total_count": n,
 // "workflow_runs": [{"id": n, "status": s}...]}. [read] listWorkflowRuns
-// (pkg/github/actions.go): the list is always there.
+// (pkg/github/actions.go): the list and the count of GitHub are always there.
 func readWorkflowRuns(text string) ([]WorkflowRun, error) {
 	obj, err := parseObject(text)
 	if err != nil {
 		return nil, err
 	}
-	list, err := listField(obj, "workflow_runs")
+	list, err := countedList(obj, "workflow_runs")
 	if err != nil {
 		return nil, err
 	}
@@ -750,7 +805,8 @@ func readWorkflowRuns(text string) ([]WorkflowRun, error) {
 
 // readJobs reads the ids of list_workflow_jobs: {"jobs": {"total_count": n,
 // "jobs": [{"id": n}...]}}. [read] listWorkflowJobs (pkg/github/actions.go)
-// puts the list, with its count, under a second "jobs"; it is always there.
+// puts the list, with its count, under a second "jobs"; both are always
+// there.
 func readJobs(text string) ([]int64, error) {
 	obj, err := parseObject(text)
 	if err != nil {
@@ -760,7 +816,7 @@ func readJobs(text string) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := listField(jobs, "jobs")
+	list, err := countedList(jobs, "jobs")
 	if err != nil {
 		return nil, err
 	}
@@ -799,8 +855,15 @@ func ids(list []map[string]any) ([]int64, error) {
 
 // readReviewCommentID reads pull_request_read get_review_comments of it and
 // returns the id of the one comment whose body is body (the comment of row
-// 17): {"review_threads": [{"comments": [{"body": s, "html_url": s}...]}...]}.
-// No comment, or more than one, is unreadable.
+// 17): {"review_threads": [{"comments": [{"body": s, "html_url": s}...],
+// "total_count": n}...], "totalCount": n, "pageInfo": {"hasNextPage": bool}}.
+// No comment, or more than one, is unreadable, and so is an answer that does
+// not have every comment: "the one" is said only of all of them.
+//
+// [read] getPullRequestReviewComments (pkg/github/pullrequests.go): the call
+// without a cursor reads the first page of the threads, whose number is
+// totalCount, and the first 100 comments of each, whose number is its
+// total_count; that a thread has more comments shows only there.
 //
 // [read] MinimalReviewThreadsResponse (pkg/github/minimal_types.go): the
 // comments are below their threads and have no numeric id. The schema of
@@ -813,13 +876,24 @@ func readReviewCommentID(it Item, text, body string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	threads, err := listField(obj, "review_threads")
+	info, err := objectField(obj, "pageInfo")
+	if err != nil {
+		return 0, err
+	}
+	more, err := fieldOf[bool](info, "hasNextPage")
+	if err != nil {
+		return 0, err
+	}
+	if more {
+		return 0, badValue("hasNextPage")
+	}
+	threads, err := wholeList(obj, "review_threads", "totalCount")
 	if err != nil {
 		return 0, err
 	}
 	var found []int64
 	for _, th := range threads {
-		comments, err := listField(th, "comments")
+		comments, err := wholeList(th, "comments", "total_count")
 		if err != nil {
 			return 0, err
 		}

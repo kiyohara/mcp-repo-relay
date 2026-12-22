@@ -385,12 +385,20 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 			is = " is:pr "
 		}
 		qualified := strings.HasPrefix(q, "repo:"+fullName+" ") && strings.Contains(q, is) && strings.Contains(q, " in:title ")
-		all := []map[string]any{}
+		// The search of issues is a semantic one: after the hits of the
+		// phrase it shows the other issues too.
+		all, others := []map[string]any{}, []map[string]any{}
 		for _, it := range f.sorted(k) {
-			if qualified && len(phrase) == 2 && strings.Contains(it.title, phrase[1]) {
-				all = append(all, map[string]any{"number": it.number, "title": it.title})
+			hit := map[string]any{"number": it.number, "title": it.title}
+			switch {
+			case !qualified || len(phrase) != 2:
+			case strings.Contains(it.title, phrase[1]):
+				all = append(all, hit)
+			case k == KindIssue:
+				others = append(others, hit)
 			}
 		}
+		all = append(all, others...)
 		res := map[string]any{"total_count": len(all), "incomplete_results": false, "items": page(c.args, all), "noise": f.noise}
 		if k == KindPull && len(page(c.args, all)) == 0 {
 			delete(res, "items")

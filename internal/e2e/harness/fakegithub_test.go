@@ -422,12 +422,20 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		q, _ := c.args[argQuery].(string)
 		phrase := quoted.FindStringSubmatch(q)
 		qualified := strings.HasPrefix(q, "repo:"+fullName+" ") && strings.Contains(q, is) && strings.Contains(q, " in:title ")
-		all := []map[string]any{}
+		// The search of issues is a semantic one: after the hits of the
+		// phrase it shows the other issues too.
+		all, others := []map[string]any{}, []map[string]any{}
 		for _, it := range f.sorted(k) {
-			if qualified && len(phrase) == 2 && strings.Contains(it.title, phrase[1]) {
-				all = append(all, map[string]any{"number": it.number, "title": it.title})
+			hit := map[string]any{"number": it.number, "title": it.title}
+			switch {
+			case !qualified || len(phrase) != 2:
+			case strings.Contains(it.title, phrase[1]):
+				all = append(all, hit)
+			case k == e2e.KindIssue:
+				others = append(others, hit)
 			}
 		}
+		all = append(all, others...)
 		res := map[string]any{"total_count": len(all), "incomplete_results": false, "items": page(c.args, all)}
 		if k == e2e.KindPull && len(page(c.args, all)) == 0 {
 			delete(res, "items")

@@ -126,10 +126,14 @@ func labelError(f RecoveryFailure) error {
 // returns the new item, recorded and pending, and the marker.
 //
 // An answer with a number of the E2E repository gives the item. Every other
-// answer is settled by a complete search by the marker (§3.5):
+// answer is an unexpected row (or a 403), which stays one whatever the search
+// finds, and is settled by a complete search by the marker (§3.5):
 //
-//   - exactly one item: it is the new item (a timeout or an error of the
-//     server may come after GitHub created it);
+//   - exactly one item: it is the new item. A timeout or an error may come
+//     after GitHub created it; [read] CreateIssue (pkg/github/issues.go)
+//     itself answers "issue created but requested labels were not fully
+//     applied" as a tool error, and create_pull_request has such an error
+//     only for reviewers, which the harness never asks for;
 //   - no item, after a refusal of the fixed form that shows that nothing was
 //     made (isClearRefusal: the permission 403 of the POST of the
 //     creation): nothing was created, and the record says so;
@@ -169,13 +173,16 @@ func (s *Session) create(ctx context.Context, step StepID, k Kind, build func(Ma
 	if err != nil {
 		return Item{}, Marker{}, err
 	}
-	r, o, err := s.call(ctx, step, PurposeTest, a)
+	n := 0
+	r, o, err := s.callCheck(ctx, step, PurposeTest, a, func(r Reply) (err error) {
+		n, err = readCreated(k, r.Text)
+		return err
+	})
 
 	var it Item
 	answered := err == nil
-	n, rerr := readCreated(k, r.Text)
 	switch {
-	case answered && o == OutcomeOK && rerr == nil:
+	case answered && o == OutcomeOK:
 		it = Item{Kind: k, Number: n}
 	default:
 		found, hits, ferr := s.findByMarker(ctx, k, m)

@@ -373,13 +373,9 @@ func (s *Session) verify(ctx context.Context, step StepID, purpose Purpose, it I
 		return itemView{}, false
 	}
 	check := func(r Reply) error {
-		v, err := readItem(it, r.Text)
+		v, err := identify(it, want, r)
 		if err != nil {
 			return err
-		}
-		m, ok := titleMarker(v.title)
-		if !ok || !sameMarker(m, want) {
-			return badValue("title")
 		}
 		view, confirmed = v, true
 		if needLabel && !v.labeled {
@@ -391,6 +387,20 @@ func (s *Session) verify(ctx context.Context, step StepID, purpose Purpose, it I
 		return itemView{}, false
 	}
 	return view, confirmed
+}
+
+// identify reads the answer r of a get of it; the error is nil only when it
+// shows it, that item of the E2E repository, with the marker want at the start
+// of its title.
+func identify(it Item, want Marker, r Reply) (itemView, error) {
+	v, err := readItem(it, r.Text)
+	if err != nil {
+		return itemView{}, err
+	}
+	if m, ok := titleMarker(v.title); !ok || !sameMarker(m, want) {
+		return itemView{}, badValue("title")
+	}
+	return v, nil
 }
 
 // test sends the call of a row of the table on v (nil for a row that takes

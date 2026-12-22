@@ -84,11 +84,13 @@ func (s *Session) SearchPullsNoHit(ctx context.Context) (Outcome, error) {
 }
 
 // SearchIssuesNoHit is SearchPullsNoHit for search_issues, whose answer may
-// have issues, but none whose title has the phrase. [read] v2.3.0 sends
-// search_issues as a semantic search (pkg/github/issues.go), which takes the
-// quotes off the phrase and ranks by meaning: once the repository has an
-// issue of an earlier run, the search may show it, and "no issue at all"
-// would then stop every later run, its sweep included.
+// have issues, but none whose title has the phrase or starts with the marker
+// of this run: nothing of the run may be there before it creates anything.
+// [read] v2.3.0 sends search_issues as a semantic search
+// (pkg/github/issues.go), which takes the quotes off the phrase and ranks by
+// meaning: once the repository has an issue of an earlier run, the search may
+// show it, and "no issue at all" would then stop every later run, its sweep
+// included.
 func (s *Session) SearchIssuesNoHit(ctx context.Context) (Outcome, error) {
 	return s.searchNoHit(ctx, StepReadSearchIssues, KindIssue)
 }
@@ -105,7 +107,9 @@ func (s *Session) searchNoHit(ctx context.Context, step StepID, k Kind) (Outcome
 			if k == KindPull {
 				return len(h) == 0
 			}
-			return !slices.ContainsFunc(h, func(x searchHit) bool { return strings.Contains(x.title, phrase) })
+			return !slices.ContainsFunc(h, func(x searchHit) bool {
+				return strings.Contains(x.title, phrase) || strings.HasPrefix(x.title, m.String())
+			})
 		}))
 	return o, err
 }
@@ -277,7 +281,8 @@ func (s *Session) UpdateIssueBody(ctx context.Context, v *Verified) (Outcome, er
 }
 
 // SearchIssueByMarker runs row 10: a search with the repo: qualifier and the
-// marker of the issue v, which must find v.
+// marker of the issue v, which must find v: its number, with the marker at
+// the start of the title.
 func (s *Session) SearchIssueByMarker(ctx context.Context, v *Verified) (Outcome, error) {
 	it, err := s.held(v)
 	if err != nil {
@@ -286,12 +291,10 @@ func (s *Session) SearchIssueByMarker(ctx context.Context, v *Verified) (Outcome
 	q := searchQuery(KindIssue, quotedPhrase(v.marker.String()))
 	_, o, err := s.test(ctx, StepIssueSearch, nil, map[string]any{argQuery: q, argPerPage: searchPageSize},
 		searchCheck(KindIssue, func(h []searchHit) bool {
-			for _, x := range h {
-				if x.number == it.Number {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(h, func(x searchHit) bool {
+				m, ok := titleMarker(x.title)
+				return x.number == it.Number && ok && sameMarker(m, v.marker)
+			})
 		}))
 	return o, err
 }
