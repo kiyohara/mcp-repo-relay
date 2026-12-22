@@ -4,8 +4,8 @@
 
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する（server 定義の内容と state dir の置き場所も同じとき。§3.2）。リポジトリが違えば別の MCP server が起動する。
 
-> **Status: M3（ライフサイクルと運用コマンド）まで完了（2026-12-09。完了条件は自動テストで確かめた。本物の Docker、`op`、MCP host と Mac の眠りでの確かめは手順書と M4。§12 の M3）。M4 以降は未実装**
-> MCP host から `mcp-repo-relay <name>` として起動された relay が、state dir の lock を取って hub を切り離して起動するか、動いている hub を使い、stdio と hub の間を中継する（§12 の M2）。hub は、`exec` と `docker` の upstream を起動し、unix socket で受けて中継する（§12 の M1）。M3 で、idle での終了（`idle_timeout` の後に upstream ごと終わる。§6.3）、記録と残りの知らせ（hub が kill -9 などで終わった後に残りうる upstream を、次の hub と `ps`、`doctor` が知らせる。自動では消さない。§6.1、§7）、運用コマンドの `ps`、`stop`、`logs`、`doctor`（§8）、PATH の補完（§5.1）が入った（§12 の M3）。`init` は M4。Mac で使うには、`scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を PATH に置く（Homebrew での配布は M5。§5.1）。本物の MCP host と本物の upstream（github-mcp-server と 1Password）を通した確認は M4。
+> **Status: M3（ライフサイクルと運用コマンド）まで完了（2026-12-09。完了条件は自動テストで確かめた。本物の Docker、`op`、MCP host と Mac の眠りでの確かめは手順書と M4。§12 の M3）。M4（GitHub プリセットと E2E）は進行中: 本物の Docker、`op`、GitHub API を通した E2E は通った（2026-12-23。[docs/results/m4.md](docs/results/m4.md)）。MCP host での確かめと slapex での置き換えは、まだ（§12 の M4）。M5 は未着手**
+> MCP host から `mcp-repo-relay <name>` として起動された relay が、state dir の lock を取って hub を切り離して起動するか、動いている hub を使い、stdio と hub の間を中継する（§12 の M2）。hub は、`exec` と `docker` の upstream を起動し、unix socket で受けて中継する（§12 の M1）。M3 で、idle での終了（`idle_timeout` の後に upstream ごと終わる。§6.3）、記録と残りの知らせ（hub が kill -9 などで終わった後に残りうる upstream を、次の hub と `ps`、`doctor` が知らせる。自動では消さない。§6.1、§7）、運用コマンドの `ps`、`stop`、`logs`、`doctor`（§8）、PATH の補完（§5.1）が入った（§12 の M3）。M4 で、`init github`（§8）が入った。Mac で使うには、`scripts/build-darwin.sh` で作った `bin/mcp-repo-relay` を PATH に置く（Homebrew での配布は M5。§5.1）。端末から起動した relay と、本物の upstream（github-mcp-server と 1Password）を通した確認は、M4 で済んだ。本物の MCP host を通した確認は、M4 の残り。
 > この README は、実装を担当するセッションへの仕様書・申し送りも兼ねている。実装中に判断が変わった場合は、この README と「設計判断の記録」節を更新すること。
 > 開発はユーザーの Mac 上で行い、Go は Docker コンテナの中で動かす（§14.2）。作業ルールは [CLAUDE.md](CLAUDE.md)。
 
@@ -448,7 +448,7 @@ hub が kill -9 されたときは、lock は kernel が放し（upstream も cl
 | config のキーの名前 | キーの名前（`=` の左。`[secrets]`、`[inject.headers]`、`[inject.env]` の名前、未知のキー）は secret として扱わない。エラーやログに出る。docker では、`[inject.env]` の名前が `docker run -e NAME` のコマンドライン引数に出る。キーの名前に token を書かない |
 | config に直接書いた token | token は `[secrets]` の参照（`op://` か `env:`）で渡す。`[inject.headers]` や `[inject.env]` の値、`args` に token を直接書くのは誤った使い方。config の検証は、ほかの文字列と区別できないので通す。hub 自身は、token を書きうる値（`[inject.headers]` と `[inject.env]` の値、`args`。展開した後も）をログやエラーに出さない（`image`、`command`、`path` などは出る）が、upstream の子プロセスの出力を伏せる仕組みが知っているのは、解決した secret の値だけなので、upstream が直接書かれた token を出力すると、そのままログに残る |
 | config の改ざん | `.toml` は repo 内にある。upstream の `image` や `command` を書き換えられると任意コードが実行されるので、`.toml.example` の変更はレビュー対象とする（現状の wrapper と同じ前提） |
-| 権限の最小化 | GitHub 用プリセットでは fine-grained PAT（対象 repo を限定、Contents は Read まで（D103）、`Contents: write` と `Actions: write` は付与しない）を推奨する。bizdate と slapex の README の記述を引き継ぐ |
+| 権限の最小化 | GitHub 用プリセットでは fine-grained PAT（対象 repo を限定、Contents は Read まで（D103）、`Contents: write` と `Actions: write` は付与しない）を推奨する。この権限で通らない操作は §14.4。bizdate と slapex の README の記述を引き継ぐ |
 
 ## 8. CLI 案
 
@@ -643,7 +643,7 @@ mcp-repo-relay version
 | D63 | hub の起動が失敗したら、それを起動した relay は state dir の `start-failed` に記録し、同じ hub を待っていたほかの relay は、起動し直さずに失敗で終わる（2026-12-05。ユーザーの決定は「全部が失敗で終わる（承認は最大1回。まれに2回）」。`start-failed` の記録は、設計メモ `docs/design/m2-relay.md` が決めた） | 承認は1回の失敗につき最大 1 回（hub を起動した relay が先に死んだ場合は 2 回）。起動の失敗の多くは利用者の操作が要り、繰り返しても同じになる。引き換え: 一時的な失敗でも、待っていた全部のセッションが失敗する。採らなかった案: 1つだけが1回起動し直す。それぞれが起動を試す（実装の後の正確な範囲は §6.2） |
 | D64 | D26 は変えない（hub は upstream を起動し直さずに終わる）。relay は、運転中に hub がいなくなったら、次の要求で hub を起動し直す（承認がもう一度出る）。session を持つ upstream では起動し直さずに終わる。運転中の起動し直しは、key ごとに state dir の記録（`respawns`）で数え、10 分に 3 回まで。前の hub が持ち主の確認の失敗で止まったことが `hub.log` の固定の行（`level=ERROR` の `the upstream was stopped because its port could not be verified`）で分かれば、起動し直さない（2026-12-05。ユーザーの決定は「D26 は変えない。relay が、次のリクエストで hub を起動し直す。回数の上限は server ごとに数える（10分に3回まで）」と、それに添えた限定。「server ごと」を key ごとと言い直したことと、固定の行を印にすること（口 (iii)）は、オーケストレーターの決め（設計メモ `docs/design/m2-relay.md` §14.2）。ほかの細部（記録（`respawns`）の形、session を持つ upstream の扱いなど）は設計メモが決めた）。M2 で入った（PR #64）。確かめる順と、記録を読み書きできないときの終了コード 1 は §6.3 | idle の終了（M3）の後は、どの形でも hub を起動し直すしかない。上限が効く場合、承認の回数が開いているセッションの数に比例しない。引き換え（限定）: 上限は、数分より長い間隔で落ち続ける upstream と、host の自動の起動し直し（そのたびに承認が1回足される）には効かない。窓の長さと回数は目安で、M4 で本物の upstream の落ち方を見て直す。採らなかった案: relay ごとに数える。hub が secret を持ったまま upstream を起動し直す（D26 の変更）。relay も終わる（実装の後の正確な範囲は §6.3） |
 | D65 | サブコマンドの名前（`ps`、`stop`、`logs`、`doctor`、`init`、`hub`、`version`、`help`）と、将来の候補（`run`、`relay`、`status`）は予約名で、server 名にできない。CLI の形（`mcp-repo-relay <name>`）は変えない（2026-12-05。ユーザーの決定（設計メモ `docs/design/m2-relay.md` の B3 = N1）。一覧は設計メモが決めた） | host の設定が短いまま。予約名は少なく、利用者が付ける名前とぶつかりにくい。採らなかった案: relay を明示のサブコマンドにする（host の設定と移行の手順が変わる）。`--` の逃げ道 |
-| D66 | relay が送り直すのは、upstream に何も届いていないと分かるとき（hub に書き切れなかった、`upstream_exited`）だけ、1回。`upstream_not_verified` は、何も届いていなくても、自動では送り直さない（起動し直しに承認が要り、同じ失敗になりうるため）。upstream が idle の接続を閉じた瞬間に重なった 502（`upstream_unreachable`）は、M2 では送り直さない。M4 で、実際に起きるかを見る（2026-12-05。設計メモ `docs/design/m2-relay.md` が決めた。502 は、ユーザーの決定（同 B4 = P1））。注（M4 の S1。2026-12-22）: upstream のコンテナの `docker kill` の 0 ms 後に送った要求は、誤りで答えられた（hub は、まだ同じ。誤りの種類は、記録になく、分からない）。E2E のハーネスが自分で作った間合いで、ふだんの利用での頻度は分からない。製品は変えない。ハーネスは、hub が終わるのを待ってから要求を送る | `tools/call` を二重に実行しない。502 の頻度が分からないまま D51 の細部（`GetBody` を設定しない）を変えない。採らなかった案（502 について）: hub が `GetBody` を設定する。hub の `idleConnTimeout` を短くする |
+| D66 | relay が送り直すのは、upstream に何も届いていないと分かるとき（hub に書き切れなかった、`upstream_exited`）だけ、1回。`upstream_not_verified` は、何も届いていなくても、自動では送り直さない（起動し直しに承認が要り、同じ失敗になりうるため）。upstream が idle の接続を閉じた瞬間に重なった 502（`upstream_unreachable`）は、M2 では送り直さない。M4 で、実際に起きるかを見る（見た。下の注）（2026-12-05。設計メモ `docs/design/m2-relay.md` が決めた。502 は、ユーザーの決定（同 B4 = P1））。注（M4 の S1。2026-12-22）: upstream のコンテナの `docker kill` の 0 ms 後に送った要求は、誤りで答えられた（hub は、まだ同じ。誤りの種類は、記録になく、分からない）。E2E のハーネスが自分で作った間合いで、ふだんの利用での頻度は分からない。製品は変えない。ハーネスは、hub が終わるのを待ってから要求を送る。注（2026-12-23。[docs/results/m4.md](docs/results/m4.md) の §6）: (1) S1 の5回目と、確かめ直しの run では、hub が終わるのを待ってから送った要求に、答えが返った。100 秒あけた後の要求にも答えが返った（idle の切断と要求が、ちょうど重なる競合そのものは、確かめていない）。(2) **ユーザーの決定（2026-12-23）: upstream が終わった直後の要求の送り直しは、足さない。** 理由: S1 の4回目がこの間合いに入ったのは、テストの道具が、止めた 0 ms 後に要求を送ったため。ふだんの利用での頻度は分かっていない。送り直しを足すと、書き込みの要求を二重に送らない保証が要り、設計が重くなる。次の要求からは、hub が起動し直されて通る（D64） | `tools/call` を二重に実行しない。502 の頻度が分からないまま D51 の細部（`GetBody` を設定しない）を変えない。採らなかった案（502 について）: hub が `GetBody` を設定する。hub の `idleConnTimeout` を短くする |
 | D67 | hub は、本文を読む前に断る応答（404、405、415、503）のうち、本文のある要求への応答にだけ `Connection: close` を付ける。本文のない断りは keep-alive のまま（2026-12-05。ユーザーの決定（設計メモ `docs/design/m2-relay.md` の B8 = H1）。入れる PR は Q2（オーケストレーターの決め）） | 413 の close と一貫し、本文の途中で止まったクライアントにも印つきの応答が届く。relay には、付けても付けなくても実害がない（relay は本文を送り切る）。急がない。採らなかった案: 入れない |
 | D68 | relay は key の計算に使った config の内容を hub の stdin で渡し、sha256 を引数で渡す。hub は照らし合わせ、違えば何も起動せずに終わる（2026-12-05。設計メモ `docs/design/m2-relay.md` §5.2 が決めた） | hub が読む内容が、relay が key を計算した内容と必ず同じになる |
 | D69 | relay は本文を書き換えず、作り直さない。読むのは設計メモ `docs/design/m2-relay.md` §6.1 の表のものだけ（`id`、`method`、`result` / `error` の有無、`initialize` の応答の版、`Mcp-Session-Id`）。stdout には `json.Compact` を通して1行で書く（2026-12-05。設計メモが決めた） | D14、D21 の範囲の言い直し |
@@ -701,7 +701,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
      - **loopback で受けたリクエストは、`Host` が loopback の名前でないと 403 になる**（`Forbidden: invalid Host header`）。`exec` 方式がこれに当たる。hub は unix socket で受けたリクエストの `Host` をそのまま流さず、`127.0.0.1:<port>` にする。Docker の port 公開ごしでは、`Host` は見られなかった。
    - health check: 専用の endpoint はない。認証なしで 200 を返す `GET /.well-known/oauth-protected-resource` を ready 判定に使う。handler は `/` に mount されていて、`/mcp` 以外のパスも MCP として受ける。
    - 固定するバージョン: **v2.3.0**（Docker は `ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`）。ローカルではこの image だけを使い、バイナリは入れない（D13）。参考: `go install` で入れる場合は module path に `/v2` が要る（`/v2` なしで `@latest` を指定すると、v1 系の v1.14.0 が入る）。
-   - ローカルでの追加確認（2026-11-27、Docker Desktop）: この image は `docker run -p 127.0.0.1::8082 <image> http` で起動でき、ホストから `GET /.well-known/oauth-protected-resource` が 200、`Authorization` なしの `POST` が 401 になった（cloud で必要だった `--network host` は付けていない）。`Authorization: Bearer` の値が GitHub の token の形式でないと、400（`Authorization header is badly formatted`）になる（`Bearer dummy-...` は 400、`Bearer ghp_dummy` は 200）。テストでダミーの token を使うときは、形式を合わせる。コンテナから GitHub API に届くかどうかは、まだ確かめていない（M4）。
+   - ローカルでの追加確認（2026-11-27、Docker Desktop）: この image は `docker run -p 127.0.0.1::8082 <image> http` で起動でき、ホストから `GET /.well-known/oauth-protected-resource` が 200、`Authorization` なしの `POST` が 401 になった（cloud で必要だった `--network host` は付けていない）。`Authorization: Bearer` の値が GitHub の token の形式でないと、400（`Authorization header is badly formatted`）になる（`Bearer dummy-...` は 400、`Bearer ghp_dummy` は 200）。テストでダミーの token を使うときは、形式を合わせる。コンテナから GitHub API に届くことは、M4 の E2E で確かめた（2026-12-23。下の 8）。
    - **classic PAT の形の token では、scope の取得が走る**（2026-11-27、PR #4 のレビューでの実測）。`ghp_` で始まる値と16進40桁の値を受け取ると、upstream は認証を通ったリクエストのたびに `HEAD https://api.github.com/` を送ろうとする（proxy と名前の上書きで GitHub への接続を失敗させたコンテナでは、`initialize`、`ping`、通知、`tools/list` のどれでも毎回試みた。ネットワークそのものを切った測定ではない。成功したときに結果を使い回すかどうかは確かめていない）。`github_pat_`、`gho_`、`ghs_` で始まる値では試みない。このため、**本物の image に送るダミーの token は `github_pat_` で始める**（決まりは [docs/test-doubles.md](docs/test-doubles.md) の §3）。上の「`Bearer ghp_dummy` は 200」の実測と、偽 upstream を作ったときの最初の突き合わせは、外向きの通信を止めずに `ghp_` の値を送っているので、ダミーの token を付けた `HEAD` が GitHub に届いていた可能性がある（当時のログがなく、確かめられない）。本物の image に送って確かめ直すときは、`--network none` で起動して外向きの通信を止める（確かめ方を含めて [docs/test-doubles.md](docs/test-doubles.md) の §2.3）。
 2. **MCP host ごとの起動時の cwd**（M4 で確かめる）
    - Claude Code / Codex / Cursor（IDE と cursor-agent）がプロジェクト単位の stdio server を起動するとき、cwd が repo root（または worktree root）になるか。ならない host があれば、環境変数や `--root` での回避策を README に書く。
@@ -713,7 +713,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
    - **確かめた結果（2026-12-06、D14）:** `server/discover` を先に送る host（Claude Code、Codex）は、`-32601` の error の後に `initialize` に戻る。どの host も 2025-11-25 か 2025-06-18 で握手する。relay は `server/discover` に `-32601` を返し、ヘッダは作らない。host ごとの結果は D14 と手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の §6。
 4. **`op` を非対話の detach プロセスから起動したときの挙動**
    - hub が `op` を呼ぶ形は、`op read` を参照ごとに呼ぶ形に決まった（D23。§5.3）。
-   - TTY がない hub から `op read` を呼んだとき、1Password デスクトップアプリ連携の承認ダイアログが正しく出るか。本物の 1Password で確かめる（M4）。M2 で、relay が hub を切り離して（`setsid`。制御端末なし）起動するようになった（PR #52）ので、[docs/manual-test.md](docs/manual-test.md) の #13、#16 は、relay が起動した hub で確かめる。
+   - TTY がない hub から `op read` を呼んだとき、1Password デスクトップアプリ連携の承認ダイアログが正しく出るか。本物の 1Password で確かめる（M4）。M2 で、relay が hub を切り離して（`setsid`。制御端末なし）起動するようになった（PR #52）ので、[docs/manual-test.md](docs/manual-test.md) の #13、#16 は、relay が起動した hub で確かめる。**確かめた（2026-12-23。#13）:** relay が切り離して起動した hub からの `op read` で、承認のダイアログが出て、承認すると先へ進んだ（[docs/results/m4.md](docs/results/m4.md) の §6.4）。#16（承認を待つ間の `op` の状態を `ps` で見る）は行っていない。
    - 承認待ちの遅延、拒否、timeout、存在しない参照に対する hub のエラー処理は、op のモックで自動テストする（§14.3）。メッセージの読み分けは bizdate README のトラブルシュート表を参照。
 5. **idle の判定基準** — **方針は決まった（M0 の調査）。** M3 で入った（PR #75。D84、D94）
    - Streamable HTTP はリクエストごとの接続で、github-mcp-server は stateless（`Mcp-Session-Id` を発行しない）なので、接続数やセッション数では判定できない。最後にリクエストを受けた時刻と、応答中のリクエスト（開いている SSE ストリーム）の数で判定する（§6.3）。
@@ -729,10 +729,10 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
        - REST だけで完結（8）: `list_pull_requests`、`search_pull_requests`、`create_pull_request`、`add_issue_comment`、`add_reply_to_pull_request_comment`、`actions_list`、`actions_get`、`get_job_logs`
        - 一部が GraphQL（5）: `issue_read`（`get_parent`、`get_labels`）、`issue_write`（**`state` の更新 = close / reopen**、親 issue 付きの作成）、`search_issues`（結果が 1 件以上あると失敗）、`pull_request_read`（`get_review_comments`）、`update_pull_request`（`draft` の切り替え）
        - 全部が GraphQL（3）: `list_issues`、`pull_request_review_write`、`add_comment_to_pending_review`
-       - このため cloud では、issue の close、review 系、`list_issues`、draft の切り替えを tool で検証できなかった。**ローカルでは GraphQL も通るので、16 tool すべてを E2E で検証する（M4）。**
+       - このため cloud では、issue の close、review 系、`list_issues`、draft の切り替えを tool で検証できなかった。**ローカルでは GraphQL も通るので、16 tool すべてを E2E で検証する（M4）。** → 検証した（2026-12-23）。draft にする変更だけは、fine-grained PAT では権限の断りになった（§14.4）。
      - **redirect を proxy がたどる:** log 系の API（`.../actions/jobs/{id}/logs` など）は本来 302 を返すが、proxy 経由では 200 と本文が返る。github-mcp-server は 302 を期待するので、`get_job_logs`（`job_id` 指定）と `actions_get` の `get_workflow_run_logs_url` は cloud では失敗した。
      - **token は proxy が差し替える:** E2E 用 PAT、でたらめな token、token なしのどれで `api.github.com` を叩いても、同じ認証情報（admin 相当）で通った。そのため cloud の E2E では、PAT の権限を検証できなかった。以前この項目にあった「自分で設定した token（`GH_TOKEN` など）は、そのまま通る」という記述は誤りで、公式ドキュメントの記述と実測が違っていた。詳細: [docs/investigation/m0-github-mcp-server.md §6](docs/investigation/m0-github-mcp-server.md#6-cloud-の-github-proxy-は-token-を差し替える)
-   - Docker の bridge network のコンテナからは、cloud の外向き proxy（host の `127.0.0.1`）に届かなかった。`docker` 方式で GitHub API まで通すには、`--network host` と、`HTTPS_PROXY`、CA bundle の受け渡しが要った（調査メモ §2.2）。ローカルの Docker Desktop では不要の見込み。**追加の指定手段（`[upstream] docker_args` など）は入れない、と M1 で決めた（D24）。** 要らないことは M4 で確かめる（§12）。
+   - Docker の bridge network のコンテナからは、cloud の外向き proxy（host の `127.0.0.1`）に届かなかった。`docker` 方式で GitHub API まで通すには、`--network host` と、`HTTPS_PROXY`、CA bundle の受け渡しが要った（調査メモ §2.2）。ローカルの Docker Desktop では不要の見込み。**追加の指定手段（`[upstream] docker_args` など）は入れない、と M1 で決めた（D24）。** 要らないことは M4 で確かめる（§12）。→ 確かめた（2026-12-23）: Docker Desktop のコンテナから、追加の引数なしで GitHub API に届き、E2E が通った（[docs/results/m4.md](docs/results/m4.md) の §6）。
    - network secret（セッションから見えない形で proxy が認証情報を付与する機能）は GitHub 宛てには使えない。そのため cloud では、E2E 用 PAT を環境変数 `MCP_RELAY_E2E_GITHUB_TOKEN` で渡していた。この環境変数は、ローカルの開発では使わない（cloud 環境に登録した値は、ユーザーが削除する）。PAT は 1Password に保管する（§14.4）。
    - 複数のリポジトリを添付したセッションでは、リポジトリの `.claude/settings.json` の hook（SessionStart など）が読み込まれなかった。
 9. **ローカルの E2E が PAT を受け取る経路** — **決定（2026-11-27、D19）:** 本物の `op` で読む
@@ -794,7 +794,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
   - hub が自分で返した応答の印は、ヘッダの `X-Relay-Error` からだけ読む。trailer は見ない（upstream の trailer の `X-Relay-Error` は、hub が消せずに届く）。
   - 印のない 400、431、501 は、upstream のものとは限らない。`net/http` 自身の応答（壊れたヘッダ行で 400、巨大なヘッダで 431 など）でもありうる。
   - health の 503 には印がない（本文はエラーではなく health の JSON。§6.2）。
-  - upstream が idle の接続を閉じる瞬間に POST が重なると、client は 502 を受ける（`net/http` は POST を再送しない）。M2 では送り直さない。M4 で、実際に起きるかを見る（D66。設計メモ `docs/design/m2-relay.md` の B4 = P1）。
+  - upstream が idle の接続を閉じる瞬間に POST が重なると、client は 502 を受ける（`net/http` は POST を再送しない）。M2 では送り直さない。M4 で、実際に起きるかを見る（D66。設計メモ `docs/design/m2-relay.md` の B4 = P1）。→ 見た（D66 の注）。送り直しは足さない（2026-12-23。ユーザーの決定）。
   - hub が本文の扱いで返す code（D51）: 413 `request_too_large`（本文が 64 MiB を超えた）、400 `bad_request`（本文を読めなかった）。どちらも upstream は呼ばれていない。code の一覧は設計メモ [docs/design/m1-hub.md](docs/design/m1-hub.md) の §6.3。**知らない `X-Relay-Error` の code は、hub の失敗として扱う**（hub が後から code を足しても、upstream の応答と取り違えない）。
   - **200 の応答でも、途中で終わりうる**（upstream が応答の途中で切れた、`Drain` が取り消した、など。ヘッダは送った後なので、hub は印を付けられない）。本文が終わりまで届かなかった応答は、そのリクエストの失敗として扱う。`tools/call` は、tool が実行済みでありうるので、無条件に再試行しない。
   - relay は、本文（メモリにある完結したメッセージ）が 64 MiB を超えるかを、hub に送る前に自分で確かめて断る。hub は必ず断る（413）ので、送る意味がない（理由の言い直し。設計メモ `docs/design/m2-relay.md` §15.2。M2 で入った: relay は 64 MiB を超える stdin の行を hub に送らない。PR #60）。以下は、前の理由の実測（条件（keep-alive を切った形だったか）は確かめられていない。同 §17）: `Content-Length` つきで超える本文を送ると、hub は読む前に 413 を返して接続を閉じるが、Go の `http.Transport` は、413 より先に本文の書き込みのエラー（`broken pipe`）を受けることが多い（D51。PR #30 のレビューの実測）。hub への本文の書き込みのエラーは、「hub が受け付けなかった（upstream には何も届いていない）」失敗として扱える（hub は本文がそろうまで upstream を呼ばない）。
@@ -830,32 +830,34 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
     - どの経路でも、関係のないもの（別の state home の、同じ key の state dir と、その動いている upstream。手で起動した前景の hub）が、そのまま残る。
     - kill -9 の後の新しい relay での起動し直しは、M2 の `TestRelayKilledHub`。idle の閾値の直前で hub が生きていることは、`internal/hub` の時計のテスト。
     - CI（Linux）と `scripts/dev.sh check`（race detector つき）と、この Mac の `scripts/test-darwin.sh`（`--race` つきを含む）で通る（PR #82 の確認。2026-12-09）。
-  - **自動テストで確かめていないこと:** 本物の Docker（docker の「CLI の pid がある」は、偽の `docker` の CLI が hub の後も生き続ける形を写したもの。本物の `docker run` の CLI がどうなるかは、M4 で手で確かめる）、本物の `op`、MCP host、Mac の眠りと idle の時計（手順書の #56）。偽 upstream で端末から行う確かめ（#53〜#56）と、M4 の #57〜#60 は、次の箇条。
+  - **自動テストで確かめていないこと:** 本物の Docker（docker の「CLI の pid がある」は、偽の `docker` の CLI が hub の後も生き続ける形を写したもの。本物の `docker run` の CLI も、hub の後に生き続けることを、M4 で確かめた。2026-12-22。[docs/results/m4.md](docs/results/m4.md) の §3）、本物の `op`、MCP host、Mac の眠りと idle の時計（手順書の #56）。偽 upstream で端末から行う確かめ（#53〜#56）と、M4 の #57〜#60 は、次の箇条。
   - **手で確かめること**（[docs/manual-test.md](docs/manual-test.md) の §6。ユーザーが行う。2026-12-09 のオーケストレーターの決めで、#53〜#56 はいま、#57〜#60 は M4）: #53〜#56 は、偽 upstream（exec）で、本物の `op`、Docker、MCP host を使わずに行える（ビルドには `dev` コンテナの Docker が要る）: kill -9 の後の残りと知らせ、`ps`、`doctor`、`stop`、`logs`、idle の終了、Mac の眠りと idle。**M4 に回したこと**（#57〜#60。下の M4）: 本物の Docker での kill -9 の後の残りと、`stop` の時間（外向きの通信の止め方が決まってから）。GUI から起動した host での PATH の補完。`hub.log` の量と回転。`doctor` の起動試験。
 
 ### M4: GitHub プリセットと E2E（ローカルの Mac）
 
 以前は M4a（cloud）と M4b（ローカル）に分けていた。開発をローカルへ移したので、1つにまとめた（D12）。本物の `op` を呼ぶ操作と、E2E リポジトリへの write は、ユーザーの確認を得てから行う（CLAUDE.md）。
 
-- `init github` と `github.toml.example`（slapex の allowlist、除外方針、PAT 権限の注記を移植）。
-- 本物の github-mcp-server（digest 指定の Docker image。D13）と本物の GitHub API での E2E。対象はテスト専用リポジトリ `kiyohara/mcp-repo-relay-e2e`。token は、1Password に保管したテスト用 PAT を本物の `op` で読む（§14.4、D19）。
+**状態: 進行中（2026-12-23）。** Docker の前提の確かめ（S2）と、本物の 1Password と GitHub API での E2E（S1）は済んだ。結果は [docs/results/m4.md](docs/results/m4.md)。残りは、MCP host と、ほかのユーザーの確かめ、slapex での置き換え（S3）と、下で「未確認」「まだ」と書いたもの。
+
+- `init github` と `github.toml.example`（slapex の allowlist、除外方針、PAT 権限の注記を移植）。→ 入った（PR #88）。
+- 本物の github-mcp-server（digest 指定の Docker image。D13）と本物の GitHub API での E2E。対象はテスト専用リポジトリ `kiyohara/mcp-repo-relay-e2e`。token は、1Password に保管したテスト用 PAT を本物の `op` で読む（§14.4、D19）。→ **通った（2026-12-23。5回目の全体の run。結果の文書の §6.2 に、行ごとの表）。** 作った issue と PR は、全部閉じてある。
   - allowlist の 16 tool すべてを一通り呼ぶ。issue の作成、コメント、close。PR の作成、更新、close。review 系。CI の read と log の取得。
   - allowlist 外の tool（例: `merge_pull_request`）が一覧に出ず、呼び出しも拒否されることを確認する。
-  - **PAT の権限の検証:** 推奨する権限（Checks なし、Contents: Read。始めは No access で、2026-12-22 に足した。D103）で、各 tool とメソッドが通るかを確かめる。403 になるものを洗い出し、推奨する権限と README に反映する。
+  - **PAT の権限の検証:** 推奨する権限（Checks なし、Contents: Read。始めは No access で、2026-12-22 に足した。D103）で、各 tool とメソッドが通るかを確かめる。403 になるものを洗い出し、推奨する権限と README に反映する。→ 確かめた（2026-12-23）: 16 tool は、どれも通る。通らなかったのは、`pull_request_read` の `get_check_runs` と、`update_pull_request` で PR を draft にする変更の2つ（§14.4）。推奨する権限は、いまのまま。
   - `exec` 方式は偽 upstream で検証する（github-mcp-server のバイナリは入れない。D13）。
-  - Docker Desktop のコンテナから GitHub API に届くこと、追加の `docker` 引数が要らないことを確かめる（§11-8）。
-  - port の窓についての docker の前提を確かめる（§7 の「docker 方式の port」、D52）。その結果を見て、token を注入する upstream に、exec 方式と docker 方式のどちらを勧めるかを決める（§7 の「docker 方式の port」の行。D74）。(1) `-p 127.0.0.1::<port>` で公開した host の port を、`docker port` が返した時点で Docker が持っていて、ほかのプロセスが bind できないこと（`EADDRINUSE`。持ち主を `lsof` で見る）。先に bind しておいた port を `-p 127.0.0.1:<p>:<port>` で公開すると、`docker run` が失敗すること。(2) コンテナが終わるとき、host の port が空く時刻と、`docker run` が終わる時刻のどちらが先か（host でその port の bind を 1ms おきに試しながら、コンテナを `docker kill` する）。コンテナの中の server だけが listener を閉じたとき、host の port が持たれたままか。Docker Desktop と、Linux の Docker Engine（`userland-proxy` の既定と `false`）の両方で確かめるのが望ましい（手順は [docs/manual-test.md](docs/manual-test.md) の #32、#33）。
-- 本物の 1Password: TTY のない hub からの承認ダイアログ、承認後の動作、2セッション目で承認が出ないこと。op のモックが想定した形式と終了コードのうち、要点（成功の形、承認の拒否、ない項目、不正な参照、`op --version`）を、本物の `op` と照合する（§14.3、D100。注: 2026-12-22 に範囲を絞った。直す前の文は「op のモックが想定した出力形式と終了コードを、本物の `op` と照合する（§14.3）。」。次の2つ（補助のプロセスと、読み取りを待つ時間）も、今回は測らない）。成功したとき、`op` が自分の process group に補助のプロセスを残すか（hub は、成功の経路では group を kill しない）。`op` の終了の後に出力の読み取りを待つ時間（`KillGrace` + 1 秒）を縮めるか。
+  - Docker Desktop のコンテナから GitHub API に届くこと、追加の `docker` 引数が要らないことを確かめる（§11-8）。→ 確かめた（2026-12-23）。
+  - port の窓についての docker の前提を確かめる（§7 の「docker 方式の port」、D52）。その結果を見て、token を注入する upstream に、exec 方式と docker 方式のどちらを勧めるかを決める（§7 の「docker 方式の port」の行。D74）。(1) `-p 127.0.0.1::<port>` で公開した host の port を、`docker port` が返した時点で Docker が持っていて、ほかのプロセスが bind できないこと（`EADDRINUSE`。持ち主を `lsof` で見る）。先に bind しておいた port を `-p 127.0.0.1:<p>:<port>` で公開すると、`docker run` が失敗すること。(2) コンテナが終わるとき、host の port が空く時刻と、`docker run` が終わる時刻のどちらが先か（host でその port の bind を 1ms おきに試しながら、コンテナを `docker kill` する）。コンテナの中の server だけが listener を閉じたとき、host の port が持たれたままか。Docker Desktop と、Linux の Docker Engine（`userland-proxy` の既定と `false`）の両方で確かめるのが望ましい（手順は [docs/manual-test.md](docs/manual-test.md) の #32、#33）。→ Docker Desktop で測った（2026-12-22。結果の文書の §2.2）。Linux の Docker Engine は測らない（設計メモ [docs/design/m4-github-e2e.md](docs/design/m4-github-e2e.md) の J8）。**結果を、どちらの方式を勧めるか（D74）と、§7 の行、D52 にどう反映するかは、まだ決めていない。**
+- 本物の 1Password: TTY のない hub からの承認ダイアログ、承認後の動作、2セッション目で承認が出ないこと。op のモックが想定した形式と終了コードのうち、要点（成功の形、承認の拒否、ない項目、不正な参照、`op --version`）を、本物の `op` と照合する（§14.3、D100。結果は [docs/results/m4.md](docs/results/m4.md) の §5。注: 2026-12-22 に範囲を絞った。直す前の文は「op のモックが想定した出力形式と終了コードを、本物の `op` と照合する（§14.3）。」。次の2つ（補助のプロセスと、読み取りを待つ時間）も、今回は測らない）。成功したとき、`op` が自分の process group に補助のプロセスを残すか（hub は、成功の経路では group を kill しない）。`op` の終了の後に出力の読み取りを待つ時間（`KillGrace` + 1 秒）を縮めるか。→ 前の2つは行った（2026-12-22、23）: TTY のない hub からダイアログが出て、承認すると進み、同じ hub を使う2つ目と3つ目の relay では承認が出ない（どれも端末の relay。MCP host からは、まだ）。照合は、終了コード、stdout、失敗の種類が、想定のとおり。エラーの文言は、想定の文と、ちょうどは同じでない（結果の文書の §5。hub は文言で分岐しない）。
 - exec の upstream の listener の持ち主の確認（D53、D55〜D59）:
   - MCP host から起動された hub で、確認の自己試験が通ること（host の sandbox の中。D57。通らなければ、その host では exec の hub が終了コード 1 で起動しない。[docs/manual-test.md](docs/manual-test.md) の該当の項目）。
-  - 本物の github-mcp-server を exec で起動して、確認が通ること（`--listen-host 127.0.0.1`。D59）。D13 で binary はホストに入れないので、どう起動して確かめるかは M4 で決める。
+  - 本物の github-mcp-server を exec で起動して、確認が通ること（`--listen-host 127.0.0.1`。D59）。D13 で binary はホストに入れないので、どう起動して確かめるかは M4 で決める。→ image の中で、外向きの通信を止めて確かめた（2026-12-22。#38。結果の文書の §2.3）。確かめたのは Linux の確認だけで、macOS の上の本物の exec は未確認。
   - macOS の別のユーザーとの共存（手動。[docs/manual-test.md](docs/manual-test.md) の該当の項目）。
 - MCP host ごとの起動時の cwd（Claude Code / Codex / Cursor の IDE と cursor-agent）。
 - GUI 経由で起動した host での PATH の補完（host が起動した relay と hub で、補ったフォルダの `docker` が使われるか。端末から実行した `doctor` は host の環境を見ない。[docs/manual-test.md](docs/manual-test.md) の §6）。
 - M3 から送ったもの（設計メモ [docs/design/m3-lifecycle.md](docs/design/m3-lifecycle.md) §15.3）:
   - `hub.log` の量を、本物の host で使った後に測り、回転を入れるか、入れるならどの形かを決める（D78）。
   - `doctor` の upstream の起動試験（D79。起動と後始末の契約と、承認の扱いを決めてから）。
-  - 本物の Docker での、kill -9 の後に残るコンテナの確かめ方と消し方、`stop` の時間（[docs/manual-test.md](docs/manual-test.md) の §6 の #57、#58。github-mcp-server の image を動かすので、外向きの通信の止め方が決まってから）。GUI から起動した host での PATH の補完（#59）と、`hub.log` の量（#60）も、手順書の §6 にある。手順書 §6 の #53〜#56（偽 upstream。Mac の眠りは #56）は M3 のうちに行え、#57〜#60 は M4 で行う（2026-12-09。オーケストレーターの決め）。
+  - 本物の Docker での、kill -9 の後に残るコンテナの確かめ方と消し方、`stop` の時間（[docs/manual-test.md](docs/manual-test.md) の §6 の #57、#58。github-mcp-server の image を動かすので、外向きの通信の止め方が決まってから）。GUI から起動した host での PATH の補完（#59）と、`hub.log` の量（#60）も、手順書の §6 にある。手順書 §6 の #53〜#56（偽 upstream。Mac の眠りは #56）は M3 のうちに行え、#57〜#60 は M4 で行う（2026-12-09。オーケストレーターの決め）。→ #53〜#55、#57 と、#58 の1つ目（動いている hub の `stop`。0.2 秒）は行った（2026-12-22。結果の文書の §3、§4）。#56、#58 の2つ目（起動の途中の hub の `stop`）、#59、#60 は、まだ。
   - `idle_timeout` の既定（30 分）が、実際の使い方に合うか。
   - **M3 の後の候補（未決。実装の PR の「分かっている限り」から）:** `internal/state` の誤りの鎖に、記録から読んだパスが残る（呼ぶ側は型と分類だけを出しているが、性質として残る。PR #76）。共有の Docker のコマンドの実行が、leader を回収した後に、その process group に signal を送りうる隙間（PR #79）。知らないパスと `/mcp` の debug のログが、送り手のメソッドとパスをそのまま写す（PR #78）。health と 202 の答えの欄の名前が大文字小文字を区別せずに一致し、重なった欄も受ける（形を偽る同じ UID の hub への備えは足さないと決めた。D33）。op のモックに子の終わりを見る口を足すか。host の確認のスクリプトの改善。`docs/design/m1-hub.md` の 413 の注。
 - **完了条件:** relay を並列に起動した複数セッションから、1つの hub 経由で上記の操作が成功する。E2E は、環境変数で明示的に有効にしたときだけ動き、CI と通常の `go test` では skip される。slapex で既存の `github-op-integrated` を置き換え、各 host から PR や issue の操作と CI の read ができる。同じリポジトリの2セッション目で 1Password の承認が出ない。手動で行う手順は `docs/manual-test.md` に残す。
@@ -980,15 +982,19 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
   - `OP_MOCK_FAIL=denied|timeout|not_found|locked`: 本物の `op` に近いメッセージと終了コードで失敗する（遅延と関門の後）
 - 呼び出しの記録:
   - `OP_MOCK_CALL_LOG=<path>`: 呼び出しごとに1行（`op` と引数をタブで区切ったもの。値は書かない）を追記する。遅延と関門の前に書く。行数が呼び出し回数になる。「2セッション目では `op` が呼ばれない」ことの検証に使う
-- 本物の `op` の出力形式や終了コードは、想定した形式をテストに明記しておき、M4 で本物と照合する（本物の `op` を呼ぶので、ユーザーの確認を得てから行う。照合は要点に絞り、ユーザーが起動するスクリプトで行う。D100）。
-- モックでは「TTY のない常駐プロセスから呼んだときに承認ダイアログが本当に出るか」は確認できない。これは M4 に残す。
+- 本物の `op` の出力形式や終了コードは、想定した形式をテストに明記しておき、M4 で本物と照合する（本物の `op` を呼ぶので、ユーザーの確認を得てから行う。照合は要点に絞り、ユーザーが起動するスクリプトで行う。D100）。→ 照合した（2026-12-22。`op` 2.42.0）: 終了コード、stdout、失敗の種類は想定のとおり。エラーの文言は、想定の文と、ちょうどは同じでない（[docs/results/m4.md](docs/results/m4.md) の §5。モックの文は、まだ直していない）。
+- モックでは「TTY のない常駐プロセスから呼んだときに承認ダイアログが本当に出るか」は確認できない。これは M4 に残す。→ 出ることを確かめた（2026-12-23。§11-4）。
 
 ### 14.4 E2E の対象リポジトリとテスト用 PAT
 
 - E2E の対象はテスト専用リポジトリ **`kiyohara/mcp-repo-relay-e2e`**（private。2026-11-27 作成）。本体とはコードを共有しない独立したリポジトリで、fork ではない（D11）。
 - PAT は fine-grained で、Repository access をこのリポジトリだけに絞る。権限は本番で推奨する組み合わせと同じにする。ローカルの E2E は PAT をそのまま GitHub に送るので、E2E が通ることが、推奨権限で足りることの確認になる（cloud では proxy が token を差し替えるため、これが成り立たなかった。§11-8）。
   - Metadata: Read（必須）、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read、Contents: Read
-  - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4 で確認し、本番の推奨権限と README に反映する。slapex や bizdate の README にある「Checks: read」の記述も同じ理由で不正確。
+  - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4 で確認し、本番の推奨権限と README に反映する。slapex や bizdate の README にある「Checks: read」の記述も同じ理由で不正確。→ 確かめた（2026-12-23。下の箇条）。
+  - **この権限で通らない操作（2026-12-23 の E2E。[docs/results/m4.md](docs/results/m4.md) の §6.3）。** allowlist の 16 tool は、どれも通る。通らなかったのは、次の2つだけ:
+    - `pull_request_read` の `get_check_runs`: 403（Checks を付与できないため）。CI の結果は、`get_status`（Commit statuses: Read）と、`actions_list`、`actions_get`、`get_job_logs`（Actions: Read）で読める。
+    - `update_pull_request` で PR を **draft にする** 変更: GraphQL の権限の断り（Pull requests: Read and write があっても）。逆の向き（draft でなくする）は、確かめていない。
+  - **確かめていない経路:** 親つきの issue の作成、コメントの reaction、artifact の取り出し（302）、失敗した job の log（設計メモ [docs/design/m4-github-e2e.md](docs/design/m4-github-e2e.md) の J7）。
   - Contents: Read は、`create_pull_request` のため（D103。始めは No access だった）。Contents なしでは、E2E リポジトリ（private）で PR を作れなかった。GitHub の文書の権限の表にはない。
   - Contents: write、Actions: write、Administration、Secrets、Workflows などは付与しない。
   - 有効期限は 30〜90 日程度にし、期限が来たら再発行する。
