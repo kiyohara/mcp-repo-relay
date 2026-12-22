@@ -6,8 +6,8 @@
 #
 #   scripts/manual/opcheck/run.zsh [--ask-ref]
 #
-# The user does four things: answers "y" to the path of op, cancels one
-# dialog, approves one dialog, and says that it ended. The script judges.
+# The user answers "y" to the path of op, cancels one dialog, approves one
+# dialog, and tells the orchestrator the last line. The script judges.
 #
 # It reads the check item only (a dummy value, made for this check), never the
 # item of the E2E token. The order keeps the dialogs few: what fails before an
@@ -27,18 +27,28 @@
 # Items 6, 9, 10a, 11, 12, 14 and 15 are recorded as not run
 # (cut-2026-12-22).
 #
+# The names that do not exist are random, new at each start. The check stops
+# at once, and reads nothing more, when op prints anything but exactly the
+# dummy value (with or without one newline), when a read that has to fail
+# works, or when the form that the hub uses (step 2.2, internal/secret/op.go)
+# does not give the value. Every other difference from the mock is recorded
+# as a finding, and the check goes on.
+#
 # The result goes to bin/manual-results/opcheck-<UTC time>/ (bin/ is ignored
 # by git): result.tsv and summary.txt. They hold fixed words, numbers and the
 # version of op only. Never there, and never on the terminal: the reference,
-# the names of the vault and the item, the text that op printed, a value. A
-# value that is not the dummy one has not even its length written.
+# the names of the vault and the item, the text that op printed, a value. Of
+# another value than the dummy one, not even the length is written.
+#
+# However it ends (but for --help), the last line is one of the fixed ones of
+# last_line, and "go on" is there only when the result was written and the
+# temporary files are gone.
 #
 # op gets HOME, PATH and TMPDIR only, as in the E2E, and /dev/null as stdin.
 #
-# Exit status: 0 when every step passed; 2 when the check ran to its end, the
-# reads worked and something else differs from the mock (a finding: go on);
-# 1 when the user has to stop (a read did not work, the check was stopped, or
-# it could not start).
+# Exit status: 0 when every step passed; 2 when the check ran to its end and
+# something differs from the mock (a finding: go on); 1 when the user has to
+# stop.
 
 emulate -R zsh
 setopt no_unset
@@ -63,8 +73,7 @@ result_dir=
 tmp_dir=
 started=
 op_version=unknown
-# bad_reads counts the reads (steps 1, 2.1, 2.2) that did not give the value.
-typeset -i bad_reads=0
+typeset -i rc=0 ended=0 running=0
 
 usage() {
   print -r -- "Usage: scripts/manual/opcheck/run.zsh [--ask-ref]
@@ -75,7 +84,7 @@ script asks for it. Use a new terminal window (an approval lasts for a while).
 
   --ask-ref   ask for the reference of the check item (it is not shown), when
               the item is not op://Private/mcp-repo-relay-mock-check/token.
-              Its value must be the dummy one, github_pat_dummy.
+              Its value must be the dummy one of docs/runbooks/s1.md.
               Never give the item of the E2E token
   --help      show this text and end (nothing is run)
 
@@ -84,9 +93,47 @@ The result is written to bin/manual-results/opcheck-<UTC time>/."
 
 say() { print -r -- "$self: $*" }
 
-# Before anything of the check exists: say why, and end.
+# last_line <go-on|stop> [no-result] [files-left]: the line that the user
+# tells the orchestrator. Its texts are fixed: nothing variable is in it.
+last_line() {
+  ended=1
+  case "$*" in
+    go-on) say "NEXT: go on with command 2 of docs/runbooks/s1.md" ;;
+    'stop no-result') say "NEXT: stop. The result was not written. Tell the orchestrator this line only" ;;
+    'stop files-left') say "NEXT: stop. Temporary files are left. Tell the orchestrator this line only" ;;
+    'stop no-result files-left') say "NEXT: stop. The result was not written, and temporary files are left. Tell the orchestrator this line only" ;;
+    *) say "NEXT: stop. Tell the orchestrator this line only" ;;
+  esac
+}
+
+# remove_temp removes the temporary folder. It fails when something is left,
+# and then shows the name of the folder (it is in TMPDIR).
+remove_temp() {
+  [[ -n $tmp_dir ]] || return 0
+  if rm -f -- "$tmp_dir/out" "$tmp_dir/err" "$tmp_dir/want" "$tmp_dir/want.n" 2>/dev/null &&
+    rmdir -- "$tmp_dir" 2>/dev/null; then
+    tmp_dir=
+    return 0
+  fi
+  say "temporary files are left in the folder ${tmp_dir:t} of your TMPDIR"
+  tmp_dir=
+  return 1
+}
+
+# The way out of an end that nothing else took care of.
+on_exit() {
+  (( ended )) && return
+  if remove_temp; then last_line stop; else last_line stop files-left; fi
+}
+
+on_signal() {
+  if (( running )); then finish interrupted signal; fi
+  fail "interrupted"
+}
+
+# Before op was run: say why, and end.
 fail() {
-  print -r -u2 -- "$self: $*"
+  say "$*"
   exit 1
 }
 
@@ -105,7 +152,7 @@ wait_ready() {
   local answer
   while true; do
     print -rn -- "Ready? Type y and press Enter: "
-    read -r answer || { print; finish stopped }
+    read -r answer || { print; finish stopped input-ended }
     [[ $answer == y ]] && return 0
   done
 }
@@ -116,26 +163,32 @@ run_op() {
   local -a vars
   vars=("HOME=$HOME" "PATH=$op_env_path")
   [[ -n ${TMPDIR:-} ]] && vars+=("TMPDIR=$TMPDIR")
-  rm -f -- "$tmp_dir/out" "$tmp_dir/err"
+  { : >"$tmp_dir/out" && : >"$tmp_dir/err" } 2>/dev/null || finish stopped temporary-file
   env -i "${vars[@]}" "$op_path" "$@" </dev/null >"$tmp_dir/out" 2>"$tmp_dir/err"
   rc=$?
 }
 
 size_of() { local n; n=$(wc -c <"$1"); print -r -- ${n//[^0-9]/} }
+lines_of() { local n; n=$(wc -l <"$1"); print -r -- ${n//[^0-9]/} }
 last_of() { local b; b=$(tail -c 1 "$1" | od -An -tx1); print -r -- ${b//[^0-9a-f]/} }
 
-# measure_out notes the length and the last byte of stdout. A value that does
-# not begin with the dummy one is not described at all.
+# measure_out notes the length and the last byte of stdout, only when it is
+# empty or, byte for byte, the dummy value with or without one newline.
 measure_out() {
-  local step=$1 n
-  n=$(size_of "$tmp_dir/out")
-  if (( n == 0 )); then
+  local step=$1
+  if [[ ! -s $tmp_dir/out ]]; then
     bytes[$step]=0 last[$step]=-
-  elif head -c $#dummy "$tmp_dir/out" | cmp -s - "$tmp_dir/want.n"; then
-    bytes[$step]=$n last[$step]=$(last_of "$tmp_dir/out")
+  elif cmp -s "$tmp_dir/out" "$tmp_dir/want" || cmp -s "$tmp_dir/out" "$tmp_dir/want.n"; then
+    bytes[$step]=$(size_of "$tmp_dir/out") last[$step]=$(last_of "$tmp_dir/out")
   else
     bytes[$step]=withheld last[$step]=withheld
   fi
+}
+
+# stop_at_other_value ends the check when the last op printed something else
+# than the dummy value.
+stop_at_other_value() {
+  [[ ${bytes[$1]} != withheld ]] || finish stopped other-value
 }
 
 # classify prints one fixed word for the text in stderr. It is a wide look: a
@@ -157,13 +210,16 @@ classify() {
   esac
 }
 
-# judge_failure <step> <message> <strict|loose>: the last op had to fail with
-# this message. The common form (item 4) is: exit status 1, nothing on stdout,
-# and one line "[ERROR] YYYY/MM/DD HH:MM:SS <message>" on stderr. With loose,
-# another message is noted and does not fail the step.
+# judge_failure <step> <message> [kind...]: the last op had to fail with this
+# message. The common form (item 4) is: exit status 1, nothing on stdout, and
+# on stderr exactly one line "[ERROR] YYYY/MM/DD HH:MM:SS <message>" with its
+# newline. With kinds, another message is noted only, when it is of one of
+# these kinds; of another kind (a refusal, say), it fails the step.
 judge_failure() {
-  local step=$1 want=$2 how=$3 text
-  local -a wrong
+  local step=$1 want=$2 text
+  local -a wrong kinds
+  shift 2
+  kinds=("$@")
   text=$(<"$tmp_dir/err")
   measure_out $step
   xcode[$step]=$rc
@@ -172,7 +228,7 @@ judge_failure() {
   [[ ${bytes[$step]} == 0 ]] || wrong+=(stdout)
   if [[ ! -s $tmp_dir/err ]]; then
     wrong+=(stderr-empty)
-  elif [[ $text == *$'\n'* || $(last_of "$tmp_dir/err") != 0a ]]; then
+  elif [[ $(lines_of "$tmp_dir/err") != 1 || $(last_of "$tmp_dir/err") != 0a ]]; then
     wrong+=(stderr-lines)
   fi
   if [[ $text =~ '^\[ERROR\] [0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ' ]]; then
@@ -184,16 +240,30 @@ judge_failure() {
   if (( rc != 0 )); then
     common[$step]=$(( $#wrong == 0 ))
   fi
-  form[$step]=yes
-  if (( $#wrong > 0 )) || [[ $text != "$want" ]]; then
+  form[$step]=yes verdict[$step]=pass
+  (( $#wrong == 0 )) || form[$step]=no verdict[$step]=fail
+  if [[ $text != "$want" ]]; then
     form[$step]=no
+    wrong+=(message)
+    if (( $#kinds == 0 )); then
+      verdict[$step]=fail
+    elif (( ! ${kinds[(Ie)${kind[$step]}]} )); then
+      verdict[$step]=fail
+      wrong+=(unrelated)
+    fi
   fi
-  verdict[$step]=pass
-  if (( $#wrong > 0 )) || [[ $how == strict && ${form[$step]} == no ]]; then
-    verdict[$step]=fail
-  fi
-  [[ $text == "$want" ]] || wrong+=(message)
   note[$step]=${(j:,:)wrong:--}
+}
+
+# judge_no_read <step> <message> [kind...]: judge_failure for a reference that
+# nothing has. When op reads something all the same, it is dropped without a
+# look at it, and the check stops.
+judge_no_read() {
+  judge_failure "$@"
+  if (( rc == 0 )) || [[ ${bytes[$1]} != 0 ]]; then
+    form[$1]=no verdict[$1]=fail bytes[$1]=withheld last[$1]=withheld kind[$1]=- note[$1]=read-something
+    finish stopped read-something
+  fi
 }
 
 # judge_read <step> <file>: the last op had to print exactly the file.
@@ -209,14 +279,13 @@ judge_read() {
   elif ! cmp -s "$tmp_dir/out" "$want"; then
     wrong+=(stdout)
   fi
-  (( $#wrong == 0 )) || bad_reads+=1
-  # Text on stderr differs from the mock, but the hub does not look at it.
   [[ ! -s $tmp_dir/err ]] || wrong+=(stderr)
   form[$step]=yes verdict[$step]=pass
   if (( $#wrong > 0 )); then
     form[$step]=no verdict[$step]=fail
   fi
   note[$step]=${(j:,:)wrong:--}
+  stop_at_other_value $step
 }
 
 judge_version() {
@@ -259,11 +328,25 @@ judge_common() {
 
 row() { print -r -- "${(pj:\t:)@}" }
 
-# finish <complete|stopped|interrupted>: write the result, remove the
+# write_file <file> <line>...: write the lines, each one checked, and read the
+# file back.
+write_file() {
+  local file=$1 line
+  shift
+  {
+    for line in "$@"; do
+      print -r -- "$line" || return 1
+    done >"$file"
+  } 2>/dev/null || return 1
+  [[ -f $file && ! -L $file && "$(<"$file")" == "${(F)@}" ]] 2>/dev/null
+}
+
+# finish <complete|stopped|interrupted> <reason>: write the result, remove the
 # temporary folder, say what to do next, and end.
 finish() {
-  local how=$1 step next=stop
+  local how=$1 reason=$2 step next=stop
   local -i passed=0 failed=0 skipped=0 st=1
+  local -a table trouble
   trap '' INT TERM HUP
   judge_common
   for step in $steps; do
@@ -275,52 +358,42 @@ finish() {
     esac
   done
   skipped+=$#cut_items
-  if [[ $how == complete ]] && (( bad_reads == 0 )); then
+  if [[ $how == complete ]]; then
     next=go-on
     st=$(( failed > 0 ? 2 : 0 ))
   fi
-  {
-    row item verdict exit form kind stdout_bytes stdout_last note
-    for step in $steps; do
-      row $step ${verdict[$step]} ${xcode[$step]} ${form[$step]} ${kind[$step]} ${bytes[$step]} ${last[$step]} ${note[$step]}
-    done
-    for step in $cut_items; do
-      row $step not-run - - - - - $cut_reason
-    done
-  } >"$result_dir/result.tsv" || { say "the result could not be written"; next=stop st=1 }
-  {
-    row format 1
-    row started $started
-    row ended $(date -u +%Y%m%dT%H%M%SZ)
-    row op_version $op_version
-    row how $how
-    row pass $passed
-    row fail $failed
-    row not-run $skipped
-    row next $next
-  } >"$result_dir/summary.txt" || { say "the summary could not be written"; next=stop st=1 }
-  rm -f -- "$tmp_dir/out" "$tmp_dir/err" "$tmp_dir/want" "$tmp_dir/want.n"
-  rmdir -- "$tmp_dir" || say "the temporary folder could not be removed"
+  table=("$(row item verdict exit form kind stdout_bytes stdout_last note)")
+  for step in $steps; do
+    table+=("$(row $step ${verdict[$step]} ${xcode[$step]} ${form[$step]} ${kind[$step]} ${bytes[$step]} ${last[$step]} ${note[$step]})")
+  done
+  for step in $cut_items; do
+    table+=("$(row $step not-run - - - - - $cut_reason)")
+  done
   print
+  write_file "$result_dir/result.tsv" "${table[@]}" || trouble=(no-result)
+  remove_temp || trouble+=(files-left)
+  if (( $#trouble > 0 )); then next=stop; fi
+  write_file "$result_dir/summary.txt" "$(row format 2)" "$(row started $started)" \
+    "$(row ended $(date -u +%Y%m%dT%H%M%SZ))" "$(row op_version $op_version)" "$(row how $how)" \
+    "$(row reason $reason)" "$(row trouble ${(j:,:)trouble:-none})" "$(row pass $passed)" \
+    "$(row fail $failed)" "$(row not-run $skipped)" "$(row next $next)" ||
+    { [[ ${trouble[1]:-} == no-result ]] || trouble=(no-result $trouble) }
+  if (( $#trouble > 0 )); then next=stop st=1; fi
+
   say "$passed passed, $failed failed, $skipped not run"
-  say "result: bin/manual-results/${result_dir:t}"
   if (( failed > 0 )) && [[ $next == go-on ]]; then
     say "a failed step is a finding for the orchestrator, not a mistake of yours"
   fi
-  if [[ $next == go-on ]]; then
-    say "NEXT: go on with the next command of docs/runbooks/s1.md"
-  else
-    say "NEXT: stop here, and tell the orchestrator this line and the result line"
-  fi
+  last_line $next $trouble
   exit $st
 }
 
 main() {
-  local arg answer vault item bad
-  local -i ask_ref=0 rc=0
+  local arg answer vault item bad none
+  local -i ask_ref=0
   for arg in "$@"; do
     case $arg in
-      --help | -h) usage; exit 0 ;;
+      --help | -h) usage; ended=1; exit 0 ;;
       --ask-ref) ask_ref=1 ;;
       *) fail "unknown argument (see --help)" ;;
     esac
@@ -332,6 +405,9 @@ main() {
   op_env_path=$PATH
   # The tools of this script are the ones of macOS.
   path=(/usr/bin /bin /usr/sbin /sbin)
+  none=$(od -An -tx1 -N16 /dev/urandom)
+  none=${none//[^0-9a-f]/}
+  (( $#none == 32 )) || fail "no random name could be made"
 
   if (( ask_ref )); then
     print -rn -- "Paste the reference of the check item (not shown), then press Enter: "
@@ -352,17 +428,17 @@ main() {
   [[ $answer == y ]] || fail "not confirmed; op was not run"
 
   umask 077
-  started=$(date -u +%Y%m%dT%H%M%SZ)
-  mkdir -p -- "$results_root" || fail "the folder of the results could not be made"
-  result_dir=$results_root/opcheck-$started
-  mkdir -- "$result_dir" || fail "the folder of the result could not be made; start again"
-  tmp_dir=$(mktemp -d "${${TMPDIR:-/tmp}%/}/mrr-opcheck.XXXXXX") || fail "the temporary folder could not be made"
   for arg in $steps; do
     verdict[$arg]=not-run xcode[$arg]=- form[$arg]=- kind[$arg]=- bytes[$arg]=- last[$arg]=- note[$arg]=-
   done
-  trap 'finish interrupted' INT TERM HUP
-  print -r -- $dummy >"$tmp_dir/want"
-  print -rn -- $dummy >"$tmp_dir/want.n"
+  started=$(date -u +%Y%m%dT%H%M%SZ)
+  mkdir -p -- "$results_root" 2>/dev/null || fail "the folder of the results could not be made"
+  result_dir=$results_root/opcheck-$started
+  mkdir -- "$result_dir" 2>/dev/null || fail "the folder of the result could not be made"
+  tmp_dir=$(mktemp -d "${${TMPDIR:-/tmp}%/}/mrr-opcheck.XXXXXX" 2>/dev/null) || fail "the temporary folder could not be made"
+  running=1
+  { print -r -- $dummy >"$tmp_dir/want" && print -rn -- $dummy >"$tmp_dir/want.n" } 2>/dev/null ||
+    finish stopped temporary-file
 
   print
   say "part 1 of 3: no dialog is expected. If one opens, CANCEL it."
@@ -370,7 +446,7 @@ main() {
   judge_version
   for arg bad in 10.1 Private/item/token 10.2 op://Private/item; do
     run_op read "$bad"
-    judge_failure $arg "could not read secret '$bad': invalid secret reference '$bad': secret references should match op://<vault>/<item>[/<section>]/<field>" strict
+    judge_no_read $arg "could not read secret '$bad': invalid secret reference '$bad': secret references should match op://<vault>/<item>[/<section>]/<field>"
     [[ ${kind[$arg]} != denied ]] || note[$arg]+=,dialog-opened
   done
 
@@ -378,7 +454,8 @@ main() {
   say "part 2 of 3: CANCEL the next 1Password dialog."
   wait_ready
   run_op read "$ref"
-  judge_failure 5 "authorization prompt dismissed, please try again" strict
+  judge_failure 5 "authorization prompt dismissed, please try again"
+  stop_at_other_value 5
   if (( rc == 0 )); then
     note[5]=not-refused
     say "that read was not refused; going on"
@@ -389,34 +466,31 @@ main() {
   wait_ready
   run_op read "$ref"
   judge_read 1 "$tmp_dir/want"
-  if (( rc != 0 )) || [[ ${bytes[1]} == withheld ]]; then
-    case ${kind[1]} in
-      no-item | no-vault | no-field)
-        say "the check item was not found (for an item in another place, there is --ask-ref)"
-        ;;
-      denied) say "the dialog that had to be approved was canceled" ;;
-      *) [[ ${bytes[1]} != withheld ]] || say "the value of that item is not the dummy one, github_pat_dummy" ;;
-    esac
-    finish stopped
-  fi
   run_op read -n "$ref"
   judge_read 2.1 "$tmp_dir/want.n"
+  # The form that the hub uses. The hub does not look at the text on stderr.
   run_op read --no-newline "$ref"
   judge_read 2.2 "$tmp_dir/want.n"
+  if (( rc != 0 )) || ! cmp -s "$tmp_dir/out" "$tmp_dir/want.n"; then
+    finish stopped hub-form
+  fi
 
-  bad="op://$vault/no-such-item-xyz/token"
+  bad="op://$vault/no-such-item-$none/token"
   run_op read "$bad"
-  judge_failure 7 "could not read secret '$bad': \"no-such-item-xyz\" isn't an item in the \"$vault\" vault" strict
+  judge_no_read 7 "could not read secret '$bad': \"no-such-item-$none\" isn't an item in the \"$vault\" vault"
   # The mock has no form of its own for these two: it answers as for 7.
-  bad="op://NoSuchVaultXyz/item/token"
+  bad="op://no-such-vault-$none/no-such-item-$none/token"
   run_op read "$bad"
-  judge_failure 8.1 "could not read secret '$bad': \"item\" isn't an item in the \"NoSuchVaultXyz\" vault" loose
-  bad="${ref%/*}/no-such-field"
+  judge_no_read 8.1 "could not read secret '$bad': \"no-such-item-$none\" isn't an item in the \"no-such-vault-$none\" vault" no-vault no-item
+  bad="${ref%/*}/no-such-field-$none"
   run_op read "$bad"
-  judge_failure 8.2 "could not read secret '$bad': \"$item\" isn't an item in the \"$vault\" vault" loose
+  judge_no_read 8.2 "could not read secret '$bad': \"$item\" isn't an item in the \"$vault\" vault" no-field no-item
 
-  finish complete
+  finish complete none
 }
+
+trap on_exit EXIT
+trap on_signal INT TERM HUP
 
 # A test sources this file and calls main with its own require_terminal and
 # results_root.
