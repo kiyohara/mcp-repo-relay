@@ -161,7 +161,7 @@ steps54() {
   ckrow 54 stop "exit=$RC" || return
 
   # what is left is ended by its own stop file (no signal is sent), and then the note about it is removed
-  tr_ rightd && [ ! -L "$D/obs/stop" ] && : > "$D/obs/stop" || { rec 54 forget fail "stage=folder"; return; }
+  tr_ rightd && tr_ mark "$D" "$DI" obs/stop || { rec 54 forget fail "stage=folder"; return; }
   for i in {1..100}; do [ "$(upstate "$U")" != free ] || break; sleep 0.1; done
   ck ended [ "$(upstate "$U")" = free ]; ! tr_ rightd || rm -f -- "$D/obs/stop"
   cmd ps; tr_ psrow "$KEY"; ck still-told [ "${PR[4]}" = left ]

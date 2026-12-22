@@ -27,16 +27,18 @@ send() {
 
 # Start a relay of srv in the background and send it nothing: it starts the hub before it reads a message. Its stdin stays
 # open until relayend, or for about 200 s. The key and the pid are noted, as dockerleft and bgdone want it. Output: $D/err.$1
-# Only when no container has the key yet, and while the context, by which the hub finds its Docker, is the one of the start.
+# Only when no container has the key yet, and while the context, by which the hub finds its Docker, is the one of the start:
+# looked at once more right before the relay is started.
 relayhold() {
-  ctxsame && exkey srv fresh && echo starting >> "$D/bg" || { echo "not started"; return 1; }
+  ctxsame && exkey srv fresh && ctxsame && echo starting >> "$D/bg" || { echo "not started"; return 1; }
   { i=0; while [ -d "$D" ] && [ ! -e "$D/end.$1" ] && [ "$i" -lt 1800 ]; do sleep 0.1; i=$((i+1)); done } | "$B/mcp-repo-relay" srv --root "$D/repo" > "$D/out.$1" 2> "$D/err.$1" &
   RP=$!
   echo "pid $RP" >> "$D/bg" || { echo "UNRESOLVED: the pid $RP could not be noted; keep $D and tell it"; return 1; }
   echo "RP=$RP"
 }
-# close the stdin of the relay $1 (pid RP), wait for it, and return its exit status
-relayend() { rightd && : > "$D/end.$1" || return 99; wait "$RP"; }
+# close the stdin of the relay $1 (pid RP), wait for it (up to T_RELAY seconds), and return its exit status; 124 when it
+# still runs: then bgdone does not confirm the end either, and the folder is kept
+relayend() { rightd && mark "$D" "$DI" "end.$1" || return 99; jobwait "$RP" "$T_RELAY"; }
 
 # the row of the key $1 in ps, as words: PR (4 = STATE, 6 = LAST REQUEST, 7... = UPSTREAM); fails when there is none, or more
 psrow() {

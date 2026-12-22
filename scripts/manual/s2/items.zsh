@@ -42,7 +42,7 @@ prepare() {
 finish() {
   local b n; local -a open
   # the relay in the container ends when it sees this file; only in the folder made here
-  if [ -n "$X" ]; then ! tr_ samef "$X" "$XI" || : > "$X/end"; for n in gms side iso; do tr_ gone x "$n"; done; fi
+  if [ -n "$X" ]; then tr_ mark "$X" "$XI" end; for n in gms side iso; do tr_ gone x "$n"; done; fi
   for b in x port s2; do
     tr_ boxend "$b" && continue
     open=(${(M)${(k)TRY}:#$b/*})
@@ -203,6 +203,10 @@ bindclass() {
 closes() { case "$1" in eof | reset | refused) ;; *) return 1 ;; esac; }
 # the probe did observe something: the other words (error, or none) say only that the probe itself failed
 observed() { closes "$1" || [ "$1" = answered ] || [ "$1" = timeout ]; }
+# the probe shows whether something listens: a timeout does not show that nothing does
+settled() { closes "$1" || [ "$1" = answered ]; }
+# every argument is a time as tools.pl prints it
+istime() { local x; for x in "$@"; do [[ "$x" =~ '^[0-9]+[.][0-9]+$' ]] || return 1; done; }
 
 item20() {
   local c a b
@@ -211,6 +215,8 @@ item20() {
   a=$(now); c=$(probe 5); b=$(now)
   if ! observed "$c"; then
     rec 20 before-listen not-run "stage=probe" "probe=$c"
+  elif ! istime "$PT" "$a" "$b"; then
+    rec 20 before-listen not-run "stage=times" "probe=$c"
   elif (( b >= PT + T_LISTEN )); then
     rec 20 before-listen not-run "stage=too-late-to-be-before-listen" "probe=$c"
   else
@@ -228,13 +234,14 @@ item21() {
     serverup 21 "listen-$host" -e LISTEN_HOST="$host" || return
     in=no end=$((SECONDS + 15))
     while [ "$SECONDS" -lt "$end" ]; do
-      [ "$(guarded exec "$(portid port)" curl -s --max-time 5 http://127.0.0.1:8080/ 2>> "$TRACE")" != ok ] || { in=yes; break; }
+      # the answer counts only when curl, and docker exec, ended with 0
+      if out=$(guarded exec "$(portid port)" curl -s --max-time 5 http://127.0.0.1:8080/ 2>> "$TRACE") && [ "$out" = ok ]; then in=yes; break; fi
       sleep 0.2
     done
     out=$(probe 5)
     if [ "$in" = no ]; then
       rec 21 "listen-$host" not-run "stage=not-seen-listening-inside" "probe=$out"
-    elif ! observed "$out"; then
+    elif ! settled "$out"; then
       rec 21 "listen-$host" not-run "stage=probe" "probe=$out"
     else
       # 0.0.0.0 is the control: the same probe does get an answer there
@@ -410,7 +417,7 @@ item32() {
     a1=$(bindclass "$WORK/pw2" '') a2=$(bindclass "$WORK/pw2" rp)
     portowner
     obs=("probe_before=$early" "bind_before=$b1" "bind_before_reuseport=$b2" "bind_after=$a1" "bind_after_reuseport=$a2" "${OWNER[@]}")
-    if ! observed "$early"; then
+    if ! settled "$early"; then
       rec 32 port-held not-run "stage=probe" "${obs[@]}"
     elif [[ " $b1 $b2 $a1 $a2 " == *" other "* ]]; then
       # neither "in use" nor "free": the bind itself could not be tried
@@ -429,7 +436,8 @@ item32() {
   if [ -n "$p2" ] && held "$p2" && tr_ ready port port2; then
     "${DK[@]}" run --rm "${RUN[@]}" -p "127.0.0.1:$p2:8080" "$GOLANG" true > /dev/null 2> "$WORK/run2.err"; rc=$?
     why=other
-    ! grep -qiE 'address already in use|port is already allocated|ports are not available' "$WORK/run2.err" || why=port-in-use
+    # ("ports are not available" alone does not tell why)
+    ! grep -qiE 'address already in use|port is already allocated' "$WORK/run2.err" || why=port-in-use
     cat "$WORK/run2.err" >> "$TRACE"
     if ! held "$p2"; then
       rec 32 publish-a-held-port not-run "stage=port-not-held-any-more" "run_exit=$rc" "message=$why"
@@ -518,9 +526,10 @@ try33() {
   d-*) ref=$(/usr/bin/perl -ne 'print $1 if /^sent=([\d.]+)$/' "$WORK/sent"); obs=("probe_after_close=$curl") ;;
   *) ref=$(/usr/bin/perl -ne 'print $1 if /^(?:exit|signal)=\d+ end=([\d.]+)$/' "$WORK/run.out") ;;
   esac
-  if [ -z "$bound" ] || [ -z "$ref" ]; then
+  if ! istime "$bound" "$ref"; then
     rec 33 "$s-$i" not-run "stage=times" "bound=${${bound:+read}:-none}" "reference=${${ref:+read}:-none}" "${obs[@]}"
-  elif [[ "$s" == d-* ]] && ! observed "$curl"; then
+  elif [[ "$s" == d-* ]] && ! settled "$curl"; then
+    # (a timeout does not show that the listener was closed)
     rec 33 "$s-$i" not-run "stage=probe" "${obs[@]}"
   else
     ms=$(printf '%.1f' $(((bound - ref) * 1000.0))) window=not-caught
@@ -536,15 +545,15 @@ try33() {
 item38() {
   local gms info arch tools i out net rc r1 r2 egress; local -a w
   gms=$(presetimage) && tools=$(presettools) && [ -n "$gms" ] && [ -n "$tools" ] || { rec 38 image not-run "stage=preset"; return; }
-  info=$(guarded image inspect --format '{{json .Config.Entrypoint}} {{json .Config.User}} {{.Os}} {{.Architecture}}' "$gms" 2>> "$TRACE")
+  info=$(guarded image inspect --format '{{json .Config.Entrypoint}} {{json .Config.User}} {{.Os}} {{.Architecture}}' "$gms" 2>> "$TRACE") || { rec 38 image not-run "stage=inspect"; return; }
   w=(${=info}); arch=${w[4]}
+  ck four-words [ "${#w}" -eq 4 ]; ck arch-form eval '[[ "$arch" =~ "^[a-z0-9]+$" ]]'
   ck entrypoint [ "${w[1]}" = '["/server/github-mcp-server"]' ]; ck linux [ "${w[3]}" = linux ]
   i=set; [ "${w[2]}" != '""' ] || i=not-set
   ckrow 38 image "os=${w[3]}" "arch=$arch" "user=$i" || return
 
   tr_ boxnew x && mkdir "$X/conf" || { rec 38 build not-run "stage=folder"; return; }
-  devrun "$DEV" env GOOS=linux GOARCH="$arch" go build -o "${X#$ROOT/}/relay" ./cmd/mcp-repo-relay
-  [ -s "$X/relay" ] || { rec 38 build fail "stage=relay"; return; }
+  devrun "$DEV" env GOOS=linux GOARCH="$arch" go build -o "${X#$ROOT/}/relay" ./cmd/mcp-repo-relay && plain "$X/relay" && [ -s "$X/relay" ] || { rec 38 build not-run "stage=relay"; return; }
   print -r -- '[upstream]
 kind = "exec"
 command = "/server/github-mcp-server"
@@ -567,10 +576,10 @@ GITHUB_TOKEN = "env:E2E_DUMMY_TOKEN"
   net=$(guarded inspect --format '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$i" 2>> "$TRACE") || { rec 38 isolation not-run "stage=inspect"; end38; return; }
   tr_ ready x side || { rec 38 isolation not-run "stage=guard"; end38; return; }
   "${DK[@]}" run --rm "${RUN[@]}" --network "container:$i" "$GOLANG" sh -c "$SIDECAR" > "$X/side.out" 2>> "$TRACE"; rc=$?
-  unclear "$X/side.out" "$rc"
+  sideread "$X/side.out" "$rc"
   [ -z "$WHY" ] || { rec 38 isolation not-run "stage=$WHY" "exit=$rc"; end38; return; }
   ck network-none [ "$net" = "true none" ]
-  isolated "$X/side.out"
+  isolated
   ckrow 38 isolation "curl_exit=$CURLEXIT" || { end38; return; }
 
   if ! tr_ ready x gms; then rec 38 tools fail "stage=guard"; end38; return; fi
@@ -586,8 +595,9 @@ GITHUB_TOKEN = "env:E2E_DUMMY_TOKEN"
     guarded exec -e XDG_STATE_HOME=/tmp/state "$out" /relay logs github --root /repo > "$X/logs" 2>> "$TRACE"; r1=$?
     guarded exec -e XDG_STATE_HOME=/tmp/state "$out" /relay logs github --root /repo --raw > "$X/raw" 2>> "$TRACE"; r2=$?
   fi
-  tr_ samef "$X" "$XI" && : > "$X/end"
-  wait "$GP"; rc=$?
+  tr_ mark "$X" "$XI" end
+  # (a relay that does not end: 124; end38 removes its container then)
+  tr_ jobwait "$GP" "$T_RELAY"; rc=$?
   print -r -- "$tools" | tr , '\n' | sort > "$X/want"
   ck relay-ends-with-0 [ "$rc" = 0 ]
   ck starts-the-hub grep -q 'starting the hub for "github"' "$X/err"
@@ -615,29 +625,28 @@ nowhere() { local t=$1; shift; grep -qF -- "$t" "$@"; [ "$?" -eq 1 ]; }
 # What runs in the namespace of the isolated container: both tables, and one connection to an address of TEST-NET-1. A
 # table that cannot be read ends it with a status of its own.
 SIDECAR='echo route; cat /proc/net/route || exit 3; echo if_inet6; cat /proc/net/if_inet6 || exit 4; curl --max-time 4 -sS -o /dev/null http://192.0.2.1/ 2> /dev/null; echo "curl exit=$?"'
-# set ROUTE and INET6 to the lines of the two parts of the file $1, and CURLEXIT
-sideparts() {
-  local -a l; local r i
-  l=("${(@f)$(cat "$1")}")
+# Read the evidence in the file $1 (the side container ended with $2), once and whole: ROUTE and INET6 are the lines of the
+# two tables, and CURLEXIT the status of curl. WHY is what is missing or cannot be understood; empty: it is all there
+sideread() {
+  local text x r i; local -a l m n
+  ROUTE=() INET6=() CURLEXIT=none WHY=
+  [ "$2" = 0 ] || { WHY=side-container; return; }
+  text=$(whole "$1" 2>> "$TRACE" && print -n .) || { WHY=output-not-read; return; }
+  text=${text%$'\n.'}
+  l=("${(@f)text}") m=(${(M)l:#route}) n=(${(M)l:#if_inet6})
   r=${l[(Ie)route]} i=${l[(Ie)if_inet6]}
-  ROUTE=() INET6=() CURLEXIT=none
-  [ "$r" -eq 1 ] && [ "$i" -gt 1 ] && [[ "${l[-1]}" =~ '^curl exit=[0-9]{1,3}$' ]] || return 1
+  # each heading once, the first one at the start, and the line of curl at the end
+  [ "$r" -eq 1 ] && [ "$i" -gt 1 ] && [ "${#m}${#n}" = 11 ] && [[ "${l[-1]}" =~ '^curl exit=[0-9]{1,3}$' ]] || { WHY=parts-of-the-output; return; }
   CURLEXIT=${l[-1]#curl exit=}
   ROUTE=("${(@)l[2,$((i - 1))]}") INET6=("${(@)l[$((i + 1)),-2]}")
+  [[ "${ROUTE[1]}" =~ '^Iface[[:space:]]+Destination[[:space:]]+Gateway([[:space:]]|$)' ]] || { WHY=route-table-not-read; return; }
+  # as the kernel prints a row: the address, the index, the prefix length, the scope and the flags (hex), and the name
+  [ "${#INET6}" -gt 0 ] || WHY=inet6-table-not-read
+  for x in "${INET6[@]}"; do [[ "$x" =~ '^[0-9a-f]{32}( [0-9a-f]{2,8}){4} +[^[:space:]]+$' ]] || WHY=inet6-table-not-read; done
 }
-# set WHY to what is missing of the evidence in the file $1 (the side container ended with $2); empty: it is all there
-unclear() {
-  WHY=
-  if [ "$2" != 0 ]; then WHY=side-container
-  elif ! sideparts "$1"; then WHY=parts-of-the-output
-  elif [[ "${ROUTE[1]}" != Iface[[:space:]]* ]]; then WHY=route-table-not-read
-  elif [ "${#INET6}" -eq 0 ]; then WHY=inet6-table-not-read
-  fi
-}
-# conditions on that evidence: no route, no IPv6 address but ::1 of lo, and a connection that fails at once
+# conditions on that evidence: no route, no IPv6 address but ::1/128 of lo (the whole row), and a connection that fails at once
 isolated() {
-  sideparts "$1"
   ck no-route [ "${#ROUTE}" -eq 1 ]
-  ck only-lo-inet6 eval '[ "${#INET6}" -eq 1 ] && [[ "${INET6[1]}" =~ "^0{31}1 .* lo\$" ]]'
+  ck only-lo-inet6 eval '[ "${#INET6}" -eq 1 ] && [[ "${INET6[1]}" =~ "^0{31}1 [0-9a-f]{2} 80 10 80 +lo\$" ]]'
   ck curl-exit-7 [ "$CURLEXIT" = 7 ]
 }

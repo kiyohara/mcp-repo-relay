@@ -6,7 +6,8 @@
 # this file instead), bad_after=N (from the answer N+1 on, health tells another pid).
 use strict;
 use warnings;
-use Fcntl ':flock';
+use Cwd ();
+use Fcntl qw(:flock O_APPEND O_CREAT O_EXCL O_NOFOLLOW O_WRONLY);
 use IO::Socket::UNIX;
 use POSIX ();
 
@@ -14,13 +15,16 @@ alarm 120; # it ends by itself, also when a scene was cut short
 my ($dir, $key, @k) = @ARGV;
 my ($w) = $dir =~ m{\A(/private/tmp/mrr-t\.\w{6}/w\.\w{6}/)} or die "not in the folder of a scene";
 my %k = map { split /=/, $_, 2 } @k;
-# what it writes is in the folder of the scene
-for ($dir, $k{lock} // ()) { m{\A\Q$w\E} && !m{/\.\.?(?:/|\z)} or die "a file outside of the scene" }
-open(my $l, '>>', $k{lock} // "$dir/hub.lock") or die;
+# what it writes is in the folder of the scene, and neither a file nor a folder above it is a link
+for my $f ("$dir/hub.lock", "$dir/meta.tmp", $k{lock} // ()) {
+    my $up = $f =~ s{/[^/]*\z}{}r;
+    $f =~ m{\A\Q$w\E} && $f !~ m{//|/\.\.?(?:/|\z)} && !-l $f && (Cwd::realpath($up) // '') eq $up or die "a file outside of the scene";
+}
+sysopen(my $l, $k{lock} // "$dir/hub.lock", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW) or die;
 if (fileno($l) != 3) { POSIX::dup2(fileno($l), 3); open($l, '>>&=', 3) or die }
 flock($l, LOCK_EX | LOCK_NB) or die;
 my $s = IO::Socket::UNIX->new(Local => "$dir/hub.sock", Listen => 5) or die "socket: $!";
-open(my $m, '>', "$dir/meta.tmp") or die;
+sysopen(my $m, "$dir/meta.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW) or die;
 printf $m "{\n  \"key\": \"%s\",\n  \"hub_pid\": %d\n}\n", $key, $k{metapid} // $$;
 close $m;
 rename("$dir/meta.tmp", "$dir/meta.json") or die;

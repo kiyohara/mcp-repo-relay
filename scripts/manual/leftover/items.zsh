@@ -12,6 +12,8 @@ ITEMS=(
 )
 PSHEAD="KEY REPO SERVER STATE STARTED LAST REQUEST UPSTREAM LOG"
 T_READY=160
+# finish closes the stdin of every relay before bgdone waits for them
+T_BG=60
 
 prepare() {
   dockerstart || return 1
@@ -124,9 +126,10 @@ steps57() {
   ck no-removal-command hasnot "$SO" "docker rm"; ck no-leftovers-yet [ ! -e "$(sdir "$KEY")/leftovers" ]
   ckrow 57 doctor-after-kill "exit=$RC" || return
 
-  # doctor names the recorded container; the noted id has that name, and is the only one of the key; and the notes are whole
+  # doctor names the recorded container; the noted id has that name, and is the only one of the key; and the notes are
+  # whole, with this id as the only one
   o=$(dsame 2>> "$TRACE" && "${DK[@]}" ps -a --no-trunc --filter "id=$id1" --format '{{.Names}}' 2>> "$TRACE")
-  tr_ rightd && tr_ notesok && fullid "$id1" && [ -n "$name1" ] && [ "$o" = "$name1" ] && [ "$(ofkey)" = "$id1 running" ] || { rec 57 remove fail "stage=checks"; return; }
+  tr_ rightd && tr_ notesok && [ "${NOTED[*]}" = "$KEY $id1" ] && fullid "$id1" && [ -n "$name1" ] && [ "$o" = "$name1" ] && [ "$(ofkey)" = "$id1 running" ] || { rec 57 remove fail "stage=checks"; return; }
   dsame 2>> "$TRACE" && "${DK[@]}" rm -f "$id1" >> "$TRACE" 2>&1; i=$?
   ck exit-0 [ "$i" = 0 ]; ck gone isgone "$id1"; ck none-of-the-key [ -z "$(ofkey || echo unknown)" ]
   ckrow 57 remove "rm_exit=$i" || return
@@ -164,9 +167,12 @@ item58() {
 }
 
 # Every note is as this script writes it: the starts, and for each noted id the noted daemon, a key and a number of a noted
-# start, and a complete id; no start and no id twice. Checked as a whole, before anything is removed by a note.
+# start, and a complete id; no start and no id twice, and no start without an id. Checked as a whole, before anything is
+# removed by a note. Sets NOTED to what was checked ("<key> <id>" of every start): what is removed is taken from there, and
+# the files are not read again.
 notesok() {
-  local l d keys ids n; local -a w; local -A seen
+  local l d keys ids n; local -a w ok; local -A seen
+  typeset -ga NOTED; NOTED=()
   d=$(whole "$D/daemon") && keys=$(whole "$D/keys") && ids=$(whole "$D/ids") || return 1
   for l in "${(@f)keys}"; do [[ "$l" =~ '^relay [0-9a-f]{16}$' ]] || { echo "a noted start cannot be read"; return 1; }; done
   for l in "${(@f)ids}"; do
@@ -175,18 +181,22 @@ notesok() {
     n=$(print -r -- "$keys" | grep -cxF "relay ${w[2]}")
     [ "${w[3]}" -le "$n" ] && [ -z "${seen[${w[4]}]}${seen[${w[2]}-${w[3]}]}" ] || { echo "a noted id does not belong to one noted start"; return 1; }
     seen[${w[4]}]=1 seen[${w[2]}-${w[3]}]=1
+    ok+=("${w[2]} ${w[4]}")
   done
+  # every id belongs to a start of its own: with as many ids as starts, every start has its id
+  [ "${#ok}" -eq "$(print -r -- "$keys" | grep -c .)" ] || { echo "a noted start has no id"; return 1; }
+  NOTED=("${ok[@]}")
 }
 # Remove the containers that are left of the starts of this run: only by an id that noteid noted, and only while the
 # container still has the key of its note and a name as the hub gives it.
 leftrm() {
-  local l out k; local -a w
-  notesok && dsame && out=$(whole "$D/ids") || return 1
-  for l in "${(@f)out}"; do
+  local l k; local -a w
+  notesok && dsame || return 1
+  for l in "${NOTED[@]}"; do
     w=(${=l})
-    dsame && k=$("${DK[@]}" ps -a --no-trunc --filter "id=${w[4]}" --format '{{.Label "mcp-repo-relay.key"}} {{.Names}}') || return 1
-    [[ "$k" =~ "^${w[2]} mcp-repo-relay-srv-[0-9a-f]{8}\$" ]] || continue
-    fullid "${w[4]}" && dsame && "${DK[@]}" rm -f "${w[4]}"
+    dsame && k=$("${DK[@]}" ps -a --no-trunc --filter "id=${w[2]}" --format '{{.Label "mcp-repo-relay.key"}} {{.Names}}') || return 1
+    [[ "$k" =~ "^${w[1]} mcp-repo-relay-srv-[0-9a-f]{8}\$" ]] || continue
+    fullid "${w[2]}" && dsame && "${DK[@]}" rm -f "${w[2]}"
   done
 }
 # as many ids as starts are noted
@@ -204,7 +214,7 @@ finish() {
   if tr_ rightd; then
     # a start whose container was not noted (the run was cut short): note it before the hub is stopped
     for i in {1..20}; do ! tr_ allnoted || break; tr_ noteown; sleep 0.5; done
-    for i in 1 2; do : > "$D/end.$i"; done
+    for i in 1 2; do tr_ mark "$D" "$DI" "end.$i"; done
   fi
   if ! tr_ dcleanup; then
     # What dcleanup could not do. The containers are removed only when every relay has ended (a relay that still runs

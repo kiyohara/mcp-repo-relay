@@ -36,5 +36,5 @@ cnt() {
 dcnt() {
   [[ "$1" =~ '^[0-9a-f]{16}$' ]] || { echo "containers: failed (not a key of 16 hex digits)"; return 1; }
   ( unset -m 'DOCKER_*' && [ -z "$(typeset +m 'DOCKER_*')" ] || { echo "containers: failed (the DOCKER_ variables are still set)"; exit 1; }
-    "$DOCKER" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$1" --format '{{.State}}' && echo "containers: ok" || { echo "containers: failed (docker ps)"; exit 1; } )
+    "${DK[@]}" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$1" --format '{{.State}}' && echo "containers: ok" || { echo "containers: failed (docker ps)"; exit 1; } )
 }

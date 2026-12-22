@@ -20,7 +20,7 @@
 #   - A start whose container is not known stays "unresolved": nothing is
 #     removed by name, and the folder with the evidence is kept.
 
-zmodload zsh/parameter
+zmodload zsh/parameter zsh/system
 OWN=${${(%):-%x}:A:h}
 tool() { /usr/bin/perl "$OWN/tools.pl" "$@"; }
 
@@ -74,6 +74,28 @@ cidof() { local id; plain "$1" && id=$(cat "$1") && [[ "$id" =~ '^[0-9a-f]{64}$'
 samed() { local d; d=$("${DK[@]}" info --format '{{.ID}}') && [ -n "$S2D" ] && [ "$d" = "$S2D" ] || { echo "not the docker daemon of the start, or it cannot be asked" >&2; return 1; }; }
 # the folder $1 (a cleanpath) is the one that was made here ($2 = the device and inode noted then)
 samef() { [ -n "$2" ] && cleanpath "$1" && [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%d:%i' "$1")" = "$2" ] || { echo "not the folder made here: $1" >&2; return 1; }; }
+# Write the mark $3 (an empty file that tells something to end: <name> or obs/<name>) in the folder $1 made here ($2 = its
+# device and inode). The only way that a mark is written: the folder is looked at right before, what has the name already
+# must be a regular file, and the file is opened without following a link and without cutting it off.
+mark() {
+  local fd p="$1/$3"
+  [[ "$3" =~ '^(obs/)?[a-z]+([.][0-9]+)?$' ]] && samef "$1" "$2" || { echo "no mark: not a name or a folder of this run"; return 1; }
+  [[ "$3" != obs/* ]] || { [ -d "$1/obs" ] && [ ! -L "$1/obs" ]; } || { echo "no mark: obs is not a folder made here"; return 1; }
+  { [ ! -e "$p" ] && [ ! -L "$p" ]; } || plain "$p" || { echo "no mark: something else has the name $3"; return 1; }
+  sysopen -w -o creat,nofollow -m 600 -u fd "$p" || { echo "no mark: $3 could not be written"; return 1; }
+  exec {fd}>&-
+}
+# wait up to $2 seconds for the job of this shell whose last process is $1, and return its exit status; 124 when it still runs
+jobwait() {
+  local end=$((SECONDS + $2))
+  while [[ " ${(j: :)jobstates} " == *":$1=running "* ]]; do
+    [ "$SECONDS" -lt "$end" ] || { echo "$1 still runs after $2 s"; return 124; }
+    sleep 0.1
+  done
+  wait "$1"
+}
+# seconds for a relay whose stdin was closed, and (bgdone) for one whose stdin ends by itself
+T_RELAY=60 T_BG=210
 # remove the container whose id is in the file $3.cid of the folder $1 ($2 = the folder's device and inode); the file is
 # read only in the folder made here, and the id is forgotten only after the same daemon says that the container is gone
 cidrm() {
@@ -216,7 +238,7 @@ cleanup() {
   rightd || return 1
   cd "$D/repo" || { echo "cannot go to the repo made here: nothing removed"; return 1; }
   "$B/mcp-repo-relay" stop --root "$D/repo" || { echo "stop did not end with 0: nothing removed"; return 1; }
-  touch "$D/obs/stop" || { echo "the stop file was not placed: nothing removed"; return 1; }
+  mark "$D" "$DI" obs/stop || { echo "the stop file was not placed: nothing removed"; return 1; }
   local i=0
   until locksfree "$D/obs"; do
     i=$((i+1))
@@ -243,7 +265,7 @@ exkey() {
   out=$("$B/mcp-repo-relay" doctor "$1") || { echo "doctor did not end with 0: do not start $1"; return 1; }
   ks=(${(f)"$(print -r -- "$out" | /usr/bin/perl -ne 'print m{^ok\s+state directory \S+: ".*/mcp-repo-relay/([0-9a-f]{16})"} ? "$1\n" : "unreadable\n" if /^\S+\s+state directory /')"})
   [ "${#ks}" -eq 1 ] && [[ "${ks[1]}" =~ '^[0-9a-f]{16}$' ]] || { echo "not exactly one key for $1: do not start it"; return 1; }
-  [ "$2" != fresh ] || nokey "${ks[1]}" || { echo "a container has the key of $1 already, or docker cannot be asked: do not start it"; return 1; }
+  [ "$2" != fresh ] || { nokey "${ks[1]}" && ctxsame; } || { echo "a container has the key of $1 already, or docker cannot be asked or has another context: do not start it"; return 1; }
   echo "relay ${ks[1]}" >> "$D/keys" || { echo "the key could not be noted: do not start $1"; return 1; }
   LK=${ks[1]}; echo "noted for $1: $LK"
 }
@@ -272,7 +294,7 @@ bgdone() {
   done
   [ "$want" = starting ] || { echo "background: a start is unresolved: not confirmed"; return 1; }
   for p in "${pids[@]}"; do
-    if [[ " ${(j: :)jobstates} " == *":$p="* ]]; then echo "background: waiting for the relay $p (up to 200 s)"; wait "$p"; fi
+    if [[ " ${(j: :)jobstates} " == *":$p="* ]]; then echo "background: waiting for the relay $p (up to $T_BG s)"; jobwait "$p" "$T_BG"; fi
     out=$(ps -o pid= -p "$$,$p") || { echo "background: ps failed: not confirmed"; return 1; }
     seen=(${=out})
     (( ${seen[(Ie)$$]} )) || { echo "background: ps does not show this shell: not confirmed"; return 1; }

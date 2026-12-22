@@ -156,29 +156,32 @@ longrun() {
 # the same for a script of the repository that uses docker by its name (scripts/dev.sh): only in the context of the start
 devrun() { ctxsame 2>> "$TRACE" && longrun "$@"; }
 
-# write summary.txt, remove the private folder when everything passed, and return the exit status
+# Write summary.txt, remove the private folder when everything passed, and return the exit status. Every part of the summary
+# is made first, and looked at by itself; then it is written at once, and read back whole.
 report_end() {
-  local code=0 n=0 keep=
+  local code=0 n=0 keep= rows when mac commit text back; local -a t
   if [ -e "$WK/op.calls" ]; then n=$(grep -c . "$WK/op.calls"); fi
   if [ "$n" = 0 ]; then rec all op-not-called pass "calls=0"; else rec all op-not-called fail "calls=$n"; fi
   # the file has the header and every row that was told
   [ "$(awk 'END { print NR }' "$RES/result.tsv" 2> /dev/null)" = $((NROW + 1)) ] || oops "result.tsv does not have every row"
+  rows=$(awk -F '\t' 'NR > 1 && $3 != "pass"' "$RES/result.tsv" 2> /dev/null) && [ -n "$RERR" -o "$(lines "$rows")" = $((NROW - ${COUNT[pass]:-0})) ] || oops "the rows that did not pass could not be read"
+  when=$(date -u +%Y-%m-%dT%H:%M:%SZ) && mac="$(sw_vers -productVersion)" && mac+=" $(uname -m)" || oops "the time or the system could not be read"
+  commit=$(git -C "$ROOT" rev-parse --short HEAD 2> /dev/null) || commit=unknown
   [ $((${COUNT[fail]:-0} + ${COUNT[not-run]:-0})) -eq 0 ] || code=1
   [ "${COUNT[unresolved]:-0}" -eq 0 ] || code=3
   [ -z "$RERR" ] || code=4
   [ "$code" -eq 0 ] && [ -z "$SIGNALED" ] || keep=1
-  {
-    print -r -- "$NAME ${RES:t}"
-    print -r -- "ended $(date -u +%Y-%m-%dT%H:%M:%SZ) after $SECONDS s; macOS $(sw_vers -productVersion) $(uname -m); docker server ${DOCKERV:-not used}; commit $(git -C "$ROOT" rev-parse --short HEAD 2> /dev/null || print unknown)"
-    print -r -- "pass ${COUNT[pass]:-0}, fail ${COUNT[fail]:-0}, not-run ${COUNT[not-run]:-0}, unresolved ${COUNT[unresolved]:-0}"
-    [ -z "$SIGNALED" ] || print -r -- "stopped by a signal: the items after the last row were not run"
-    [ -z "$RERR" ] || print -r -- "NOT WHOLE: the results could not be written; what is here proves nothing"
-    awk -F '\t' 'NR > 1 && $3 != "pass"' "$RES/result.tsv"
-    [ "${COUNT[unresolved]:-0}" -eq 0 ] || print -r -- "UNRESOLVED: see the README of this script; remove nothing by name"
-    [ -z "$keep" ] || print -r -- "private trace (has paths; do not publish): bin/${WK:t}/trace"
-    print -r -- "end of the summary"
-  } 2> /dev/null > "$RES/summary.txt"
-  [ "$(tail -n 1 "$RES/summary.txt" 2> /dev/null)" = "end of the summary" ] || { oops "summary.txt could not be written"; code=4 keep=1; }
+  t=("$NAME ${RES:t}"
+    "ended ${when:-unknown} after $SECONDS s; macOS ${mac:-unknown}; docker server ${DOCKERV:-not used}; commit $commit"
+    "pass ${COUNT[pass]:-0}, fail ${COUNT[fail]:-0}, not-run ${COUNT[not-run]:-0}, unresolved ${COUNT[unresolved]:-0}")
+  [ -z "$SIGNALED" ] || t+=("stopped by a signal: the items after the last row were not run")
+  [ -z "$RERR" ] || t+=("NOT WHOLE: the results could not be written; what is here proves nothing")
+  [ -z "$rows" ] || t+=("$rows")
+  [ "${COUNT[unresolved]:-0}" -eq 0 ] || t+=("UNRESOLVED: see the README of this script; remove nothing by name")
+  [ -z "$keep" ] || t+=("private trace (has paths; do not publish): bin/${WK:t}/trace")
+  t+=("end of the summary")
+  text=${(F)t}
+  print -r -- "$text" 2> /dev/null > "$RES/summary.txt" && back=$(cat "$RES/summary.txt" 2> /dev/null && print -n .) && [ "$back" = "$text"$'\n.' ] || { oops "summary.txt could not be written"; code=4 keep=1; }
   [ -n "$keep" ] || rmtree "$WK" "$WKI" 'm4-run.??????' || say "the private folder is left: bin/${WK:t}"
   cat "$RES/summary.txt" 2> /dev/null
   say "results: bin/manual-results/${RES:t}/"

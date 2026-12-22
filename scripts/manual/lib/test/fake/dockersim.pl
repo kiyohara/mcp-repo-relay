@@ -14,6 +14,7 @@ use strict;
 use warnings;
 use Cwd ();
 use Errno ();
+use Fcntl qw(O_APPEND O_CREAT O_EXCL O_NOFOLLOW O_WRONLY);
 use IO::Select;
 use IO::Socket::INET;
 use POSIX ();
@@ -27,20 +28,26 @@ my $GMS = 'ghcr.io/github/github-mcp-server@sha256:';
 # the sh -c texts of ../../../s2/items.zsh that are run, word for word
 my %SH = map { $_ => 1 } ('echo "value:$MRR_FOO"', 'echo "value:${MRR_FOO+set}"', 'trap "exit 7" TERM; echo up; sleep 300 & wait');
 $| = 1;
-# the path $_[0] is in the folder of the scene, also when the links in it are followed
+# the text of the side container (SIDECAR in the same file), word for word: it is only played, never run
+my $SIDECAR = q{echo route; cat /proc/net/route || exit 3; echo if_inet6; cat /proc/net/if_inet6 || exit 4; curl --max-time 4 -sS -o /dev/null http://192.0.2.1/ 2> /dev/null; echo "curl exit=$?"};
+# the path $_[0] is in the folder of the scene, and neither it nor a folder above it is a link
 sub inside {
     my $p = shift // '';
-    return 0 if $p !~ m{\A\Q$W\E/} || $p =~ m{/\.\.?(?:/|\z)} || -l $p;
-    my $r = Cwd::realpath(-d $p ? $p : $p =~ s{/[^/]*\z}{}r) // '';
-    return "$r/" =~ m{\A\Q$W\E/} ? 1 : 0;
+    return 0 if $p !~ m{\A\Q$W\E/} || $p =~ m{//|/\.\.?(?:/|\z)|/\z} || -l $p;
+    my $up = $p =~ s{/[^/]*\z}{}r;
+    return (Cwd::realpath($up) // '') eq $up ? 1 : 0;
 }
+for (qw(c x knob)) { die "dockersim: a link in the state folder\n" if -l "$FK/$_" }
 sub knob { return -e "$FK/knob/$_[0]" }
-sub put { my ($f, $t) = @_; open(my $h, '>', "$f.tmp") or die "$f: $!"; print $h $t; close $h; rename("$f.tmp", $f) or die }
+# every file is made anew under a name of this process, never through a link, and then renamed
+sub fresh { my $f = shift; sysopen(my $h, $f, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW) or die "$f: $!"; return $h }
+sub put { my ($f, $t) = @_; my $n = "$f.$$.tmp"; my $h = fresh($n); print $h $t; close $h; rename($n, $f) or die "$f: $!" }
+sub add { my ($f, $t) = @_; sysopen(my $h, "$FK/$f", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW) or die "$f: $!"; syswrite $h, $t }
 sub get { open(my $h, '<', $_[0]) or return ''; local $/; my $t = <$h>; return $t // '' }
 sub fail { my ($code, $text) = @_; print STDERR "$text\n"; exit $code }
 if (($ARGV[0] // '') eq '--context') { fail(98, 'sim: another context') if ($ARGV[1] // '') ne 'fake'; splice @ARGV, 0, 2 }
-else { open(my $h, '>>', "$FK/unpinned") or die; syswrite $h, ($ARGV[0] // '') . "\n" }
-{ open(my $h, '>>', "$FK/log") or die; syswrite $h, 'docker ' . join(' ', map { s/\s+/ /gr } @ARGV) . "\n" }
+else { add('unpinned', ($ARGV[0] // '') . "\n") }
+add('log', 'docker ' . join(' ', map { s/\s+/ /gr } @ARGV) . "\n");
 
 # every container: { id, name, labels, state, ... }
 sub all { my @c; for my $d (glob "$FK/c/*") { my $n = get("$d/name"); push @c, load($d) if $n ne '' } return @c }
@@ -75,6 +82,7 @@ if ($cmd eq 'image') {
     fail(1, 'Error: No such image') if $img =~ /no-such-image/ && !knob('image-found');
     fail(1, 'Error: No such image') if $img !~ /no-such-image/ && knob('images-missing');
     fail(1, 'Error: No such image') if $img eq 'mcp-repo-relay-dev' && knob('dev-image-missing');
+    fail(1, 'Error: the image cannot be looked at') if "@ARGV" =~ /Entrypoint/ && knob('image-inspect-fails');
     my $arch = 'arm64';
     print "@ARGV" =~ /Entrypoint/ ? "[\"/server/github-mcp-server\"] \"\" linux $arch\n" : "sha256:0\n";
     exit 0;
@@ -137,7 +145,7 @@ if ($cmd eq 'rm') {
 if ($cmd eq 'exec') {
     while (@ARGV && $ARGV[0] =~ /\A-/) { my $a = shift; shift if $a eq '-e' }
     my $c = find(shift) or fail(1, 'Error: No such container');
-    if ($ARGV[0] eq 'curl') { exit 7 if !-e "$c->{dir}/listening" || knob('exec-fails'); print "ok\n"; exit 0 }
+    if ($ARGV[0] eq 'curl') { exit 7 if !-e "$c->{dir}/listening" || knob('exec-fails'); print "ok\n"; exit(knob('exec-exit-1') ? 1 : 0) }
     if ($ARGV[0] eq '/relay') {
         fail(1, 'the log cannot be read') if "@ARGV" =~ /--raw/ && knob('raw-log-fails');
         print "level=INFO msg=\"hub is ready\"\n" if !knob('hub-not-ready');
@@ -184,13 +192,13 @@ put("$dir/labels", join("\n", @labels));
 put("$dir/state", 'created');
 put("$dir/net", $o{'--network'} // 'bridge');
 put("$dir/name", $o{'--name'} // $id);
-if ($o{'--cidfile'} && !knob('no-cidfile')) { open(my $h, '>', $o{'--cidfile'}) or die; print $h $id; close $h }
+if ($o{'--cidfile'} && !knob('no-cidfile')) { my $h = fresh($o{'--cidfile'}); print $h $id; close $h }
 sleep 0.05;
 my $port;
 if (defined $o{'-p'}) {
     my ($host, $want) = split /:/, $o{'-p'};
     $port = IO::Socket::INET->new(LocalAddr => $host, LocalPort => $want || 0, Listen => 16, Proto => 'tcp', ReuseAddr => 1);
-    if (!$port && knob('held-port-odd')) { drop($dir); fail(125, 'docker: Error response from daemon: something else') }
+    if (!$port && knob('held-port-odd')) { drop($dir); fail(125, 'docker: Error response from daemon: Ports are not available: something else') }
     if (!$port && !knob('held-port-ok')) { drop($dir); fail(125, 'docker: Error response from daemon: ports are not available: address already in use') }
     if ($port) {
         put("$dir/port", $port->sockport);
@@ -225,14 +233,19 @@ sub container {
     put("$FK/x/$id", $code);
 }
 
-# the arguments are something that is played, or one of the few commands that are run
+# the arguments are something that is played, or one of the few commands that are run (runs)
 sub known {
     return 1 if ($o{'--entrypoint'} // '') eq '/relay' || $image =~ /\A\Q$GMS\E|no-such-image/;
     my $c = $ARGV[0] // '';
-    return 1 if $c eq '/src/server' || $c eq 'go';
+    return $c eq '/src/server' || $c eq 'go' || sidecar() || runs();
+}
+sub sidecar { return @ARGV == 3 && $ARGV[0] eq 'sh' && $ARGV[1] eq '-c' && $ARGV[2] eq $SIDECAR }
+# the only commands that are run on this Mac
+sub runs {
+    my $c = $ARGV[0] // '';
     return $ARGV[1] =~ /\A[0-9]{1,4}\z/ if $c eq 'sleep' && @ARGV == 2;
     return @ARGV == 1 if $c eq 'true';
-    return $c eq 'sh' && @ARGV == 3 && $ARGV[1] eq '-c' && ($SH{$ARGV[2]} || $ARGV[2] =~ m{\Aecho route; cat /proc/net/route });
+    return $c eq 'sh' && @ARGV == 3 && $ARGV[1] eq '-c' && $SH{$ARGV[2]};
 }
 
 sub program {
@@ -247,7 +260,7 @@ sub program {
         return 0;
     }
     return server($env{LISTEN_AFTER} // 0) if $ARGV[0] eq '/src/server';
-    if ("@ARGV" =~ /if_inet6/) {
+    if (sidecar()) {
         # played: this text is never run here
         print "route\n";
         return 3 if knob('route-read-fails');
@@ -255,12 +268,17 @@ sub program {
         print "eth0\t00000000\t010011AC\n" if knob('has-route');
         print "if_inet6\n";
         return 4 if knob('inet6-read-fails');
-        print "00000000000000000000000000000001 01 80 10 80       lo\n" if !knob('inet6-empty');
+        my $lo = '00000000000000000000000000000001 01 80 10 80       lo';
+        $lo =~ s/ 80 +lo/ 80 text of any kind lo/ if knob('inet6-odd');
+        $lo =~ s/ 80 10 / 40 20 / if knob('inet6-other-scope');
+        print "$lo\n" if !knob('inet6-empty');
         print "fe800000000000000000000000000001 02 40 20 80     eth0\n" if knob('has-inet6');
-        print 'curl exit=', (knob('curl-28') ? 28 : 7), "\n";
+        print "if_inet6\n" if knob('heading-twice');
+        print 'curl exit=', (knob('curl-28') ? 28 : 7), (knob('cut-off') ? '' : "\n");
         return 0;
     }
-    # what known let through (sleep, true and the texts of %SH) runs here, in a process group of its own
+    # sleep, true and the texts of %SH run here, in a process group of their own; nothing else does, whatever known said
+    return 126 if !runs();
     my $ps1 = "@ARGV";
     my $c = fork // die;
     setpgrp($c, $c) if $c > 0; # as the child does itself: whoever is first
@@ -324,5 +342,7 @@ sub relay {
         print '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{}}}', "\n" if $l =~ /"initialize"/;
         print '{"jsonrpc":"2.0","id":2,"result":{"tools":[', join(',', map { "{\"name\":\"$_\"}" } @t), "]}}\n" if $l =~ m{"tools/list"};
     }
+    # a relay that does not end when its stdin does; it ends with its container
+    if (knob('relay-hangs')) { sleep 0.05 until -e "$dir/kill" || !-d $dir; return 137 }
     return 0;
 }

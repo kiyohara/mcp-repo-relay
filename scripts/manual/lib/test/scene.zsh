@@ -223,7 +223,7 @@ s3-grep-fails) path=($R/fake/grepfail $path); rehash; show n cnt mcp-repo-relay 
 s3-ps-fails) path=($R/fake/psfail $path); rehash; show n cnt mcp-repo-relay ;;
 s3-none) show 0 cnt no-such-program-here ;;
 s3-one) show 0 cnt zsh ;;
-s3-dcnt) DOCKER=$R/fake/first/docker; export DOCKER_HOST=x; echo "$ID1 n $K1" > $FK/ct; show 0 dcnt $K1; show n dcnt xyz; show n dcnt ''; : > $FK/ps.fail; show n dcnt $K1; del $FK/ps.fail; typeset -r DOCKER_LOCK=1; show n dcnt $K1; is "two docker ps" [ "$(grep -c '^docker ps' $FK/log)" = 2 ] ;;
+s3-dcnt) export DOCKER_HOST=x; echo "$ID1 n $K1" > $FK/ct; show 0 dcnt $K1; show n dcnt xyz; show n dcnt ''; : > $FK/ps.fail; show n dcnt $K1; del $FK/ps.fail; typeset -r DOCKER_LOCK=1; show n dcnt $K1; is "two docker ps" [ "$(grep -c '^docker ps' $FK/log)" = 2 ]; is "with the context of the start" [ ! -e $FK/unpinned ] ;;
 s5-portwait) port; print -n $ID1 > $WORK/port.cid; echo 127.0.0.1:65001 > $FK/port; portwait > $W/pw 2>&1; echo "rc=$? P=$P"; cat $W/pw; print -l 127.0.0.1:65001 '[::1]:65001' > $FK/port; show n portwait; is "P is unset" [ -z "$P" ]; echo 0.0.0.0:65001 > $FK/port; show n portwait; echo 127.0.0.1:99999 > $FK/port; show n portwait; echo daemon-B > $FK/id; show n portwait ;;
 s5-timed) show 0 timed /usr/bin/false; show 0 timed /bin/sh -c 'kill -KILL $$'; show 0 timed /bin/sh -c 'exit 125'; show n timed $R/no-such-program; port; : > $FK/run.sig; show 0 portrun ;;
 f4-wrong-folder)
@@ -326,7 +326,26 @@ exkey-fresh)
   # a container that has the key before the start: not started, and the start is not noted (so nothing is removed for it)
   s1; echo "$ID2 n $K1" > $FK/ct; show n exkey srv fresh; show n relayhold 1; is "no relay" no calls '^relay srv'; is "no new start is noted" [ "$(grep -c . $D/keys)" = 1 -a ! -e $D/bg ]
   del $FK/ct; : > $FK/ps.fail; show n exkey srv fresh; del $FK/ps.fail; print -l daemon-A daemon-A daemon-B > $FK/info.seq; show n exkey srv fresh; is "still no new start" [ "$(grep -c . $D/keys)" = 1 ]; show 0 exkey srv fresh; is "noted" [ "$(grep -c . $D/keys)" = 2 ] ;;
-context-switched) s1; show 0 ctxsame; echo other > $FK/context; show n ctxsame; show n relayhold 1; is "no relay" no calls '^relay srv'; is "before dockerstart docker only fails" [ "$is_default" = /usr/bin/false ] ;;
+context-switched) s1; show 0 ctxsame; echo other > $FK/context; show n ctxsame; show n relayhold 1; is "no relay" no calls '^relay srv'; is "before dockerstart docker only fails" [ "$is_default" = /usr/bin/false ]
+  # it changes later: while the key is looked at (then no start is noted), and right before the relay is started
+  del $FK/context; print -l fake other > $FK/context.seq; show n relayhold 1; is "no new start is noted" [ "$(grep -c . $D/keys)" = 1 ]
+  print -l fake fake other > $FK/context.seq; show n relayhold 1; is "no relay" no calls '^relay srv'; is "no relay is noted" [ ! -e $D/bg ] ;;
+mark)
+  # the marks that tell something to end: never through a link, never in another folder, and nothing is cut off
+  s1; echo decoy > $W/l; mkdir $W/decoy; echo decoy > $W/decoy/stop
+  show 0 mark $D $DI end.1; is "an empty file" [ -f $D/end.1 -a ! -s $D/end.1 ]; show 0 mark $D $DI end.1; show 0 mark $D $DI obs/stop; echo x > $D/end.2; show 0 mark $D $DI end.2; is "not cut off" [ "$(cat $D/end.2)" = x ]
+  ln -s $W/l $D/end.3; show n mark $D $DI end.3; show n relayend 3; ln -s $W/none $D/end.4; show n mark $D $DI end.4; is "nothing was made behind the link" [ ! -e $W/none ]; mkdir $D/end.5; show n mark $D $DI end.5
+  for x in '' obs obs/ ../l /end end.1/x obs/../end 'end 1' "$W/l"; do show n mark $D $DI "$x"; done; show n mark $D 1:1 end; show n mark $D '' end; show n mark '' $DI end; is "no mark" [ ! -e $D/end ]
+  del $D/obs/stop; ln -s $W/l $D/obs/stop; show n cleanup; kept; del $D/obs; ln -s $W/decoy $D/obs; show n mark $D $DI obs/stop
+  # the clean-up of s2 with a replaced mark
+  load s2; owninit; RES=$W TRACE=$W/trace; X=$W/x XN=x; mkdir $X; XI=$(stat -f '%d:%i' $X); ln -s $W/l $X/end; finish > /dev/null; is "the link is kept" [ -L $X/end ]
+  is "the decoys are kept" [ "$(cat $W/l $W/decoy/stop | tr '\n' ,)" = decoy,decoy, ] ;;
+relay-hangs)
+  # a relay that does not end when its stdin does: the wait has an end, and the evidence is kept
+  s1; B=$W/b; mkdir $B; print -r -- '#!/bin/bash
+case "$1" in srv) exec /bin/sleep 30 ;; *) exec "'"$R"'/fake/relay/mcp-repo-relay" "$@" ;; esac' > $B/mcp-repo-relay; chmod 755 $B/mcp-repo-relay
+  relayhold 1 > $W/out0; is "started" [ $? -eq 0 ]; kid $RP; T_RELAY=1 T_BG=1 t=$SECONDS; relayend 1 > $W/out0; is "124" [ $? -eq 124 ]
+  show n dcleanup; is "both waits ended" [ $((SECONDS - t)) -lt 10 ]; is "it is told" grep -q 'still runs: wait' $W/out; kept; is "the notes are kept" [ -s $D/bg -a -s $D/keys ]; is "no stop" no calls '^relay stop'; is "the relay got no signal" endkid KILL $RP; wait $RP ;;
 noteid-name)
   s1; del $D/ids; n=mcp-repo-relay-srv-0123abcd; echo "$ID1 $n $K1" > $FK/ct
   show n noteid $K1 ''; show n noteid $K1 mcp-repo-relay-srv-ffffffff; is "nothing is noted" [ ! -e $D/ids ]; show 0 noteid $K1 $n
@@ -335,12 +354,19 @@ leftrm-notes)
   # one note that is not right: nothing at all is removed
   load leftover; s1; n=mcp-repo-relay-srv-0123abcd; print -l "$ID1 $n $K1" "$ID2 $n $K1" > $FK/ct; print -l "relay $K1" "relay $K1" > $D/keys; good="daemon-A $K1 1 $ID1"
   for x in "daemon-B $K1 2 $ID2" "daemon-A $K1 3 $ID2" "daemon-A $K1 0 $ID2" "daemon-A $K1 1 $ID2" "daemon-A $K1 2 $ID1" "daemon-A ffffffffffffffff 1 $ID2" "daemon-A $K1 2 abc" "daemon-A $K1 2 $ID2 x"; do print -l "$good" "$x" > $D/ids; show n leftrm; done
-  print -l "$good" > $D/ids; print -n "daemon-A $K1 2 $ID2" >> $D/ids; show n leftrm; echo "relay x" >> $D/keys; print -l "$good" > $D/ids; show n leftrm; is "nothing was removed" no calls '^docker rm'
+  print -l "$good" > $D/ids; print -n "daemon-A $K1 2 $ID2" >> $D/ids; show n leftrm; echo "relay x" >> $D/keys; print -l "$good" > $D/ids; show n leftrm; print -l "relay $K1" "relay $K1" > $D/keys; show n leftrm; is "a start without an id is told" grep -q 'a noted start has no id' $W/out; is "nothing was removed" no calls '^docker rm'
+  # the file changes after it was checked: only what was checked is removed
+  functions[real_notesok]=${functions[notesok]}; notesok() { real_notesok && echo "daemon-A $K1 1 $ID2" > $D/ids; }
+  echo "relay $K1" > $D/keys; show 0 leftrm; is "the one that was checked" calls "^docker rm -f $ID1\$"; is "not the later one" no calls "^docker rm -f $ID2"; functions[notesok]=${functions[real_notesok]}; del $FK/log
   print -l "relay $K1" "relay $K1" > $D/keys; print -l "$good" "daemon-A $K1 2 $ID2" > $D/ids; print -l "$ID1 $n $K1" "$ID2 other $K1" > $FK/ct; show 0 leftrm; is "the one with the name of the hub" calls "^docker rm -f $ID1\$"; is "not the other one" no calls "^docker rm -f $ID2" ;;
 confined)
   # the fakes write only in the folder of the scene (here: tried on a path in the folder of this run)
   show n docker run --cidfile $BASE/t/x.cid; show n docker run --cidfile $W/../t/x.cid; show n $R/fake/dev go build -o $BASE/t/relay; show n $R/fake/dev go build -o relay; show n /usr/bin/perl $R/fake/hub.pl $W/d $K1 lock=$BASE/t/x.lock
-  is "nothing was written" [ ! -e $BASE/t/x.cid -a ! -e $BASE/t/relay -a ! -e $BASE/t/x.lock ] ;;
+  is "nothing was written" [ ! -e $BASE/t/x.cid -a ! -e $BASE/t/relay -a ! -e $BASE/t/x.lock ]
+  # nor through a link, also when it stays in there: the folder, the file, and the files that they rename
+  mkdir $W/d $W/decoy; echo decoy > $W/l; ln -s $W/decoy $W/ld; show n docker run --cidfile $W/ld/x.cid; show n $R/fake/dev go build -o $W/ld/relay; show n /usr/bin/perl $R/fake/hub.pl $W/ld $K1; show n /usr/bin/perl $R/fake/hub.pl $W/d $K1 lock=$W/ld/x.lock
+  ln -s $W/l $W/d/meta.tmp; show n /usr/bin/perl $R/fake/hub.pl $W/d $K1; ln -s $W/l $W/d/x; show n docker run --cidfile $W/d/x; show n $R/fake/dev go build -o $W/d/x; ln -s $W/l $FK/ct.tmp; show n docker ps
+  is "nothing was written there" [ -z "$(ls -A $W/decoy)" -a "$(cat $W/l)" = decoy ] ;;
 
 # --- the boxes: every start is noted before it is tried ---
 box-good) OUT=$W/bin; S2D=daemon-A; show 0 boxnew s2; show 0 ready s2 17; is "never pull" [ "$RUN[1] $RUN[2]" = "--pull never" ]; docker run -d $RUN golang x; show 0 idwait s2 17 1; show n ready s2 17; is "a refusal leaves no options" [ ${#RUN} -eq 0 ]; show 0 gone s2 17; is "the try is closed" [ -z "$TRY[s2/17]" ]; f=$S2; show 0 boxend s2; is "the folder is gone" [ ! -e $f ]; log ;;
@@ -399,6 +425,12 @@ r-write-fails)
   frame; item1() { rec 1 a pass; chmod 400 $RES/result.tsv; rec 1 b pass; chmod 600 $RES/result.tsv; }; items 1 2; is "exit 4" [ $MRC -eq 4 ]; row 2 a pass; is "the summary tells it" grep -q '^NOT WHOLE' $W/out/manual-results/*/summary.txt; tracekept
   frame; item1() { rec 1 a pass; mkdir $RES/summary.txt; }; items 1; is "no summary: exit 4" [ $MRC -eq 4 ]; tracekept
   frame; item1() { rec 1 a pass; print -n > $RES/result.tsv; }; items 1; is "rows are gone: exit 4" [ $MRC -eq 4 ]; tracekept
+  # every part of the summary: its rows cannot be read, or are not all there; the time; and what is read back is not whole
+  notwhole() { is "$1: exit 4" [ $MRC -eq 4 ]; is "the summary tells it" grep -q '^NOT WHOLE' $W/out/manual-results/*/summary.txt; tracekept; }
+  frame; awk() { [[ "$*" != *'"pass"'* ]] || return 2; command awk "$@"; }; items 1; unfunction awk; notwhole "awk fails"
+  frame; item1() { rec 1 a fail; }; awk() { [[ "$*" != *'"pass"'* ]] || return 0; command awk "$@"; }; items 1; unfunction awk; notwhole "a row is not there"
+  frame; date() { [[ "$*" != *%Y-%m-%dT* ]] || return 1; command date "$@"; }; items 1; unfunction date; notwhole "no time"
+  frame; cat() { [[ "$1" != */summary.txt ]] || { command cat "$@" | sed 1d; return; }; command cat "$@"; }; items 1; unfunction cat; is "the first line is not there: exit 4" [ $MRC -eq 4 ]; tracekept
   frame; items 1 2; is "and else exit 0" [ $MRC -eq 0 ] ;;
 r-carry-over) frame; item1() { ck x false; }; items 1 2; is "exit 0" [ $MRC -eq 0 ]; row 2 a pass; frame; item1() { ck x false; rec 1 a not-run stage=x; ckrow 1 b; }; items 1; row 1 b pass ;;
 r-held)
@@ -444,7 +476,17 @@ sim-s2-bad-probe)
   # a probe or a bind that itself fails says nothing about the port: not-run, never pass
   load s2; probe() { echo error; }; serverok() { false; }; items 20 21 32 33; is "exit 1" [ $MRC -eq 1 ]; for x in "20 before-listen" "21 listen-127.0.0.1" "21 listen-0.0.0.0" "32 port-held"; do row ${=x} not-run stage=probe; done; row 33 a-kill-1 not-run stage=answer; simclean
   again s2; bind_once() { echo "bind ($2): Operation not permitted"; }; items 32; row 32 port-held not-run stage=bind-probe; row 32 publish-a-held-port not-run stage=hold-or-guard; simclean ;;
-sim-s2-not-inside) load s2; : > $FK/knob/exec-fails; items 21; row 21 listen-127.0.0.1 not-run stage=not-seen-listening-inside; row 21 listen-0.0.0.0 not-run stage=not-seen-listening-inside; simclean ;;
+sim-s2-timeouts)
+  # a timeout does not show that nothing listens
+  load s2; probe() { if [ "$1" = 5 ]; then echo timeout; else tool probe "$P" 2; fi; }; items 21 33; for x in 127.0.0.1 0.0.0.0; do row 21 listen-$x not-run "stage=probe probe=timeout"; done; row 33 a-kill-1 pass; row 33 d-only-the-listener-closes-1 not-run "stage=probe probe_after_close=timeout"; simclean
+  again s2; probe() { echo timeout; }; serverok() { false; }; items 20 32; row 20 before-listen fail closed; row 32 port-held not-run "stage=probe probe_before=timeout"; simclean ;;
+sim-s2-no-times)
+  # a time that could not be read
+  load s2; now() { echo; return 1; }; items 20; row 20 before-listen not-run stage=times; simclean
+  again s2; functions[now]='tool now'; functions[real_tool]=${functions[tool]}; tool() { if [ "$1" = stamped ]; then shift; echo sent=; "$@"; else real_tool "$@"; fi; }; items 33; row 33 a-kill-1 pass; row 33 d-only-the-listener-closes-1 not-run "stage=times bound=read reference=none"; simclean ;;
+sim-s2-not-inside)
+  # the server is not seen inside: curl fails, or it prints the answer and still ends with another status than 0
+  for k in exec-fails exec-exit-1; do again s2; : > $FK/knob/$k; items 21; row 21 listen-127.0.0.1 not-run stage=not-seen-listening-inside; row 21 listen-0.0.0.0 not-run stage=not-seen-listening-inside; simclean; done ;;
 sim-s2-slow)
   load s2; T_LISTEN=0; items 20; row 20 before-listen not-run stage=too-late-to-be-before-listen; simclean
   again s2; probe() { [ "$1" = 2 ] || /bin/sleep 2.2; tool probe "$P" "${1:-5}"; }; T_LISTEN=6; items 20; row 20 before-listen fail at-once; simclean ;;
@@ -457,17 +499,27 @@ sim-s2-port-bytes)
   for k in port-no-newline port-blank-line; do again s2; : > $FK/knob/$k; items 20 23 27 28; row 20 before-listen not-run stage=port; row 23 running fail one-loopback-line; row 27 try-1 fail no-other-answer; row 28 bindings fail one-loopback-line; simclean; done ;;
 sim-s2-unclear)
   # evidence of the closed box that cannot be read: not-run, and the real image is not started
-  for k in route-read-fails inet6-read-fails route-empty inet6-empty inspect-fails; do again s2; : > $FK/knob/$k; items 38; is "$k: exit 1" [ $MRC -eq 1 ]; row 38 isolation not-run stage=; is "the image is not run" no calls '^docker run .*github-mcp-server@'; simclean; done ;;
+  for k w in route-read-fails side-container inet6-read-fails side-container route-empty route-table-not-read inet6-empty inet6-table-not-read inspect-fails inspect inet6-odd inet6-table-not-read heading-twice parts-of-the-output cut-off output-not-read; do again s2; : > $FK/knob/$k; items 38; is "$k: exit 1" [ $MRC -eq 1 ]; row 38 isolation not-run stage=$w; is "the image is not run" no calls '^docker run .*github-mcp-server@'; simclean; done ;;
+sim-s2-38-not-read)
+  # the image cannot be looked at, or the build ends with another status than 0 (the file is there): nothing goes on
+  load s2; : > $FK/knob/image-inspect-fails; items 38; row 38 image not-run stage=inspect; is "nothing was run" no calls '^docker run'; simclean
+  again s2; print -r -- '#!/bin/bash
+"'"$R"'/fake/dev" "$@" && exit 1' > $W/dev; chmod 755 $W/dev; DEV=$W/dev; items 38; row 38 build not-run stage=relay; is "nothing was run" no calls '^docker run'; simclean ;;
+sim-s2-38-hangs) load s2; T_RELAY=2; : > $FK/knob/relay-hangs; items 38; row 38 tools fail relay-ends-with-0; row 38 tools fail relay_exit=124; is "no child is told as left" no eval 'print -r -- "$ROWS" | grep -q children'; simclean ;;
 sim-s2-38-no-log) load s2; : > $FK/knob/raw-log-fails; items 38; row 38 tools pass; row 38 hub-log not-run tried_the_network=unknown; simclean ;;
 sim-s2-no-dev-image) load s2; : > $FK/knob/dev-image-missing; items 38; is "exit 2" [ $MRC -eq 2 ]; is "nothing was run" no calls '^docker run'; items 23; is "not needed for #23" [ $MRC -eq 0 ]; simclean ;;
 sim-confined)
   # the simulator writes only in the folder of the scene, and runs only the commands that it knows
   r=(docker run --pull never); show n $r --cidfile $BASE/t/x.cid golang true; show n $r --cidfile $W/../t/x.cid golang true; show n $r -v $BASE/t:/src golang go build; ln -s $BASE/t $W/l; show n $r --cidfile $W/l/x.cid golang true
-  show n $r golang sh -c "echo x > $BASE/t/x"; show n $r golang touch $BASE/t/x; show n $r golang sleep 5 6; show n $r golang; is "nothing was written" [ -z "$(ls -A $BASE/t | grep -x 'x.*\|server')" ]; show 0 $r --rm golang true; show n docker --context other ps; simkill ;;
+  show n $r golang sh -c "echo x > $BASE/t/x"; show n $r golang touch $BASE/t/x; show n $r golang sleep 5 6; show n $r golang; is "nothing was written" [ -z "$(ls -A $BASE/t | grep -x 'x.*\|server')" ]; show 0 $r --rm golang true; show n docker --context other ps
+  # a text that only begins like the one of the side container, and links that stay in the folder of the scene
+  for x in 'echo route; cat /proc/net/route ; ' 'echo route; cat /proc/net/route || exit 3; echo if_inet6; '; do show n $r golang sh -c "$x echo x > $W/x"; done; is "it was not run" [ ! -e $W/x ]
+  mkdir $W/decoy; echo decoy > $W/d; ln -s $W/decoy $W/ld; ln -s $W/d $W/lf; show n $r --cidfile $W/ld/x.cid golang true; show n $r --cidfile $W/lf golang true; show n $r -v $W/ld:/src golang go build
+  move $FK/log $W/log1; ln -s $W/d $FK/log; show n docker ps; del $FK/log; is "nothing was written there" [ -z "$(ls -A $W/decoy)" -a "$(cat $W/d)" = decoy ]; simkill ;;
 sim-s2-no-build) load s2; : > $FK/knob/build-fails; items 20 33 28; is "exit 1" [ $MRC -eq 1 ]; row 20 server not-run; row 33 server not-run; row 28 bindings pass; simclean ;;
 sim-s2-leak)
   # the real image is not started when the box is not shown to be closed
-  for k in curl-28 has-route has-inet6; do again s2; : > $FK/knob/$k; items 38; is "exit 1" [ $MRC -eq 1 ]; row 38 isolation fail; is "the image is not run" no calls '^docker run .*github-mcp-server@'; simclean; done ;;
+  for k in curl-28 has-route has-inet6 inet6-other-scope; do again s2; : > $FK/knob/$k; items 38; is "exit 1" [ $MRC -eq 1 ]; row 38 isolation fail; is "the image is not run" no calls '^docker run .*github-mcp-server@'; simclean; done ;;
 sim-s2-bad-38) load s2; : > $FK/knob/tool-missing; : > $FK/knob/owner-not-verified; : > $FK/knob/egress-tried; items 38; row 38 tools fail same-tools; row 38 hub-log fail owner-verified; row 38 hub-log fail tried_the_network=yes; simclean ;;
 sim-s2-run-fails) load s2; : > $FK/knob/run-fails; items 17 18 28; is "exit 3" [ $MRC -eq 3 ]; row 28 bindings fail stage=start; row cleanup s2 unresolved; is "no removal of a container" no calls '^docker rm -f [0-9a-f]{64}' ;;
 sim-s2-rm-fails) load s2; : > $FK/knob/rm-busy; items 28; is "exit 3" [ $MRC -eq 3 ]; row cleanup s2 unresolved open=28; simkill ;;

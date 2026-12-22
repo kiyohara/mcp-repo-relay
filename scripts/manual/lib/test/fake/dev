@@ -5,7 +5,7 @@
 while [ $# -gt 0 ]; do
   if [ "$1" = -o ]; then
     f=$2
-    d=$(cd "$(dirname "$f")" && pwd -P) && case "$f:$d/" in /*:"$w"/*) [ ! -L "$f" ] ;; *) false ;; esac || { echo "fake: a file outside of the scene" >&2; exit 99; }
+    d=$(cd "$(dirname "$f")" && pwd -P) && [ "$d" = "$(dirname "$f")" ] && case "$d/" in "$w"/*) [ ! -L "$f" ] ;; *) false ;; esac || { echo "fake: a file outside of the scene" >&2; exit 99; }
     echo played > "$f"
     exit
   fi

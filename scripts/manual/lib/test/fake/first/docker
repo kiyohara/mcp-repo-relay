@@ -3,6 +3,7 @@
 # of the scene. Containers live in $FK/ct ("<id> <name> <key>" per line).
 # The scripts must name the context ("fake"); a call without it is noted in $FK/unpinned.
 [[ "$FK" =~ ^(/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6})/fk$ ]] && w=${BASH_REMATCH[1]} && [ -d "$FK" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
+for f in log unpinned ct ct.tmp info.seq info.tmp context.seq context.tmp; do [ ! -L "$FK/$f" ] || { echo "fake: a link in the state folder" >&2; exit 99; }; done
 if [ "$1" = --context ]; then
   [ "$2" = fake ] || { echo "fake: another context" >&2; exit 98; }
   shift 2
@@ -12,7 +13,13 @@ fi
 echo "docker $*" >> "$FK/log"
 cmd=$1; shift
 case "$cmd" in
-context) cat "$FK/context" 2> /dev/null || echo fake ;;
+context)
+  if [ -s "$FK/context.seq" ]; then
+    head -n 1 "$FK/context.seq"
+    tail -n +2 "$FK/context.seq" > "$FK/context.tmp"; mv "$FK/context.tmp" "$FK/context.seq"
+  else
+    cat "$FK/context" 2> /dev/null || echo fake
+  fi ;;
 info)
   [ ! -e "$FK/info.fail" ] || { echo "fake: info fails" >&2; exit 1; }
   if [ -s "$FK/info.seq" ]; then
@@ -33,7 +40,7 @@ run)
   [ ! -e "$FK/run.fail" ] || exit 125
   # the one path that it writes to must be in the folder of the scene
   if [ -n "$cid" ]; then
-    d=$(cd "$(dirname "$cid")" && pwd -P) && case "$cid:$d/" in /*:"$w"/*) [ ! -L "$cid" ] ;; *) false ;; esac || { echo "fake: a file outside of the scene" >&2; exit 99; }
+    d=$(cd "$(dirname "$cid")" && pwd -P) && [ "$d" = "$(dirname "$cid")" ] && case "$d/" in "$w"/*) [ ! -L "$cid" ] ;; *) false ;; esac || { echo "fake: a file outside of the scene" >&2; exit 99; }
   fi
   new=$(printf '%064x' "$$")
   [ -z "$cid" ] || printf '%s' "$new" > "$cid"
