@@ -292,8 +292,8 @@ func (r *liveRun) run() {
 	// only by a cleanup whose checks all passed.
 	ending := d.NewEnding(EndHooks{HubLogBytes: r.hubLogBytes, Cleanup: r.cleanup, Report: r.report}, r.versions)
 	defer func() {
-		if ending.Deferred() {
-			t.Fail()
+		if x, ok := ending.Deferred(); ok {
+			r.fails(x)
 		}
 	}()
 	d.Recovery = func() e2e.Caller {
@@ -301,6 +301,7 @@ func (r *liveRun) run() {
 			return nil
 		}
 		say("relay A has ended, or gives no answer any more; a new relay is started for the recovery (approve the 1Password prompt if one opens)")
+		say("the first Ctrl-C does not end this wait. A second one does, and it ends the whole run at once: what the run made stays open")
 		rd, err := r.launch(context.Background())
 		if err != nil {
 			say("the relay for the recovery did not start: %s", fixedClientError(err))
@@ -645,19 +646,33 @@ func (r *liveRun) newHub(ctx context.Context, before HubView) bool {
 		say("--kill-upstream: the hub is the same as before the kill")
 		return false
 	}
-	say("--kill-upstream: a new hub runs (see the respawns in `mcp-repo-relay ps` and hub.log on your screen)")
+	folder := "of the hub"
+	if dir := r.stateDir(); dir != nil {
+		folder = dir.Path
+	}
+	say("--kill-upstream: a new hub runs (see the files respawns and hub.log in the state folder %s, on your screen only, before you answer the next question: the cleanup may remove the folder)", folder)
 	return true
+}
+
+// stateDir is the state directory of the hub, nil when it cannot be read or
+// is not there.
+func (r *liveRun) stateDir() *state.Dir {
+	home, err := state.Home(r.env)
+	if err != nil {
+		return nil
+	}
+	dir, err := state.Lookup(home, r.key)
+	if err != nil {
+		return nil
+	}
+	return dir
 }
 
 // hubLogBytes is the size of hub.log of the state directory, -1 when it
 // cannot be read.
 func (r *liveRun) hubLogBytes() int64 {
-	home, err := state.Home(r.env)
-	if err != nil {
-		return -1
-	}
-	dir, err := state.Lookup(home, r.key)
-	if err != nil || dir == nil {
+	dir := r.stateDir()
+	if dir == nil {
 		return -1
 	}
 	info, err := os.Lstat(dir.LogPath())

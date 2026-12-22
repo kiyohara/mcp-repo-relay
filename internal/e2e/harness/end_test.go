@@ -110,9 +110,10 @@ func TestEndingDeferredOnPanic(t *testing.T) {
 			h := &endHooks{checks: cleanChecks}
 			e := r.d.NewEnding(h.hooks(), e2e.Versions{})
 			var deferred bool
+			var x RunExit
 			got := func() (p any) {
 				defer func() { p = recover() }()
-				defer func() { deferred = e.Deferred() }()
+				defer func() { x, deferred = e.Deferred() }()
 				r.d.Run(context.Background(), context.Background())
 				return nil
 			}()
@@ -126,12 +127,12 @@ func TestEndingDeferredOnPanic(t *testing.T) {
 			if h.cleanups != 1 || h.reports != 1 {
 				t.Errorf("cleanups %d, reports %d; want 1", h.cleanups, h.reports)
 			}
-			if e.Deferred() || !e.Ended() {
+			if _, again := e.Deferred(); again || !e.Ended() {
 				t.Error("a second Deferred ended the run again")
 			}
-			x := e.exit
-			if !x.Aborted || len(x.Failed()) == 0 {
-				t.Errorf("exit = %+v, want an aborted run that fails", x)
+			// The words of the FAIL lines, which the harness writes from it.
+			if f := x.Failed(); !slices.Contains(f, "interrupted") || !slices.Contains(f, "aborted") {
+				t.Errorf("Failed = %v, want an interrupted and aborted run", f)
 			}
 			if name == "after the creation" {
 				if !strings.Contains(r.term.String(), "NOT RECOVERED") || !strings.Contains(rec, "\nunrecovered\tissue\t") {
@@ -153,7 +154,7 @@ func TestEndingNormalOnce(t *testing.T) {
 	e := r.d.NewEnding(h.hooks(), e2e.Versions{})
 	res := r.d.Run(context.Background(), context.Background())
 	x := e.End(context.Background(), res, 1, 1)
-	if e.Deferred() {
+	if _, ended := e.Deferred(); ended {
 		t.Error("Deferred ended a run that had ended")
 	}
 	if h.cleanups != 1 {

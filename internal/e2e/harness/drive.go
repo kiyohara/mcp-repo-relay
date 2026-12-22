@@ -334,6 +334,14 @@ func (d *Driver) Run(ctx, rctx context.Context) Result {
 	if sw.Stopped() || d.plan.SweepOnly {
 		return d.end(ctx, rctx, res)
 	}
+	// A recovery of the sweep that failed does not stop the session (only a
+	// blocked item does): the run stops here, so that it makes no new item
+	// while one of an earlier run may be open. The recovery tries it again.
+	if len(d.s.Unrecovered()) > 0 {
+		d.say("the sweep could not confirm the recovery of an item: the run stops before it creates anything (the recovery goes on)")
+		d.s.Stop()
+		return d.end(ctx, rctx, res)
+	}
 
 	d.stage(e2e.StageCalls)
 	calls := len(d.s.Rows())
@@ -408,8 +416,9 @@ func (d *Driver) showUnchecked() {
 
 // showUnrecovered writes the items whose recovery was not confirmed, and
 // what the user does about them. After a creation that the get did not
-// confirm (F-2), the run cannot close the item, and the sweep cannot either:
-// the user closes it on the GitHub page.
+// confirm (F-2), it is not known whether the item has its label, nor whether
+// a later sweep can close it (the sweep reads it in the same way): the user
+// looks at it on the GitHub page.
 func (d *Driver) showUnrecovered(items []e2e.Item) {
 	if len(items) == 0 {
 		return
@@ -419,11 +428,11 @@ func (d *Driver) showUnrecovered(items []e2e.Item) {
 		d.say("  %s of %s/%s", it, e2e.Owner, e2e.Repo)
 	}
 	if d.notVerified {
-		d.say("the run made an item and could not confirm it by reading it again; it cannot close it, and --sweep-only cannot either")
-		d.say("close each item above on the GitHub page (never merge). An issue has the label %s; a pull request may not have it yet", e2e.Label)
+		d.say("the run made an item and could not confirm it by reading it again: it may still be open, and a later --sweep-only may not be able to close it")
+		d.say("look at each item above on the GitHub page, and close it there if it is open (never merge). It may not have the label %s", e2e.Label)
 		return
 	}
-	d.say("close them by hand on GitHub (label %s, then close; never merge), or run scripts/manual/e2e/run.sh --sweep-only", e2e.Label)
+	d.say("close them by hand on GitHub (label %s, then close; never merge), or run scripts/manual/e2e/run.sh --op-ref-file <file> --sweep-only", e2e.Label)
 }
 
 // showLateWrites writes, once, the writes that may have been sent and got no

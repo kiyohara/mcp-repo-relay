@@ -150,8 +150,9 @@ var errCommandTimeout = errors.New("the command did not end within its deadline"
 // runCommand runs path with args and env, its stderr to the user's terminal,
 // and returns its stdout and exit code. err is set when it could not be
 // started or waited for, or when it did not end within timeout (F-6): then
-// the harness stops waiting, sends no signal, and does not read the output
-// (the copy of exec may still write it).
+// the harness stops waiting, sends no signal, says that the command is left
+// (CommandLeft), and does not read the output (the copy of exec may still
+// write it).
 func runCommand(path string, args, env []string, timeout time.Duration) (string, int, error) {
 	var out bytes.Buffer
 	cmd := exec.Command(path, args...)
@@ -171,6 +172,7 @@ func runCommand(path string, args, env []string, timeout time.Duration) (string,
 	select {
 	case err = <-done:
 	case <-t.C:
+		say("%s", CommandLeft(path, args, timeout))
 		return "", -1, errCommandTimeout
 	}
 	var exit *exec.ExitError

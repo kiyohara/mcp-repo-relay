@@ -122,15 +122,15 @@ func (e *Ending) Abort() RunExit {
 }
 
 // Deferred is what the harness defers right after it made the session: when
-// the run has not ended, it aborts it (Abort) and reports true. It does not
+// the run has not ended, it aborts it (Abort) and returns its exit and true,
+// for the harness to say what failed as on the other ways out. It does not
 // take a panic: the panic goes on once the run has ended.
-func (e *Ending) Deferred() bool {
+func (e *Ending) Deferred() (RunExit, bool) {
 	if e.ended {
-		return false
+		return RunExit{}, false
 	}
 	e.d.say("the harness leaves before the end of the run: it ends the run as interrupted")
-	e.Abort()
-	return true
+	return e.Abort(), true
 }
 
 // say writes the verdict and the record of the run.

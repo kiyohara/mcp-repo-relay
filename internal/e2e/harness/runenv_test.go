@@ -181,6 +181,18 @@ func TestHubsGone(t *testing.T) {
 	}
 }
 
+// TestCommandLeft: the line of a command that was left names the program and
+// its first argument only (no id, no path).
+func TestCommandLeft(t *testing.T) {
+	const rest = " did not end within 1m0s. It was not stopped: it may still be running, and may still take effect later"
+	if got := CommandLeft("/some/where/docker", []string{"kill", "0123456789ab"}, time.Minute); got != "docker kill"+rest {
+		t.Errorf("CommandLeft = %q", got)
+	}
+	if got := CommandLeft("/some/where/docker", nil, time.Minute); got != "docker"+rest {
+		t.Errorf("CommandLeft without arguments = %q", got)
+	}
+}
+
 func TestParseCount(t *testing.T) {
 	for in, want := range map[string]int{"1\n": 1, "0": 0, "\t2\n": 2, "": -1, "two": -1, "-3": -1} {
 		if got := ParseCount(in); got != want {

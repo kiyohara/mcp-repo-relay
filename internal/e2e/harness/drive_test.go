@@ -1274,6 +1274,59 @@ func TestDriveCancelAtTheSweepStage(t *testing.T) {
 	}
 }
 
+// TestDriveSweepUnrecoveredStopsTheRun: when the sweep closes an item of an
+// earlier run and the close fails (an answer, not a missing one), the run
+// creates nothing: it says so, tries the recovery again, and ends as one that
+// stopped, whether the second try worked or not.
+func TestDriveSweepUnrecoveredStopsTheRun(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// fails is how many closes of the item fail.
+		fails int
+		open  bool
+	}{{"the recovery fails too", 100, true}, {"the recovery works", 1, false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := testMarker(t, 1)
+			r := newDriveRun(t, Plan{WaitIdle: true}, endedRun(m, e2e.Item{Kind: e2e.KindIssue, Number: 5}))
+			leftIssue(r.fake, 5, m)
+			closes := 0
+			r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+				if c.tool == "issue_write" && c.args[argState] == stateClosed && itemNumber(c.args) == 5 {
+					if closes++; closes <= tt.fails {
+						return ghError("update issue", "/issues/5", 500, "Server Error"), nil, true
+					}
+				}
+				return e2e.Reply{}, nil, false
+			}
+			res, v := r.run(context.Background())
+			term := r.term.String()
+			if closes == 0 || !strings.Contains(term, "sweep: the recovery of issue #5 was not confirmed\n") {
+				t.Fatalf("the sweep did not fail to close the item (%d closes):\n%s", closes, term)
+			}
+			if n := r.fake.count("issue_write", "create") + r.fake.count("create_pull_request", ""); n != 0 {
+				t.Errorf("%d creations after a sweep that left an item", n)
+			}
+			if !strings.Contains(term, "e2e: the sweep could not confirm the recovery of an item: the run stops before it creates anything (the recovery goes on)\n") {
+				t.Errorf("the stop is not shown:\n%s", term)
+			}
+			for _, st := range []e2e.StepID{e2e.StepIssueCreate, e2e.StepPullCreate} {
+				if rows := r.rows(st); len(rows) != 1 || rows[0].Reason != e2e.ReasonStopped {
+					t.Errorf("rows of %s = %+v, want not run (stopped)", st.Tool(), rows)
+				}
+			}
+			if open := !r.fake.item(e2e.KindIssue, 5).closed; open != tt.open || (len(res.Unrecovered) != 0) != tt.open {
+				t.Errorf("open after the recovery %t, unrecovered %v; want open %t", open, res.Unrecovered, tt.open)
+			}
+			if tt.open && !strings.Contains(term, "or run scripts/manual/e2e/run.sh --op-ref-file <file> --sweep-only\n") {
+				t.Errorf("no command for the item that is left:\n%s", term)
+			}
+			if v.ExitCode() == 0 || r.d.ExtrasAllowed(context.Background(), res) {
+				t.Errorf("verdict %s, extras allowed %t; want a run that failed or stopped", v, r.d.ExtrasAllowed(context.Background(), res))
+			}
+		})
+	}
+}
+
 // TestDriveUnansweredStopsTheRun: a request whose answer is lost before its
 // deadline (the relay ended, a line that cannot be read) is treated as one
 // that timed out: no new write of the table, the recovery goes on, and the
@@ -1704,11 +1757,11 @@ func TestDriveCreationNotVerified(t *testing.T) {
 		t.Errorf("%d comments on an issue that was not confirmed", n)
 	}
 	term := r.term.String()
-	if !strings.Contains(term, "could not confirm it by reading it again") || !strings.Contains(term, "close each item above on the GitHub page") {
+	if !strings.Contains(term, "could not confirm it by reading it again") || !strings.Contains(term, "look at each item above on the GitHub page, and close it there if it is open") {
 		t.Errorf("no guidance for the item that was not confirmed:\n%s", term)
 	}
-	if strings.Contains(term, "or run scripts/manual/e2e/run.sh --sweep-only") {
-		t.Errorf("the sweep is suggested for an item that it cannot close:\n%s", term)
+	if strings.Contains(term, "or run scripts/manual/e2e/run.sh") {
+		t.Errorf("the sweep is suggested for an item that it may not be able to close:\n%s", term)
 	}
 	rec := r.record()
 	for _, n := range []string{"identity-not-checked", "paging-not-checked"} {

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -308,6 +309,17 @@ const (
 	// closed.
 	RelayEndTimeout = 60 * time.Second
 )
+
+// CommandLeft is the line for a command that did not end within timeout: the
+// harness left it, so that its effect (a kill, a stop) may still come. It
+// names the program and its first argument, a word of the harness, only.
+func CommandLeft(path string, args []string, timeout time.Duration) string {
+	name := filepath.Base(path)
+	if len(args) > 0 {
+		name += " " + args[0]
+	}
+	return fmt.Sprintf("%s did not end within %s. It was not stopped: it may still be running, and may still take effect later", name, timeout)
+}
 
 // ParseCount reads the answer of the user to "how many": a number of 0 or
 // more, or -1 (unknown) for anything else.
