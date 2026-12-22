@@ -320,7 +320,7 @@ samed && docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid"
 
 ## 3. port の窓についての Docker の前提を、本物の Docker で確かめる（M4）
 
-README §7 の「docker 方式の port」の行と D52 は、次の前提に立っている。どちらも本物の Docker では確かめていない（README §12 の M4）。
+README §7 の「docker 方式の port」の行と D52 は、次の前提に立っている。どちらも本物の Docker では確かめていない（README §12 の M4）。→ Docker Desktop で確かめた（2026-12-22。下の表と [results/m4.md](results/m4.md) の §2.2。決定は README §10 の D105）。
 
 - **起動のとき:** Docker が、公開した host の port を、`docker port` が返した時点から持ち続ける。だから exec のような起動の窓はない。
 - **運転中と終了のとき:** hub は `docker run` の CLI の終了で、upstream の終わりに気づく。host の port が、それより前に空くなら、exec と同じ形の窓がある（PR #32 のコメントの「別の窓」の確認）。
@@ -492,14 +492,14 @@ Docker Desktop の列は、2026-12-22 の実測（合格。[results/m4.md](resul
 | d. server だけが閉じる（`bound` − kill の `sent`。`curl` の結果） | この間隔では捉えなかった（119.3、114.8、117.2、121.0、113.4。閉じた後の接続は EOF） | | |
 | 窓があった場合: その間に `127.0.0.1:<P>` へ来た接続を、host の相手が受けられたか（`bind_poll` を listen する形に変えて測る。手順は、窓が見つかったときに足す） | 測っていない（手順もまだない） | | |
 
-Docker Desktop の列は、2026-12-22 の実測（[results/m4.md](results/m4.md) の §2.2）。スクリプトの判定は、どれも「合格」だが、これは2つの時刻が測れたという意味だけ。**下の「結果で窓が見つかったら」の直し（README §7、D52、docker の窓への手）は、まだ決めていない**（ユーザーの判断を待つ）。
+Docker Desktop の列は、2026-12-22 の実測（[results/m4.md](results/m4.md) の §2.2）。スクリプトの判定は、どれも「合格」だが、これは2つの時刻が測れたという意味だけ。結果を受けた決定は、README §10 の D105（勧めは中立のまま。docker の窓を閉じる手は、いまは入れない）。
 
 - **片づけ（#32 と #33 の後）:** `ls "$WORK"` に `.cid` のファイルが残っていれば、その名前で `portrm`。続けて、未解決の作成が1つもないときだけ、`nothingleft "$WORK" "$WI" "$PN" && rm -rf "${WORK:?}"`。`nothing left` のほかの行が出たら、フォルダを残し、触らずに知らせる。
 - **Linux の列は、測らない（J8 の決定 (iii)。2026-12-10）。** #32 と #33 の Linux の2つの列は空のまま残し、README §7 に「Linux は未確認」と書く（P7）。決める前に並べた案（Linux の VM、手動で起動する GitHub Actions の workflow）は、経緯として設計メモの J8 に残っている。
 - Linux では `lsof` の代わりに `ss -ltnp` が使える（Linux の列を、後で測る場合のため）。
 - **読み方は狭く取る（設計メモ §4.2）。** #33 の `bound` − `end` が正なのは、「1 ms おきの bind の試しが、`end` より前に通らなかった」という結果で、窓がないことの証明ではない（1 ms より短い窓は見逃しうる）。実測の欄には、場面ごとに「捉えた（差 ms。`end` の遅れを含む）」か「この間隔では捉えなかった」と書き、「窓はない」とは書かない。#33 の d は、`end` でなく kill の `sent` と比べる。#32 は、2（起動の前）、3（答えるようになった後）、`rp` の形、5（逆の向き）の、どれか1つでも bind が通れば、その場面の窓がありうる。「docker は exec と同じか、それより狭い」は、この結果だけからは決まらない（exec の窓は D52 の読みで、同じ測り方で測っていない）。勧め（exec か docker か。D74）は、結果を見てユーザーが決める。
 - **本物の github-mcp-server のコンテナの port の持ち主（S1 で1つだけ見る。設計メモ §4.2）。** S1 の E2E の追加の段 `--pause-for-port`（§7.2 の 5、§8.3 の 3。追加の段は、§8.3 の 3 の条件がそろったときだけ走る）で、端末に出たコンテナの名前を使い、2つ目の端末で `docker port <コンテナ> 8082/tcp` を実行し、出た port を `<p>` として `lsof -nP -iTCP:<p> -sTCP:LISTEN` を実行する。COMMAND、PID と、USER の種類（`self`、`root`、`other`。ユーザー名は書かない）を、#32 の 4 の行の Docker Desktop の列に「github-mcp-server の image（S1）」と添えて書く。`lsof` が何も出さなければ、そのことを書く（#35 の材料）。【本物のコンテナ】【外向きを止めない】（E2E の run の中）
-- 結果で窓が見つかったら、README §7 の「docker 方式の port」の行と D52 を直し、docker の窓への手を決める（D53 は、docker の窓への手を決めていない）。
+- 結果で窓が見つかったら、README §7 の「docker 方式の port」の行と D52 を直し、docker の窓への手を決める（D53 は、docker の窓への手を決めていない）。→ 決めた（2026-12-23。README §10 の D105）: README §7 の行を直した。手は、いまは入れない。設計は、M5 の前の候補。
 
 ### 調査メモ §10 の未確認のことのうち、M4 で確かめるもの
 

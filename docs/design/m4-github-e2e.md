@@ -483,6 +483,8 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 
 ### 4.2 port の窓の前提（R8。#32、#33。D52、D74）
 
+**注（2026-12-23）: 測った（[results/m4.md](../results/m4.md) の §2.2）。ユーザーの決定は README §10 の D105。** 下と §12.2 の「ユーザーが決める」「docker の窓への手を決める」は、これで済んだ（勧めは中立のまま。手は、いまは入れず、設計を M5 の前の候補として残す）。
+
 - 手順は、手順書 §3（#32、#33）のまま。使う image は `golang:1.26.11` と、その中で作る小さな server だけで、token も github-mcp-server の image も使わない。この手順で進めてよいかは J1 の 1c、Linux の列は J8。
 - S1 で、本物の github-mcp-server のコンテナについても1つだけ見る: E2E の hub が動いている間に（§3.7 の追加の段の (1)。後片づけの前）、ユーザーが `docker port <コンテナ> 8082/tcp` の port を `lsof -nP -iTCP:<p> -sTCP:LISTEN` で見て、持ち主のプロセスの名前を記録する（#32 の 4 と同じ見方。手順書 §3 の材料）。
 - 勧め（exec か docker か。D74）は、#32、#33 の結果を見てからユーザーが決める（§12.2）。このメモは、結果ごとの読み方だけを書く。**この測り方から言えることは狭い:**
