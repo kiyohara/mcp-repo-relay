@@ -17,7 +17,7 @@ fghub() {
   ( set -C; : > "$D/s/$1.started" ) || { echo "not started: one start for one name; take another name with fgnew"; return 1; }
   "$B/mcp-repo-relay" hub --config "$D/repo/.config/mcp-repo-relay/$2.toml" --key "$k" --socket "$D/s/$1.sock"; echo "exit=$?"; date
 }
-fgps() { local k; k=$(fgkey "$1") && dsame || return 1; docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}'; echo "docker ps exit=$?"; }
+fgps() { local k; k=$(fgkey "$1") && dsame || return 1; "${DK[@]}" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}'; echo "docker ps exit=$?"; }
 fgid() { local k; k=$(fgkey "$1") && noteid "$k"; }
 dsend() { exkey srv && send; }
 bgp30() {

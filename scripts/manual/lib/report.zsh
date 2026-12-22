@@ -11,13 +11,17 @@
 #
 # Exit status: 0 every scene passed; 1 a scene failed or was not run; 2 the
 # checks could not start (nothing was run); 3 something is unresolved, or was
-# left; 64 wrong arguments; 130 stopped by a signal (after the clean-up).
+# left; 4 the results could not be written whole; 64 wrong arguments; 130
+# stopped by a signal (after the clean-up).
 
 ROOT=${OWN:h:h:h}
 OUT=$ROOT/bin
 B=$ROOT/bin
 GOLANG=golang:1.26.11
+DEVIMAGE=mcp-repo-relay-dev
 PRESET=$ROOT/internal/preset/github.toml.example
+# seconds that reap waits for the children
+T_REAP=30
 
 say() { print -r -- "[$NAME] $*"; }
 
@@ -28,6 +32,18 @@ usage() {
   print -r -- "  --list           list the items and run nothing"
   print -r -- "results: bin/manual-results/$NAME-<UTC time>/ (result.tsv, summary.txt)"
 }
+
+# Every variable by which the clean-up knows what it owns, empty: main calls it before the trap is set, so that finish never
+# acts on a value that something else left
+owninit() {
+  typeset -g S2= S2I= S2N= WORK= WI= PN= X= XI= XN= S2D= D= DI= LK= KEY= H= T0= ID= CN= RP= PP= CP= GP= P= SERVER=
+  typeset -g KP= KC= KS= HK= HP= HS= DOCKERV= RES= RESI= WK= WKI= TRACE=/dev/null LONG= SIGNALED= HELD= PENDING= RERR= NROW=0
+  typeset -gA TRY COUNT; TRY=() COUNT=()
+  typeset -ga RUN BAD CHILDREN HELPERS DK; RUN=() BAD=() CHILDREN=() HELPERS=() DK=(/usr/bin/false)
+}
+
+# the results are not whole: this is never taken back (exit status 4, and the trace is kept)
+oops() { RERR=1; say "the results are not whole: $1"; }
 
 # rec <item> <scene> <verdict> [key=value ...]
 rec() {
@@ -40,7 +56,9 @@ rec() {
     [[ "$v" =~ '^[A-Za-z0-9_.:,+-]{0,120}$' ]] || v=odd
     obs+=("$k=${v:-none}")
   done
-  print -r -- "$item"$'\t'"$scene"$'\t'"$verdict"$'\t'"${obs[*]}" >> "$RES/result.tsv" || say "the results file could not be written"
+  # what ck remembered belongs to this scene, not to the next one
+  BAD=()
+  if print -r -- "$item"$'\t'"$scene"$'\t'"$verdict"$'\t'"${obs[*]}" 2> /dev/null >> "$RES/result.tsv"; then NROW=$((NROW + 1)); else oops "a row could not be written"; fi
   COUNT[$verdict]=$((${COUNT[$verdict]:-0} + 1))
   say "#$item $scene: $verdict ${obs[*]}"
 }
@@ -79,61 +97,108 @@ exit 97' > "$WK/stubop/op" && chmod 700 "$WK/stubop/op" || return 1
   [ "$(command -v op)" = "$WK/stubop/op" ]
 }
 
-# The Docker that the checks use: the one of the current context. The DOCKER_ variables could point elsewhere, or change
-# what docker does, for a part of the commands only: with one of them set, nothing is run.
+# The Docker that the checks use: the one of the context that is the current one now. Sets DK, S2D (the id of the daemon)
+# and DOCKERV. narrow.zsh passes no DOCKER_ variable on; with one of them set here, nothing is run.
 dockerstart() {
-  local -a v; v=(${(k)parameters[(I)DOCKER_*]})
-  [ "${#v}" -eq 0 ] || { say "stopped: ${#v} DOCKER_ variable(s) set; run this without them (env -u NAME ...)"; return 1; }
-  command -v docker > /dev/null || { say "stopped: docker is not in PATH"; return 1; }
-  S2D=$(docker info --format '{{.ID}}' 2> /dev/null) && [ -n "$S2D" ] || { say "stopped: the docker daemon cannot be asked"; return 1; }
+  local d c; local -a v; v=(${(k)parameters[(I)DOCKER_*]})
+  [ "${#v}" -eq 0 ] || { say "stopped: ${#v} DOCKER_ variable(s) set"; return 1; }
+  d=$(whence -p docker) && [[ "$d" == /* ]] || { say "stopped: docker is not in PATH"; return 1; }
+  c=$("$d" context show 2> /dev/null) && [[ "$c" =~ '^[A-Za-z0-9][A-Za-z0-9_.+-]*$' ]] || { say "stopped: docker does not tell its context"; return 1; }
+  DK=("$d" --context "$c")
+  S2D=$("${DK[@]}" info --format '{{.ID}}' 2> /dev/null) && [ -n "$S2D" ] || { say "stopped: the docker daemon cannot be asked"; return 1; }
+  DOCKERV=$("${DK[@]}" version --format '{{.Server.Version}}' 2> /dev/null)
+  [[ "$DOCKERV" =~ '^[0-9A-Za-z][0-9A-Za-z_.+-]{0,39}$' ]] || DOCKERV=unknown
 }
 # the image $1 is here; it is never pulled
-image() { docker image inspect --format '{{.Id}}' "$1" > /dev/null 2>&1; }
+image() { "${DK[@]}" image inspect --format '{{.Id}}' "$1" > /dev/null 2>&1; }
+# every image that is named is here: otherwise nothing is started, because something could pull or build it
+needimages() {
+  local i
+  for i in "$@"; do
+    [ -n "$i" ] && image "$i" || { say "stopped: the image ${i:-of the preset} is not here (nothing is pulled or built)"; return 1; }
+  done
+}
 # a value of the GitHub preset (the pinned image; the list of tools)
 presetimage() { /usr/bin/perl -ne 'print "$1\n" if /^image\s*=\s*"(ghcr\.io\/github\/github-mcp-server\@sha256:[0-9a-f]{64})"/' "$PRESET"; }
 presettools() { /usr/bin/perl -ne 'print "$1\n" if /^"X-MCP-Tools"\s*=\s*"([a-z_,]+)"/' "$PRESET"; }
+
+# --- the children of this shell ---
+
+# note the job that was just started in the background, so that reap waits for it; helper: it only looks at a port or holds
+# one, and may be ended with SIGTERM
+child() { CHILDREN+=("$!"); }
+helper() { CHILDREN+=("$!"); HELPERS+=("$!"); }
+# $1 is a job of this shell that still runs
+running() { onepid "$1" && [[ " ${(j: :)jobstates} " == *":$1=running "* ]]; }
+# end the helper $1 and wait for it
+endhelper() { ! running "$1" || kill -TERM "$1" 2> /dev/null; wait "$1" 2> /dev/null; }
+# every noted child has ended; the others than the helpers end by themselves when their containers or their stdin are gone
+reap() {
+  local p left=0 end=$((SECONDS + T_REAP))
+  for p in "${HELPERS[@]}"; do ! running "$p" || kill -TERM "$p" 2> /dev/null; done
+  for p in "${CHILDREN[@]}"; do
+    while running "$p"; do [ "$SECONDS" -lt "$end" ] || { left=$((left + 1)); break; }; sleep 0.1; done
+  done
+  CHILDREN=() HELPERS=()
+  [ "$left" -eq 0 ] || rec cleanup children unresolved "still_running=$left"
+}
 
 # run a long command in the background and wait for it, so that a signal is handled at once
 longrun() {
   local rc
   "$@" >> "$TRACE" 2>&1 < /dev/null &
   LONG=$!
+  child
   wait "$LONG"; rc=$?
   LONG=
   return "$rc"
 }
+# the same for a script of the repository that uses docker by its name (scripts/dev.sh): only in the context of the start
+devrun() { ctxsame 2>> "$TRACE" && longrun "$@"; }
 
 # write summary.txt, remove the private folder when everything passed, and return the exit status
 report_end() {
-  local code=0 n
-  n=0; [ ! -e "$WK/op.calls" ] || n=$(grep -c . "$WK/op.calls")
-  if [ "$n" -eq 0 ]; then rec all op-not-called pass "calls=0"; else rec all op-not-called fail "calls=$n"; fi
+  local code=0 n=0 keep=
+  if [ -e "$WK/op.calls" ]; then n=$(grep -c . "$WK/op.calls"); fi
+  if [ "$n" = 0 ]; then rec all op-not-called pass "calls=0"; else rec all op-not-called fail "calls=$n"; fi
+  # the file has the header and every row that was told
+  [ "$(awk 'END { print NR }' "$RES/result.tsv" 2> /dev/null)" = $((NROW + 1)) ] || oops "result.tsv does not have every row"
   [ $((${COUNT[fail]:-0} + ${COUNT[not-run]:-0})) -eq 0 ] || code=1
   [ "${COUNT[unresolved]:-0}" -eq 0 ] || code=3
+  [ -z "$RERR" ] || code=4
+  [ "$code" -eq 0 ] && [ -z "$SIGNALED" ] || keep=1
   {
     print -r -- "$NAME ${RES:t}"
     print -r -- "ended $(date -u +%Y-%m-%dT%H:%M:%SZ) after $SECONDS s; macOS $(sw_vers -productVersion) $(uname -m); docker server ${DOCKERV:-not used}; commit $(git -C "$ROOT" rev-parse --short HEAD 2> /dev/null || print unknown)"
     print -r -- "pass ${COUNT[pass]:-0}, fail ${COUNT[fail]:-0}, not-run ${COUNT[not-run]:-0}, unresolved ${COUNT[unresolved]:-0}"
     [ -z "$SIGNALED" ] || print -r -- "stopped by a signal: the items after the last row were not run"
+    [ -z "$RERR" ] || print -r -- "NOT WHOLE: the results could not be written; what is here proves nothing"
     awk -F '\t' 'NR > 1 && $3 != "pass"' "$RES/result.tsv"
-    [ "$code" -ne 3 ] || print -r -- "UNRESOLVED: see the README of this script; remove nothing by name"
-  } > "$RES/summary.txt"
-  if [ "$code" -eq 0 ] && [ -z "$SIGNALED" ] && rmtree "$WK" "$WKI" 'm4-run.??????'; then :; else print -r -- "private trace (has paths; do not publish): bin/${WK:t}/trace" >> "$RES/summary.txt"; fi
-  cat "$RES/summary.txt"
+    [ "${COUNT[unresolved]:-0}" -eq 0 ] || print -r -- "UNRESOLVED: see the README of this script; remove nothing by name"
+    [ -z "$keep" ] || print -r -- "private trace (has paths; do not publish): bin/${WK:t}/trace"
+    print -r -- "end of the summary"
+  } 2> /dev/null > "$RES/summary.txt"
+  [ "$(tail -n 1 "$RES/summary.txt" 2> /dev/null)" = "end of the summary" ] || { oops "summary.txt could not be written"; code=4 keep=1; }
+  [ -n "$keep" ] || rmtree "$WK" "$WKI" 'm4-run.??????' || say "the private folder is left: bin/${WK:t}"
+  cat "$RES/summary.txt" 2> /dev/null
   say "results: bin/manual-results/${RES:t}/"
   return "$code"
 }
 
+# HELD is set while something is started and its notes are written: the signal waits for the end of that (unheld)
 on_signal() {
+  if [ -n "$HELD" ]; then PENDING=1; return; fi
   trap '' INT TERM HUP
   SIGNALED=1
   say "stopped by a signal: cleaning up"
   # only the job of longrun that this shell still waits for
-  if onepid "$LONG" && [[ " ${(j: :)jobstates} " == *":$LONG=running "* ]]; then kill -TERM "$LONG" 2> /dev/null; fi
+  if running "$LONG"; then kill -TERM "$LONG" 2> /dev/null; fi
   finish
+  reap
   report_end
   exit 130
 }
+unheld() { HELD=; [ -z "$PENDING" ] || { PENDING=; on_signal; }; }
 
 main() {
   local i n; local -a only all
@@ -151,8 +216,7 @@ main() {
   done
   [ "$(uname -s)" = Darwin ] || { print -r -- "this script is for macOS" >&2; return 2; }
   [ "${#only}" -gt 0 ] || only=("${all[@]}")
-  typeset -gA COUNT; COUNT=()
-  typeset -g SIGNALED= LONG=
+  owninit
   cd "$ROOT" && mkdir -p "$OUT/manual-results" && RES=$OUT/manual-results/$NAME-$(date -u +%Y%m%dT%H%M%SZ) && mkdir "$RES" && RESI=$(stat -f '%d:%i' "$RES") && WK=$(mktemp -d "$OUT/m4-run.XXXXXX") && WKI=$(stat -f '%d:%i' "$WK") || { print -r -- "the results folder was not made" >&2; return 2; }
   TRACE=$WK/trace
   : > "$TRACE" && print -r -- $'item\tscene\tverdict\tobserved' > "$RES/result.tsv" || return 2
@@ -164,9 +228,11 @@ main() {
     return 2
   }
   for i in "${all[@]}"; do
+    BAD=()
     (( ! ${only[(Ie)$i]} )) || item$i
   done
   trap '' INT TERM HUP
   finish
+  reap
   report_end
 }

@@ -13,8 +13,10 @@ ITEMS=(
 PSHEAD="KEY REPO SERVER STATE STARTED LAST REQUEST UPSTREAM LOG"
 
 prepare() {
+  # docker is used for the build only
+  dockerstart && needimages "$DEVIMAGE" || return 1
   say "building bin/mcp-repo-relay and the test binary of internal/hub (in the dev container)"
-  longrun "$ROOT/scripts/build-darwin.sh" && longrun "$ROOT/scripts/test-darwin.sh" ./internal/hub -- -test.run '^$' && [ -x "$B/mcp-repo-relay" ] && [ -x "$B/darwin-test/internal/hub.test" ] || { say "stopped: the build failed"; return 1; }
+  devrun "$ROOT/scripts/build-darwin.sh" && devrun "$ROOT/scripts/test-darwin.sh" ./internal/hub -- -test.run '^$' && [ -x "$B/mcp-repo-relay" ] && [ -x "$B/darwin-test/internal/hub.test" ] || { say "stopped: the build failed"; return 1; }
 }
 
 finish() {
@@ -96,13 +98,13 @@ steps53() {
   done
   ckrow 53 doctor "exit=$RC" "ok_lines=$(lines "$SO" 'ok *')"
 
-  cmd logs srv
+  cmd logs srv --root "$D/repo"
   ck exit-0 [ "$RC" = 0 ]; ck which-log has "$SE" "logs: the log of the hub of key $KEY: "; ck ready has "$SO" 'msg="hub is ready"'; ck upstream-output-hidden hasnot "$SO" 'msg="upstream output"'
-  cmd logs srv --raw
+  cmd logs srv --root "$D/repo" --raw
   ck raw-exit-0 [ "$RC" = 0 ]; ck raw-shows-upstream-output has "$SO" 'msg="upstream output"'
   ckrow 53 logs "exit=$RC"
 
-  a=$(now); cmd stop; b=$(now)
+  a=$(now); cmd stop --root "$D/repo"; b=$(now)
   ck exit-0 [ "$RC" = 0 ]; ck stopped has "$SE$SO" "stop: key $KEY (server srv): stopped: the hub pid $H has ended (nobody holds hub.lock)"
   ck upstream-ended [ "$(upstate "$U")" = free ]
   ck no-socket [ ! -e "$(sdir "$KEY")/hub.sock" ]
@@ -111,7 +113,7 @@ steps53() {
   f=$RC; cmd ps; ck ps-shows-nothing onlyhead "$SO"
   ckrow 53 stop "exit=$f" "seconds=$(secs "$a" "$b")"
 
-  cmd stop
+  cmd stop --root "$D/repo"
   ck exit-0 [ "$RC" = 0 ]; ck not-running has "$SE$SO" "stop: key $KEY (server srv): not running: nobody was seen holding hub.lock"
   ckrow 53 stop-again "exit=$RC"
 }
@@ -145,7 +147,7 @@ steps54() {
 
   ping; ck_ping; ck_starts
   h2=$(meta "$KEY" hub_pid); ck another-hub [ -n "$h2" -a "$h2" != "$H" ]
-  cmd logs srv; ck warned has "$SO" 'level=WARN msg="an earlier hub may have left its upstream running; see doctor" entries=1 dropped=0'
+  cmd logs srv --root "$D/repo"; ck warned has "$SO" 'level=WARN msg="an earlier hub may have left its upstream running; see doctor" entries=1 dropped=0'
   ckrow 54 next-relay
 
   cmd ps; tr_ psrow "$KEY"
@@ -153,13 +155,13 @@ steps54() {
   ck how-to-forget has "$SO" "once what may be left is dealt with, and no session uses the server, remove "
   ckrow 54 ps-after-next-relay "exit=$RC" "state=${PR[4]}"
 
-  cmd stop
+  cmd stop --root "$D/repo"
   ck exit-0 [ "$RC" = 0 ]; ck stopped has "$SE$SO" "stopped: the hub pid $h2 has ended (nobody holds hub.lock)"
   ck told has "$SE$SO" "stop: key $KEY (server srv): may be left (from leftovers): $left"; ck not-stopped-by-stop [ "$(upstate "$U")" = held ]
   ckrow 54 stop "exit=$RC" || return
 
   # what is left is ended by its own stop file (no signal is sent), and then the note about it is removed
-  : > "$D/obs/stop"
+  tr_ rightd && [ ! -L "$D/obs/stop" ] && : > "$D/obs/stop" || { rec 54 forget fail "stage=folder"; return; }
   for i in {1..100}; do [ "$(upstate "$U")" != free ] || break; sleep 0.1; done
   ck ended [ "$(upstate "$U")" = free ]; ! tr_ rightd || rm -f -- "$D/obs/stop"
   cmd ps; tr_ psrow "$KEY"; ck still-told [ "${PR[4]}" = left ]
@@ -175,12 +177,12 @@ item55() {
 steps55() {
   local last out t e waited s0=$SECONDS
   tr_ psrow "$KEY"; last=$(tool epoch "${PR[6]}")
-  cmd logs srv; ck no-idle-line-yet hasnot "$SO" 'stopping the hub because it was idle'
+  cmd logs srv --root "$D/repo"; ck no-idle-line-yet hasnot "$SO" 'stopping the hub because it was idle'
   # 2 minutes, and up to a quarter of it until the hub looks again; the clean-up; and some more
   while [ "$(lockstate "$(sdir "$KEY")/hub.lock")" = held ] && [ $((SECONDS - s0)) -lt 240 ]; do sleep 1; done
   waited=$((SECONDS - s0))
   ck lock-is-free [ "$(lockstate "$(sdir "$KEY")/hub.lock")" = free ]
-  cmd logs srv
+  cmd logs srv --root "$D/repo"
   out=$(matching "$SO" '*level=INFO msg="stopping the hub because it was idle" idle_timeout=2m0s*')
   ck one-idle-line [ "$(lines "$SO" '*stopping the hub because it was idle*')" = 1 ]
   t=$(tool epoch "${${out#time=}%% *}")
@@ -194,6 +196,6 @@ steps55() {
 
   ping; ck_ping; ck_starts
   t=$(meta "$KEY" hub_pid); ck another-hub [ "$t" != "$H" ]
-  cmd stop; ck stop-exit-0 [ "$RC" = 0 ]; ck stopped has "$SE$SO" "stopped: the hub pid $t has ended (nobody holds hub.lock)"
+  cmd stop --root "$D/repo"; ck stop-exit-0 [ "$RC" = 0 ]; ck stopped has "$SE$SO" "stopped: the hub pid $t has ended (nobody holds hub.lock)"
   ckrow 55 next-relay
 }

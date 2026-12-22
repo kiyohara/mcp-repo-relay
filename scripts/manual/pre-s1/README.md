@@ -2,7 +2,7 @@
 
 For the orchestrator (an agent). Items #53 to #55 of `docs/manual-test.md` (not #56, the sleep of the Mac).
 
-**Needs**: macOS, `git`, and the `dev` container for the build. The upstream is the fake one of `internal/hub`; no `op`, no upstream container, no MCP host.
+**Needs**: macOS, `git`, Docker running, and the image `mcp-repo-relay-dev` for the build (never built or pulled here). The upstream is the fake one of `internal/hub`; no `op`, no upstream container, no MCP host.
 
 **Run**: `scripts/manual/pre-s1/run.zsh` (about 3 minutes; #55 waits for the idle end). `--only 53` runs one item, `--list` shows them.
 

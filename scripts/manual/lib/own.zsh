@@ -7,12 +7,15 @@
 #   - Docker is asked, and changed, only while it is the daemon noted at the
 #     start (samed, dsame): before a container is made, before it is stopped or
 #     removed, and before an answer "there is none" is believed.
+#   - Docker is called with its complete path and the context of the start (DK),
+#     so that a change of the current context does not change the daemon.
 #   - A container is named only by its complete id (64 hex digits), as docker
 #     wrote it to the --cidfile, or as noteid noted it. Never by a name.
 #   - Evidence (a .cid file, a state folder) goes only after the same daemon
-#     answered, for that complete id, that there is no such container.
+#     answered, for that complete id, that there is no such container; the
+#     daemon is looked at before and after that answer.
 #   - A folder is the one made here only while its device and inode are the
-#     ones noted when it was made.
+#     ones noted when it was made. A file of evidence is a regular file, no link.
 #   - A note counts only when it can be read up to its last newline.
 #   - A start whose container is not known stays "unresolved": nothing is
 #     removed by name, and the folder with the evidence is kept.
@@ -21,12 +24,23 @@ zmodload zsh/parameter
 OWN=${${(%):-%x}:A:h}
 tool() { /usr/bin/perl "$OWN/tools.pl" "$@"; }
 
-# Remove the folder $1 with all that is in it: the only `rm -rf` of these scripts. It must be an absolute path without a
-# "/" at the end, "//", "." or "..", its last part must match the pattern $3 (which its maker gave it), and it must be a
-# real folder (no link) of this user with the device and inode $2, noted when it was made. Anything else (an empty
-# variable, too) removes nothing and fails.
+# docker, as "${DK[@]}": the complete path, --context and the name (dockerstart in report.zsh sets it). Until then it is a
+# command that only fails; it is never empty, because then the words after it would be the command.
+typeset -ga DK
+DK=(/usr/bin/false)
+# the current context of docker is still the one of the start. For what calls docker by its name: the hub, scripts/dev.sh
+ctxsame() { local c; c=$("${DK[1]}" context show) && [ -n "$c" ] && [ "$c" = "${DK[3]}" ] || { echo "the current context of docker is not the one of the start" >&2; return 1; }; }
+
+# $1 is an absolute path without a "/" at the end, "//", "." or ".."
+cleanpath() { [[ "$1" == /*/* && "$1" != */ && "$1" != *//* && "/$1/" != */./* && "/$1/" != */../* ]]; }
+# $1 is a regular file, and no link
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+
+# Remove the folder $1 with all that is in it: the only `rm -rf` of these scripts. It must be a cleanpath, its last part
+# must match the pattern $3 (which its maker gave it), and it must be a real folder (no link) of this user with the device
+# and inode $2, noted when it was made. Anything else (an empty variable, too) removes nothing and fails.
 rmtree() {
-  [[ "$1" == /*/* && "$1" != */ && "$1" != *//* && "/$1/" != */./* && "/$1/" != */../* ]] && [ -n "$2" ] && [ -n "$3" ] && [[ "${1:t}" == ${~3} ]] || { echo "not removed: not the path of a folder made here"; return 1; }
+  cleanpath "$1" && [ -n "$2" ] && [ -n "$3" ] && [[ "${1:t}" == ${~3} ]] || { echo "not removed: not the path of a folder made here"; return 1; }
   [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ "$(stat -f '%d:%i' "$1")" = "$2" ] || { echo "not removed: not the folder made here"; return 1; }
   rm -rf -- "$1"
 }
@@ -54,12 +68,12 @@ kidsig() {
 
 # --- containers that are known by their --cidfile (S2) ---------------------
 
-# the complete container id in the file $1; fails when the file cannot be read or holds anything else
-cidof() { local id; id=$(cat "$1") && [[ "$id" =~ '^[0-9a-f]{64}$' ]] || { echo "no complete container id in $1" >&2; return 1; }; print -r -- "$id"; }
+# the complete container id in the file $1; fails when it is no regular file, cannot be read or holds anything else
+cidof() { local id; plain "$1" && id=$(cat "$1") && [[ "$id" =~ '^[0-9a-f]{64}$' ]] || { echo "no complete container id in $1" >&2; return 1; }; print -r -- "$id"; }
 # the docker daemon is the one noted at the start
-samed() { local d; d=$(docker info --format '{{.ID}}') && [ -n "$S2D" ] && [ "$d" = "$S2D" ] || { echo "not the docker daemon of the start, or it cannot be asked" >&2; return 1; }; }
-# the folder $1 is the one that was made here ($2 = the device and inode noted then)
-samef() { [ -n "$2" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%d:%i' "$1")" = "$2" ] || { echo "not the folder made here: $1" >&2; return 1; }; }
+samed() { local d; d=$("${DK[@]}" info --format '{{.ID}}') && [ -n "$S2D" ] && [ "$d" = "$S2D" ] || { echo "not the docker daemon of the start, or it cannot be asked" >&2; return 1; }; }
+# the folder $1 (a cleanpath) is the one that was made here ($2 = the device and inode noted then)
+samef() { [ -n "$2" ] && cleanpath "$1" && [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%d:%i' "$1")" = "$2" ] || { echo "not the folder made here: $1" >&2; return 1; }; }
 # remove the container whose id is in the file $3.cid of the folder $1 ($2 = the folder's device and inode); the file is
 # read only in the folder made here, and the id is forgotten only after the same daemon says that the container is gone
 cidrm() {
@@ -67,17 +81,17 @@ cidrm() {
   samef "$1" "$2" || { echo "NOT REMOVED: the ids in this folder are not used; tell it"; return 1; }
   samed || { echo "NOT REMOVED: $f is kept"; return 1; }
   id=$(cidof "$f") || { echo "UNRESOLVED: remove nothing by name; tell it"; return 1; }
-  docker rm -f "$id"
-  samed && left=$(docker ps -a --no-trunc --filter "id=$id" --format '{{.ID}}') || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed; $f is kept"; return 1; }
+  "${DK[@]}" rm -f "$id"
+  samed && left=$("${DK[@]}" ps -a --no-trunc --filter "id=$id" --format '{{.ID}}') && samed || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed; $f is kept"; return 1; }
   [ -z "$left" ] || { echo "STILL THERE: $f is kept"; return 1; }
-  rm -f "$f" && echo "gone: $f"
+  samef "$1" "$2" && plain "$f" && rm -f "$f" && echo "gone: $f"
 }
 # the folder $1 is the one made here ($2 = its device and inode), it holds no .cid file, and no container has the name part $3
 nothingleft() {
   local n; local -a f
   [ -n "$3" ] && samef "$1" "$2" || { echo "NOT CONFIRMED: the folder or the name"; return 1; }
   f=("$1"/*.cid(N)); [ "${#f}" -eq 0 ] || { echo "NOT CONFIRMED: a .cid file is left"; return 1; }
-  samed && n=$(docker ps -a --no-trunc --filter "name=$3" --format '{{.ID}}') || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed"; return 1; }
+  samed && n=$("${DK[@]}" ps -a --no-trunc --filter "name=$3" --format '{{.ID}}') && samed || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed"; return 1; }
   [ -z "$n" ] || { echo "LEFT: a container has the name part $3; remove nothing by name; tell it"; return 1; }
   echo "nothing left"
 }
@@ -166,17 +180,19 @@ bind_once() { tool bind-once "$@"; }
 timed() { tool timed "$@"; }
 stamped() { tool stamped "$@"; }
 # start the server container, attached; the arguments are -e NAME=value
-portrun() { [ ! -e "$WORK/port.cid" ] || { echo "run portrm port first"; return 1; }; samef "$WORK" "$WI" && samed || return 1; timed docker run --rm --pull never --cidfile "$WORK/port.cid" --name "mrr-port-$PN" -p 127.0.0.1::8080 -v "$WORK":/src:ro "$@" golang:1.26.11 /src/server; }
-# wait for the host port of that container (up to 60 s), try both binds at once, set P; takes exactly one binding, to 127.0.0.1
+portrun() { [ ! -e "$WORK/port.cid" ] || { echo "run portrm port first"; return 1; }; samef "$WORK" "$WI" && samed || return 1; timed "${DK[@]}" run --rm --pull never --cidfile "$WORK/port.cid" --name "mrr-port-$PN" -p 127.0.0.1::8080 -v "$WORK":/src:ro "$@" golang:1.26.11 /src/server; }
+# wait for the host port of that container (up to 60 s), try both binds at once, set P; takes exactly one binding, to
+# 127.0.0.1. The first output with the exit status 0 counts, byte for byte, as in the hub (tools.pl portform)
 portwait() {
-  local id out end=$((SECONDS+60))
+  local id f="$WORK/port.out" end=$((SECONDS+60)); local -a w
   unset P
-  samed || return 1
-  until id=$(portid port 2>/dev/null) && out=$(docker port "$id" 8080/tcp 2>/dev/null) && [ -n "$out" ]; do
+  samef "$WORK" "$WI" && samed || return 1
+  until id=$(portid port 2>/dev/null) && "${DK[@]}" port "$id" 8080/tcp > "$f" 2>/dev/null; do
     [ "$SECONDS" -lt "$end" ] || { echo "no host port within 60 s: stop this try"; return 1; }
   done
-  [[ "$out" =~ '^127\.0\.0\.1:[1-9][0-9]{0,4}$' ]] && [ "${out##*:}" -le 65535 ] || { echo "not exactly one binding to 127.0.0.1: stop this try"; echo "$out"; return 1; }
-  P=${out##*:}; bind_once "$P"; bind_once "$P" rp; echo "$out"; echo "P=$P"
+  w=($(tool portform "$f"))
+  [ "${w[1]}" = loopback ] || { echo "not exactly one binding to 127.0.0.1: stop this try"; cat "$f"; return 1; }
+  P=${w[2]}; bind_once "$P"; bind_once "$P" rp; cat "$f"; echo "P=$P"
 }
 
 # --- a state home of its own, with a hub (pre-s1, leftover) -----------------
@@ -188,17 +204,18 @@ locksfree() { /usr/bin/perl -MFcntl=:flock -e 'opendir(my $d, $ARGV[0]) or do { 
 rightd() {
   local x
   case "$D" in /*) ;; *) echo "D is not an absolute path: nothing removed"; return 1 ;; esac
-  [ -n "$DI" ] && [ ! -L "$D" ] && [ "$(stat -f '%d:%i' "$D")" = "$DI" ] || { echo "D is not the folder made here: nothing removed"; return 1; }
+  samef "$D" "$DI" 2> /dev/null || { echo "D is not the folder made here: nothing removed"; return 1; }
   [ "$XDG_STATE_HOME" = "$D/state" ] || { echo "XDG_STATE_HOME is not the one of D: nothing removed"; return 1; }
   for x in state obs repo; do
     [ -d "$D/$x" ] && [ ! -L "$D/$x" ] || { echo "$D/$x is not a folder made here: nothing removed"; return 1; }
   done
+  [ ! -L "$D/state/mcp-repo-relay" ] || { echo "the state folder is a link: nothing removed"; return 1; }
 }
 # exec upstreams: stop the hub, stop the fake upstreams, and remove D when every lock is free
 cleanup() {
   rightd || return 1
   cd "$D/repo" || { echo "cannot go to the repo made here: nothing removed"; return 1; }
-  "$B/mcp-repo-relay" stop || { echo "stop did not end with 0: nothing removed"; return 1; }
+  "$B/mcp-repo-relay" stop --root "$D/repo" || { echo "stop did not end with 0: nothing removed"; return 1; }
   touch "$D/obs/stop" || { echo "the stop file was not placed: nothing removed"; return 1; }
   local i=0
   until locksfree "$D/obs"; do
@@ -213,26 +230,34 @@ cleanup() {
 # --- containers that a hub made, known by the key and by noted ids (leftover)
 
 # the docker daemon is the one noted in $D/daemon
-dsame() { local n d; n=$(cat "$D/daemon") && [ -n "$n" ] && d=$(docker info --format '{{.ID}}') && [ "$d" = "$n" ] || { echo "not the docker daemon noted, or it cannot be asked" >&2; return 1; }; }
-# print the file $1; fails when it cannot be read whole, is empty, or does not end with a newline
-whole() { local x; x=$(cat "$1" && print -n .) && [[ "$x" == *$'\n.' ]] || { echo "$1 cannot be read whole" >&2; return 1; }; print -rn -- "${x%.}"; }
-# note the one key of server $1, before every start (a start that fails counts too)
+dsame() { local n d; n=$(whole "$D/daemon") && [ -n "$n" ] && d=$("${DK[@]}" info --format '{{.ID}}') && [ "$d" = "$n" ] || { echo "not the docker daemon noted, or it cannot be asked" >&2; return 1; }; }
+# print the regular file $1; fails when it cannot be read whole, is empty, or does not end with a newline
+whole() { local x; plain "$1" && x=$(cat "$1" && print -n .) && [[ "$x" == *$'\n.' ]] || { echo "$1 cannot be read whole" >&2; return 1; }; print -rn -- "${x%.}"; }
+# the noted daemon answers that no container has the key $1
+nokey() { local o; dsame && o=$("${DK[@]}" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$1" --format '{{.ID}}') && dsame && [ -z "$o" ]; }
+# note the one key of server $1, before every start (a start that fails counts too). With $2 = fresh, only when no
+# container has that key yet: what has it later was made after this
 exkey() {
   local out; local -a ks
   dsame || { echo "do not start $1"; return 1; }
   out=$("$B/mcp-repo-relay" doctor "$1") || { echo "doctor did not end with 0: do not start $1"; return 1; }
   ks=(${(f)"$(print -r -- "$out" | /usr/bin/perl -ne 'print m{^ok\s+state directory \S+: ".*/mcp-repo-relay/([0-9a-f]{16})"} ? "$1\n" : "unreadable\n" if /^\S+\s+state directory /')"})
   [ "${#ks}" -eq 1 ] && [[ "${ks[1]}" =~ '^[0-9a-f]{16}$' ]] || { echo "not exactly one key for $1: do not start it"; return 1; }
+  [ "$2" != fresh ] || nokey "${ks[1]}" || { echo "a container has the key of $1 already, or docker cannot be asked: do not start it"; return 1; }
   echo "relay ${ks[1]}" >> "$D/keys" || { echo "the key could not be noted: do not start $1"; return 1; }
   LK=${ks[1]}; echo "noted for $1: $LK"
 }
-# after a start: note the complete id of the one container of the key $1 (default: the key of the last start in this shell), with the daemon, the key and the number of the start
+# after a start: note the complete id of the one container of the key $1 (default: the key of the last start in this shell), with the daemon, the key and the number of the start. With two arguments, the container must also have the name $2 (which the hub recorded), and an id that no earlier start has
 noteid() {
-  local k=${1:-$LK} out n id
+  local k=${1:-$LK} out n id name
   [ -n "$k" ] && out=$(whole "$D/keys") && n=$(print -r -- "$out" | grep -cxE "(relay|front) $k") || { echo "no start is noted for this key: id not noted"; return 1; }
-  dsame && id=$(docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}}') || { echo "docker cannot be asked: id not noted"; return 1; }
+  dsame && id=$("${DK[@]}" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}}') || { echo "docker cannot be asked: id not noted"; return 1; }
   [[ "$id" =~ '^[0-9a-f]{64}$' ]] || { echo "not exactly one container of the key $k: id not noted"; return 1; }
-  echo "$(cat "$D/daemon") $k $n $id" >> "$D/ids" || { echo "the file could not be written: id not noted"; return 1; }
+  if [ "$#" -ge 2 ]; then
+    [ -n "$2" ] && name=$("${DK[@]}" ps -a --no-trunc --filter "id=$id" --format '{{.Names}}') && [ "$name" = "$2" ] || { echo "the container of the key $k does not have the recorded name: id not noted"; return 1; }
+    [ ! -e "$D/ids" ] || { out=$(whole "$D/ids") && ! print -r -- "$out" | grep -q " $id\$"; } || { echo "an earlier start has that id: id not noted"; return 1; }
+  fi
+  echo "$(whole "$D/daemon") $k $n $id" >> "$D/ids" || { echo "the file could not be written: id not noted"; return 1; }
   echo "id noted: $id (key $k, start $n)"
 }
 # every background relay that was started has ended: each "starting" has its pid, this shell waits for its own jobs, and then ps shows this shell but not the relay
@@ -258,7 +283,7 @@ bgdone() {
 # no container is left, on the docker daemon noted at the start, for any key that a start was tried with, nor with any id that was noted; every start has its id
 dockerleft() {
   local l k n f d out bad=0; local -a rel front dirs files ids w; local -A tries got
-  d=$(cat "$D/daemon") && dsame || { echo "docker: not confirmed"; return 1; }
+  d=$(whole "$D/daemon") && dsame || { echo "docker: not confirmed"; return 1; }
   out=$(whole "$D/keys") || { echo "the noted keys: not confirmed"; return 1; }
   for l in "${(@f)out}"; do
     if [[ "$l" =~ '^relay [0-9a-f]{16}$' ]]; then rel+=("${l#* }")
@@ -289,17 +314,18 @@ dockerleft() {
     done
   done
   for k in "${rel[@]}" "${front[@]}"; do
-    dsame && out=$(docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}') || { echo "key $k: docker cannot be asked: not confirmed"; return 1; }
+    dsame && out=$("${DK[@]}" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}') || { echo "key $k: docker cannot be asked: not confirmed"; return 1; }
     if [ -n "$out" ]; then echo "key $k: left:"; echo "$out"; bad=1; else echo "key $k: no container"; fi
   done
   for k in "${(@ou)ids}"; do
-    dsame && out=$(docker ps -a --no-trunc --filter "id=$k" --format '{{.ID}} {{.Names}}') || { echo "id $k: docker cannot be asked: not confirmed"; return 1; }
+    dsame && out=$("${DK[@]}" ps -a --no-trunc --filter "id=$k" --format '{{.ID}} {{.Names}}') || { echo "id $k: docker cannot be asked: not confirmed"; return 1; }
     if [ -n "$out" ]; then echo "id $k: left:"; echo "$out"; bad=1; else echo "id $k: no container"; fi
   done
+  dsame || { echo "docker: not confirmed"; return 1; }
   return "$bad"
 }
 # docker upstreams: the folder and the state home first; then the background, stop, the locks and docker; and only then the folder goes
 dcleanup() {
-  rightd && bgdone && ( cd "$D/repo" && "$B/mcp-repo-relay" stop ) && locksfree "$D/obs" && dockerleft || { echo "not cleaned: $D is kept"; return 1; }
+  rightd && bgdone && ( cd "$D/repo" && "$B/mcp-repo-relay" stop --root "$D/repo" ) && locksfree "$D/obs" && dockerleft || { echo "not cleaned: $D is kept"; return 1; }
   cd / && rmtree "$D" "$DI" 'mrr-m3.??????' && echo "removed $D" && unset XDG_STATE_HOME
 }

@@ -18,6 +18,11 @@
 #   tools.pl initialized FILE      "ok" when the answer 1 of a JSON-lines file
 #                                  is a result of initialize
 #   tools.pl toolnames FILE        the tool names in the answer 2 of that file
+#   tools.pl portform FILE         the output of docker port, byte for byte, as
+#                                  the hub reads it (parseDockerPort in
+#                                  internal/upstream/docker.go): "<form> <port>
+#                                  <lines> <lines with [>"; the form is loopback
+#                                  (one line 127.0.0.1:<port>), empty or other
 use strict;
 use warnings;
 use Errno qw(EINTR);
@@ -119,6 +124,12 @@ if ($cmd eq 'bind-once') {
     my $a = answer(shift, 2);
     exit 1 unless $a && ref $a->{result} eq 'HASH' && ref $a->{result}{tools} eq 'ARRAY';
     print map { "$_\n" } sort map { $_->{name} } @{ $a->{result}{tools} };
+} elsif ($cmd eq 'portform') {
+    my $b = slurp(shift) // '';
+    my ($form, $port) = $b eq '' ? ('empty', '-') : ('other', '-');
+    ($form, $port) = ('loopback', $1) if $b =~ /\A127\.0\.0\.1:([1-9][0-9]{0,4})\n\z/ && $1 <= 65535;
+    my @l = grep { $_ ne '' } split /[\r\n]/, $b;
+    print "$form $port ", scalar(@l), ' ', scalar(grep { /\[/ } @l), "\n";
 } else {
     print STDERR "tools.pl: unknown command\n";
     exit 64;

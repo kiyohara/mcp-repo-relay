@@ -10,6 +10,8 @@ dnew() {
   d=$(mktemp -d "$DBASE/mrr-m3.XXXXXX") && DI=$(stat -f '%d:%i' "$d") && mkdir -m 700 "$d/state" "$d/obs" "$d/repo" "$d/tmp" || { echo "the work folder was not made"; return 1; }
   D=$d
   export XDG_STATE_HOME="$D/state" TMPDIR="$D/tmp"
+  # with one of these, git (here, and in the relay) could work on another repository
+  unset -m 'GIT_*'
   git init -q "$D/repo" && mkdir -p "$D/repo/.config/mcp-repo-relay" && cd "$D/repo" || { echo "the repository was not made"; return 1; }
 }
 
@@ -19,21 +21,22 @@ send() {
   out=$(mktemp "$D/send.XXXXXX") || return 1
   { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"ping"}'
     i=0; while [ ! -s "$out" ] && [ "$i" -lt 1400 ]; do sleep 0.1; i=$((i+1)); done
-  } | "$B/mcp-repo-relay" srv > "$out"
+  } | "$B/mcp-repo-relay" srv --root "$D/repo" > "$out"
   echo "relay exit=$?"; echo "answer: $(cat "$out")"
 }
 
 # Start a relay of srv in the background and send it nothing: it starts the hub before it reads a message. Its stdin stays
 # open until relayend, or for about 200 s. The key and the pid are noted, as dockerleft and bgdone want it. Output: $D/err.$1
+# Only when no container has the key yet, and while the context, by which the hub finds its Docker, is the one of the start.
 relayhold() {
-  exkey srv && echo starting >> "$D/bg" || { echo "not started"; return 1; }
-  { i=0; while [ ! -e "$D/end.$1" ] && [ "$i" -lt 1800 ]; do sleep 0.1; i=$((i+1)); done } | "$B/mcp-repo-relay" srv > "$D/out.$1" 2> "$D/err.$1" &
+  ctxsame && exkey srv fresh && echo starting >> "$D/bg" || { echo "not started"; return 1; }
+  { i=0; while [ -d "$D" ] && [ ! -e "$D/end.$1" ] && [ "$i" -lt 1800 ]; do sleep 0.1; i=$((i+1)); done } | "$B/mcp-repo-relay" srv --root "$D/repo" > "$D/out.$1" 2> "$D/err.$1" &
   RP=$!
   echo "pid $RP" >> "$D/bg" || { echo "UNRESOLVED: the pid $RP could not be noted; keep $D and tell it"; return 1; }
   echo "RP=$RP"
 }
 # close the stdin of the relay $1 (pid RP), wait for it, and return its exit status
-relayend() { : > "$D/end.$1" || return 99; wait "$RP"; }
+relayend() { rightd && : > "$D/end.$1" || return 99; wait "$RP"; }
 
 # the row of the key $1 in ps, as words: PR (4 = STATE, 6 = LAST REQUEST, 7... = UPSTREAM); fails when there is none, or more
 psrow() {
@@ -47,8 +50,12 @@ psrow() {
 # a field of the record of the key $1
 meta() { local k=$1; shift; tool json "$(sdir "$k")/meta.json" "$@"; }
 
-# remove the note `leftovers` of the key $1, in the state home made here only
-forget() { [[ "$1" =~ '^[0-9a-f]{16}$' ]] && rightd && [ -f "$(sdir "$1")/leftovers" ] && rm -- "$(sdir "$1")/leftovers"; }
+# remove the note `leftovers` of the key $1, in the state home made here only (rightd looks at the folders above; none of
+# them, nor the file, may be a link)
+forget() {
+  local s
+  [[ "$1" =~ '^[0-9a-f]{16}$' ]] && rightd && s=$(sdir "$1") && [ -d "$s" ] && [ ! -L "$s" ] && plain "$s/leftovers" && rm -- "$s/leftovers"
+}
 
 # free, held or error: whether the file $1 can be locked (tried with a shared lock, without waiting)
 lockstate() { /usr/bin/perl -MFcntl=:flock -e 'open(my $f, "<", $ARGV[0]) or do { print "error: cannot open\n"; exit }; if (flock($f, LOCK_SH|LOCK_NB)) { print "free\n" } elsif ($!{EWOULDBLOCK}) { print "held\n" } else { print "error: $!\n" }' "$1"; }
@@ -71,7 +78,7 @@ notehub() {
 hubcheck() {
   local s m hv c st l w
   [ -n "$HK" ] && [ -n "$HP" ] && [ -n "$HS" ] || { echo "nothing noted: run notehub first"; return 1; }
-  [ "$XDG_STATE_HOME" = "$D/state" ] && [ -n "$DI" ] && [ "$(stat -f '%d:%i' "$D")" = "$DI" ] || { echo "the state home is not the one made here"; return 1; }
+  [ "$XDG_STATE_HOME" = "$D/state" ] && samef "$D" "$DI" || { echo "the state home is not the one made here"; return 1; }
   s=$(sdir "$HK")
   m=$(/usr/bin/perl -ne 'print $1 if /"hub_pid":\s*(\d+)/' "$s/meta.json")
   hv=$(curl -s --max-time 2 -w '\n%{http_code}' --unix-socket "$s/hub.sock" http://hub/_relay/health | /usr/bin/perl -MJSON::PP -0777 -ne 'my ($b, $c) = /\A(.*)\n(\d{3})\z/s or exit 1; $c eq "200" or exit 1; my $j = eval { decode_json($b) }; ref $j eq "HASH" or exit 1; print "$j->{key} $j->{pid}"')

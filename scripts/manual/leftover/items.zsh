@@ -17,13 +17,12 @@ prepare() {
   dockerstart || return 1
   IMG=$(presetimage) TOOLS=$(presettools)
   [ -n "$IMG" ] && [ -n "$TOOLS" ] || { say "stopped: the preset does not have the pinned image or the tools"; return 1; }
-  image "$IMG" || { say "stopped: the image of the preset is not here (nothing is pulled)"; return 1; }
-  DOCKERV=$(docker version --format '{{.Server.Version}}' 2> /dev/null)
+  needimages "$IMG" "$DEVIMAGE" || return 1
   build
 }
 build() {
   say "building bin/mcp-repo-relay (in the dev container)"
-  longrun "$ROOT/scripts/build-darwin.sh" && [ -x "$B/mcp-repo-relay" ] || { say "stopped: the build failed"; return 1; }
+  devrun "$ROOT/scripts/build-darwin.sh" && [ -x "$B/mcp-repo-relay" ] || { say "stopped: the build failed"; return 1; }
 }
 
 # The definition srv: the preset without its [secrets] and its Authorization. Checked again before it is used: a token
@@ -56,31 +55,40 @@ folder() {
 # Start a hub through a relay (the start number $2), and note the id of its container as soon as there is one. Sets KEY, H
 # (the hub), ID and CN (the name) of the container, and ends the relay again.
 up() {
-  local a b t0 noted= end
+  local a b t0 rc noted= end
+  ID= CN= H=
   t0=$(date +%s) a=$(now)
-  tr_ relayhold "$2" || { rec "$1" "start-$2" fail "stage=relay"; return 1; }
+  # a signal waits until the start and the pid of the relay are noted: the clean-up needs both
+  HELD=1
+  tr_ relayhold "$2"; rc=$?
+  [ "$rc" -ne 0 ] || child
+  unheld
+  [ "$rc" -eq 0 ] || { rec "$1" "start-$2" fail "stage=relay"; return 1; }
   KEY=$LK T0=$t0 end=$((SECONDS + T_READY))
   until [ -n "$noted" ] && tr_ psrow "$KEY" && [ "${PR[4]}" = running ]; do
-    [ -n "$noted" ] || ! tr_ noteid "$KEY" || noted=yes
-    [ "$SECONDS" -lt "$end" ] && kill -0 "$RP" 2> /dev/null || { rec "$1" "start-$2" fail "stage=ready" "id_noted=${noted:-no}"; tr_ relayend "$2"; return 1; }
+    [ -n "$noted" ] || ! tr_ noteown || noted=yes
+    [ "$SECONDS" -lt "$end" ] && running "$RP" || { rec "$1" "start-$2" fail "stage=ready" "id_noted=${noted:-no}"; tr_ relayend "$2"; return 1; }
     sleep 0.2
   done
   b=$(now)
   ID=$(tail -n 1 "$D/ids"); ID=${ID##* }
   H=$(meta "$KEY" hub_pid 2>> "$TRACE")
-  CN=$(tr_ dsame && docker ps --no-trunc --filter "id=$ID" --format '{{.Names}}' 2>> "$TRACE")
+  CN=$(tr_ dsame && "${DK[@]}" ps --no-trunc --filter "id=$ID" --format '{{.Names}}' 2>> "$TRACE")
   tr_ relayend "$2"; ck relay-ends-with-0 [ "$?" = 0 ]
   ck starts-the-hub grep -q 'starting the hub for "srv"' "$D/err.$2"
   ck name-form eval '[[ "$CN" =~ "^mcp-repo-relay-srv-[0-9a-f]{8}$" ]]'
   ck recorded-name [ "$(meta "$KEY" upstream container)" = "$CN" ]
   ck ps-name has "${PR[*]}" "docker \"$CN\""
-  cmd logs srv; ck hub-is-ready has "$SO" 'msg="hub is ready"'
+  cmd logs srv --root "$D/repo"; ck hub-is-ready has "$SO" 'msg="hub is ready"'
   READY_S=$(secs "$a" "$b")
 }
+# note the id of the container of the last start: the one of the key (there was none before the start: exkey fresh), and
+# only when it has the name that the hub recorded
+noteown() { local n; n=$(meta "$LK" upstream container) && noteid "$LK" "$n"; }
 # the state of the containers of the key: "<id> <state>" per line; fails when docker cannot be asked
-ofkey() { dsame 2>> "$TRACE" && docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$KEY" --format '{{.ID}} {{.State}}' 2>> "$TRACE"; }
+ofkey() { dsame 2>> "$TRACE" && "${DK[@]}" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$KEY" --format '{{.ID}} {{.State}}' 2>> "$TRACE"; }
 # the container of the complete id $1 is gone, on the noted daemon
-isgone() { local o; dsame && o=$(docker ps -a --no-trunc --filter "id=$1" --format '{{.ID}}') && [ -z "$o" ]; }
+isgone() { local o; dsame && o=$("${DK[@]}" ps -a --no-trunc --filter "id=$1" --format '{{.ID}}') && [ -z "$o" ]; }
 
 item57() {
   folder 57 && up 57 1 && ckrow 57 start-1 "ready_s=$READY_S" && steps57
@@ -103,7 +111,7 @@ steps57() {
   ck see-doctor has "$SO" "; the container is not checked (doctor checks it)"; ck no-removal-command hasnot "$SO" "docker rm"
   ckrow 57 ps-after-kill "exit=$RC" "state=${PR[4]}" "docker_run_cli=$cli"
 
-  cmd stop
+  cmd stop --root "$D/repo"
   ck exit-0 [ "$RC" = 0 ]; ck not-running has "$SE$SO" "stop: key $KEY (server srv): not running: nobody was seen holding hub.lock"
   ck told has "$SE$SO" "$left"; ck name has "$SE$SO" "docker container \"$name1\""; ck no-removal-command hasnot "$SE$SO" "docker rm"
   ck not-removed-by-stop [ "$(ofkey)" = "$id1 running" ]
@@ -116,10 +124,10 @@ steps57() {
   ck no-removal-command hasnot "$SO" "docker rm"; ck no-leftovers-yet [ ! -e "$(sdir "$KEY")/leftovers" ]
   ckrow 57 doctor-after-kill "exit=$RC" || return
 
-  # doctor names the recorded container; the noted id has that name, and is the only one of the key
-  o=$(dsame 2>> "$TRACE" && docker ps -a --no-trunc --filter "id=$id1" --format '{{.Names}}' 2>> "$TRACE")
-  fullid "$id1" && [ -n "$name1" ] && [ "$o" = "$name1" ] && [ "$(ofkey)" = "$id1 running" ] || { rec 57 remove fail "stage=checks"; return; }
-  dsame 2>> "$TRACE" && docker rm -f "$id1" >> "$TRACE" 2>&1; i=$?
+  # doctor names the recorded container; the noted id has that name, and is the only one of the key; and the notes are whole
+  o=$(dsame 2>> "$TRACE" && "${DK[@]}" ps -a --no-trunc --filter "id=$id1" --format '{{.Names}}' 2>> "$TRACE")
+  tr_ rightd && tr_ notesok && fullid "$id1" && [ -n "$name1" ] && [ "$o" = "$name1" ] && [ "$(ofkey)" = "$id1 running" ] || { rec 57 remove fail "stage=checks"; return; }
+  dsame 2>> "$TRACE" && "${DK[@]}" rm -f "$id1" >> "$TRACE" 2>&1; i=$?
   ck exit-0 [ "$i" = 0 ]; ck gone isgone "$id1"; ck none-of-the-key [ -z "$(ofkey || echo unknown)" ]
   ckrow 57 remove "rm_exit=$i" || return
 
@@ -132,7 +140,7 @@ steps57() {
   i=$RC; cmd doctor srv; ck exits-0 [ "$i$RC" = 00 ]; ck doctor-told has "$SO" "$left"; ck not-shown-by-docker has "$SO" "the current Docker daemon does not show the container"
   ckrow 57 told-by-the-next-hub "exit=$RC"
 
-  a=$(now); cmd stop; b=$(now)
+  a=$(now); cmd stop --root "$D/repo"; b=$(now)
   ck exit-0 [ "$RC" = 0 ]; ck stopped has "$SE$SO" "stopped: the hub pid $H has ended (nobody holds hub.lock)"; ck told has "$SE$SO" "$left"; ck container-gone isgone "$ID"
   ckrow 57 stop "exit=$RC" "seconds=$(secs "$a" "$b")"
 
@@ -148,23 +156,37 @@ steps57() {
 item58() {
   local a b
   if folder 58 && up 58 1 && ckrow 58 start-1 "ready_s=$READY_S"; then
-    a=$(now); cmd stop; b=$(now)
+    a=$(now); cmd stop --root "$D/repo"; b=$(now)
     ck exit-0 [ "$RC" = 0 ]; ck stopped has "$SE$SO" "stopped: the hub pid $H has ended (nobody holds hub.lock)"; ck container-gone isgone "$ID"
     ckrow 58 stop "exit=$RC" "seconds=$(secs "$a" "$b")"
   fi
   finish
 }
 
-# Remove the containers that are left of the starts of this run: only by an id that noteid noted (complete, with the
-# daemon and the key), and only while the container still has that key.
+# Every note is as this script writes it: the starts, and for each noted id the noted daemon, a key and a number of a noted
+# start, and a complete id; no start and no id twice. Checked as a whole, before anything is removed by a note.
+notesok() {
+  local l d keys ids n; local -a w; local -A seen
+  d=$(whole "$D/daemon") && keys=$(whole "$D/keys") && ids=$(whole "$D/ids") || return 1
+  for l in "${(@f)keys}"; do [[ "$l" =~ '^relay [0-9a-f]{16}$' ]] || { echo "a noted start cannot be read"; return 1; }; done
+  for l in "${(@f)ids}"; do
+    w=(${=l})
+    [ "${#w}" -eq 4 ] && [ "${w[1]}" = "$d" ] && [[ "${w[2]}" =~ '^[0-9a-f]{16}$' ]] && [[ "${w[3]}" =~ '^[1-9][0-9]{0,3}$' ]] && fullid "${w[4]}" || { echo "a noted id cannot be read"; return 1; }
+    n=$(print -r -- "$keys" | grep -cxF "relay ${w[2]}")
+    [ "${w[3]}" -le "$n" ] && [ -z "${seen[${w[4]}]}${seen[${w[2]}-${w[3]}]}" ] || { echo "a noted id does not belong to one noted start"; return 1; }
+    seen[${w[4]}]=1 seen[${w[2]}-${w[3]}]=1
+  done
+}
+# Remove the containers that are left of the starts of this run: only by an id that noteid noted, and only while the
+# container still has the key of its note and a name as the hub gives it.
 leftrm() {
   local l out k; local -a w
-  out=$(whole "$D/ids") && dsame || return 1
+  notesok && dsame && out=$(whole "$D/ids") || return 1
   for l in "${(@f)out}"; do
     w=(${=l})
-    [ "${#w}" -eq 4 ] && [ "${w[1]}" = "$(cat "$D/daemon")" ] && [[ "${w[4]}" =~ '^[0-9a-f]{64}$' ]] || return 1
-    dsame && k=$(docker ps -a --no-trunc --filter "id=${w[4]}" --format '{{.Label "mcp-repo-relay.key"}}') || return 1
-    [ "$k" != "${w[2]}" ] || { dsame && docker rm -f "${w[4]}"; }
+    dsame && k=$("${DK[@]}" ps -a --no-trunc --filter "id=${w[4]}" --format '{{.Label "mcp-repo-relay.key"}} {{.Names}}') || return 1
+    [[ "$k" =~ "^${w[2]} mcp-repo-relay-srv-[0-9a-f]{8}\$" ]] || continue
+    fullid "${w[4]}" && dsame && "${DK[@]}" rm -f "${w[4]}"
   done
 }
 # as many ids as starts are noted
@@ -179,12 +201,15 @@ finish() {
     D=
     return 0
   fi
-  # a start whose container was not noted (the run was cut short): note it before the hub is stopped
-  for i in {1..10}; do ! tr_ allnoted || break; tr_ noteid; sleep 0.5; done
-  for i in 1 2; do : > "$D/end.$i"; done
+  if tr_ rightd; then
+    # a start whose container was not noted (the run was cut short): note it before the hub is stopped
+    for i in {1..20}; do ! tr_ allnoted || break; tr_ noteown; sleep 0.5; done
+    for i in 1 2; do : > "$D/end.$i"; done
+  fi
   if ! tr_ dcleanup; then
-    # dcleanup ran stop; what is left now has no hub any more, or cannot be told
-    tr_ rightd && ( cd "$D/repo" && tr_ "$B/mcp-repo-relay" stop ) && tr_ leftrm
+    # What dcleanup could not do. The containers are removed only when every relay has ended (a relay that still runs
+    # could start a hub again) and stop said that no hub runs.
+    tr_ rightd && tr_ bgdone && ( cd "$D/repo" && tr_ "$B/mcp-repo-relay" stop --root "$D/repo" ) && tr_ leftrm
     tr_ dcleanup || rec cleanup folder unresolved "folder=${D:t}"
   fi
   cd "$ROOT"
