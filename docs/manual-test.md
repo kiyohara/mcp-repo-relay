@@ -26,17 +26,30 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 
 ### 準備
 
-- 値を見られても困らない、照合用の項目を 1Password に作る（例: vault `Private`、item `mcp-repo-relay-mock-check`、field `token`、値 `github_pat_dummy`）。本物の PAT の項目は使わない。以下では、その参照を `$REF` と書く（`REF='op://Private/mcp-repo-relay-mock-check/token'`）。
+- 値を見られても困らない、照合用の項目を 1Password に作る（例: vault `Private`、item `mcp-repo-relay-mock-check`）。**欄（field）は2つ:** `token`（値 `github_pat_dummy`）と、#12 で使う `token2`（値 `github_pat_dummy2`）。本物の PAT の項目は使わない。以下では、その参照を `$REF` と `$REF2` と書く。
+- 端末を1つ決め、次を貼る（参照は、自分の項目のものに替える）。**`export` しない**（この節の後に起動するほかのプロセスに、参照を引き継がせないため。子に渡す所では、その1つのコマンドにだけ渡す）。
+
+  ```sh
+  setopt INTERACTIVE_COMMENTS
+  REF='op://Private/mcp-repo-relay-mock-check/token'
+  REF2='op://Private/mcp-repo-relay-mock-check/token2'
+  OC=$(mktemp -d /tmp/mrr-op.XXXXXX) && echo "OC=$OC"
+  ```
+
+  `OC` は、この節の出力を受ける、新しい、自分だけのフォルダ（`mktemp -d` は 0700 で作る。決まった名前のファイルを `/tmp` に置かない）。`OC=...` が出なければ止める。
 - 版を記録する: `op --version`。モックの想定は 2.42.0 の時点のもの（実測ではない）。
 - 出力の取り方（値を画面に出さない。stderr と終了コードだけを見る）:
 
-  ```bash
-  op read "$REF" >/tmp/op-check.out 2>/tmp/op-check.err; echo "exit=$?"
-  cat /tmp/op-check.err                   # メッセージ
-  tail -c 1 /tmp/op-check.out | xxd -p    # 末尾の1バイト（改行なら 0a）
-  wc -c </tmp/op-check.out                # stdout のバイト数（失敗時は 0 のはず）
-  rm -f /tmp/op-check.out /tmp/op-check.err
+  ```sh
+  op read "$REF" >"$OC/out" 2>"$OC/err"; echo "exit=$?"
+  cat "$OC/err"                   # メッセージ
+  tail -c 1 "$OC/out" | xxd -p    # 末尾の1バイト（改行なら 0a）
+  wc -c <"$OC/out"                # stdout のバイト数（失敗時は 0 のはず）
+  rm -f "$OC/out" "$OC/err"
   ```
+
+- `cat "$OC/err"` の行には、参照（vault と item の名前）が入りうる。自分で読んで、下の表に、文の型だけを書く（渡してよいのは、型と終了コードだけ）。
+- **この節が終わったら（途中でやめたときも）:** `rm -rf "${OC:?}"` と `unset REF REF2 OC`。
 
 ### 照合する項目
 
@@ -53,8 +66,8 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 9 | アプリが lock されている、届かない（`locked`） | (a) 1Password アプリを lock して `op read "$REF"`（unlock を求められたら閉じる）。(b) アプリを終了して実行。(c) 設定の「1Password CLI と連携」を切って実行（確認後に戻す） | `connecting to desktop app: read: connection reset, make sure the CLI is correctly installed and Settings > Developer > Integrate with 1Password CLI is enabled in the 1Password app`、終了コード 1。**根拠が弱い想定。** (a)〜(c) で文言が違うはずなので、それぞれ記録する | |
 | 10 | 参照の形式が不正 | `op read "Private/item/token"`、`op read "op://Private/item"` | `could not read secret '<参照>': invalid secret reference '<参照>': secret references should match op://<vault>/<item>[/<section>]/<field>`、終了コード 1。承認ダイアログは出ない | |
 | 10a | 雛形の placeholder の参照（2026-12-16 に足した。設計メモ §15、J11 の (b)） | `op read 'op://<VAULT>/<ITEM>/<FIELD>'`（`init github` が書く雛形の文字列をそのまま。単引用符で囲む）。上の「出力の取り方」の形で実行し、**承認のダイアログが、断られる前に出たか**を書き留める | モックは何も想定していない。ダイアログが出ずに断られるなら、J11 の (b) は (i)（そのまま）。ダイアログが出てから断られるなら (iv)（hub が、雛形と完全に同じ文字列の参照だけを、`op` を呼ぶ前に断る）が候補になる。決めるのはユーザー | |
-| 11 | 承認待ちの間に kill | `op read "$REF"` を背景で実行し、ダイアログが出ている間に `kill -TERM`、別の回で `kill -KILL` | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | |
-| 12 | 複数の参照を続けて読む | 別々の参照で `op read` を2回続けて実行する（同じシェルから。次に、別々のプロセスから） | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | |
+| 11 | 承認待ちの間に kill | `op read "$REF" >"$OC/out" 2>"$OC/err" &` を打ち、続けて `OPID=$!; echo "OPID=$OPID"`（自分が起動した子の PID を控える）。ダイアログが出ている間に、`ps -p "$OPID" -o pid=,comm=` が `op` の行を出すことを見てから、`kill -TERM "$OPID"`、`wait "$OPID"; echo "exit=$?"`。別の回で、`-KILL` で同じことをする。**控えた PID だけに送る**（`pkill op` などの、名前で選ぶ形を使わない。1Password のほかの `op` を止めうる） | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | |
+| 12 | 複数の参照を続けて読む | 別々の参照（`$REF` と `$REF2`）で `op read` を2回続けて実行する。同じシェルから: `op read "$REF" >/dev/null; op read "$REF2" >/dev/null`。次に、別々のプロセスから: `REF="$REF" sh -c 'op read "$REF" >/dev/null; echo "exit=$?"'` と `REF2="$REF2" sh -c 'op read "$REF2" >/dev/null; echo "exit=$?"'` | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | |
 
 5、6、9 は、先に bizdate の README のトラブルシュート表（README §11-4 と §15 が参照先に挙げている）と突き合わせる。
 
@@ -62,16 +75,16 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 
 | # | 確かめること | 手順 | 実測 |
 |---|---|---|---|
-| 13 | TTY のない常駐プロセスから `op read` を呼んだときに、承認ダイアログが出るか | hub（M1 以降）を detach して起動する。hub がまだなければ、`nohup sh -c 'op read "$REF" >/dev/null 2>/tmp/op-check.err; echo "exit=$?" >>/tmp/op-check.err' </dev/null >/dev/null 2>&1 &` で代用する | |
+| 13 | TTY のない常駐プロセスから `op read` を呼んだときに、承認ダイアログが出るか | hub（M1 以降）を detach して起動する。hub がまだなければ、`REF="$REF" OC="$OC" nohup sh -c 'op read "$REF" >/dev/null 2>"$OC/err"; echo "exit=$?" >>"$OC/err"' </dev/null >/dev/null 2>&1 &` で代用する | |
 | 14 | 承認した後、同じ hub からの2回目の `op read` で承認が求められないか。別の hub からではどうか | 13 に続けて実行する | |
-| 15 | `op` が成功したとき（終了コード 0）、自分の process group に補助のプロセスを残すか | hub（または 13 の代用の形）から `op read "$REF"` を承認し、`op` が終わった直後に、その process group の残りを、pgid の列で絞って見る（`ps -axo pid,pgid,stat,command \| awk -v g=<pgid> '$2 == g'`）。hub は、成功の経路では group を kill しない（README §12 の M4）。残る場合は、hub が出力の読み取りを待つ時間（`KillGrace` + 1 秒）で戻るか、その時間を縮められるかも記録する | |
+| 15 | `op` が成功したとき（終了コード 0）、自分の process group に補助のプロセスを残すか | hub（または 13 の代用の形）から `op read "$REF"` を承認し、`op` が終わった直後に、その process group の残りを、pgid の列で絞って見る（`ps -axo pid,pgid,stat,comm \| awk -v g=<pgid> '$2 == g'`。引数の列は出さない）。hub は、成功の経路では group を kill しない（README §12 の M4）。残る場合は、hub が出力の読み取りを待つ時間（`KillGrace` + 1 秒）で戻るか、その時間を縮められるかも記録する | |
 | 16 | TTY のない hub から呼んだ `op` が、`/dev/tty` を開こうとして SIGTTIN で止まらないか | 13 と同じ形で起動する。hub は `op` を背景の process group で、stdin を `/dev/null` にして起動する。承認を待つ間に `op` の状態（`ps -o stat`。`T` なら止まっている）を見る。止まると、hub には secret の解決の時間切れに見える | |
 
 M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動する（新しい session の leader で、制御端末を持たない。README §6.2）ようになったので、13 と 16 は、relay が起動した hub で行う（下の §5 の #45 の形で relay を起動すると、hub はこの形で起動される。README §11-4）。`nohup` の代用の形は、hub がなかったときのためのもの。
 
 **M4（2026-12-16。設計メモ §5.1、§15）: 13〜16 の行う場所を、次のとおりにする。** 上の表の手順は、元の文として残す。
 
-- **#13 と #16 は、S1 の E2E の最初の起動で見る**（§8.3 の 3。`run.sh` の relay A が、hub を切り離して起動する）。【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】
+- **#13 と #16 は、S1 の「最初の全体の run」で見る**（§7.2 の 5、§8.3 の 3。`scripts/manual/e2e/run.sh` の relay A が、hub を切り離して起動する。その前の「最初の本物の run」（`--shapes-only`。§7.2 の 4）でもダイアログは出るが、そこでは見なくてよい）。【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】
   - #13: 端末に `approve the 1Password prompt now` の行が出た後に、承認のダイアログが出れば合格（承認すると run が先へ進む）。出ないまま run が止まったら、端末の最後の行を写さずに、「ダイアログが出なかった」と、止まるまでのおよその秒数を書き留める。
   - #16: ダイアログが出ている間に（承認する前に）、2つ目の端末で次を実行する。`op` の行のうち、PPID が `mcp-repo-relay` の行（hub）の PID のものを見て、その STAT に `T` がなければ合格（`T` なら止まっている）。`comm` の列は実行ファイルのパスだけで、引数（参照）は出ない。`op` の行が見つからなければ、そう書き留める（hub がもう `op` を終えた、など）。
 
@@ -80,18 +93,17 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
     ```
 
 - **#14 と #15 は、端末で、13 の代用の形（`nohup`）で行う**（S1 の §1 の続き）。E2E の relay B と C は、relay A の hub を使い回して `op` を呼ばないので、#14 の代わりにならない。【本物の op】
-  - 照合用の `$REF`（上の「準備」）を使う。子の `sh` に渡すため、先に `export REF` を打つ（13 の元の行の形では、`export` しないと子に `$REF` が届かない）。
+  - 照合用の `$REF` と、`$OC`（上の「準備」）を使う。子の `sh` には、行の頭の `REF="$REF" OC="$OC"` で、このコマンドにだけ渡す（`export` しない。端末のほかの子には届かない）。
   - 次のブロックを貼る。1つの切り離したプロセスが、`op read` を2回続けて行い（#14 の「同じ hub から2回目」の代わり）、その後 60 秒、group を残す（#15 を見るため）。`G` が、その group の id。
 
     ```sh
-    export REF
-    nohup sh -c 'op read "$REF" >/dev/null 2>/tmp/op-check.err; echo "exit1=$?" >>/tmp/op-check.err; op read "$REF" >/dev/null 2>>/tmp/op-check.err; echo "exit2=$?" >>/tmp/op-check.err; sleep 60' </dev/null >/dev/null 2>&1 &
+    REF="$REF" OC="$OC" nohup sh -c 'op read "$REF" >/dev/null 2>"$OC/err"; echo "exit1=$?" >>"$OC/err"; op read "$REF" >/dev/null 2>>"$OC/err"; echo "exit2=$?" >>"$OC/err"; sleep 60' </dev/null >/dev/null 2>&1 &
     G=$!
     ```
 
-  - 1回目のダイアログを承認する。2回目の `op read` でダイアログが出たかを書き留める（#14。出なければ合格の見込み。出たら、何回出たか）。`cat /tmp/op-check.err` に `exit1=0` と `exit2=0` が出たら、60 秒が過ぎる前に、`ps -axo pid,pgid,stat,comm | awk -v g="$G" 'NR == 1 || $2 == g'` を実行する（#15）。`sh` と `sleep` のほかに行があれば、`op` が補助のプロセスを残した（その行の `comm` と STAT を書き留める）。
+  - 1回目のダイアログを承認する。2回目の `op read` でダイアログが出たかを書き留める（#14。出ない見込み【推測】。出たら、何回出たか）。`cat "$OC/err"` に `exit1=0` と `exit2=0` が出たら、60 秒が過ぎる前に、`ps -axo pid,pgid,stat,comm | awk -v g="$G" 'NR == 1 || $2 == g'` を実行する（#15）。`sh` と `sleep` のほかに行があれば、`op` が補助のプロセスを残した（その行の `comm` と STAT を書き留める）。
   - #14 の後半（別の hub から）: 上のブロックをもう一度貼り、ダイアログが出るかを書き留める。
-  - 終わったら `rm -f /tmp/op-check.err`。
+  - 終わったら、60 秒の `sleep` が終わるのを待ち（`ps -p "$G" -o pid=` が何も出さない）、「準備」の終わりの片づけ（`rm -rf "${OC:?}"` と `unset REF REF2 OC`）を打つ。
 
 ## 2. 偽の `docker` コマンドが想定した挙動を、本物の Docker と照合する
 
@@ -526,7 +538,7 @@ exec の upstream の子は、子だけの session で起動する（README §10
 
 ### 準備
 
-PR のブランチを checkout したリポジトリのフォルダで、1回だけ行う（`bin/` は gitignore 済み）。
+PR のブランチを checkout したリポジトリのフォルダで、1回だけ行う（`bin/` は gitignore 済み）。どの端末でも、最初に `setopt INTERACTIVE_COMMENTS` を単独で打つ（下の貼るブロックには、コメントがある）。
 
 ```sh
 scripts/build-darwin.sh                              # bin/mcp-repo-relay
@@ -819,7 +831,7 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
    1. 承認のダイアログが出たか、出たなら1つ目の host か何番目の host かを書き留め、承認する。見込みは、1つ目の host で1回だけ【推測】。
    2. MCP の一覧で `selftest` が connected で、tool が `echo_headers` の1つだけであることを見る。
    3. 「server `selftest` の tool `echo_headers` を1回だけ呼んでください。ほかの tool は使わないでください」と頼む（モデルを呼ぶ）。答えが返れば合格。答えには、注入したヘッダ（ダミーの値）が入るので、写さない。
-   4. `both ps` で、`REPO` が `$P/repo` の行の数を見る。1行なら hub は1つ。2行（state home が分かれた）なら、どの host とどの host が分かれたかを書き留める（そのときは、承認が2回になる見込み【推測】）。
+   4. `both ps` で、`REPO` が `$P/repo`（`/tmp` は symlink なので、`/private/tmp/...` と出る）の行の数を見る。1行なら hub は1つ。2行（state home が分かれた）なら、どの host とどの host が分かれたかを書き留める（そのときは、承認が2回になる見込み【推測】）。
 4. 全部の host を閉じ、`both stop selftest --root "$P/repo"`。2つとも `stopped: ...` か `not running: ...` で `exit=0`。
 5. **#46（Codex）:** **hub が動いていないところから始める**（4 の `both stop ...` をもう一度打ち、2つとも `not running: ...`）。
    1. Codex の待ちを、一時的に短くする: `hostconf selftest 20`（20 秒。hub の secret の解決の期限 90 秒より、十分に短くする。1 の 150 秒のままでは、先に hub の期限が来る）。
@@ -1227,8 +1239,8 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 |---|---|---|---|
 | U1 | #53〜#56（§6）を行い、結果をオーケストレーターに渡す | S1 の前 | §6 の手順のまま（本物の `op`、Docker の upstream、host は使わない）。道具の関数の出力が期待と違えば、関数の名前と、違った所を知らせる（K10。#57 で使う前に、オーケストレーターが関数を直す）。**S1 の前提。これが済み、直しが main に入るまで、S1 の #57、#58、#29〜#31 を始めない**（`killhub` の照らしと `cleanup` を、本物の docker の hub で初めて試すことになるため） |
 | U2 | E2E 用の PAT（fine-grained） | S1 | Repository access は `kiyohara/mcp-repo-relay-e2e` だけ。権限は README §14.4 の推奨（Metadata: Read、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read。Contents: No access）。有効期限は 30〜90 日。値は 1Password の item だけに置く（ほかの場所に貼らない） |
-| U3 | 参照のファイル | S1（#57〜#59 の定義にも使う） | E2E 用の PAT の item の `op://` の参照を、1行だけ書いたファイル。**このリポジトリの作業ツリーの外**（ほかの worktree と、別の clone の中にも置かない。ハーネスが見るのは、`run.sh` を実行する作業ツリーの中でないことだけ）。エディタで作り、`chmod 600 <参照のファイル>`。symlink にしない（ハーネスが断る）。確かめ: `ls -l <参照のファイル>` の mode が `-rw-------`（`-r--------` も通る）で、持ち主が自分。`wc -l < <参照のファイル>` が `0` か `1`（終わりの改行は1つまで。`internal/e2e/reffile.go`）。中身を画面に出さない |
-| U4 | 照合用の 1Password の項目 | S1（§1） | §1 の「準備」のとおり（値は `github_pat_dummy`。本物の PAT の項目は使わない） |
+| U3 | 参照のファイル | S1（#57〜#59 の定義にも使う） | E2E 用の PAT の item の `op://` の参照を、1行だけ書いたファイル。**このリポジトリの作業ツリーの外**（ほかの worktree と、別の clone の中にも置かない。ハーネスが見るのは、`run.sh` を実行する作業ツリーの中でないことだけ）。**書く前に、自分だけの権限にする:** `(umask 077; : >> <参照のファイル>)`、`chmod 600 <参照のファイル>` の後に、端末のエディタで開いて、参照を貼る（参照をコマンドラインに打たない）。symlink にしない（ハーネスが断る）。確かめ: `ls -l <参照のファイル>` の mode が `-rw-------`（`-r--------` も通る）で、持ち主が自分。`wc -l < <参照のファイル>` が `0` か `1`（終わりの改行は1つまで。`internal/e2e/reffile.go`）。中身を画面に出さない |
+| U4 | 照合用の 1Password の項目 | S1（§1）、S3（#45、#46 の (b)） | §1 の「準備」のとおり。**欄を2つ**（`token` = `github_pat_dummy` と、#12 で使う `token2` = `github_pat_dummy2`）。本物の PAT の項目は使わない。S3 が終わるまで消さない |
 | U5 | image | S1、S2 | 【本物のコンテナ】ではない（pull だけ）。`docker pull ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6` と `docker pull golang:1.26.11`（どちらも合意済み。README §5.2）。`scripts/dev-doctor.sh` で、github-mcp-server の image が手元にあると出る。E2E は何も pull しない。ハーネスは `DOCKER_*` の変数なしの、HOME の Docker の設定（context）で image を探すので、`DOCKER_*` を使っている端末で pull したときは、変数を外した端末で `docker context show` と `docker image inspect <image>` を見る（§8.0 の 3） |
 | U6 | `dev` コンテナの image と、Docker Desktop | S1、S2 | `scripts/dev-doctor.sh`（何も入れず、`op` も実行しない）が通る。`run.sh` は、起動のたびに `dev` コンテナで vet、lint、ビルドを行う |
 | U7 | 作業する checkout と端末 | S1 | main の最新を checkout したフォルダ（P2b の入った版）。S1 の `run.sh` は、全部同じ checkout から実行する（掃き出しは、その checkout の `bin/e2e-records/` の記録に依る）。`bin/e2e-records/` を消さない。端末のウィンドウを3つ（`run.sh`、2つ目、3つ目）。`run.sh` は端末のウィンドウで直接実行し、出力をファイルや pipe（`tee`、`script` など）に向けない（§8.1） |
