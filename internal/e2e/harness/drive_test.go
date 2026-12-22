@@ -650,6 +650,9 @@ func TestDriveShapeMismatchWritesNothing(t *testing.T) {
 	if strings.Contains(r.record(), answer) {
 		t.Error("the record holds the text of an answer")
 	}
+	if rows := r.rows(e2e.StepActionsListWorkflows); len(rows) != 1 || rows[0].Failure.String() != "not-json" {
+		t.Errorf("rows of list_workflows = %+v, want one that is not JSON", rows)
+	}
 	for _, st := range []e2e.StepID{e2e.StepIssueCreate, e2e.StepPullCreate, e2e.StepReviewCreate} {
 		if rows := r.rows(st); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeNotRun {
 			t.Errorf("rows of %s = %+v, want not run", st.Tool(), rows)

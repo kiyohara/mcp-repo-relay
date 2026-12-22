@@ -132,16 +132,16 @@ func TestDecodeJSONRefusesAmbiguity(t *testing.T) {
 func TestStrictIntegers(t *testing.T) {
 	for _, total := range []string{`1e-999`, `0.0`, `1.0`, `1e0`, `-0.5`, `0.9999999999999999999`, `01`} {
 		text := `{"total_count": ` + total + `, "incomplete_results": false, "items": []}`
-		if _, err := readSearch(text); err == nil {
+		if _, err := readSearch(KindIssue, text); err == nil {
 			t.Errorf("readSearch with total_count %s: read", total)
 		}
 	}
-	if hits, err := readSearch(`{"total_count": 0, "incomplete_results": false, "items": []}`); err != nil || len(hits) != 0 {
+	if hits, err := readSearch(KindIssue, `{"total_count": 0, "incomplete_results": false, "items": []}`); err != nil || len(hits) != 0 {
 		t.Errorf("readSearch with total_count 0 = %v, %v; want no hit", hits, err)
 	}
 	it := Item{Kind: KindIssue, Number: 7}
 	item := func(n string) string {
-		return `{"number": ` + n + `, "title": "x", "state": "open", "labels": [], "html_url": "` + htmlURL(it) + `"}`
+		return `{"number": ` + n + `, "title": "x", "state": "open", "html_url": "` + htmlURL(it) + `"}`
 	}
 	if _, err := readItem(it, item(`7`)); err != nil {
 		t.Errorf("readItem with number 7: %v", err)
@@ -152,14 +152,14 @@ func TestStrictIntegers(t *testing.T) {
 		}
 	}
 	for _, id := range []string{`5.0`, `5e0`, `9007199254740993.0`, `0`, `-5`} {
-		if _, ok := idField(map[string]any{"id": json.Number(id)}, "id"); ok {
+		if _, err := idField(map[string]any{"id": json.Number(id)}, "id"); err == nil {
 			t.Errorf("idField(%s): read", id)
 		}
 	}
-	if id, ok := idField(map[string]any{"id": json.Number("9007199254740993")}, "id"); !ok || id != 9007199254740993 {
-		t.Errorf("idField(9007199254740993) = %d, %v; want it exactly", id, ok)
+	if id, err := idField(map[string]any{"id": json.Number("9007199254740993")}, "id"); err != nil || id != 9007199254740993 {
+		t.Errorf("idField(9007199254740993) = %d, %v; want it exactly", id, err)
 	}
-	if _, ok := intField(map[string]any{"n": 7.0}, "n"); ok {
+	if _, err := intField(map[string]any{"n": 7.0}, "n"); err == nil {
 		t.Error("intField read a float64: decodeJSON gives json.Number only")
 	}
 }

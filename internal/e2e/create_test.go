@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -165,7 +164,7 @@ func TestCreateNotAnswered(t *testing.T) {
 					prev := h.fake.override
 					h.fake.override = func(c fakeCall) (Reply, error, bool) {
 						if c.tool == p.search {
-							return Reply{Text: `{"total_count":0,"incomplete_results":` + strconv.FormatBool(tt.badHits) + `,"items":[]}`}, nil, true
+							return noHits(k, tt.badHits), nil, true
 						}
 						return prev(c)
 					}

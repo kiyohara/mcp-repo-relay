@@ -4,28 +4,27 @@ package e2e
 // github-mcp-server v2.3.0 (docs/design/m4-github-e2e.md §3.4, §3.8,
 // §16.3).
 //
-// [guess] The forms below are not checked against v2.3.0: neither its source
-// nor a real answer was read for this code (docs/investigation/
-// m0-github-mcp-server.md records only the text of the refusal of a tool
-// outside the list). They are the fields of the GitHub REST objects (number,
-// title, state, html_url, labels, head and base with ref and
-// repo.full_name; reviews with state; the search result with total_count,
-// incomplete_results and items; the GraphQL list of issues with pageInfo;
-// the lists of the Actions API), and the form in which go-github quotes a
-// failed response. S1 checks them with read-only calls before any write; P6
-// changes this file only.
+// [read] The forms below are those of the source of v2.3.0 (its handlers in
+// pkg/github, and the types of google/go-github v92 that they marshal) for a
+// client of the protocol version that the harness sends (2025-06-18: a tool
+// answers with its own JSON as text). Each reader names its source. A form
+// that no source shows is not taken, not even next to the one that it does
+// show. What the source cannot tell (what GitHub itself answers) is marked
+// [not in the source].
 //
 // Every reader leans to "cannot be confirmed": a field that is missing, null,
 // of another type, or of a value that is not known makes the reader fail,
 // and the callers then stop, leave the item unrecovered, or leave the
-// creation unresolved. "None", "not created" and "recovered" are said only
-// on an answer that shows them.
+// creation unresolved. A missing field is read as "none" only where the
+// source drops the field of an empty value (omitempty). "None", "not
+// created" and "recovered" are said only on an answer that shows them.
 //
 // The readers return verdicts (matches, closed, labeled), numbers and fixed
-// classes. A string of an answer leaves this file only as a title, whose
-// marker the callers compare with the markers of the records (what they
-// keep and write is the marker of the record that it matched, never the
-// text of the answer), or as the cursor of the next page of a list.
+// classes; their errors are AnswerFailure, fixed words. A string of an answer
+// leaves this file only as a title, whose marker the callers compare with the
+// markers of the records (what they keep and write is the marker of the
+// record that it matched, never the text of the answer), or as the cursor of
+// the next page of a list.
 //
 // Every JSON answer is read by decodeJSON, which refuses what a reader could
 // take two ways: an object with the same key twice, two keys that differ only
@@ -44,14 +43,15 @@ import (
 
 // strictNames are the names of the fields that the readers read. An object
 // with a key that is one of them in another case is refused: the reader
-// would not see it, and a decoder that ignores case would.
+// would not see it, and a decoder that ignores case would. They are also the
+// only names that an AnswerFailure writes.
 var strictNames = []string{
 	"state", "labels", "name", "number", "html_url", "url", "title", "head",
 	"base", "ref", "repo", "full_name", "pageInfo", "hasNextPage",
 	"endCursor", "total_count", "incomplete_results", "items", "issues",
 	"tools", "nextCursor", "inputSchema", "properties", "enum", "id", "body",
 	"comments", "workflows", "workflow_runs", "path", "status", "jobs",
-	"artifacts",
+	"artifacts", "review_threads",
 }
 
 // decodeJSON reads text as one JSON value: objects as map[string]any, arrays
@@ -131,30 +131,48 @@ func decodeValue(dec *json.Decoder) (any, error) {
 	return nil, errUnreadable
 }
 
-// errUnreadable is the error of every reader: the answer does not have the
-// fields in the expected form. It quotes nothing of the answer.
+// errUnreadable is the error of an answer that does not have the fields in
+// the expected form, without a reason (see AnswerFailure for one with a
+// reason). It quotes nothing of the answer.
 var errUnreadable = errors.New("the answer does not have the expected fields")
 
 // toolErrorPattern is the one form of a tool error whose HTTP status the
-// harness reads [guess]: the message of the tool, then the request and the
-// response as go-github quotes them —
+// harness reads: the message of the tool, then the request and the response
+// as go-github quotes them —
 //
 //	failed to get pull request: GET https://api.github.com/repos/kiyohara/mcp-repo-relay-e2e/pulls/900007: 404 Not Found []
+//
+// [read] pkg/errors NewGitHubAPIErrorResponse ("<message>: <error>") and
+// go-github ErrorResponse.Error ("<method> <URL>: <status> <message>
+// <errors>"). The URL keeps its query, so the errors of a call with a page
+// (get_check_runs, the lists) have one: "...check-runs?page=1&per_page=30:
+// 403 ...". The messages start with "failed to" or "Failed to", and one has a
+// hyphen ("failed to list sub-issues").
 //
 // The whole text must have this form, the request must name the E2E
 // repository, and the list of field errors must be empty. A status quoted
 // anywhere else in a text is not read. The HTTP method is kept: "there is
 // no such item" is read only from a GET.
-var toolErrorPattern = regexp.MustCompile(`^[a-z][a-z ]{0,80}: (GET|POST|PATCH|PUT|DELETE) https://api\.github\.com/repos/` +
-	regexp.QuoteMeta(fullName) + `(/[A-Za-z0-9_./-]{0,200})?: ([1-5][0-9][0-9]) ([A-Za-z][A-Za-z .]{0,80}) \[\]$`)
+var toolErrorPattern = regexp.MustCompile(`^[Ff]ailed to [a-z][a-z -]{0,80}: (GET|POST|PATCH|PUT|DELETE) https://api\.github\.com/repos/` +
+	regexp.QuoteMeta(fullName) + `(/[A-Za-z0-9_./-]{0,200})?(\?[A-Za-z0-9_=&%.+-]{0,200})?: ([1-5][0-9][0-9]) ([A-Za-z][A-Za-z .]{0,80}) \[\]$`)
 
-// The messages of GitHub that the harness tells apart [guess]. A 403 is a
-// permission of the PAT only with permissionMessage; a 403 of a rate limit,
-// of an abuse limit, or of any other message is not.
+// The messages of GitHub that the harness tells apart [not in the source;
+// the run of 2026-12-22 showed notFoundMessage]. A 403 is a permission of the
+// PAT only with permissionMessage; a 403 of a rate limit, of an abuse limit,
+// or of any other message is not.
 const (
 	notFoundMessage   = "Not Found"
 	permissionMessage = "Resource not accessible by personal access token"
 )
+
+// artifactNotFound is the whole text of the tool error of
+// download_workflow_run_artifact on an artifact that is not there. [read]
+// downloadWorkflowArtifact (pkg/github/actions.go) and go-github
+// DownloadArtifact, which reads a redirect itself: any other status is
+// "unexpected status code: <status>", without the request. That GitHub
+// answers 404 is [not in the source]; another status is another text, and an
+// unexpected failure.
+const artifactNotFound = "failed to get artifact download URL: unexpected status code: 404 Not Found"
 
 // toolError is what the harness reads of a tool error of the fixed form.
 type toolError struct {
@@ -162,25 +180,29 @@ type toolError struct {
 	method string
 	// status is the HTTP status.
 	status int
-	// path is the path of the request below the repository ("/pulls/7").
-	path string
-	// notFound is a 404 with notFoundMessage on a GET; permission is a 403
-	// with permissionMessage.
+	// path is the path of the request below the repository ("/pulls/7"),
+	// and query is true when the request had a query.
+	path  string
+	query bool
+	// notFound is a 404 with notFoundMessage on a GET without a query (the
+	// get of one item); permission is a 403 with permissionMessage.
 	notFound   bool
 	permission bool
 }
 
 // readToolError reads the text of a tool error. ok is false when the text is
 // not of the fixed form: its status is then not known. The errors of the
-// tools that go through GraphQL (list_issues, for one) do not name a REST
-// request and are not of this form [guess]: they are never read as a 403 of
-// a permission or as "not there", and their rows are unexpected failures.
+// tools that go through GraphQL (list_issues, the labels, the reviews and
+// their comments, the draft, the state of an issue) name no request [read:
+// NewGitHubGraphQLErrorResponse], and neither do those of the searches name
+// the repository: they are never read as a 403 of a permission or as "not
+// there", and their rows are unexpected failures.
 func readToolError(text string) (toolError, bool) {
 	m := toolErrorPattern.FindStringSubmatch(text)
 	if m == nil {
 		return toolError{}, false
 	}
-	status, err := strconv.Atoi(m[3])
+	status, err := strconv.Atoi(m[4])
 	if err != nil {
 		return toolError{}, false
 	}
@@ -188,23 +210,24 @@ func readToolError(text string) (toolError, bool) {
 		method:     m[1],
 		status:     status,
 		path:       m[2],
-		notFound:   m[1] == "GET" && status == 404 && m[4] == notFoundMessage,
-		permission: status == 403 && m[4] == permissionMessage,
+		query:      m[3] != "",
+		notFound:   m[1] == "GET" && m[3] == "" && status == 404 && m[5] == notFoundMessage,
+		permission: status == 403 && m[5] == permissionMessage,
 	}, true
 }
 
 // isClearRefusal reports whether te refuses the creation of kind k in a way
-// that shows that nothing was made [guess, as the form]: the POST of the
-// creation itself (to /issues or /pulls of the E2E repository) answered with
-// the 403 of a missing permission of the PAT. Every other error (another
-// status, a 5xx or a timeout that may come after GitHub created the item, a
-// text of another form) leaves the creation unresolved (§3.5).
+// that shows that nothing was made: the POST of the creation itself (to
+// /issues or /pulls of the E2E repository) answered with the 403 of a missing
+// permission of the PAT. Every other error (another status, a 5xx or a
+// timeout that may come after GitHub created the item, a text of another
+// form) leaves the creation unresolved (§3.5).
 func isClearRefusal(k Kind, te toolError) bool {
 	path := "/issues"
 	if k == KindPull {
 		path = "/pulls"
 	}
-	return te.method == "POST" && te.path == path && te.permission
+	return te.method == "POST" && te.path == path && !te.query && te.permission
 }
 
 // mergeRefusal is the message of the refusal of merge_pull_request, a tool
@@ -223,41 +246,94 @@ func isMergeRefusal(r Reply) bool {
 }
 
 // parseObject reads text as a JSON object; null and every other value fail.
-func parseObject(text string) (map[string]any, bool) {
+func parseObject(text string) (map[string]any, error) {
 	v, ok := decodeJSON([]byte(text))
 	if !ok {
-		return nil, false
+		return nil, AnswerFailure{kind: failNotJSON}
 	}
 	obj, ok := v.(map[string]any)
-	return obj, ok
+	if !ok {
+		return nil, AnswerFailure{kind: failNotObject}
+	}
+	return obj, nil
 }
 
-// parseArray reads text as a JSON array; null and every other value fail.
-func parseArray(text string) ([]any, bool) {
+// parseArray reads text as a JSON array of objects; null and every other
+// value fail.
+func parseArray(text string) ([]map[string]any, error) {
 	v, ok := decodeJSON([]byte(text))
 	if !ok {
-		return nil, false
+		return nil, AnswerFailure{kind: failNotJSON}
 	}
-	list, ok := v.([]any)
-	return list, ok
-}
-
-// objects returns the elements of v when v is an array of objects; null, a
-// missing field and any other element fail.
-func objects(v any) ([]map[string]any, bool) {
 	list, ok := v.([]any)
 	if !ok {
-		return nil, false
+		return nil, AnswerFailure{kind: failNotArray}
 	}
+	return objects(list)
+}
+
+// objects returns the elements of list, which must all be objects.
+func objects(list []any) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(list))
 	for _, e := range list {
 		obj, ok := e.(map[string]any)
-		if !ok || obj == nil {
-			return nil, false
+		if !ok {
+			return nil, AnswerFailure{kind: failItem}
 		}
 		out = append(out, obj)
 	}
-	return out, true
+	return out, nil
+}
+
+// fieldOf returns obj[key], which must be there and of the JSON type T.
+func fieldOf[T any](obj map[string]any, key string) (T, error) {
+	var zero T
+	v, has := obj[key]
+	if !has {
+		return zero, missing(key)
+	}
+	t, ok := v.(T)
+	if !ok {
+		return zero, badType(key, v)
+	}
+	return t, nil
+}
+
+func stringField(obj map[string]any, key string) (string, error) { return fieldOf[string](obj, key) }
+
+func objectField(obj map[string]any, key string) (map[string]any, error) {
+	return fieldOf[map[string]any](obj, key)
+}
+
+// listField returns obj[key], a list of objects.
+func listField(obj map[string]any, key string) ([]map[string]any, error) {
+	list, err := fieldOf[[]any](obj, key)
+	if err != nil {
+		return nil, err
+	}
+	return objects(list)
+}
+
+// omittedList returns obj[key], a list of objects that the source drops when
+// it is empty (omitempty). A missing list is an empty one only when
+// total_count is there and 0; null is not, and neither is an empty list, which
+// the source never writes.
+func omittedList(obj map[string]any, key string) ([]map[string]any, error) {
+	if _, has := obj[key]; has {
+		list, err := listField(obj, key)
+		if err == nil && len(list) == 0 {
+			return nil, badValue(key)
+		}
+		return list, err
+	}
+	total, has := obj["total_count"]
+	if !has {
+		return nil, missing(key)
+	}
+	if n, ok := integer(total); !ok || n != 0 {
+		return nil, AnswerFailure{kind: failCount}
+	}
+	return nil, nil
 }
 
 // itemView is what the harness reads of the answer of issue_read get or
@@ -267,9 +343,7 @@ type itemView struct {
 	title string
 	// closed is true when the state is closed.
 	closed bool
-	// labels tells whether the answer lists the labels, and labeled whether
-	// Label is one of them.
-	labels  bool
+	// labeled is true when Label is one of the labels.
 	labeled bool
 }
 
@@ -279,105 +353,129 @@ type itemView struct {
 // the kind is right), and, for a pull request, the head and the base are
 // both in the E2E repository with the refs HeadBranch and BaseBranch (not a
 // head of the same name in a fork). The state must be open or closed.
+//
+// [read] pkg/github/minimal_types.go MinimalIssue and MinimalPullRequest.
 func readItem(it Item, text string) (itemView, error) {
-	obj, ok := parseObject(text)
-	if !ok {
-		return itemView{}, errUnreadable
+	obj, err := parseObject(text)
+	if err != nil {
+		return itemView{}, err
 	}
-	if n, ok := intField(obj, "number"); !ok || n != it.Number {
-		return itemView{}, errUnreadable
+	n, err := intField(obj, "number")
+	if err != nil {
+		return itemView{}, err
 	}
-	if u, ok := obj["html_url"].(string); !ok || u != htmlURL(it) {
-		return itemView{}, errUnreadable
+	if n != it.Number {
+		return itemView{}, badValue("number")
+	}
+	u, err := stringField(obj, "html_url")
+	if err != nil {
+		return itemView{}, err
+	}
+	if u != htmlURL(it) {
+		return itemView{}, badValue("html_url")
 	}
 	if it.Kind == KindPull {
-		if !refInRepo(obj["head"], HeadBranch) || !refInRepo(obj["base"], BaseBranch) {
-			return itemView{}, errUnreadable
+		if err := refInRepo(obj, "head", HeadBranch); err != nil {
+			return itemView{}, err
+		}
+		if err := refInRepo(obj, "base", BaseBranch); err != nil {
+			return itemView{}, err
 		}
 	}
-	title, ok := obj["title"].(string)
-	if !ok {
-		return itemView{}, errUnreadable
+	var v itemView
+	if v.title, err = stringField(obj, "title"); err != nil {
+		return itemView{}, err
 	}
-	v := itemView{title: title}
-	switch state, _ := obj["state"].(string); strings.ToLower(state) {
+	state, err := stringField(obj, "state")
+	if err != nil {
+		return itemView{}, err
+	}
+	switch state {
 	case "open":
 	case "closed":
 		v.closed = true
 	default:
-		return itemView{}, errUnreadable
+		return itemView{}, badValue("state")
 	}
-	if raw, ok := obj["labels"]; ok {
-		has, err := hasLabel(raw)
-		if err != nil {
-			return itemView{}, err
-		}
-		v.labels, v.labeled = true, has
+	if v.labeled, err = hasLabelName(obj); err != nil {
+		return itemView{}, err
 	}
 	return v, nil
 }
 
-// refInRepo reports whether v is an object {"ref": ref, "repo": {"full_name":
-// Owner/Repo}}.
-func refInRepo(v any, ref string) bool {
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return false
+// refInRepo checks that obj[side] is an object {"ref": ref, "repo":
+// {"full_name": Owner/Repo}}.
+func refInRepo(obj map[string]any, side, ref string) error {
+	branch, err := objectField(obj, side)
+	if err != nil {
+		return err
 	}
-	if r, ok := obj["ref"].(string); !ok || r != ref {
-		return false
+	r, err := stringField(branch, "ref")
+	if err != nil {
+		return err
 	}
-	repo, ok := obj["repo"].(map[string]any)
-	if !ok {
-		return false
+	if r != ref {
+		return badValue("ref")
 	}
-	name, ok := repo["full_name"].(string)
-	return ok && name == fullName
+	repo, err := objectField(branch, "repo")
+	if err != nil {
+		return err
+	}
+	name, err := stringField(repo, "full_name")
+	if err != nil {
+		return err
+	}
+	if name != fullName {
+		return badValue("full_name")
+	}
+	return nil
 }
 
-// hasLabel reads a list of labels, of names or of objects with a name, and
-// reports whether Label is one of them. null fails.
-func hasLabel(raw any) (bool, error) {
-	list, ok := raw.([]any)
-	if !ok {
-		return false, errUnreadable
+// hasLabelName reports whether Label is one of the labels of obj, an issue or
+// a pull request. [read] MinimalIssue and MinimalPullRequest: "labels" is a
+// list of names, dropped when there is none (omitempty), so a missing field
+// is no label; null and a list of anything else fail.
+func hasLabelName(obj map[string]any) (bool, error) {
+	if _, has := obj["labels"]; !has {
+		return false, nil
 	}
-	has := false
+	list, err := fieldOf[[]any](obj, "labels")
+	if err != nil {
+		return false, err
+	}
+	found := false
 	for _, e := range list {
-		var name string
-		switch l := e.(type) {
-		case string:
-			name = l
-		case map[string]any:
-			n, ok := l["name"].(string)
-			if !ok {
-				return false, errUnreadable
-			}
-			name = n
-		default:
-			return false, errUnreadable
+		name, ok := e.(string)
+		if !ok {
+			return false, AnswerFailure{kind: failItem}
 		}
-		if name == Label {
-			has = true
-		}
+		found = found || name == Label
 	}
-	return has, nil
+	return found, nil
 }
 
-// readLabels reads the answer of issue_read get_labels: a list of labels, or
-// an object with the list in "labels".
+// readLabels reads the answer of issue_read get_labels and reports whether
+// Label is one of the labels: {"labels": [{"name": s}...]}. [read]
+// GetIssueLabels (pkg/github/issues.go): always an object with the list, []
+// when there is none.
 func readLabels(text string) (bool, error) {
-	raw, ok := decodeJSON([]byte(text))
-	if !ok {
-		return false, errUnreadable
+	obj, err := parseObject(text)
+	if err != nil {
+		return false, err
 	}
-	if obj, ok := raw.(map[string]any); ok {
-		raw, ok = obj["labels"]
-		if !ok {
-			return false, errUnreadable
+	list, err := listField(obj, "labels")
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, l := range list {
+		name, err := stringField(l, "name")
+		if err != nil {
+			return false, err
 		}
+		found = found || name == Label
 	}
-	return hasLabel(raw)
+	return found, nil
 }
 
 // reviewStates are the states of a review that the harness knows; any other
@@ -385,89 +483,91 @@ func readLabels(text string) (bool, error) {
 var reviewStates = []string{"PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
 
 // readReviewPage reads a page of pull_request_read get_reviews, a list of
-// reviews, and returns how many it has and how many are PENDING.
+// reviews ([read] MinimalPullRequestReview; [] when there is none), and
+// returns how many it has and how many are PENDING.
 func readReviewPage(text string) (reviews, pending int, err error) {
-	list, ok := parseArray(text)
-	if !ok {
-		return 0, 0, errUnreadable
+	list, err := parseArray(text)
+	if err != nil {
+		return 0, 0, err
 	}
-	objs, ok := objects(list)
-	if !ok {
-		return 0, 0, errUnreadable
-	}
-	for _, r := range objs {
-		state, ok := r["state"].(string)
-		if !ok || !containsString(reviewStates, state) {
-			return 0, 0, errUnreadable
+	for _, r := range list {
+		state, err := stringField(r, "state")
+		if err != nil {
+			return 0, 0, err
+		}
+		if !containsString(reviewStates, state) {
+			return 0, 0, badValue("state")
 		}
 		if state == "PENDING" {
 			pending++
 		}
 	}
-	return len(objs), pending, nil
+	return len(list), pending, nil
 }
 
 // readCreated reads the answer of issue_write create or create_pull_request
-// and returns the number of the new item. The answer's url (or html_url)
-// must be one of the E2E repository, of the kind k; anything else is
-// unreadable (the caller then looks for the item by its marker).
+// and returns the number of the new item. [read] MinimalResponse: {"id": s,
+// "url": s}, where url is the html_url of the item (the id is not its
+// number). The url must be one of the E2E repository, of the kind k; anything
+// else is unreadable (the caller then looks for the item by its marker).
 func readCreated(k Kind, text string) (int, error) {
-	obj, ok := parseObject(text)
+	obj, err := parseObject(text)
+	if err != nil {
+		return 0, err
+	}
+	u, err := stringField(obj, "url")
+	if err != nil {
+		return 0, err
+	}
+	part := "issues/"
+	if k == KindPull {
+		part = "pull/"
+	}
+	rest, ok := strings.CutPrefix(u, htmlBase+part)
 	if !ok {
-		return 0, errUnreadable
+		return 0, badValue("url")
 	}
-	for _, field := range []string{"html_url", "url"} {
-		u, ok := obj[field].(string)
-		if !ok {
-			continue
-		}
-		part := "issues/"
-		if k == KindPull {
-			part = "pull/"
-		}
-		rest, ok := strings.CutPrefix(u, htmlBase+part)
-		if !ok {
-			return 0, errUnreadable
-		}
-		n, err := strconv.Atoi(rest)
-		if err != nil || n <= 0 || strconv.Itoa(n) != rest {
-			return 0, errUnreadable
-		}
-		return n, nil
+	n, err := strconv.Atoi(rest)
+	if err != nil || n <= 0 || strconv.Itoa(n) != rest {
+		return 0, badValue("url")
 	}
-	return 0, errUnreadable
+	return n, nil
 }
 
 // readIssueList reads a page of list_issues: {"issues": [{"number": n}...],
-// "pageInfo": {"hasNextPage": bool, "endCursor": string}}.
+// "pageInfo": {"hasNextPage": bool, "endCursor": string}}. [read]
+// MinimalIssuesResponse: issues is [] when there is none.
 func readIssueList(text string) (numbers []int, next string, more bool, err error) {
-	obj, ok := parseObject(text)
-	if !ok {
-		return nil, "", false, errUnreadable
+	obj, err := parseObject(text)
+	if err != nil {
+		return nil, "", false, err
 	}
-	list, ok := objects(obj["issues"])
-	if !ok {
-		return nil, "", false, errUnreadable
+	list, err := listField(obj, "issues")
+	if err != nil {
+		return nil, "", false, err
 	}
 	for _, item := range list {
-		n, ok := intField(item, "number")
-		if !ok || n <= 0 {
-			return nil, "", false, errUnreadable
+		n, err := numberField(item)
+		if err != nil {
+			return nil, "", false, err
 		}
 		numbers = append(numbers, n)
 	}
-	page, ok := obj["pageInfo"].(map[string]any)
-	if !ok {
-		return nil, "", false, errUnreadable
+	page, err := objectField(obj, "pageInfo")
+	if err != nil {
+		return nil, "", false, err
 	}
-	more, ok = page["hasNextPage"].(bool)
-	if !ok {
-		return nil, "", false, errUnreadable
+	more, err = fieldOf[bool](page, "hasNextPage")
+	if err != nil {
+		return nil, "", false, err
 	}
 	if more {
-		next, ok = page["endCursor"].(string)
-		if !ok || next == "" {
-			return nil, "", false, errUnreadable
+		next, err = stringField(page, "endCursor")
+		if err != nil {
+			return nil, "", false, err
+		}
+		if next == "" {
+			return nil, "", false, badValue("endCursor")
 		}
 	}
 	return numbers, next, more, nil
@@ -482,39 +582,34 @@ type listedPull struct {
 }
 
 // readPullList reads a page of list_pull_requests: a list of pull requests
-// with number, title, head.ref and labels (all required).
+// with number, title, head.ref and labels (hasLabelName). [read]
+// ListPullRequests (pkg/github/pullrequests.go): a list of
+// MinimalPullRequest, [] when there is none.
 func readPullList(text string) ([]listedPull, error) {
-	list, ok := parseArray(text)
-	if !ok {
-		return nil, errUnreadable
+	list, err := parseArray(text)
+	if err != nil {
+		return nil, err
 	}
-	objs, ok := objects(list)
-	if !ok {
-		return nil, errUnreadable
-	}
-	out := make([]listedPull, 0, len(objs))
-	for _, p := range objs {
-		n, ok := intField(p, "number")
-		if !ok || n <= 0 {
-			return nil, errUnreadable
+	out := make([]listedPull, 0, len(list))
+	for _, p := range list {
+		var l listedPull
+		if l.number, err = numberField(p); err != nil {
+			return nil, err
 		}
-		title, ok := p["title"].(string)
-		if !ok {
-			return nil, errUnreadable
+		if l.title, err = stringField(p, "title"); err != nil {
+			return nil, err
 		}
-		head, ok := p["head"].(map[string]any)
-		if !ok {
-			return nil, errUnreadable
-		}
-		ref, ok := head["ref"].(string)
-		if !ok {
-			return nil, errUnreadable
-		}
-		labeled, err := hasLabel(p["labels"])
+		head, err := objectField(p, "head")
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, listedPull{number: n, title: title, headRef: ref, labeled: labeled})
+		if l.headRef, err = stringField(head, "ref"); err != nil {
+			return nil, err
+		}
+		if l.labeled, err = hasLabelName(p); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
 	}
 	return out, nil
 }
@@ -525,35 +620,51 @@ type searchHit struct {
 	title  string
 }
 
-// readSearch reads a complete search result: {"total_count": n,
+// readSearch reads a complete search result of the kind k: {"total_count": n,
 // "incomplete_results": false, "items": [{"number": n, "title": s}...]}. It
 // fails when incomplete_results is not false, and when total_count is not
 // the number of the items of the page (the result is not all there).
-func readSearch(text string) ([]searchHit, error) {
-	obj, ok := parseObject(text)
-	if !ok {
-		return nil, errUnreadable
+//
+// [read] The two tools marshal different types. search_issues always has
+// items, [] when nothing is found (SearchIssuesResponse, pkg/github/
+// issues.go). search_pull_requests marshals go-github's IssuesSearchResult,
+// which drops an empty items (searchHandler, pkg/github/search_utils.go).
+func readSearch(k Kind, text string) ([]searchHit, error) {
+	obj, err := parseObject(text)
+	if err != nil {
+		return nil, err
 	}
-	total, ok := intField(obj, "total_count")
-	if !ok || total < 0 {
-		return nil, errUnreadable
+	total, err := intField(obj, "total_count")
+	if err != nil {
+		return nil, err
 	}
-	if inc, ok := obj["incomplete_results"].(bool); !ok || inc {
-		return nil, errUnreadable
+	inc, err := fieldOf[bool](obj, "incomplete_results")
+	if err != nil {
+		return nil, err
 	}
-	list, ok := objects(obj["items"])
-	if !ok || total != len(list) {
-		return nil, errUnreadable
+	if inc {
+		return nil, badValue("incomplete_results")
+	}
+	read := listField
+	if k == KindPull {
+		read = omittedList
+	}
+	list, err := read(obj, "items")
+	if err != nil {
+		return nil, err
+	}
+	if total != len(list) {
+		return nil, AnswerFailure{kind: failCount}
 	}
 	out := make([]searchHit, 0, len(list))
 	for _, item := range list {
-		n, ok := intField(item, "number")
-		if !ok || n <= 0 {
-			return nil, errUnreadable
+		n, err := numberField(item)
+		if err != nil {
+			return nil, err
 		}
-		title, ok := item["title"].(string)
-		if !ok {
-			return nil, errUnreadable
+		title, err := stringField(item, "title")
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, searchHit{number: n, title: title})
 	}
@@ -580,106 +691,166 @@ type WorkflowRun struct {
 	Completed bool
 }
 
-// readWorkflows reads list_workflows: {"workflows": [{"id": n, "path":
-// s}...]}.
+// readWorkflows reads list_workflows: {"total_count": n, "workflows": [{"id":
+// n, "path": s}...]}. [read] listWorkflows (pkg/github/actions.go) marshals
+// go-github's Workflows, which drops an empty list.
 func readWorkflows(text string) ([]Workflow, error) {
-	objs, err := listField(text, "workflows")
+	obj, err := parseObject(text)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Workflow, 0, len(objs))
-	for _, w := range objs {
-		id, ok := idField(w, "id")
-		path, pok := w["path"].(string)
-		if !ok || !pok {
-			return nil, errUnreadable
+	list, err := omittedList(obj, "workflows")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Workflow, 0, len(list))
+	for _, w := range list {
+		id, err := idField(w, "id")
+		if err != nil {
+			return nil, err
+		}
+		path, err := stringField(w, "path")
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, Workflow{ID: id, E2ECI: path == e2eWorkflowFile})
 	}
 	return out, nil
 }
 
-// readWorkflowRuns reads list_workflow_runs: {"workflow_runs": [{"id": n,
-// "status": s}...]}.
+// readWorkflowRuns reads list_workflow_runs: {"total_count": n,
+// "workflow_runs": [{"id": n, "status": s}...]}. [read] listWorkflowRuns
+// (pkg/github/actions.go): the list is always there.
 func readWorkflowRuns(text string) ([]WorkflowRun, error) {
-	objs, err := listField(text, "workflow_runs")
+	obj, err := parseObject(text)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]WorkflowRun, 0, len(objs))
-	for _, r := range objs {
-		id, ok := idField(r, "id")
-		status, sok := r["status"].(string)
-		if !ok || !sok || status == "" {
-			return nil, errUnreadable
+	list, err := listField(obj, "workflow_runs")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]WorkflowRun, 0, len(list))
+	for _, r := range list {
+		id, err := idField(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		status, err := stringField(r, "status")
+		if err != nil {
+			return nil, err
+		}
+		if status == "" {
+			return nil, badValue("status")
 		}
 		out = append(out, WorkflowRun{ID: id, Completed: status == "completed"})
 	}
 	return out, nil
 }
 
-// readIDs reads a list of objects with an id under key (list_workflow_jobs:
-// "jobs"; list_workflow_run_artifacts: "artifacts").
-func readIDs(text, key string) ([]int64, error) {
-	objs, err := listField(text, key)
+// readJobs reads the ids of list_workflow_jobs: {"jobs": {"total_count": n,
+// "jobs": [{"id": n}...]}}. [read] listWorkflowJobs (pkg/github/actions.go)
+// puts the list, with its count, under a second "jobs"; it is always there.
+func readJobs(text string) ([]int64, error) {
+	obj, err := parseObject(text)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]int64, 0, len(objs))
-	for _, o := range objs {
-		id, ok := idField(o, "id")
-		if !ok {
-			return nil, errUnreadable
+	jobs, err := objectField(obj, "jobs")
+	if err != nil {
+		return nil, err
+	}
+	list, err := listField(jobs, "jobs")
+	if err != nil {
+		return nil, err
+	}
+	return ids(list)
+}
+
+// readArtifacts reads the ids of list_workflow_run_artifacts:
+// {"total_count": n, "artifacts": [{"id": n}...]}. [read]
+// listWorkflowArtifacts (pkg/github/actions.go) marshals go-github's
+// ArtifactList, which drops an empty list: a run without artifacts is
+// {"total_count": 0}.
+func readArtifacts(text string) ([]int64, error) {
+	obj, err := parseObject(text)
+	if err != nil {
+		return nil, err
+	}
+	list, err := omittedList(obj, "artifacts")
+	if err != nil {
+		return nil, err
+	}
+	return ids(list)
+}
+
+// ids returns the ids of the objects of list.
+func ids(list []map[string]any) ([]int64, error) {
+	out := make([]int64, 0, len(list))
+	for _, o := range list {
+		id, err := idField(o, "id")
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, id)
 	}
 	return out, nil
 }
 
-// readReviewCommentID reads pull_request_read get_review_comments and
+// readReviewCommentID reads pull_request_read get_review_comments of it and
 // returns the id of the one comment whose body is body (the comment of row
-// 17): a list of comments with id and body, or an object with the list in
-// "comments". No comment, or more than one, is unreadable.
-func readReviewCommentID(text, body string) (int64, error) {
-	raw, ok := decodeJSON([]byte(text))
-	if !ok {
-		return 0, errUnreadable
+// 17): {"review_threads": [{"comments": [{"body": s, "html_url": s}...]}...]}.
+// No comment, or more than one, is unreadable.
+//
+// [read] MinimalReviewThreadsResponse (pkg/github/minimal_types.go): the
+// comments are below their threads and have no numeric id. The schema of
+// add_reply_to_pull_request_comment tells to take it from the anchor of the
+// URL, "#discussion_r<number>"; that the html_url is exactly the one of the
+// pull request and that anchor is [not in the source], and another URL is
+// unreadable.
+func readReviewCommentID(it Item, text, body string) (int64, error) {
+	obj, err := parseObject(text)
+	if err != nil {
+		return 0, err
 	}
-	if obj, ok := raw.(map[string]any); ok {
-		raw = obj["comments"]
-	}
-	objs, ok := objects(raw)
-	if !ok {
-		return 0, errUnreadable
+	threads, err := listField(obj, "review_threads")
+	if err != nil {
+		return 0, err
 	}
 	var found []int64
-	for _, c := range objs {
-		id, ok := idField(c, "id")
-		b, bok := c["body"].(string)
-		if !ok || !bok {
-			return 0, errUnreadable
+	for _, th := range threads {
+		comments, err := listField(th, "comments")
+		if err != nil {
+			return 0, err
 		}
-		if b == body {
+		for _, c := range comments {
+			// An empty body is dropped (omitempty): not the comment.
+			if _, has := c["body"]; !has {
+				continue
+			}
+			b, err := stringField(c, "body")
+			if err != nil {
+				return 0, err
+			}
+			if b != body {
+				continue
+			}
+			u, err := stringField(c, "html_url")
+			if err != nil {
+				return 0, err
+			}
+			anchor, ok := strings.CutPrefix(u, htmlURL(it)+"#discussion_r")
+			id, isInt := integer(json.Number(anchor))
+			if !ok || !isInt || id <= 0 {
+				return 0, badValue("html_url")
+			}
 			found = append(found, id)
 		}
 	}
 	if len(found) != 1 {
-		return 0, errUnreadable
+		return 0, AnswerFailure{kind: failNoMatch}
 	}
 	return found[0], nil
-}
-
-// listField reads an object with a list of objects under key.
-func listField(text, key string) ([]map[string]any, error) {
-	obj, ok := parseObject(text)
-	if !ok {
-		return nil, errUnreadable
-	}
-	objs, ok := objects(obj[key])
-	if !ok {
-		return nil, errUnreadable
-	}
-	return objs, nil
 }
 
 // integerPattern is a JSON number written as an integer: no fraction, no
@@ -698,18 +869,41 @@ func integer(v any) (int64, bool) {
 }
 
 // intField returns obj[key] when it is a JSON number written as an integer.
-func intField(obj map[string]any, key string) (int, bool) {
-	i, ok := integer(obj[key])
-	return int(i), ok
+func intField(obj map[string]any, key string) (int, error) {
+	n, err := fieldOf[json.Number](obj, key)
+	if err != nil {
+		return 0, err
+	}
+	i, ok := integer(n)
+	if !ok {
+		return 0, badValue(key)
+	}
+	return int(i), nil
+}
+
+// numberField returns the number of obj, an issue or a pull request.
+func numberField(obj map[string]any) (int, error) {
+	n, err := intField(obj, "number")
+	if err != nil {
+		return 0, err
+	}
+	if n <= 0 {
+		return 0, badValue("number")
+	}
+	return n, nil
 }
 
 // idField returns obj[key] when it is a positive JSON integer.
-func idField(obj map[string]any, key string) (int64, bool) {
-	i, ok := integer(obj[key])
-	if !ok || i <= 0 {
-		return 0, false
+func idField(obj map[string]any, key string) (int64, error) {
+	n, err := fieldOf[json.Number](obj, key)
+	if err != nil {
+		return 0, err
 	}
-	return i, true
+	i, ok := integer(n)
+	if !ok || i <= 0 {
+		return 0, badValue(key)
+	}
+	return i, nil
 }
 
 func containsString(list []string, s string) bool {

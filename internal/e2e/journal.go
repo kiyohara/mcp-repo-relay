@@ -559,8 +559,13 @@ const summaryHeader = "row\ttool\tmethod\tpurpose\tresult\thttp_status\tduration
 
 // summaryLine returns the line of r. Every field is a constant of the table,
 // a fixed word or a number; a status that is not three digits from 100 to
-// 599 is written as none.
+// 599 is written as none. The reason is the one of a call that was not made,
+// or the fixed words of the failure of an unexpected one (AnswerFailure).
 func summaryLine(r RowResult) string {
+	reason := r.Reason.String()
+	if r.Outcome == OutcomeUnexpected {
+		reason = r.Failure.String()
+	}
 	status := "none"
 	if r.Status != StatusNone && validStatus(r.Status) {
 		status = strconv.Itoa(r.Status)
@@ -570,7 +575,7 @@ func summaryLine(r RowResult) string {
 		ms = 0
 	}
 	return fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
-		r.Step.Row(), r.Step.Tool(), r.Step.Method(), r.Purpose, r.Outcome, status, ms, r.Reason)
+		r.Step.Row(), r.Step.Tool(), r.Step.Method(), r.Purpose, r.Outcome, status, ms, reason)
 }
 
 // isNotExist reports whether err is a missing file.

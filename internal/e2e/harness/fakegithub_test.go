@@ -291,6 +291,28 @@ func knownCall(c fakeCall) bool {
 
 func notFound(path string) e2e.Reply { return ghError("get resource", path, 404, notFoundMessage) }
 
+// The errors that name no request: get_labels on a number that is not an
+// issue, and the download of a missing artifact.
+var (
+	noIssue    = e2e.Reply{HasResult: true, IsError: true, Text: "Failed to get issue labels: Could not resolve to an Issue"}
+	noArtifact = e2e.Reply{HasResult: true, IsError: true, Text: "failed to get artifact download URL: unexpected status code: 404 Not Found"}
+)
+
+// reviewTexts are the answers of pull_request_review_write, by method.
+var reviewTexts = map[string]string{
+	"create":         "pending pull request created",
+	"submit_pending": "pending pull request review successfully submitted",
+	"delete_pending": "pending pull request review successfully deleted",
+}
+
+// text is an answer that is a fixed text, not JSON.
+func text(s string) e2e.Reply { return e2e.Reply{HasResult: true, Text: s} }
+
+// minimal is the answer of a creation or an update.
+func minimal(url string) e2e.Reply {
+	return ok(map[string]any{"id": "3000000001", "url": url})
+}
+
 func ok(v any) e2e.Reply {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -380,7 +402,7 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		if more {
 			cursor = "c" + strconv.Itoa(end)
 		}
-		return ok(map[string]any{"issues": list, "pageInfo": map[string]any{"hasNextPage": more, "endCursor": cursor}})
+		return ok(map[string]any{"issues": list, "totalCount": len(all), "pageInfo": map[string]any{"hasNextPage": more, "hasPreviousPage": start > 0, "startCursor": "", "endCursor": cursor}})
 	case "list_pull_requests":
 		var all []map[string]any
 		base, hasBase := c.args[argBase].(string)
@@ -406,7 +428,11 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 				all = append(all, map[string]any{"number": it.number, "title": it.title})
 			}
 		}
-		return ok(map[string]any{"total_count": len(all), "incomplete_results": false, "items": page(c.args, all)})
+		res := map[string]any{"total_count": len(all), "incomplete_results": false, "items": page(c.args, all)}
+		if k == e2e.KindPull && len(page(c.args, all)) == 0 {
+			delete(res, "items")
+		}
+		return ok(res)
 	case "issue_read":
 		n := number(c.args, issueNumberArg)
 		it := f.anyKind(n)
@@ -417,7 +443,10 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		case "get":
 			return ok(itemJSON(it))
 		case "get_labels":
-			return ok(labelList(it.labels))
+			if it.kind == e2e.KindPull {
+				return noIssue
+			}
+			return ok(map[string]any{"labels": labelList(it.labels), "totalCount": len(it.labels)})
 		}
 		return ok(map[string]any{})
 	case "pull_request_read":
@@ -439,18 +468,20 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 			}
 			return ok(page(c.args, reviews))
 		case "get_review_comments":
-			list := []map[string]any{}
+			threads := []map[string]any{}
 			for _, cm := range it.comments {
-				list = append(list, map[string]any{"id": cm.id, "body": cm.body})
+				id := strconv.FormatInt(cm.id, 10)
+				threads = append(threads, map[string]any{"id": "PRRT_" + id, "is_resolved": false, "is_outdated": false, "is_collapsed": false, "total_count": 1,
+					"comments": []map[string]any{{"body": cm.body, "path": "fixture.txt", "line": 1, "html_url": htmlURL(e2e.KindPull, it.number) + "#discussion_r" + id}}})
 			}
-			return ok(list)
+			return ok(map[string]any{"review_threads": threads, "totalCount": len(threads), "pageInfo": map[string]any{"hasNextPage": false}})
 		}
 		return ok(map[string]any{})
 	case "issue_write":
 		switch c.method() {
 		case "create":
 			it := f.addLocked(&fakeItem{kind: e2e.KindIssue, title: str(c.args[argTitle]), body: str(c.args[argBody]), labels: strs(c.args[argLabels])})
-			return ok(map[string]any{"id": "x", "url": htmlURL(e2e.KindIssue, it.number)})
+			return minimal(htmlURL(e2e.KindIssue, it.number))
 		case "update":
 			n := number(c.args, issueNumberArg)
 			it := f.anyKind(n)
@@ -469,13 +500,13 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 			if c.args[argState] == stateClosed {
 				it.closed = true
 			}
-			return ok(map[string]any{"id": "x", "url": htmlURL(it.kind, it.number)})
+			return minimal(htmlURL(it.kind, it.number))
 		}
 		return unknownCall
 	case "create_pull_request":
 		it := f.addLocked(&fakeItem{kind: e2e.KindPull, title: str(c.args[argTitle]), body: str(c.args[argBody]),
 			headRepo: fullName, headRef: str(c.args[argHead]), baseRepo: fullName, baseRef: str(c.args[argBase])})
-		return ok(map[string]any{"id": "x", "url": htmlURL(e2e.KindPull, it.number)})
+		return minimal(htmlURL(e2e.KindPull, it.number))
 	case "update_pull_request":
 		n := number(c.args, pullNumberArg)
 		it := f.items[e2e.Item{Kind: e2e.KindPull, Number: n}]
@@ -494,7 +525,7 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		if c.args[argState] == stateClosed {
 			it.closed = true
 		}
-		return ok(map[string]any{"url": htmlURL(e2e.KindPull, it.number)})
+		return minimal(htmlURL(e2e.KindPull, it.number))
 	case "pull_request_review_write":
 		n := number(c.args, pullNumberArg)
 		it := f.items[e2e.Item{Kind: e2e.KindPull, Number: n}]
@@ -513,7 +544,7 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		case "delete_pending":
 			it.pending = 0
 		}
-		return ok(map[string]any{})
+		return text(reviewTexts[c.method()])
 	case "add_issue_comment":
 		n := number(c.args, issueNumberArg)
 		if f.anyKind(n) == nil {
@@ -528,7 +559,7 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		}
 		f.commentID++
 		it.comments = append(it.comments, fakeComment{id: f.commentID, body: str(c.args[argBody])})
-		return ok(map[string]any{})
+		return text("pull request review comment successfully added to pending review")
 	case "add_reply_to_pull_request_comment":
 		n := number(c.args, pullNumberArg)
 		it := f.items[e2e.Item{Kind: e2e.KindPull, Number: n}]
@@ -536,21 +567,21 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		if it == nil || !slices.ContainsFunc(it.comments, func(cm fakeComment) bool { return cm.id == id }) {
 			return notFound("/pulls/" + strconv.Itoa(n) + "/comments")
 		}
-		return ok(map[string]any{})
+		return minimal(htmlURL(e2e.KindPull, n) + "#discussion_r" + strconv.FormatInt(id+1, 10))
 	case "actions_list":
 		switch c.method() {
 		case "list_workflows":
-			return ok(map[string]any{"workflows": []map[string]any{{"id": 11, "path": e2eWorkflowFile}, {"id": 12, "path": ".github/workflows/other.yml"}}})
+			return ok(map[string]any{"total_count": 2, "workflows": []map[string]any{{"id": 11, "path": e2eWorkflowFile}, {"id": 12, "path": ".github/workflows/other.yml"}}})
 		case "list_workflow_runs":
-			return ok(map[string]any{"workflow_runs": []map[string]any{{"id": 21, "status": "completed"}, {"id": 22, "status": "in_progress"}}})
+			return ok(map[string]any{"total_count": 2, "workflow_runs": []map[string]any{{"id": 21, "status": "completed"}, {"id": 22, "status": "in_progress"}}})
 		case "list_workflow_jobs":
-			return ok(map[string]any{"jobs": []map[string]any{{"id": 31}}})
+			return ok(map[string]any{"jobs": map[string]any{"total_count": 1, "jobs": []map[string]any{{"id": 31}}}})
 		case "list_workflow_run_artifacts":
-			return ok(map[string]any{"artifacts": []map[string]any{}})
+			return ok(map[string]any{"total_count": 0})
 		}
 	case "actions_get":
 		if c.method() == "download_workflow_run_artifact" {
-			return notFound("/actions/artifacts/" + str(c.args[argResourceID]))
+			return noArtifact
 		}
 		return ok(map[string]any{"id": 1})
 	case "get_job_logs":
@@ -603,8 +634,10 @@ func itemJSON(it *fakeItem) map[string]any {
 		"title":    it.title,
 		"body":     it.body + " ",
 		"state":    state,
-		"labels":   labelList(it.labels),
 		"html_url": htmlURL(it.kind, it.number),
+	}
+	if len(it.labels) > 0 {
+		m["labels"] = it.labels
 	}
 	if it.kind == e2e.KindPull {
 		m["head"] = map[string]any{"ref": it.headRef, "repo": map[string]any{"full_name": it.headRepo}}
@@ -615,13 +648,16 @@ func itemJSON(it *fakeItem) map[string]any {
 }
 
 func pullJSON(it *fakeItem) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"number": it.number,
 		"title":  it.title,
-		"labels": labelList(it.labels),
 		"head":   map[string]any{"ref": it.headRef, "repo": map[string]any{"full_name": it.headRepo}},
 		"base":   map[string]any{"ref": it.baseRef, "repo": map[string]any{"full_name": it.baseRepo}},
 	}
+	if len(it.labels) > 0 {
+		m["labels"] = it.labels
+	}
+	return m
 }
 
 func labelList(labels []string) []map[string]any {

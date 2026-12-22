@@ -345,11 +345,11 @@ func TestSweepListsUnreadable(t *testing.T) {
 	}{
 		{"pulls of another form", "list_pull_requests", func(fakeCall) Reply { return Reply{Text: `{"unexpected": true}`} }, KindPull},
 		{"pulls null", "list_pull_requests", func(fakeCall) Reply { return Reply{Text: `null`} }, KindPull},
-		{"pulls without labels", "list_pull_requests", func(fakeCall) Reply {
-			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"}}]`}
+		{"pulls with labels null", "list_pull_requests", func(fakeCall) Reply {
+			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"},"labels":null}]`}
 		}, KindPull},
 		{"pulls repeat", "list_pull_requests", func(fakeCall) Reply {
-			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"},"labels":[]}]`}
+			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"}}]`}
 		}, KindPull},
 		{"issues null", "list_issues", func(fakeCall) Reply { return Reply{Text: `{"issues":null,"pageInfo":{"hasNextPage":false}}`} }, KindIssue},
 		{"issues without page info", "list_issues", func(fakeCall) Reply { return Reply{Text: `{"issues":[]}`} }, KindIssue},

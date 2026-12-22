@@ -74,7 +74,7 @@ func (s *Session) CreateIssue(ctx context.Context) (*Verified, error) {
 		return nil, errNotVerified
 	}
 	v := &Verified{owner: s.shared, item: it, marker: m}
-	if !view.labels || !view.labeled {
+	if !view.labeled {
 		return nil, labelError(s.recoverItem(ctx, it, m))
 	}
 	return v, nil
@@ -223,7 +223,7 @@ func (s *Session) findByMarker(ctx context.Context, k Kind, m Marker) (Item, int
 	if err != nil || o != OutcomeOK {
 		return Item{}, 0, errUnreadable
 	}
-	hits, err := readSearch(r.Text)
+	hits, err := readSearch(k, r.Text)
 	if err != nil {
 		return Item{}, 0, err
 	}

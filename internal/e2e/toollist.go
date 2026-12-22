@@ -27,8 +27,8 @@ var allowedTools = []string{
 	"get_job_logs",
 }
 
-// The values of enum arguments that the table sends [guess: the names of
-// the values, as the names of the arguments in steps.go].
+// The values of enum arguments that the table sends [read: the schemas of
+// v2.3.0, as the names of the arguments in steps.go].
 const (
 	stateReasonCompleted = "completed"
 	reviewEventComment   = "COMMENT"
@@ -80,9 +80,9 @@ func parseToolList(raw []byte) ([]toolSchema, error) {
 	if _, has := res["nextCursor"]; has {
 		return nil, errUnreadable
 	}
-	tools, ok := objects(res["tools"])
-	if !ok {
-		return nil, errUnreadable
+	tools, err := listField(res, "tools")
+	if err != nil {
+		return nil, err
 	}
 	out := make([]toolSchema, 0, len(tools))
 	for _, t := range tools {
@@ -205,8 +205,10 @@ func (s *Session) CheckToolList(raw []byte) ToolListCheck {
 	s.mu.Unlock()
 
 	var c ToolListCheck
+	fail := AnswerFailure{kind: failNoMatch}
 	if tools, err := parseToolList(raw); err != nil {
 		c.Unreadable = true
+		fail = failureOf(err)
 	} else {
 		c = checkToolList(tools)
 	}
@@ -214,11 +216,13 @@ func (s *Session) CheckToolList(raw []byte) ToolListCheck {
 		c.Passed = false
 	}
 	o := OutcomeOK
-	if !c.Passed {
+	if c.Passed {
+		fail = AnswerFailure{}
+	} else {
 		o = OutcomeUnexpected
 		s.failGate()
 	}
-	s.tracker.add(RowResult{Step: StepToolList, Purpose: PurposeTest, Outcome: o, Status: StatusNone})
+	s.tracker.add(RowResult{Step: StepToolList, Purpose: PurposeTest, Outcome: o, Failure: fail, Status: StatusNone})
 	if c.Passed {
 		s.mu.Lock()
 		s.toolListPassed = !s.gateFailed

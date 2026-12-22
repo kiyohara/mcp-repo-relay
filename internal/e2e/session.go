@@ -261,10 +261,10 @@ func (s *Session) call(ctx context.Context, step StepID, purpose Purpose, args m
 
 // callCheck sends one call of step and records its result. A write while the
 // writes are closed is not sent: it is recorded as not run, and the error is
-// errWritesClosed. When the answer is ok but check returns false, the row is
-// an unexpected failure (row 6 sees the issue but not its label). The error
+// errWritesClosed. When the answer is ok but check returns an error, the row
+// is an unexpected failure (row 6 sees the issue but not its label). The error
 // is errNoAnswer when the Caller failed, and nil for any answer.
-func (s *Session) callCheck(ctx context.Context, step StepID, purpose Purpose, args map[string]any, check func(Reply) bool) (Reply, Outcome, error) {
+func (s *Session) callCheck(ctx context.Context, step StepID, purpose Purpose, args map[string]any, check func(Reply) error) (Reply, Outcome, error) {
 	if s.isFinished() {
 		return Reply{}, OutcomeNotRun, errFinished
 	}
@@ -276,10 +276,15 @@ func (s *Session) callCheck(ctx context.Context, step StepID, purpose Purpose, a
 	r, err := s.caller.CallTool(ctx, step.Tool(), args)
 	d := s.now().Sub(start)
 	o, status := classify(step, r, err)
-	if o == OutcomeOK && check != nil && !check(r) {
-		o = OutcomeUnexpected
+	var fail AnswerFailure
+	if o == OutcomeUnexpected {
+		fail = replyFailure(r, err)
+	} else if o == OutcomeOK && check != nil {
+		if cerr := check(r); cerr != nil {
+			o, fail = OutcomeUnexpected, failureOf(cerr)
+		}
 	}
-	s.tracker.add(RowResult{Step: step, Purpose: purpose, Outcome: o, Reason: ReasonNone, Status: status, Duration: d})
+	s.tracker.add(RowResult{Step: step, Purpose: purpose, Outcome: o, Reason: ReasonNone, Failure: fail, Status: status, Duration: d})
 	if err != nil {
 		return Reply{}, o, errNoAnswer
 	}
@@ -367,17 +372,20 @@ func (s *Session) verify(ctx context.Context, step StepID, purpose Purpose, it I
 	if err != nil {
 		return itemView{}, false
 	}
-	check := func(r Reply) bool {
+	check := func(r Reply) error {
 		v, err := readItem(it, r.Text)
 		if err != nil {
-			return false
+			return err
 		}
 		m, ok := titleMarker(v.title)
 		if !ok || !sameMarker(m, want) {
-			return false
+			return badValue("title")
 		}
 		view, confirmed = v, true
-		return !needLabel || (v.labels && v.labeled)
+		if needLabel && !v.labeled {
+			return badValue("labels")
+		}
+		return nil
 	}
 	if _, o, err := s.callCheck(ctx, step, purpose, a, check); err != nil || (o != OutcomeOK && !confirmed) {
 		return itemView{}, false
@@ -389,7 +397,7 @@ func (s *Session) verify(ctx context.Context, step StepID, purpose Purpose, it I
 // no item) with extra: v must be held, the premises of the row ok, and for a
 // write, the writes open. It returns the answer and the class; the error is
 // nil when the call was sent and answered, whatever the class.
-func (s *Session) test(ctx context.Context, step StepID, v *Verified, extra map[string]any, check func(Reply) bool) (Reply, Outcome, error) {
+func (s *Session) test(ctx context.Context, step StepID, v *Verified, extra map[string]any, check func(Reply) error) (Reply, Outcome, error) {
 	if s.isFinished() {
 		return Reply{}, OutcomeNotRun, errFinished
 	}

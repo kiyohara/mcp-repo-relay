@@ -149,9 +149,8 @@ func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryF
 
 	// The three re-reads, each on its own. The get must show the same item
 	// again (repository, refs, marker): when it does not, the item is not the
-	// one checked, and the caller stops (FailureUnverified). When the get
-	// lists the labels, they must have Label too: two reads that disagree
-	// confirm nothing.
+	// one checked, and the caller stops (FailureUnverified). Its labels must
+	// have Label too: two reads that disagree confirm nothing.
 	if has, err := s.hasLabel(ctx, it); err != nil || !has {
 		return FailureNoLabel
 	}
@@ -159,7 +158,7 @@ func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryF
 	switch {
 	case !confirmed:
 		return FailureUnverified
-	case view.labels && !view.labeled:
+	case !view.labeled:
 		return FailureNoLabel
 	case !view.closed:
 		return FailureNotClosed
@@ -182,16 +181,27 @@ func (s *Session) write(ctx context.Context, step StepID, it Item, extra map[str
 	_, _, _ = s.call(ctx, step, PurposeRecovery, a)
 }
 
-// hasLabel reads the labels of it (get_labels) and reports whether Label is
-// one of them.
+// hasLabel reads the labels of it, in a call of its own, and reports whether
+// Label is one of them: issue_read get_labels for an issue, and
+// pull_request_read get for a pull request. get_labels asks GraphQL for the
+// issue of the number ([read] GetIssueLabels, pkg/github/issues.go), and a
+// pull request is not one there.
 func (s *Session) hasLabel(ctx context.Context, it Item) (bool, error) {
-	a, err := args(StepRecoverGetLabels, &it, nil)
+	step := StepRecoverGetLabels
+	if it.Kind == KindPull {
+		step = StepRecoverPullGet
+	}
+	a, err := args(step, &it, nil)
 	if err != nil {
 		return false, err
 	}
-	r, o, err := s.call(ctx, StepRecoverGetLabels, PurposeRecovery, a)
+	r, o, err := s.call(ctx, step, PurposeRecovery, a)
 	if err != nil || o != OutcomeOK {
 		return false, errUnreadable
+	}
+	if it.Kind == KindPull {
+		v, err := readItem(it, r.Text)
+		return v.labeled, err
 	}
 	return readLabels(r.Text)
 }
