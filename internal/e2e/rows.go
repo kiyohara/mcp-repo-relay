@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // This file holds the entries of the rows of the table that are not the
@@ -280,23 +281,74 @@ func (s *Session) UpdateIssueBody(ctx context.Context, v *Verified) (Outcome, er
 	return o, err
 }
 
+// The bounds of row 10. GitHub may show a new issue in its search only after a
+// while, so the search is sent again until it does: at most searchTries
+// times, searchPause apart, and none later than searchLimit after the first
+// one. The pause also keeps the searches of one run few within a minute.
+const (
+	searchTries = 8
+	searchPause = 10 * time.Second
+	searchLimit = 80 * time.Second
+)
+
 // SearchIssueByMarker runs row 10: a search with the repo: qualifier and the
 // marker of the issue v, which must find v: its number, with the marker at
 // the start of the title.
-func (s *Session) SearchIssueByMarker(ctx context.Context, v *Verified) (Outcome, error) {
+//
+// An answer that was read and does not show v (failNoMatch) is not a failure
+// yet: the search is sent again within the bounds above. Anything else ends
+// the row at once, an answer of another form included. pause waits for the
+// time given and returns false when the run is to end first (the first
+// Ctrl-C); a run that stopped is not searched again either.
+//
+// The row has one result, the one of the last search. Its Repeats are the
+// searches before it, which count as calls, and its Duration is the time from
+// the first request to the last answer, the pauses included. When the run
+// ended before the search showed v, the row is not run (stopped), and the
+// error is errSearchStopped.
+func (s *Session) SearchIssueByMarker(ctx context.Context, v *Verified, pause func(context.Context, time.Duration) bool) (Outcome, error) {
+	if pause == nil {
+		return OutcomeNotRun, errBadArgs
+	}
+	if s.isFinished() {
+		return OutcomeNotRun, errFinished
+	}
 	it, err := s.held(v)
 	if err != nil {
 		return OutcomeNotRun, err
 	}
 	q := searchQuery(KindIssue, quotedPhrase(v.marker.String()))
-	_, o, err := s.test(ctx, StepIssueSearch, nil, map[string]any{argQuery: q, argPerPage: searchPageSize},
-		searchCheck(KindIssue, func(h []searchHit) bool {
-			return slices.ContainsFunc(h, func(x searchHit) bool {
-				m, ok := titleMarker(x.title)
-				return x.number == it.Number && ok && sameMarker(m, v.marker)
-			})
-		}))
-	return o, err
+	a, err := args(StepIssueSearch, nil, map[string]any{argQuery: q, argPerPage: searchPageSize})
+	if err != nil {
+		return OutcomeNotRun, err
+	}
+	if !s.tracker.ready(StepIssueSearch) {
+		s.tracker.skip(StepIssueSearch, ReasonDependency)
+		return OutcomeNotRun, errNotReady
+	}
+	check := searchCheck(KindIssue, func(h []searchHit) bool {
+		return slices.ContainsFunc(h, func(x searchHit) bool {
+			m, ok := titleMarker(x.title)
+			return x.number == it.Number && ok && sameMarker(m, v.marker)
+		})
+	})
+	start := s.now()
+	for sent := 1; ; sent++ {
+		_, row, err := s.send(ctx, StepIssueSearch, PurposeTest, a, check)
+		row.Repeats = sent - 1
+		row.Duration = s.now().Sub(start)
+		notYet := err == nil && row.Outcome == OutcomeUnexpected && row.Failure.kind == failNoMatch
+		if !notYet || sent == searchTries || row.Duration+searchPause > searchLimit {
+			s.tracker.add(row)
+			return row.Outcome, err
+		}
+		over := func() bool { return ctx.Err() != nil || s.Stopped() }
+		if over() || !pause(ctx, searchPause) || over() {
+			s.tracker.add(RowResult{Step: StepIssueSearch, Purpose: PurposeTest, Outcome: OutcomeNotRun, Reason: ReasonStopped,
+				Status: StatusNone, Repeats: sent, Duration: s.now().Sub(start)})
+			return OutcomeNotRun, errSearchStopped
+		}
+	}
 }
 
 // --- Rows 13 to 15 ---
@@ -352,7 +404,9 @@ func (s *Session) UpdatePullTitleBody(ctx context.Context, v *Verified) (Outcome
 }
 
 // SetPullDraft runs one half of row 15: the pull request v becomes a draft
-// (draft true) or ready again (false).
+// (draft true) or ready again (false). When GraphQL refuses to make it a draft
+// for a missing permission, the class is OutcomeUnfixable403 (classify): the
+// other half is run all the same.
 func (s *Session) SetPullDraft(ctx context.Context, v *Verified, draft bool) (Outcome, error) {
 	_, o, err := s.test(ctx, StepPullDraft, v, map[string]any{argDraft: draft}, nil)
 	return o, err

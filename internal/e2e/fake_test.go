@@ -103,6 +103,9 @@ type fakeGitHub struct {
 	// noise is added to every answer that is an object (a field of its
 	// own), and to the bodies.
 	noise string
+	// searchLag is the number of searches of issues that do not show the
+	// issues with the phrase of the query, as a search index that is behind.
+	searchLag int
 }
 
 func newFake() *fakeGitHub {
@@ -388,15 +391,23 @@ func (f *fakeGitHub) answer(c fakeCall) (Reply, error) {
 		// The search of issues is a semantic one: after the hits of the
 		// phrase it shows the other issues too.
 		all, others := []map[string]any{}, []map[string]any{}
+		behind := false
 		for _, it := range f.sorted(k) {
 			hit := map[string]any{"number": it.number, "title": it.title}
 			switch {
 			case !qualified || len(phrase) != 2:
 			case strings.Contains(it.title, phrase[1]):
+				if k == KindIssue && f.searchLag > 0 {
+					behind = true
+					continue
+				}
 				all = append(all, hit)
 			case k == KindIssue:
 				others = append(others, hit)
 			}
+		}
+		if behind {
+			f.searchLag--
 		}
 		all = append(all, others...)
 		res := map[string]any{"total_count": len(all), "incomplete_results": false, "items": page(c.args, all), "noise": f.noise}
@@ -698,6 +709,23 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.t = c.t.Add(d)
+}
+
+// pause is a pause of row 10 that only moves the clock.
+func (c *fakeClock) pause(ctx context.Context, d time.Duration) bool {
+	c.advance(d)
+	return ctx.Err() == nil
+}
+
+// The errors of the tools that name no status, as v2.3.0 writes them [read:
+// pkg/errors]. validationReply is a 422 of GitHub with the fields refused;
+// graphQLReply is an error of GraphQL.
+func validationReply(message, head string, fields ...string) Reply {
+	return Reply{HasResult: true, IsError: true, Text: message + ": " + strings.Join(append([]string{head}, fields...), "\n")}
+}
+
+func graphQLReply(message, text string) Reply {
+	return Reply{HasResult: true, IsError: true, Text: message + ": " + text}
 }
 
 // testMarker returns a marker made from seed.

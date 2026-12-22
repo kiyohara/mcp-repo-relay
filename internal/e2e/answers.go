@@ -37,6 +37,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -196,7 +197,8 @@ type toolError struct {
 // their comments, the draft, the state of an issue) name no request [read:
 // NewGitHubGraphQLErrorResponse], and neither do those of the searches name
 // the repository: they are never read as a 403 of a permission or as "not
-// there", and their rows are unexpected failures.
+// there", and their rows are unexpected failures (but for the one of
+// messageConvertToDraft, see classify).
 func readToolError(text string) (toolError, bool) {
 	m := toolErrorPattern.FindStringSubmatch(text)
 	if m == nil {
@@ -214,6 +216,80 @@ func readToolError(text string) (toolError, bool) {
 		notFound:   m[1] == "GET" && m[3] == "" && status == 404 && m[5] == notFoundMessage,
 		permission: status == 403 && m[5] == permissionMessage,
 	}, true
+}
+
+// The readers below only choose the fixed words of a failure (failure.go), and
+// the status of readFieldErrors its http_status. None of them makes a
+// creation "not created" (isClearRefusal takes the fixed form only).
+
+// fieldErrorsPattern is toolErrorPattern with a list of field errors that is
+// not empty. [read] go-github ErrorResponse.Error writes the list with %+v:
+// "[{Resource:... Field:... Code:... Message:...}]". v2.3.0 rewrites a 422
+// (isValidationError), so this is the form of the other statuses only.
+var fieldErrorsPattern = regexp.MustCompile(`(?s)` + strings.TrimSuffix(toolErrorPattern.String(), `\[\]$`) + `\[\{.*\}\]$`)
+
+// readFieldErrors returns the status of a tool error of the form of
+// fieldErrorsPattern. Nothing of the list is read.
+func readFieldErrors(text string) (int, bool) {
+	m := fieldErrorsPattern.FindStringSubmatch(text)
+	if m == nil {
+		return StatusNone, false
+	}
+	status, err := strconv.Atoi(m[4])
+	return status, err == nil
+}
+
+// The text that v2.3.0 makes of a 422 of GitHub: the message of the tool, then
+// the message of GitHub and one line for each field error. [read] pkg/errors
+// formatGitHubValidationError, for a 422 only: "<message>" in the first line,
+// "<resource>.<field> (<code>): <message>" in the others, each part left out
+// when GitHub does not send it, or the fixed text when it sends none. The
+// request and the status are dropped. That GitHub's message is "Validation
+// Failed" is [not in the source].
+var (
+	validationHead   = regexp.MustCompile(`^[Ff]ailed to [a-z][a-z -]{0,80}: (GitHub API validation failed$|Validation Failed(\n|$))`)
+	validationDetail = regexp.MustCompile(`(?s)^[Ff]ailed to [a-z][a-z -]{0,80}: .*\n[A-Za-z_]+(\.[A-Za-z_]+)? \([a-z_]+\)(: [^\n]*)?(\n|$)`)
+)
+
+// isValidationError reports whether text is the tool error of a 422 that
+// v2.3.0 rewrote.
+func isValidationError(text string) bool {
+	return validationHead.MatchString(text) || validationDetail.MatchString(text)
+}
+
+// messageConvertToDraft is the message of update_pull_request when the
+// mutation that makes a pull request a draft fails.
+const messageConvertToDraft = "Failed to convert pull request to draft"
+
+// graphQLMessages are the messages of the tools of the table for an error of
+// GraphQL. [read] The calls of NewGitHubGraphQLErrorResponse in
+// pkg/github/issues.go and pullrequests.go. The mutations of
+// pull_request_review_write (create, delete_pending) and of
+// add_comment_to_pending_review return the text of GraphQL without a message:
+// such an error stays a tool-error.
+var graphQLMessages = map[string][]string{
+	"issue_read":          {"failed to get issue parent", "Failed to get issue labels"},
+	"issue_write":         {"Failed to find issues", "Failed to reopen issue", "Failed to close issue"},
+	"list_issues":         {"failed to list issues"},
+	"search_issues":       {"failed to search issues: failed to fetch issue field values"},
+	"pull_request_read":   {"failed to get pull request review threads"},
+	"update_pull_request": {"Failed to find pull request", messageConvertToDraft, "Failed to mark pull request ready for review"},
+	"pull_request_review_write": {"failed to get pull request", "failed to get current user",
+		"failed to get pending pull request reviews", "failed to submit pull request review"},
+	"add_comment_to_pending_review": {"failed to get current user", "failed to get pending pull request reviews"},
+}
+
+// graphQLRefusal is the whole text of the tool error with message when
+// GraphQL refuses the request for a missing permission. [read]
+// NewGitHubGraphQLErrorResponse writes "<message>: <error>", and the error of
+// shurcooL/graphql is the message of the first error of the answer, without
+// its type. That GitHub's message is permissionMessage is [not in the
+// source].
+func graphQLRefusal(message string) string { return message + ": " + permissionMessage }
+
+// isGraphQLRefusal reports whether text is a graphQLRefusal of tool.
+func isGraphQLRefusal(tool, text string) bool {
+	return slices.ContainsFunc(graphQLMessages[tool], func(m string) bool { return text == graphQLRefusal(m) })
 }
 
 // isClearRefusal reports whether te refuses the creation of kind k in a way

@@ -247,7 +247,7 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 
 - もとは README §5.2 の `github.toml` の例（digest、`args = ["http"]`、`port = 8082`、`ready_path`、`Authorization`、16 tool の `X-MCP-Tools`、注釈の `X-MCP-Readonly`）。`internal/config/testdata/valid/docker-github.toml` と同じ形。
 - 参照は README §5.2 と同じ placeholder（`op://<VAULT>/<ITEM>/<FIELD>`）にする。この形は `secret.OpProvider.Check` を通る（`validOpRef` は `op://` の後の部分が3つか4つで、どれも空でないことと、制御文字がないことしか見ない。引用符や `\` は断らない【読んだ: `internal/secret/op.go` の `validOpRef`】）。写したまま書き換えずに使うと、本物の `op` に placeholder が渡る。そのときに承認のダイアログが先に出るかは分からない【推測】。S1 で測り、扱いは J11 の (b)。
-- 注釈は英語（コードのコメントと同じ扱い）。slapex から移す注釈（§7.3）: 除外した tool の方針（`merge_pull_request`、ファイルの中身を branch に push する tool、`create_release`、`actions_run_trigger`、repository、branch protection、secrets、org の設定）。PAT の権限（README §14.4 の推奨。Checks は fine-grained PAT で選べないこと、Contents は No access から始めること、Actions: write を付けないこと）。read-only は `X-MCP-Readonly` のヘッダで行うこと（slapex の `GITHUB_READ_ONLY=1` は起動のときの上限で、ヘッダと混ぜると tool が黙って減る。README §11-1）。`X-MCP-Toolsets` を書かないこと。
+- 注釈は英語（コードのコメントと同じ扱い）。slapex から移す注釈（§7.3）: 除外した tool の方針（`merge_pull_request`、ファイルの中身を branch に push する tool、`create_release`、`actions_run_trigger`、repository、branch protection、secrets、org の設定）。PAT の権限（README §14.4 の推奨。Checks は fine-grained PAT で選べないこと、Contents は Read までにすること（D103）、Actions: write を付けないこと）。read-only は `X-MCP-Readonly` のヘッダで行うこと（slapex の `GITHUB_READ_ONLY=1` は起動のときの上限で、ヘッダと混ぜると tool が黙って減る。README §11-1）。`X-MCP-Toolsets` を書かないこと。
 - PAT の推奨の権限は、S1 の結果（J7）で変わりうる。変われば P7 で雛形と README を同時に直す。
 
 ### 2.4 テスト（(A)）
@@ -309,7 +309,7 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 
 **注: 実装の後に決まったこと（2026-12-16。PR #89 = P2a。§3.2〜§3.4 への注）。**
 
-- **`internal/e2e`（tag のないファイル）が守る相手（オーケストレーターの決め。`internal/e2e/doc.go` の頭に同じことが書いてある）。** 守る: どんな答えでも返す server（誤り、途中まで、遅れ、食い違い、形の違い）、どの時点でも起きる crash、呼ぶ側（P2b）のうっかりの誤り（呼ぶ順の誤り、入口を2回呼ぶ、古い値の使い回し）。**守らない（契約と、分かっている限りに書く）:** 自分の `Caller` や時計の callback から session に入り直す呼び手、`Session`／`Journal`／`Verified` の値を上書きや写しで使う呼び手、注入した時計と乱数で印を偽造する呼び手、よその記録の root を渡す呼び手、ユーザーの確認なしに「ない」で決着させる呼び手。呼び手は P2b（このリポジトリのコード）で、それ自体がレビューを受ける。**害の上限**（README §14.4）: E2E 用の PAT は、E2E リポジトリだけの fine-grained の token で、Contents は No access。最悪でも、fixture 専用のリポジトリの issue と PR への、誤ったラベルか close。
+- **`internal/e2e`（tag のないファイル）が守る相手（オーケストレーターの決め。`internal/e2e/doc.go` の頭に同じことが書いてある）。** 守る: どんな答えでも返す server（誤り、途中まで、遅れ、食い違い、形の違い）、どの時点でも起きる crash、呼ぶ側（P2b）のうっかりの誤り（呼ぶ順の誤り、入口を2回呼ぶ、古い値の使い回し）。**守らない（契約と、分かっている限りに書く）:** 自分の `Caller` や時計の callback から session に入り直す呼び手、`Session`／`Journal`／`Verified` の値を上書きや写しで使う呼び手、注入した時計と乱数で印を偽造する呼び手、よその記録の root を渡す呼び手、ユーザーの確認なしに「ない」で決着させる呼び手。呼び手は P2b（このリポジトリのコード）で、それ自体がレビューを受ける。**害の上限**（README §14.4）: E2E 用の PAT は、E2E リポジトリだけの fine-grained の token で、Contents は Read だけ（書けない）。最悪でも、fixture 専用のリポジトリの issue と PR への、誤ったラベルか close。
 - **入口は、§3.5 の表の行ごと。** 汎用の呼び出しは公開しない。引数は、行ごとに許したものだけ。題と本文は、package の中で組み立てる（印を先頭に保つ）。`merge_pull_request` を送るのは、1回きりの probe の中だけで、tool の一覧の照らしが通った後、いま GET の 404 を確かめた番号でだけ、送る直前に門と止まった状態をもう一度見てから。**門の失敗は、その session で永久。** 1つの journal に session は1つ（relay ごとの呼び手は `Via`）。作成は、種類ごとに、journal に1回。合否を決めるのは `Finish` だけ。
 - **答えの読み方:** 状態（404、403）は、1か所（`answers.go`）の、固定した形の全体からだけ読む（形は【推測】のまま。合わなければ「想定外の失敗」で、成功とも、断りとも、「ない」とも読まない）。「ない」の証拠は GET の形だけ。権限の 403 は、権限の文があるときだけ（rate limit の 403 は想定外）。merge の断りは、`-32602` で、`merge_pull_request` を名指しした文と完全に同じで、**result がない**とき（`Reply.HasResult`。P2b の adapter は、封筒に `result` があれば、空でも立てる。error と両方あれば、両方を伝える）。JSON の、安全に関わる欄は、key が一意で、名前が完全に同じであること。`null`、知らない state、ページの続きが分からない、検索が不完全、数が厳密な整数でない、は「確かめられない」。`tools/list` に続き（`nextCursor`）があれば、門は通らない。
 - **P1 への依存は、外した**（§10.2 の注）。`internal/e2e` は `internal/preset` を import せず、TOML の書き出しは、雛形のバイト列を引数で受ける（P2b が `preset.Example("github")` を渡す）。
@@ -389,8 +389,8 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 - **run 全体の合否（ここだけで決める）:** run は、次の全部を満たすときだけ「成功」で、終了コード 0。(1) 1（`tools/list`）と 1a が合格した（どちらかが通らなければ、write を1つもせずに止まり、「止まった」で終わる）。(2) 作ったものの回収が全部確かめられた（§3.9。1つでも確かめられなければ「未回収あり」で、0 でない終了。ほかの結果に関わらない）。(3) 表の行に、想定外の失敗と、権限の 403 がない。権限の 403 があれば「権限の 403 あり」（0 でない終了。§3.8 の2回目の材料）、想定外の失敗があれば「失敗」（0 でない終了。権限は変えない）。権限では直せない 403 と、依存で飛ばした未実施は、それだけでは run を失敗にしないが、`run.txt` に数を書き、M4 の受け入れに数えるかは J12 で決める。追加の段（§3.7）の結果は、表とは別に記録し、run の合否に入れない。
 - **やり直しの単位は、行でなく依存の組**（§3.5 の組）。作成（6 か 11）が失敗したときは、その組の残りと、その組に依る組（PR の組なら review の組）を「未実施（依存で飛ばした）」にする。2回目は、組ごとに走らせ、組は自分の前提（作成、ラベル、pending の review、コメントの id）を作り直す（6 や 11 の作成だけをやり直しても、飛ばした行は確かめられないため）。閉じた PR、消した pending の review、前の run のコメントの id は、使い回さない。
 - **試しと回収の両方に使う呼び出し:** 掃き出し（0 の `list_issues` など）、ラベル（12）、後片づけ（22、23 と `delete_pending`）は、呼んだ**目的**（「試し」か「回収」か）と**結果**を、別々の欄に記録する。結果は権限の表からも消さない（`list_issues` や `delete_pending` の 403 は、権限の材料にもなる）。回収の目的で失敗したときの扱いは §3.9（12 の失敗は、すぐに PR を閉じる。22、23 の失敗は「未回収あり」）。
-- PAT は README §14.4 の推奨（Metadata: Read、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read。Contents: No access。Checks は選べない）で始める。
-- **権限を足してやり直すのは、権限の 403 の組だけ。** 想定外の失敗（通信の障害、引数の誤り、403 の読めない誤り）では、権限を変えない（PAT を広げる根拠にならない。原因を見て、ユーザーとオーケストレーターに返す）。権限の 403 の組があれば、ユーザーが GitHub の画面で権限を足し（たとえば Contents: Read）、**同じ立ち会いの回のうちに**、その組だけを2回目として走らせる（スクリプトの `--only <組の名前>`。§3.7 の「別の run」。新しい hub と承認）。fine-grained PAT の権限を後から変えても、token の値は変わらない見込み【推測】。変わるなら、ユーザーが 1Password の item を直してから2回目を走らせる。
+- PAT は README §14.4 の推奨（Metadata: Read、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read、Contents: Read。Checks は選べない）で始める（注: Contents は No access で始め、2026-12-22 に Read を足した。README §10 の D103）。
+- **権限を足してやり直すのは、権限の 403 の組だけ。** 想定外の失敗（通信の障害、引数の誤り、403 の読めない誤り）では、権限を変えない（PAT を広げる根拠にならない。原因を見て、ユーザーとオーケストレーターに返す）。権限の 403 の組があれば、ユーザーが GitHub の画面で、その 403 に要る権限を足し、**同じ立ち会いの回のうちに**、その組だけを2回目として走らせる（スクリプトの `--only <組の名前>`。§3.7 の「別の run」。新しい hub と承認）。fine-grained PAT の権限を後から変えても、token の値は変わらない見込み【推測】。変わるなら、ユーザーが 1Password の item を直してから2回目を走らせる。
 - 403 が Checks によるもの（`get_check_runs`）なら、「権限では直せない 403」で、やり直さない。README と雛形の注記に「このメソッドは fine-grained PAT では 403」と書く（README §14.4 の予想のとおりかを確かめる）。
 - 権限を足した場合は、2回目の後に、足した権限を外すか、推奨に入れるかを、ユーザーが決める（P7 で README §14.4 と雛形に反映）。
 
@@ -460,6 +460,19 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 - **作った後の誤り【読んだ】。** `issue_write` の `create` は、issue を作った後に、ラベルが付ききらなければ、tool の誤り（`issue created but requested labels were not fully applied`）を返す。誤りの文は、権限の 403 の固定の形に合わないので、「作られなかった」とは読まず、印の検索に進む（1件なら、その番号で確かめ、ラベルがなければ、すぐに回収する。見つからなければ、未解決で止まる）。`create_pull_request` の、作った後の誤りは、reviewer を頼んだときだけで、ハーネスは頼まない。
 - **「想定外の失敗」の行の理由（§3.10 の「固定の分類」に足す。README §10 の D102）。** `summary.tsv` の理由の欄に、次の固定の語を書く: `no-answer`、`rpc-error`、`tool-error`、`not-refused`、`not-json`、`not-object`、`not-array`、`key-missing:<欄>`、`key-type:<欄>:<型>`、`key-value:<欄>`、`count-mismatch`、`item-unreadable`、`no-match`、`unreadable`。`<欄>` は読み手が読む欄の名前（package の定数）、`<型>` は JSON の型の名前（`null`、`bool`、`number`、`string`、`array`、`object`）だけで、どちらも一覧にないものは `unknown` と書く。答えの値、答えにあった知らない欄の名前、誤りの文は書かない。
 - **ソースからは決められないもの【推測】:** ない artifact に GitHub が 404 を返すこと。review のコメントの `html_url` が `#discussion_r<数>` で終わること。作ったばかりの issue が 10 の検索に出ること。意味の検索の `total_count` が、返った件数と合うこと。外れたときは、どれも成功とは読まず、「想定外の失敗」になる。
+
+**注: 全体の run で残った失敗への直し（2026-12-23。S1 の2回目〜4回目の後。§3.5、§3.7、§3.8、§3.10 への注。README §10 の D103、D104）。**
+
+- **分かったこと【実測】:** 11（PR の作成）は、Contents なしの PAT で、決まった形でない誤りで断られ、Contents: Read を足した run で通った（D103）。その run では、10 が `no-match`、15 の前半（draft にする）が `tool-error`、追加の段の #50 が `failed` だった。誤りの文は、記録にも端末にもないので、原因は見立て。
+- **10 は、上限つきで読み直す。** 作ったばかりの issue は、検索の索引にまだないことがある【推測】。答えが読めて、作った issue だけがないとき（`no-match`）だけ、10 秒おいて、もう一度送る。送るのは最大 8 回で、最初の要求から 80 秒を過ぎて新しい要求を始めない（1つの要求の期限は、これまでどおり 120 秒）。形の誤り、tool の誤り、答えのない要求は、読み直さない。最初の Ctrl-C と、run の停止で、待つのをすぐやめる。2 の「当たりなし」の検索は、変えない。
+- **10 の記録:** 結果の行は、最後の検索の1行だけ。上限まで出なければ `unexpected` の `no-match`。待つのをやめたら `not-run` の `stopped`。`count calls` には、送った検索を全部数える（§3.10 の「呼び出しの数」は、送った数のまま）。行の時間は、最初の要求から最後の答えまでで、待った時間を含む（長い時間が、読み直したことを示す）。端末には、待つたびに `row 10: the search does not show the new issue yet; ...` を出す。
+- **誤りの文の形【読んだ: v2.3.0 の `pkg/errors` と、go-github、GraphQL の client】。** (a) GitHub の 422 は、tool が書き直す: `<tool の文>: <GitHub の message>` の後に、欄ごとの行が続く。HTTP の3桁も URL も残らない（2回目の 11 の `none` と合う）。(b) 欄の誤りつきの、ほかの状態は、go-github の形（上の表の「REST の誤り」の `[]` の中が、空でない）のまま。(c) GraphQL の誤りは、`<tool の決まった前置き>: <最初の誤りの message>` で、種類（FORBIDDEN など）は残らない。
+- **理由の語に足したもの（D104）。** `tool-error:validation`（(a)。HTTP の欄は `none` のまま。この語が 422 を意味する）、`tool-error:field-errors`（(b)。3桁は HTTP の欄に入る）、`tool-error:graphql-permission`（(c) の message が、ちょうど `Resource not accessible by personal access token` で、前置きが、その tool のもののとき）。中身（欄の名前、message）は書かない。ほかの形は `tool-error` のまま。review の `create`、`delete_pending`、コメントの追加の GraphQL の誤りには、前置きがないので【読んだ】、権限の断りでも `tool-error` になる。
+- **「作られなかった」の条件（上の「作成の決まり」）は、広げない。** `tool-error:validation` の作成も、印の検索で見つからなければ、未解決で止まる。
+- **15 の前半の、GraphQL の権限の断りは、`unfixable-403` として数える。** 語は `tool-error:graphql-permission`、HTTP の欄は `none`（Checks の 403 は `-` と 403 なので、見分けられる）。run を失敗にせず、完了にも数えない。後半（戻す）は、前半が断られても行う。前半の、ほかの誤り（PR を読む所の断りを含む）と、ほかの行の同じ断りは、失敗のまま。fine-grained の PAT が、Pull requests: write があっても draft の切り替えを断られるという報告が、複数の公開の PR にある【推測。GitHub の文書にはない。この PAT での断りの文は、まだ見ていない】。v2.3.0 は、いまの `isDraft` と違うときだけ切り替えるので【読んだ】、前半が断られた後の後半の `ok` は、切り替えが通った証拠にならない。
+- **#50 は、kill の前の hub が終わるのを待ってから、`tools/list` を送る。** 50 ms おきに、合わせて約 10 秒まで、hub のプロセスを見る。終わらなければ、固定の文を端末に出して `failed`（D26 と違う）にし、何も送らない。4回目は、kill の 0 ms 後に送ったので、upstream の終了に気づく前の hub に届いた、と読める（README §10 の D66 の注）。
+- **追加の段の失敗の理由（`run.txt` の `extra` の行の4つ目の欄。`failed` のときだけ）:** `kill-failed`、`hub-not-ended`、`no-answer`、`answered-error:<種類>`、`same-hub`、`not-one-hub`。書くのは1つで、`tools/list` の失敗を、その後の hub の見方より先にする（端末には両方出る）。`<種類>` は、code と文が relay の決まったもの（D71）と同じ誤りのときだけ、relay の理由の語（`hub_error` なら、続けて hub の決まった code。例: `answered-error:hub_error:upstream_unreachable`）で、ほかは `other`。
+- **記録の形式の版は、2 のまま。** 4つ目の欄のない古い `extra` の行も読む。手元の記録を、run の前に読んで確かめるテストの使い方は、手順書 §8.6.5。
 
 ## 4. Docker
 
@@ -623,7 +636,7 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 |---|---|---|
 | 16 tool の名前と並び | すでに README §5.2 にある。雛形も同じ | github-mcp-server の公開の tool の名前 |
 | 除外の方針（`merge_pull_request`、ファイルの中身を branch に push する tool、`create_release`、`actions_run_trigger`、repository、branch protection、secrets、org の設定） | 雛形の注釈（§2.3） | 方針だけで、固有の名前を含まない |
-| PAT の注記（Actions: Read、Commit statuses: Read、Actions: write を付けない。slapex の「Checks: Read」は README §14.4 のとおり不正確なので、写さずに直す） | 雛形の注釈、README §14.4 | 権限の種類の名前だけ |
+| PAT の注記（Actions: Read、Commit statuses: Read、Contents: Read（D103）、Actions: write を付けない。slapex の「Checks: Read」は README §14.4 のとおり不正確なので、写さずに直す） | 雛形の注釈、README §14.4 | 権限の種類の名前だけ |
 | read-only を `GITHUB_READ_ONLY=1` で行う運用 | 写さない。ヘッダ（`X-MCP-Readonly`）で行う、と雛形に書く | 起動のときの上限とヘッダを混ぜない（README §11-1） |
 | host の設定の形（Cursor と Claude Code は `type = stdio` と相対の `command`、Codex は server ごとの表に `startup_timeout_sec` と `tool_timeout_sec`） | §7.2 の注意、S3 の手順 | 設定のキーの名前だけ |
 

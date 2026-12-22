@@ -289,6 +289,8 @@ func newDriveRunOn(t *testing.T, plan Plan, root string, fake *fakeGitHub, clock
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No test waits for a pause: it only moves the clock.
+	d.pause = func(ctx context.Context, t time.Duration) bool { clock.advance(t); return ctx.Err() == nil }
 	return &driveRun{t: t, fake: fake, m: m, d: d, root: root, clock: clock, term: o.term}
 }
 
@@ -1149,20 +1151,20 @@ func TestDriveRecordExtra(t *testing.T) {
 	r := newDriveRun(t, Plan{WaitIdle: true, KillUpstream: true})
 	res := r.d.Run(context.Background(), context.Background())
 	r.m.close()
-	if err := r.d.RecordExtra(e2e.ExtraWaitIdle, e2e.ExtraFailed); err != nil {
+	if err := r.d.RecordExtra(e2e.ExtraWaitIdle, e2e.ExtraFailed, e2e.ExtraNoAnswer); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.d.RecordExtra(e2e.ExtraKillUpstream, e2e.ExtraNotRun); err != nil {
+	if err := r.d.RecordExtra(e2e.ExtraKillUpstream, e2e.ExtraNotRun, e2e.ExtraFailure{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.d.Finish(res, e2e.Versions{}, e2e.Counts{}, e2e.CleanupDone, e2e.EndNormal); err != nil {
 		t.Fatal(err)
 	}
 	rec := r.record()
-	if !strings.Contains(rec, "\nextra\twait-idle\tfailed\n") || !strings.Contains(rec, "\nextra\tkill-upstream\tnot-run\n") {
+	if !strings.Contains(rec, "\nextra\twait-idle\tfailed\tno-answer\n") || !strings.Contains(rec, "\nextra\tkill-upstream\tnot-run\n") {
 		t.Errorf("record:\n%s", rec)
 	}
-	if err := r.d.RecordExtra(e2e.ExtraPauseForPort, e2e.ExtraPassed); err == nil {
+	if err := r.d.RecordExtra(e2e.ExtraPauseForPort, e2e.ExtraPassed, e2e.ExtraFailure{}); err == nil {
 		t.Error("RecordExtra after Finish was taken")
 	}
 }
@@ -1448,6 +1450,12 @@ func TestDriveLateCreationGuidance(t *testing.T) {
 type extraCalls struct {
 	calls           []string
 	onPause, onKill func()
+	// kill is the result of Kill (0: passed); endsAt is the look of HubEnded
+	// that sees the end of the hub (0: the first one, -1: none), and looks
+	// their number; hub is the answer of NewHub.
+	kill          e2e.ExtraResult
+	endsAt, looks int
+	hub           e2e.ExtraFailure
 }
 
 func (x *extraCalls) hooks() ExtraHooks {
@@ -1460,8 +1468,158 @@ func (x *extraCalls) hooks() ExtraHooks {
 	return ExtraHooks{
 		PauseForPort: func(context.Context) e2e.ExtraResult { call("pause", x.onPause); return e2e.ExtraPassed },
 		Idle:         func(ctx context.Context) bool { call("idle", nil); return ctx.Err() == nil },
-		Kill:         func(context.Context) e2e.ExtraResult { call("kill", x.onKill); return e2e.ExtraPassed },
-		NewHub:       func(context.Context) bool { call("new hub", nil); return true },
+		Kill: func(context.Context) e2e.ExtraResult {
+			call("kill", x.onKill)
+			if x.kill != 0 {
+				return x.kill
+			}
+			return e2e.ExtraPassed
+		},
+		HubEnded: func() bool {
+			x.looks++
+			if x.endsAt >= 0 && x.looks >= x.endsAt {
+				call("hub ended", nil)
+				return true
+			}
+			return false
+		},
+		NewHub: func(context.Context) e2e.ExtraFailure { call("new hub", nil); return x.hub },
+	}
+}
+
+// TestDriveKillUpstream: tools/list goes out only once the hub before the
+// kill has ended, and each way to fail has its words in the record and the
+// same words, or a line of its own, on the terminal.
+func TestDriveKillUpstream(t *testing.T) {
+	relayErr := func(reason, code string) error { return &rpcAnswer{e2e.ExtraAnsweredError(reason, code)} }
+	sent := []string{"kill", "hub ended", "list", "new hub"}
+	for _, tt := range []struct {
+		name  string
+		x     extraCalls
+		list  error
+		calls []string
+		looks int
+		// line is the end of the extra line; term is in the terminal.
+		line, term string
+	}{
+		{"ended at once", extraCalls{}, nil, sent, 1, "passed", "the hub ended ("},
+		{"ended later", extraCalls{endsAt: 7}, nil, sent, 7, "passed", "the hub ended ("},
+		{"ended at the last look", extraCalls{endsAt: hubEndTries}, nil, sent, hubEndTries, "passed", "the hub ended ("},
+		{"not ended", extraCalls{endsAt: -1}, nil, []string{"kill"}, hubEndTries, "failed\thub-not-ended", "did not end within 10s of the kill"},
+		{"kill failed", extraCalls{kill: e2e.ExtraFailed}, nil, []string{"kill"}, 0, "failed\tkill-failed", ""},
+		{"nothing killed", extraCalls{kill: e2e.ExtraNotRun}, nil, []string{"kill"}, 0, "not-run", ""},
+		{"error of the relay", extraCalls{hub: e2e.ExtraSameHub}, relayErr("hub_error", "upstream_unreachable"), sent, 1,
+			"failed\tanswered-error:hub_error:upstream_unreachable", "answered with an error (answered-error:hub_error:upstream_unreachable)"},
+		{"another error", extraCalls{}, relayErr(dummyWord, dummyWord), sent, 1, "failed\tanswered-error:other", "(answered-error:other)"},
+		{"error without its kind", extraCalls{}, errRPC, sent, 1, "failed\tanswered-error:other", "(answered-error:other)"},
+		{"no answer", extraCalls{}, errRelayClosed, sent, 1, "failed\tno-answer", "no answer (the relay closed its output)"},
+		{"the same hub", extraCalls{hub: e2e.ExtraSameHub}, nil, sent, 1, "failed\tsame-hub", ""},
+		{"not one hub", extraCalls{hub: e2e.ExtraNotOneHub}, nil, sent, 1, "failed\tnot-one-hub", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newDriveRun(t, Plan{KillUpstream: true})
+			res := r.d.Run(context.Background(), context.Background())
+			x := tt.x
+			r.d.a.(*fakeRelay).list = func(context.Context) error { x.calls = append(x.calls, "list"); return tt.list }
+			r.d.RunExtras(context.Background(), res, x.hooks())
+			if !slices.Equal(x.calls, tt.calls) || x.looks != tt.looks {
+				t.Errorf("calls = %v with %d looks, want %v with %d", x.calls, x.looks, tt.calls, tt.looks)
+			}
+			if want := "\nextra\tkill-upstream\t" + tt.line + "\n"; !strings.Contains(r.record(), want) {
+				t.Errorf("record has no %q:\n%s", want, r.record())
+			}
+			if term := r.term.String(); !strings.Contains(term, tt.term) || strings.Contains(term, dummyWord) || strings.Contains(r.record(), dummyWord) {
+				t.Errorf("the terminal has no %q, or an unknown word is shown:\n%s", tt.term, term)
+			}
+		})
+	}
+
+	t.Run("interrupted while it waits", func(t *testing.T) {
+		r := newDriveRun(t, Plan{KillUpstream: true})
+		res := r.d.Run(context.Background(), context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r.d.pause = func(context.Context, time.Duration) bool { cancel(); return false }
+		x := &extraCalls{endsAt: -1}
+		r.d.RunExtras(ctx, res, x.hooks())
+		if !slices.Equal(x.calls, []string{"kill"}) || x.looks != 1 || !strings.Contains(r.record(), "\nextra\tkill-upstream\tnot-run\n") {
+			t.Errorf("calls = %v with %d looks, record:\n%s", x.calls, x.looks, r.record())
+		}
+	})
+}
+
+// dummyWord is a word that no record and no terminal may show.
+const dummyWord = "github_pat_dummy_word"
+
+// TestDriveSearchLag: a search that is behind does not fail the run; one that
+// never shows the issue does; a Ctrl-C while the run waits ends the wait and
+// goes to the recovery.
+func TestDriveSearchLag(t *testing.T) {
+	r := newDriveRun(t, Plan{})
+	r.fake.searchLag = 3
+	if _, v := r.run(context.Background()); v != e2e.VerdictSuccess {
+		t.Errorf("verdict = %s, want success\n%s", v, r.term)
+	}
+	if rows := r.rows(e2e.StepIssueSearch); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeOK || rows[0].Repeats != 3 {
+		t.Errorf("rows = %+v, want one ok with 3 repeats", rows)
+	}
+	if n := strings.Count(r.term.String(), "row 10: the search does not show the new issue yet"); n != 3 {
+		t.Errorf("the terminal says %d times that the run waits, want 3", n)
+	}
+
+	r = newDriveRun(t, Plan{})
+	r.fake.searchLag = 1000
+	if _, v := r.run(context.Background()); v != e2e.VerdictFailed {
+		t.Errorf("verdict = %s, want failed", v)
+	}
+	if rows := r.rows(e2e.StepIssueSearch); len(rows) != 1 || rows[0].ReasonWord() != "no-match" {
+		t.Errorf("rows = %+v, want one no-match", rows)
+	}
+	if !strings.Contains(r.term.String(), "no-match") || len(r.rows(e2e.StepPullCreate)) != 1 {
+		t.Error("the terminal has no reason, or the run did not go on")
+	}
+
+	r = newDriveRun(t, Plan{})
+	r.fake.searchLag = 1000
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.d.pause = func(ctx context.Context, _ time.Duration) bool { cancel(); return ctx.Err() == nil }
+	res, v := r.run(ctx)
+	if !res.Interrupted || v != e2e.VerdictStopped || openItems(r.fake) != 0 || r.fake.count("create_pull_request", "") != 0 {
+		t.Errorf("Result = %+v, verdict %s, open items %d", res, v, openItems(r.fake))
+	}
+	if rows := r.rows(e2e.StepIssueSearch); len(rows) != 1 || rows[0].Outcome != e2e.OutcomeNotRun || rows[0].Repeats != 1 {
+		t.Errorf("rows = %+v, want one not run", rows)
+	}
+}
+
+// TestDriveDraftRefused: the refusal of GraphQL to make the pull request a
+// draft does not fail the run, and its second half is still sent.
+func TestDriveDraftRefused(t *testing.T) {
+	r := newDriveRun(t, Plan{})
+	r.fake.override = func(c fakeCall) (e2e.Reply, error, bool) {
+		return e2e.Reply{HasResult: true, IsError: true, Text: "Failed to convert pull request to draft: Resource not accessible by personal access token"}, nil,
+			c.tool == "update_pull_request" && c.args[argDraft] == true
+	}
+	_, v := r.run(context.Background())
+	rows := r.rows(e2e.StepPullDraft)
+	if v != e2e.VerdictSuccess || len(rows) != 2 || rows[0].Outcome != e2e.OutcomeUnfixable403 || rows[1].Outcome != e2e.OutcomeOK {
+		t.Errorf("verdict = %s, rows %+v; want success, unfixable-403 and ok", v, rows)
+	}
+	if !strings.Contains(r.term.String(), "tool-error:graphql-permission") || !strings.Contains(r.record(), "\ncount\tunfixable-403\t1\n") {
+		t.Errorf("the terminal or the record does not show the refusal:\n%s", r.term)
+	}
+}
+
+// TestPause: the real pause ends at its time, and at once with its context.
+func TestPause(t *testing.T) {
+	if !pause(context.Background(), time.Millisecond) {
+		t.Error("pause = false without a cancel")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if pause(ctx, time.Hour) {
+		t.Error("pause = true after a cancel")
 	}
 }
 
@@ -1470,7 +1628,7 @@ func (x *extraCalls) hooks() ExtraHooks {
 // run that passed, while the run was not cancelled, and after an answer of
 // the relay to the idle check (F-8; S2 of the second review).
 func TestDriveRunExtras(t *testing.T) {
-	const passed, failed, notRun = "passed", "failed", "not-run"
+	const passed, noAnswer, answeredError, notRun = "passed", "failed\tno-answer", "failed\tanswered-error:other", "not-run"
 	for _, tt := range []struct {
 		name string
 		// override is the one of the fake during Run.
@@ -1483,7 +1641,7 @@ func TestDriveRunExtras(t *testing.T) {
 		// results are those of pause-for-port, wait-idle and kill-upstream.
 		results [3]string
 	}{
-		{name: "all", calls: []string{"pause", "idle", "list", "kill", "list", "new hub"}, results: [3]string{passed, passed, passed}},
+		{name: "all", calls: []string{"pause", "idle", "list", "kill", "hub ended", "list", "new hub"}, results: [3]string{passed, passed, passed}},
 		{name: "after a run that left an item", override: func(c fakeCall) (e2e.Reply, error, bool) {
 			if c.tool == "issue_write" && c.method() == "update" && c.args[argState] == stateClosed {
 				return ghError("update issue", "/issues/100", 500, "Server Error"), nil, true
@@ -1496,15 +1654,15 @@ func TestDriveRunExtras(t *testing.T) {
 			}
 			expire(ctx)
 			return errCanceled
-		}, calls: []string{"pause", "idle", "list"}, results: [3]string{passed, failed, notRun}},
+		}, calls: []string{"pause", "idle", "list"}, results: [3]string{passed, noAnswer, notRun}},
 		{name: "idle without an answer", list: func(context.Context, int, func()) error { return errRelayClosed },
-			calls: []string{"pause", "idle", "list"}, results: [3]string{passed, failed, notRun}},
+			calls: []string{"pause", "idle", "list"}, results: [3]string{passed, noAnswer, notRun}},
 		{name: "idle answered with an error", list: func(_ context.Context, n int, _ func()) error {
 			if n == 1 {
 				return errRPC
 			}
 			return nil
-		}, calls: []string{"pause", "idle", "list", "kill", "list", "new hub"}, results: [3]string{passed, failed, passed}},
+		}, calls: []string{"pause", "idle", "list", "kill", "hub ended", "list", "new hub"}, results: [3]string{passed, answeredError, passed}},
 		{name: "idle interrupted", list: func(ctx context.Context, _ int, cancel func()) error {
 			cancel()
 			if ctx.Err() == nil {
@@ -1513,7 +1671,7 @@ func TestDriveRunExtras(t *testing.T) {
 			return errCanceled
 		}, calls: []string{"pause", "idle", "list"}, results: [3]string{passed, notRun, notRun}},
 		{name: "interrupted in the pause", cancelAt: "pause", calls: []string{"pause"}, results: [3]string{passed, notRun, notRun}},
-		{name: "interrupted in the kill", cancelAt: "kill", calls: []string{"pause", "idle", "list", "kill"}, results: [3]string{passed, passed, notRun}},
+		{name: "interrupted in the kill", cancelAt: "kill", calls: []string{"pause", "idle", "list", "kill", "hub ended"}, results: [3]string{passed, passed, notRun}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newDriveRun(t, Plan{PauseForPort: true, WaitIdle: true, KillUpstream: true})

@@ -31,6 +31,9 @@ var (
 	// errNoAnswer: the call was sent and no answer came back. The error of
 	// the Caller is not returned (it may quote anything).
 	errNoAnswer = errors.New("the call got no answer")
+	// errSearchStopped: the run was interrupted or stopped while row 10
+	// waited for the search to show the new issue.
+	errSearchStopped = errors.New("the run stopped before the search showed the new issue")
 	// errJournalInUse: NewSession was given a journal that CreateJournal
 	// did not make, that is closed, or that another session took. One
 	// journal has one session: a second relay is reached through Via.
@@ -272,23 +275,35 @@ func (s *Session) callCheck(ctx context.Context, step StepID, purpose Purpose, a
 		s.tracker.add(RowResult{Step: step, Purpose: purpose, Outcome: OutcomeNotRun, Reason: ReasonStopped, Status: StatusNone})
 		return Reply{}, OutcomeNotRun, errWritesClosed
 	}
+	r, row, err := s.send(ctx, step, purpose, args, check)
+	s.tracker.add(row)
+	return r, row.Outcome, err
+}
+
+// send is the part of callCheck that sends the call: it returns the row of
+// its result, which the caller adds to the tracker. It checks nothing before
+// it sends.
+func (s *Session) send(ctx context.Context, step StepID, purpose Purpose, args map[string]any, check func(Reply) error) (Reply, RowResult, error) {
 	start := s.now()
 	r, err := s.caller.CallTool(ctx, step.Tool(), args)
 	d := s.now().Sub(start)
 	o, status := classify(step, r, err)
 	var fail AnswerFailure
-	if o == OutcomeUnexpected {
-		fail = replyFailure(r, err)
-	} else if o == OutcomeOK && check != nil {
+	switch {
+	case o == OutcomeUnexpected, o == OutcomeUnfixable403 && status == StatusNone:
+		// The second one is a refusal of GraphQL, which shows no status: the
+		// words tell it apart from the 403 of get_check_runs.
+		fail = replyFailure(step, r, err)
+	case o == OutcomeOK && check != nil:
 		if cerr := check(r); cerr != nil {
 			o, fail = OutcomeUnexpected, failureOf(cerr)
 		}
 	}
-	s.tracker.add(RowResult{Step: step, Purpose: purpose, Outcome: o, Reason: ReasonNone, Failure: fail, Status: status, Duration: d})
+	row := RowResult{Step: step, Purpose: purpose, Outcome: o, Reason: ReasonNone, Failure: fail, Status: status, Duration: d}
 	if err != nil {
-		return Reply{}, o, errNoAnswer
+		return Reply{}, row, errNoAnswer
 	}
-	return r, o, nil
+	return r, row, nil
 }
 
 // args builds the arguments of a call of step on the item it (nil for a

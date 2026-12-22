@@ -110,8 +110,9 @@ var (
 	fieldWord   = regexp.MustCompile(`^[a-z0-9-]+$`)
 	fieldNumber = regexp.MustCompile(`^[0-9]+$`)
 	fieldTime   = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
-	// fieldReason is the reason of summary.tsv that names a field.
-	fieldReason = regexp.MustCompile(`^key-(missing|value):[A-Za-z_]+$|^key-type:[A-Za-z_]+:[a-z]+$`)
+	// fieldReason is the reason of summary.tsv that names a field,
+	// or the kind of a tool error.
+	fieldReason = regexp.MustCompile(`^key-(missing|value):[A-Za-z_]+$|^key-type:[A-Za-z_]+:[a-z]+$|^tool-error:(validation|field-errors|graphql-permission)$`)
 )
 
 // checkRunFields checks that every field of run.txt is a fixed word, a
@@ -266,6 +267,9 @@ func TestLoadRecords(t *testing.T) {
 		// is a note line.
 		{"extra\twait-idle"},
 		{"extra\twait-idle\tpassed\tmore"},
+		{"extra\twait-idle\tpassed\tno-answer"},
+		{"extra\twait-idle\tfailed\tmore"},
+		{"extra\twait-idle\tfailed\tno-answer\tmore"},
 		{"extra\tsleep\tpassed"},
 		{"extra\twait-idle\tmaybe"},
 		{"extra\twait-idle\tpassed", "extra\twait-idle\tfailed"},

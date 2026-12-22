@@ -1,5 +1,10 @@
 package e2e
 
+import (
+	"slices"
+	"strings"
+)
+
 // This file holds three entries for the harness (internal/e2e/harness), which
 // uses the exported entries of this package only: the not-run rows of the
 // steps of a group that the run did not reach (SkipRest), the results of the
@@ -116,20 +121,142 @@ func (r ExtraResult) String() string {
 	return "unknown"
 }
 
+// extraFailureKind is the first word of an ExtraFailure.
+type extraFailureKind int
+
+const (
+	extraKillFailed extraFailureKind = iota + 1
+	extraHubNotEnded
+	extraNoAnswer
+	extraAnsweredError
+	extraSameHub
+	extraNotOneHub
+)
+
+var extraFailureWords = map[extraFailureKind]string{
+	extraKillFailed:    "kill-failed",
+	extraHubNotEnded:   "hub-not-ended",
+	extraNoAnswer:      "no-answer",
+	extraAnsweredError: "answered-error",
+	extraSameHub:       "same-hub",
+	extraNotOneHub:     "not-one-hub",
+}
+
+// extraErrorOther is the word of an error that is not one that the relay
+// makes itself.
+const extraErrorOther = "other"
+
+// relayReasons and hubCodes are the words that an answered-error may have
+// after it: the data.reason of the errors that the relay makes itself, and
+// the codes of the hub that it passes on in data.relay_error (internal/relay
+// errors.go and internal/hub server.go; README §10, D71). They are written out
+// here so that a record holds constants of this package only; the tests of
+// the harness compare them with those of the relay.
+var (
+	relayReasons = []string{"hub_unavailable", "hub_error", "http_error", "response_incomplete",
+		"message_too_large", "session_lost", "parse_error", "invalid_request"}
+	hubCodes = []string{"not_found", "method_not_allowed", "unsupported_content_encoding", "request_too_large",
+		"bad_request", "upstream_unreachable", "shutting_down", "upstream_exited", "upstream_not_verified"}
+)
+
+// ExtraFailure is why a check of the extra stage failed, in fixed words. The
+// zero value is none. String writes only words of this file, whatever the
+// value holds.
+type ExtraFailure struct {
+	kind   extraFailureKind
+	reason string
+	code   string
+}
+
+// The failures of the checks of the extra stage. [ExtraAnsweredError] makes
+// the one of a request that was answered with an error.
+var (
+	// ExtraKillFailed: docker kill did not end as it should.
+	ExtraKillFailed = ExtraFailure{kind: extraKillFailed}
+	// ExtraHubNotEnded: the hub did not end after its upstream was killed.
+	ExtraHubNotEnded = ExtraFailure{kind: extraHubNotEnded}
+	// ExtraNoAnswer: the request got no answer.
+	ExtraNoAnswer = ExtraFailure{kind: extraNoAnswer}
+	// ExtraSameHub: the hub after the kill is the one before it.
+	ExtraSameHub = ExtraFailure{kind: extraSameHub}
+	// ExtraNotOneHub: after the kill there is not one hub of the key.
+	ExtraNotOneHub = ExtraFailure{kind: extraNotOneHub}
+)
+
+// ExtraAnsweredError is the failure of a request that was answered with an
+// error. reason and code are the data.reason and the data.relay_error of an
+// error that the relay made itself (code "" for none). With a reason that is
+// not one of the relay, the failure is "other"; a code that is not one of the
+// hub is dropped.
+func ExtraAnsweredError(reason, code string) ExtraFailure {
+	if !slices.Contains(relayReasons, reason) {
+		return ExtraFailure{kind: extraAnsweredError}
+	}
+	if !slices.Contains(hubCodes, code) {
+		code = ""
+	}
+	return ExtraFailure{kind: extraAnsweredError, reason: reason, code: code}
+}
+
+// String returns the fixed words: "answered-error:hub_error:shutting_down",
+// for one.
+func (f ExtraFailure) String() string {
+	w, ok := extraFailureWords[f.kind]
+	switch {
+	case f == ExtraFailure{}:
+		return ReasonNone.String()
+	case !ok:
+		return "unknown"
+	case f.kind != extraAnsweredError:
+		return w
+	case !slices.Contains(relayReasons, f.reason):
+		return w + ":" + extraErrorOther
+	case !slices.Contains(hubCodes, f.code):
+		return w + ":" + f.reason
+	}
+	return w + ":" + f.reason + ":" + f.code
+}
+
+// parseExtraFailure reads the words of String. "-" and "unknown" are none.
+func parseExtraFailure(s string) (ExtraFailure, bool) {
+	word, rest, more := strings.Cut(s, ":")
+	k, ok := wordOf(extraFailureWords, word)
+	if !ok {
+		return ExtraFailure{}, false
+	}
+	f := ExtraFailure{kind: k}
+	if more && rest != extraErrorOther {
+		f.reason, f.code, _ = strings.Cut(rest, ":")
+	}
+	return f, f.String() == s
+}
+
 // lineExtra is the line of run.txt with the result of a check of the extra
-// stage: "extra", the check, the result.
+// stage: "extra", the check, the result, and for a check that failed, why
+// (ExtraFailure). The records made before 2026-12-23 have no reason.
 const lineExtra = "extra"
 
 // RecordExtra writes the result r of the check e of the extra stage to the
-// record. Each check is recorded once. e and r are constants of this file;
-// otherwise, or for a check recorded already, nothing is written and the
-// error is errBadArgs. After Finish, the error is errFinished. It sends no
-// call; the result does not change the verdict of the run.
-func (s *Session) RecordExtra(e Extra, r ExtraResult) error {
+// record, with the failure f when r is ExtraFailed (f is the zero value for
+// any other result, and only then). Each check is recorded once. e, r and f
+// are values of this file; otherwise, or for a check recorded already, nothing
+// is written and the error is errBadArgs. After Finish, the error is
+// errFinished. It sends no call; the result does not change the verdict of
+// the run.
+func (s *Session) RecordExtra(e Extra, r ExtraResult, f ExtraFailure) error {
 	if _, ok := extraNames[e]; !ok {
 		return errBadArgs
 	}
 	if _, ok := extraResultNames[r]; !ok {
+		return errBadArgs
+	}
+	fields := []string{lineExtra, e.String(), r.String()}
+	if r == ExtraFailed {
+		if _, ok := parseExtraFailure(f.String()); !ok {
+			return errBadArgs
+		}
+		fields = append(fields, f.String())
+	} else if f != (ExtraFailure{}) {
 		return errBadArgs
 	}
 	s.mu.Lock()
@@ -146,23 +273,30 @@ func (s *Session) RecordExtra(e Extra, r ExtraResult) error {
 	}
 	s.extras[e] = true
 	s.mu.Unlock()
-	return s.journal.append(lineExtra, e.String(), r.String())
+	return s.journal.append(fields...)
 }
 
 // parseExtraLine reads the fields of an extra line of a run.txt: the check
 // and the result, both known words, and a check that seen (the checks of the
-// lines before it in the same run) does not have yet. It adds the check to
-// seen.
+// lines before it in the same run) does not have yet. A failed check may have
+// its failure as one more field; the older records have none. It adds the
+// check to seen.
 func parseExtraLine(f []string, seen map[Extra]bool) bool {
-	if len(f) != 3 || f[0] != lineExtra {
+	if len(f) < 3 || len(f) > 4 || f[0] != lineExtra {
 		return false
 	}
 	e, ok := wordOf(extraNames, f[1])
 	if !ok || seen[e] {
 		return false
 	}
-	if _, ok := wordOf(extraResultNames, f[2]); !ok {
+	r, ok := wordOf(extraResultNames, f[2])
+	if !ok {
 		return false
+	}
+	if len(f) == 4 {
+		if _, ok := parseExtraFailure(f[3]); !ok || r != ExtraFailed {
+			return false
+		}
 	}
 	seen[e] = true
 	return true

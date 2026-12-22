@@ -17,7 +17,8 @@
 #   - Pull requests: Read and write
 #   - Actions: Read
 #   - Commit statuses: Read
-#   - Contents: start with No access; add Read only when a tool answers 403.
+#   - Contents: Read (without it, create_pull_request was refused in a private
+#     repository)
 #   - Do not grant Actions: write, Contents: write, Administration, Secrets or
 #     Workflows.
 # Checks cannot be chosen for a fine-grained token (only a GitHub App can have

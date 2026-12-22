@@ -122,6 +122,9 @@ type Driver struct {
 	log     *answerLog
 	rnd     io.Reader
 	wait    *waiter
+	// pause waits between two looks at something that takes a while (row 10,
+	// the end of the hub): the function pause, but in the tests.
+	pause func(context.Context, time.Duration) bool
 	// ran is set once Run has started.
 	ran bool
 	// selected are the groups of the run (set by Run).
@@ -167,15 +170,16 @@ func newDriver(j *e2e.Journal, a Relay, b, c e2e.Caller, plan Plan, term io.Writ
 		return nil, err
 	}
 	return &Driver{
-		s:    s,
-		b:    s.Via(&echoCaller{inner: b, log: log, wait: w}),
-		c:    s.Via(&echoCaller{inner: c, log: log, wait: w}),
-		a:    a,
-		plan: plan,
-		term: term,
-		log:  log,
-		rnd:  rnd,
-		wait: w,
+		s:     s,
+		b:     s.Via(&echoCaller{inner: b, log: log, wait: w}),
+		c:     s.Via(&echoCaller{inner: c, log: log, wait: w}),
+		a:     a,
+		plan:  plan,
+		term:  term,
+		log:   log,
+		rnd:   rnd,
+		wait:  w,
+		pause: pause,
 	}, nil
 }
 
@@ -188,8 +192,11 @@ func (d *Driver) RecordDir() string { return d.s.RecordDir() }
 // Rows returns the results of the calls so far.
 func (d *Driver) Rows() []e2e.RowResult { return d.s.Rows() }
 
-// RecordExtra writes the result of a check of the extra stage.
-func (d *Driver) RecordExtra(e e2e.Extra, r e2e.ExtraResult) error { return d.s.RecordExtra(e, r) }
+// RecordExtra writes the result of a check of the extra stage, and why it
+// failed (the zero value when it did not).
+func (d *Driver) RecordExtra(e e2e.Extra, r e2e.ExtraResult, f e2e.ExtraFailure) error {
+	return d.s.RecordExtra(e, r, f)
+}
 
 // Finish ends the record (Session.Finish), with the counts of the tool list
 // of row 1 added to c. It is called once, after Run has returned and after
@@ -677,12 +684,22 @@ func (d *Driver) issueGroup(ctx context.Context) {
 		}
 		_, _ = d.s.ReadIssue(ctx, v, m)
 	}
-	for _, step := range []func(context.Context, *e2e.Verified) (e2e.Outcome, error){d.s.CommentIssue, d.s.UpdateIssueBody, d.c.SearchIssueByMarker} {
+	for _, step := range []func(context.Context, *e2e.Verified) (e2e.Outcome, error){d.s.CommentIssue, d.s.UpdateIssueBody, d.searchIssue} {
 		if !d.goOn(ctx) {
 			return
 		}
 		_, _ = step(ctx, v)
 	}
+}
+
+// searchIssue runs row 10 through relay C. While the search does not show the
+// new issue yet, it is sent again within the bounds of package e2e; the first
+// Ctrl-C ends the wait at once.
+func (d *Driver) searchIssue(ctx context.Context, v *e2e.Verified) (e2e.Outcome, error) {
+	return d.c.SearchIssueByMarker(ctx, v, func(ctx context.Context, t time.Duration) bool {
+		d.say("row 10: the search does not show the new issue yet; it is sent again in %s", t)
+		return d.pause(ctx, t)
+	})
 }
 
 // pullGroup runs rows 11 to 15 (row 22, the close, is the recovery's), and
@@ -797,6 +814,7 @@ var e2eErrorTexts = []string{
 	"a premise of the step was not ok; it was skipped",
 	"the run has ended; the session takes no more calls",
 	"the call got no answer",
+	"the run stopped before the search showed the new issue",
 	"the record of the run is not usable for a new session: one record has one session",
 	"the creation was refused and the marker finds no item: nothing was created",
 	"the result of the creation is not known: the marker did not find exactly one item",
@@ -840,12 +858,12 @@ func fixedError(err error) string {
 }
 
 // printRows writes the rows from index from on: their constants, classes,
-// statuses and durations.
+// fixed words of the reason, statuses and durations.
 func (d *Driver) printRows(from int) {
 	rows := d.s.Rows()
 	for _, r := range rows[min(from, len(rows)):] {
 		fmt.Fprintf(d.term, "e2e: row %-3s %-34s %-31s %-9s %-19s %-12s status %s %dms\n",
-			r.Step.Row(), r.Step.Tool(), r.Step.Method(), r.Purpose, r.Outcome, r.Reason, statusWord(r.Status), r.Duration.Milliseconds())
+			r.Step.Row(), r.Step.Tool(), r.Step.Method(), r.Purpose, r.Outcome, r.ReasonWord(), statusWord(r.Status), r.Duration.Milliseconds())
 	}
 }
 

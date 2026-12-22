@@ -212,6 +212,10 @@ type stepInfo struct {
 	expectNoArtifact  bool
 	expectUnknownTool bool
 	unfixable403      bool
+	// unfixableGraphQL is the message of the tool (answers.go) whose refusal
+	// by GraphQL for a missing permission no permission is known to fix, or
+	// "".
+	unfixableGraphQL string
 }
 
 // The names of the arguments. [read] They are those of the schemas of v2.3.0
@@ -303,7 +307,7 @@ var steps = [numSteps]stepInfo{
 	StepPullGetCheckRuns: {row: "13", tool: "pull_request_read", method: "get_check_runs", methodArg: true, numberArg: pullNumberArg, target: KindPull, group: GroupPull, deps: pullDeps, unfixable403: true},
 
 	StepPullUpdateTitleBody: {row: "14", tool: "update_pull_request", method: "title_body", numberArg: pullNumberArg, target: KindPull, extras: []string{argTitle, argBody}, write: true, group: GroupPull, deps: pullDeps},
-	StepPullDraft:           {row: "15", tool: "update_pull_request", method: "draft", numberArg: pullNumberArg, target: KindPull, extras: []string{argDraft}, write: true, group: GroupPull, deps: pullDeps},
+	StepPullDraft:           {row: "15", tool: "update_pull_request", method: "draft", numberArg: pullNumberArg, target: KindPull, extras: []string{argDraft}, write: true, group: GroupPull, deps: pullDeps, unfixableGraphQL: messageConvertToDraft},
 
 	StepReviewCreate:        {row: "16", tool: "pull_request_review_write", method: "create", methodArg: true, numberArg: pullNumberArg, target: KindPull, write: true, group: GroupReview, deps: pullDeps},
 	StepReviewAddComment:    {row: "17", tool: "add_comment_to_pending_review", numberArg: pullNumberArg, target: KindPull, extras: []string{argPath, argLine, argSide, argSubjectType, argBody}, write: true, group: GroupReview, deps: []StepID{StepReviewCreate}},

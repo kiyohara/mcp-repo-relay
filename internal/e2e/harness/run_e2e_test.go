@@ -558,7 +558,10 @@ func (r *liveRun) extraHooks() ExtraHooks {
 			before, res = r.killUpstream(ctx)
 			return res
 		},
-		NewHub: func(ctx context.Context) bool { return r.newHub(ctx, before) },
+		// The relay that started the hub waits for it (internal/relay
+		// start.go): a hub that has ended does not stay as a process.
+		HubEnded: func() bool { return ProcessGone(before.HubPID) },
+		NewHub:   func(ctx context.Context) e2e.ExtraFailure { return r.newHub(ctx, before) },
 	}
 }
 
@@ -634,24 +637,25 @@ func (r *liveRun) killUpstream(ctx context.Context) (before HubView, res e2e.Ext
 	return before, e2e.ExtraPassed
 }
 
-// newHub reports whether a hub of the key runs that is not before, the one
-// before the kill of --kill-upstream.
-func (r *liveRun) newHub(ctx context.Context, before HubView) bool {
+// newHub returns the zero value when a hub of the key runs that is not
+// before, the one before the kill of --kill-upstream, and otherwise which of
+// the two does not hold.
+func (r *liveRun) newHub(ctx context.Context, before HubView) e2e.ExtraFailure {
 	after, err := r.readHub(ctx)
 	switch {
 	case err != nil || after.Problem() != "":
 		say("--kill-upstream: the hub after the kill is not one hub of the key: %s", hubProblem(after, err))
-		return false
+		return e2e.ExtraNotOneHub
 	case SameHub(before, after):
 		say("--kill-upstream: the hub is the same as before the kill")
-		return false
+		return e2e.ExtraSameHub
 	}
 	folder := "of the hub"
 	if dir := r.stateDir(); dir != nil {
 		folder = dir.Path
 	}
 	say("--kill-upstream: a new hub runs (see the files respawns and hub.log in the state folder %s, on your screen only, before you answer the next question: the cleanup may remove the folder)", folder)
-	return true
+	return e2e.ExtraFailure{}
 }
 
 // stateDir is the state directory of the hub, nil when it cannot be read or
