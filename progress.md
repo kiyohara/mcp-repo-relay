@@ -57,6 +57,9 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
   - **オーケストレーターが勧めなかった案: 本物の `op` を、エージェントのプロセスから呼ぶこと**（承認の間、ほかの secret も読める状態になる。ユーザーに伝えた）。1Password が要る所は、ユーザーが起動するスクリプトにして、オーケストレーターは、決まった欄だけの結果のファイルを読む。
 - **作るもの:** (A) オーケストレーターが実行する確かめのスクリプト（S2、#53〜#55、#57／#58。共通の、コンテナの ID を控えて消す関数と、偽物でのテスト）。(B) ユーザーが起動するスクリプト（§1 の要点。E2E を1コマンドに）と、**回ごとに1枚の短い手順書**。(C) 決まりの PR（`CLAUDE.md`、ワーカーの定義）。その後、オーケストレーターが S2 などを実行し、ユーザーの S1 は、起動 2 回と承認 7 回ほど（見込み 30〜40 分。大半は待ち時間）。
 
+- **PR #94 と PR #95 を merge した（2026-12-22。ユーザーの確認「2本とも merge」）。** merge の前に、head（`3f825cc`、`636ecfa`）と CI の成功を読み直した。2本は、重なるファイルがない。merge commit は `d7e4666`（#94）と `fd739e3`（#95）。main は、2本の head と、それぞれのファイルで同じで、ほかは、merge の前の main と同じ（確かめた）。ブランチと worktree（`orch-agent-docker-rule`、ワーカー B のもの）は消した。**main の CI（run 50975193666。`fd739e3`）は成功した**（`d7e4666` の run は、次の push で cancelled）。
+  - **これで main にあるもの:** `CLAUDE.md` の「エージェントが、本物の Docker で実行してよい確かめ」（`leftover` を、オーケストレーターが動かしてよくなった）。`scripts/manual/opcheck/run.zsh`、`scripts/manual/e2e/s1.sh`、`make-ref-file.sh`、**`docs/runbooks/s1.md`（S1 の1枚の手順書）** と目次。README の D99〜D101。
+  - **ユーザーに伝えた:** 手順書の「1. 準備」は、いつでも始めてよい。「2. 当日」は、準備ができたと聞いてから、オーケストレーターが「始めてよい」と伝える（その前に、オーケストレーターは、main の最新の checkout、image、`dev-doctor.sh` を確かめる）。
 - **進行中（2026-12-22）:**
   - **PR #94（`m4-agent-docker-rule`。draft。head `3f825cc`）: 決まりの変更。** ユーザーが承認した文面で、`CLAUDE.md` の「立ち会いの回の例外」を直し、「エージェントが、本物の Docker で実行してよい確かめ」の箇条を足した。ワーカーの定義の「使わないもの」も合わせた。オーケストレーターが自分で作った（worktree は `.claude/worktrees/orch-agent-docker-rule`）。`scripts/dev.sh check` は終了コード 0。**merge を、ユーザーに聞いた（CI の成功を確かめた後に）。**
   - **ワーカー A（`adcea2db96177809d`。依頼文 `.git/orch-notes/briefs/M4-auto-A.md`。ブランチ `m4-auto-agent`）:** オーケストレーターが実行する確かめのスクリプト（`scripts/manual/s2/run.zsh`、`pre-s1/run.zsh`、`leftover/run.zsh`、共通の `lib/` と、偽物でのテスト）。本物のコンテナは動かさない（オーケストレーターが、merge の後に動かす）。
