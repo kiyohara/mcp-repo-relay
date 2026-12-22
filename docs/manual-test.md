@@ -35,10 +35,10 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
   read -rs 'REF?token: '; echo         # 欄 token の参照を貼る
   read -rs 'REF2?token2: '; echo       # 欄 token2 の参照を貼る
   [[ "$REF" == op://*/*/* && "$REF2" == op://*/*/* && "$REF" != "$REF2" ]] && echo "references: ok"
-  OC=$(mktemp -d /tmp/mrr-op.XXXXXX) && echo "OC=$OC"
+  OC=$(mktemp -d /tmp/mrr-op.XXXXXX) && OI=$(stat -f '%d:%i' "$OC") && echo "OC=$OC OI=$OI"
   ```
 
-  `references: ok` が出なければ、`unset` からやり直す。`OC` は、この節の出力を受ける、新しい、自分だけのフォルダ（`mktemp -d` は 0700 で作る。決まった名前のファイルを `/tmp` に置かない）。`OC=...` が出なければ止める。
+  `references: ok` が出なければ、`unset` からやり直す。`OC` は、この節の出力を受ける、新しい、自分だけのフォルダ（`mktemp -d` は 0700 で作る。決まった名前のファイルを `/tmp` に置かない）。`OI` は、その device と inode。`OC=... OI=...` が出なければ止める。
 - 版を記録する: `op --version`。モックの想定は 2.42.0 の時点のもの（実測ではない）。
 - 出力の取り方（値を画面に出さない。stderr と終了コードだけを見る）:
 
@@ -51,7 +51,26 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
   ```
 
 - `cat "$OC/err"` の行には、参照（vault と item の名前）が入りうる。自分で読んで、下の表に、文の型だけを書く（渡してよいのは、型と終了コードだけ）。
-- **この節が終わったら（途中でやめたときも）:** `rm -rf "${OC:?}"` と `unset REF REF2 OC G1 G2`。
+- #11 で使う関数（signal を送る相手を、自分が起動した子に限る）:
+
+  ```sh
+  # note the child that was just started in the background ($!): its pid, executable and start time; $1 = the name of the executable
+  kidnote() {
+    KP=$!; KC=; KS=
+    [ "$(ps -p "$KP" -o ppid= | tr -d ' ')" = "$$" ] && KC=$(ps -p "$KP" -o comm=) && [ "${KC:t}" = "$1" ] && KS=$(ps -p "$KP" -o lstart=) && [ -n "$KS" ] || { KS=; echo "not noted: send no signal"; return 1; }
+    echo "noted: pid $KP, $1, started $KS"
+  }
+  # send the signal $1 to that child, only while it is still the same running child of this shell
+  kidsig() {
+    [ -n "$KP" ] && [ -n "$KC" ] && [ -n "$KS" ] || { echo "not sent: nothing is noted"; return 1; }
+    [[ " ${(j: :)jobstates} " == *":$KP=running "* ]] || { echo "not sent: the job $KP does not run any more"; return 1; }
+    [ "$(ps -p "$KP" -o ppid= | tr -d ' ')" = "$$" ] || { echo "not sent: $KP is not a child of this shell"; return 1; }
+    [ "$(ps -p "$KP" -o comm=)" = "$KC" ] && [ "$(ps -p "$KP" -o lstart=)" = "$KS" ] || { echo "not sent: $KP is not the child that was noted"; return 1; }
+    kill "-$1" "$KP" && echo "sent $1 to $KP"
+  }
+  ```
+
+- **この節が終わったら（途中でやめたときも）:** `[ "$(stat -f '%d:%i' "$OC")" = "${OI:?}" ] && rm -rf "${OC:?}"; echo "exit=$?"`（`exit=0` でなければ、フォルダを残して知らせる）と `unset REF REF2 OC OI G1 G2`。
 
 ### 照合する項目
 
@@ -68,7 +87,7 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 9 | アプリが lock されている、届かない（`locked`） | (a) 1Password アプリを lock して `op read "$REF"`（unlock を求められたら閉じる）。(b) アプリを終了して実行。(c) 設定の「1Password CLI と連携」を切って実行（確認後に戻す） | `connecting to desktop app: read: connection reset, make sure the CLI is correctly installed and Settings > Developer > Integrate with 1Password CLI is enabled in the 1Password app`、終了コード 1。**根拠が弱い想定。** (a)〜(c) で文言が違うはずなので、それぞれ記録する | |
 | 10 | 参照の形式が不正 | `op read "Private/item/token"`、`op read "op://Private/item"` | `could not read secret '<参照>': invalid secret reference '<参照>': secret references should match op://<vault>/<item>[/<section>]/<field>`、終了コード 1。承認ダイアログは出ない | |
 | 10a | 雛形の placeholder の参照（2026-12-16 に足した。設計メモ §15、J11 の (b)） | `op read 'op://<VAULT>/<ITEM>/<FIELD>'`（`init github` が書く雛形の文字列をそのまま。単引用符で囲む）。上の「出力の取り方」の形で実行し、**承認のダイアログが、断られる前に出たか**を書き留める | モックは何も想定していない。ダイアログが出ずに断られるなら、J11 の (b) は (i)（そのまま）。ダイアログが出てから断られるなら (iv)（hub が、雛形と完全に同じ文字列の参照だけを、`op` を呼ぶ前に断る）が候補になる。決めるのはユーザー | |
-| 11 | 承認待ちの間に kill | `op read "$REF" >"$OC/out" 2>"$OC/err" &` を打ち、続けて `OPID=$!; echo "OPID=$OPID"`（自分が起動した子の PID を控える）。ダイアログが出ている間に、`ps -p "$OPID" -o pid=,comm=` が `op` の行を出すことを見てから、`kill -TERM "$OPID"`、`wait "$OPID"; echo "exit=$?"`。別の回で、`-KILL` で同じことをする。**控えた PID だけに送る**（`pkill op` などの、名前で選ぶ形を使わない。1Password のほかの `op` を止めうる） | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | |
+| 11 | 承認待ちの間に kill | `op read "$REF" >"$OC/out" 2>"$OC/err" &` を打ち、続けて `kidnote op`（自分が起動した子の PID、実行ファイル、開始の時刻を控える。`noted: ...` が出なければ、もう一度打つ。それでも出なければ、signal を送らない）。ダイアログが出ている間に `kidsig TERM`、続けて `wait "$KP"; echo "exit=$?"`。別の回で、`kidsig KILL` で同じことをする。**`kidsig` は、控えた子が、まだ同じ子で動いているときだけ送る。`not sent: ...` なら、signal を送らずに、出た行を書き留める**（`pkill op` などの、名前で選ぶ形を使わない。1Password のほかの `op` を止めうる） | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | |
 | 12 | 複数の参照を続けて読む | 別々の参照（`$REF` と `$REF2`）で `op read` を2回続けて実行する。同じシェルから: `op read "$REF" >/dev/null; op read "$REF2" >/dev/null`。次に、別々のプロセスから: `REF="$REF" sh -c 'op read "$REF" >/dev/null; echo "exit=$?"'` と `REF2="$REF2" sh -c 'op read "$REF2" >/dev/null; echo "exit=$?"'` | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | |
 
 5、6、9 は、先に bizdate の README のトラブルシュート表（README §11-4 と §15 が参照先に挙げている）と突き合わせる。
@@ -121,52 +140,54 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
 - #17〜#28 で github-mcp-server の image に何かを送るときは、外向きの通信を止め、`github_pat_dummy` で始まるダミーの token だけを送る（test-doubles.md の §2.3、§3）。`-p` が要る形は、同じ CLI の挙動を `golang:1.26.11` で見る形に替え、替えられなければ「未実施」と理由を書く（設計メモ §4.4）。#29〜#31 は、下の「hub から本物の Docker を動かす項目」の箇条のとおり（J1 の決定で、E2E 用の PAT に替えた）。
 - **#17〜#28 は、S2 で行う（§7.3）。** 【本物のコンテナ】。実行するのはユーザー（J1 の 1c の (i)、J2）。
 - **止める、消す相手は、自分がいま作ったコンテナの、控えた完全な ID だけ。** 名前や、名前の前置きは、持ち主の証拠にならない（同じ名前のコンテナが、前からありうる）。
+  - **S2 の `docker run`、`docker stop`、`docker kill`、`docker rm -f` には、どれも、頭に `samed &&` を付ける**（下の道具。S2 の始めに控えた daemon と同じときだけ、作る、止める、消す）。表の行にも当てはまる（#24 は `samed && FOO=x docker run ...`）。`not the docker daemon ...` が出たら、何も作らず、消さずに、止める。
   - `docker run` には、必ず `--name "$S2N-<番号>"` と `--cidfile "$S2/<番号>.cid"` を足す（#22 の、image がない場合を除く）。作れたときに、完全な ID がそのファイルに入る。やり直すときは、番号を `18b` のように変える（試しごとに、新しい名前と、新しい `.cid`）。
   - 表の `docker stop`、`docker kill`、`docker rm -f` の相手は、`<n>` でなく、`ID=$(cidof "$S2/<番号>.cid")` で控えた `"$ID"`。`cidof` が失敗したら、続きを行わない。
   - **`docker run` が失敗して、`.cid` のファイルがないか、中身が ID でないとき:** コンテナが作られなかった証拠にはならない。片づけが未解決。名前で消さずに、フォルダ（`$S2` など）を残し、その番号をオーケストレーターに知らせる。
-  - 「いない名前」の項目は、`"$S2N-none"` を使い、先に `docker ps -a --filter "name=$S2N-none" --format '{{.ID}}'; echo "exit=$?"` が、`exit=0` だけを出すことを見る。
+  - 「いない名前」の項目は、`"$S2N-none"` を使い、先に `samed && docker ps -a --filter "name=$S2N-none" --format '{{.ID}}'; echo "exit=$?"` が、`exit=0` だけを出すことを見る。
 
-  **S2 の道具**（§2、§3 の #32 と #33、#38 で共通）。S2 の最初に、リポジトリのフォルダで、1つ目の塊を1回だけ打つ。最後の行が、3つの値の全部を出さなければ止める。
+  **S2 の道具**（§2、§3 の #32 と #33、#38 で共通）。S2 の最初に、リポジトリのフォルダで、1つ目の塊を1回だけ打つ。最後の行が、4つの値の全部を出さなければ止める（`S2I` は、フォルダの device と inode。`S2D` は daemon の ID）。
 
   ```sh
-  mkdir -p bin && S2=$(mktemp -d "$PWD/bin/m4-s2.XXXXXX") && S2N="mrr-s2-$(/usr/bin/openssl rand -hex 6)" && S2D=$(docker info --format '{{.ID}}') && [ -n "$S2D" ] && echo "S2=$S2 S2N=$S2N S2D=$S2D"
+  mkdir -p bin && S2=$(mktemp -d "$PWD/bin/m4-s2.XXXXXX") && S2I=$(stat -f '%d:%i' "$S2") && S2N="mrr-s2-$(/usr/bin/openssl rand -hex 6)" && S2D=$(docker info --format '{{.ID}}') && [ -n "$S2D" ] && echo "S2=$S2 S2I=$S2I S2N=$S2N S2D=$S2D"
   ```
 
-  2つ目の塊は、端末ごとに貼る（別の端末では、先に、出た値を `S2=`、`S2N=`、`S2D=` に入れる）。
+  2つ目の塊は、端末ごとに貼る（別の端末では、先に、出た値を `S2=`、`S2I=`、`S2N=`、`S2D=` に入れる）。
 
   ```sh
   # the complete container id in the file $1; fails when the file cannot be read or holds anything else
   cidof() { local id; id=$(cat "$1") && [[ "$id" =~ '^[0-9a-f]{64}$' ]] || { echo "no complete container id in $1" >&2; return 1; }; print -r -- "$id"; }
   # the docker daemon is the one noted at the start
-  samed() { local d; d=$(docker info --format '{{.ID}}') && [ -n "$S2D" ] && [ "$d" = "$S2D" ] || { echo "not the docker daemon of the start, or it cannot be asked"; return 1; }; }
-  # remove the container whose id is in the file $1; forget the id only after the daemon says that it is gone
+  samed() { local d; d=$(docker info --format '{{.ID}}') && [ -n "$S2D" ] && [ "$d" = "$S2D" ] || { echo "not the docker daemon of the start, or it cannot be asked" >&2; return 1; }; }
+  # the folder $1 is the one that was made here ($2 = the device and inode noted then)
+  samef() { [ -n "$2" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%d:%i' "$1")" = "$2" ] || { echo "not the folder made here: $1" >&2; return 1; }; }
+  # remove the container whose id is in the file $1; forget the id only after the same daemon says that it is gone
   cidrm() {
     local id left
     samed || { echo "NOT REMOVED: $1 is kept"; return 1; }
     id=$(cidof "$1") || { echo "UNRESOLVED: remove nothing by name; tell it"; return 1; }
     docker rm -f "$id"
-    left=$(docker ps -a --no-trunc --filter "id=$id" --format '{{.ID}}') || { echo "NOT CONFIRMED: docker ps failed; $1 is kept"; return 1; }
+    samed && left=$(docker ps -a --no-trunc --filter "id=$id" --format '{{.ID}}') || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed; $1 is kept"; return 1; }
     [ -z "$left" ] || { echo "STILL THERE: $1 is kept"; return 1; }
     rm -f "$1" && echo "gone: $1"
   }
   s2rm() { cidrm "$S2/$1.cid"; }
-  # no .cid file is left in the folder $1, and no container has the name part $2
+  # the folder $1 is the one made here ($2 = its device and inode), it holds no .cid file, and no container has the name part $3
   nothingleft() {
     local n; local -a f
-    [ -d "$1" ] && [ -n "$2" ] || { echo "NOT CONFIRMED: no folder or no name"; return 1; }
+    [ -n "$3" ] && samef "$1" "$2" || { echo "NOT CONFIRMED: the folder or the name"; return 1; }
     f=("$1"/*.cid(N)); [ "${#f}" -eq 0 ] || { echo "NOT CONFIRMED: a .cid file is left"; return 1; }
-    samed || return 1
-    n=$(docker ps -a --no-trunc --filter "name=$2" --format '{{.ID}}') || { echo "NOT CONFIRMED: docker ps failed"; return 1; }
-    [ -z "$n" ] || { echo "LEFT: a container has the name part $2; remove nothing by name; tell it"; return 1; }
+    samed && n=$(docker ps -a --no-trunc --filter "name=$3" --format '{{.ID}}') || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed"; return 1; }
+    [ -z "$n" ] || { echo "LEFT: a container has the name part $3; remove nothing by name; tell it"; return 1; }
     echo "nothing left"
   }
   ```
 
-  項目が終わるたびに `s2rm <番号>` を打ち、`gone: ...` を見る（`--rm` でもう消えていれば、`docker rm -f` が「ない」と言うことがある。`gone:` が出ればよい）。S2 の終わりに `nothingleft "$S2" "$S2N"` を打ち、`nothing left` が出て、未解決の番号が1つもないときだけ、`rm -rf "${S2:?}"`。ほかの行が出たら、フォルダを残して、出た行の頭の語（`UNRESOLVED` など）と番号を知らせる。
+  項目が終わるたびに `s2rm <番号>` を打ち、`gone: ...` を見る（`--rm` でもう消えていれば、`docker rm -f` が「ない」と言うことがある。`gone:` が出ればよい）。S2 の終わりに、未解決の番号が1つもないときだけ、`nothingleft "$S2" "$S2I" "$S2N" && rm -rf "${S2:?}"`（`nothing left` が出たときだけ、確かめたフォルダが消える）。ほかの行が出たら、フォルダを残して、出た行の頭の語（`UNRESOLVED` など）と番号を知らせる。
 
 | # | 確かめること | 手順 | 想定（偽物の動き） | 実測（版、日付） |
 |---|---|---|---|---|
-| 17 | `docker rm -f` が、いない名前でも、`docker stop` の直後でも、終了コード 0 で終わる | いない名前に `docker rm -f "$S2N-none"`。別に、動いているコンテナに `docker stop "$ID"` してから `docker rm -f "$ID"` | どちらも 0（レビューでの実測）。daemon に届かないときは 1 | |
+| 17 | `docker rm -f` が、いない名前でも、`docker stop` の直後でも、終了コード 0 で終わる | いない名前に `samed && docker rm -f "$S2N-none"`。別に、動いているコンテナに `samed && docker stop "$ID"` してから `samed && docker rm -f "$ID"` | どちらも 0（レビューでの実測）。daemon に届かないときは 1 | |
 | 18 | attached の `docker run` の CLI を kill すると、コンテナが残る | 下の「#18、#25、#26 の打ち方」。attached の CLI を背景で起動し、`$!` で控えた pid にだけ `kill -KILL` を送り、`docker ps` で見る | コンテナは Up のまま残る（レビューでの実測）。hub は、どの経路でも最後に `docker rm -f` を呼ぶ | |
 | 19 | SIGKILL された attached の `docker run` の終了コード | `docker stop -t 1` で止まらないコンテナ（SIGTERM を無視するもの）か、`docker rm -f` で、attached の `docker run` を終わらせる | 137 の見込み（偽物はシグナルで終わり、Go の `ExitCode()` は -1） | |
 | 20 | ready の前の port の転送が、接続をすぐに閉じるか | コンテナの中でまだ誰も listen していない間に、`docker port` で得た `127.0.0.1:<p>` に接続する（`curl` など） | EOF や reset ですぐ失敗する見込み（偽物は、接続は成立するが応答しない）。hub は、どちらも「待って繰り返す」として扱う | |
@@ -183,20 +204,19 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
 
 ```sh
 # 18: the attached CLI runs in the background; its pid is noted here, and only that pid gets the signal
-docker run --rm --pull never --name "$S2N-18" --cidfile "$S2/18.cid" golang:1.26.11 sleep 300 >/dev/null 2>&1 &
-P18=$!; echo "P18=$P18"
+samed && { docker run --rm --pull never --name "$S2N-18" --cidfile "$S2/18.cid" golang:1.26.11 sleep 300 >/dev/null 2>&1 & P18=$!; echo "P18=$P18"; }
 ```
 
-数秒おいて `ID=$(cidof "$S2/18.cid") && ps -p "$P18" -o ppid=,comm=; echo "shell=$$"`。`comm` が `docker` で終わり、`ppid` が `shell=` の値と同じときだけ、`kill -KILL "$P18"`。続けて `docker ps --no-trunc --filter "id=${ID:?}" --format '{{.Status}}'; echo "exit=$?"`（`Up ...` の1行と `exit=0` なら、残っている）。`s2rm 18`。
+数秒おいて `ID=$(cidof "$S2/18.cid") && ps -p "$P18" -o ppid=,comm=; echo "shell=$$"`。`comm` が `docker` で終わり、`ppid` が `shell=` の値と同じときだけ、`kill -KILL "$P18"`。続けて `samed && docker ps --no-trunc --filter "id=${ID:?}" --format '{{.Status}}'; echo "exit=$?"`（`Up ...` の1行と `exit=0` なら、残っている）。`s2rm 18`。
 
 ```sh
 # 25, terminal A: attached; prints the exit status of the CLI
-docker run --rm --pull never --name "$S2N-25" --cidfile "$S2/25.cid" golang:1.26.11 sleep 300; echo "exit=$?"
+samed && docker run --rm --pull never --name "$S2N-25" --cidfile "$S2/25.cid" golang:1.26.11 sleep 300; echo "exit=$?"
 ```
 
 ```sh
 # 25, terminal B: stop it by its id, and look whether it is gone
-ID=$(cidof "$S2/25.cid") && docker stop -t 1 "$ID" && docker ps -a --no-trunc --filter "id=$ID" --format '{{.Status}}'; echo "exit=$?"
+samed && ID=$(cidof "$S2/25.cid") && docker stop -t 1 "$ID" && samed && docker ps -a --no-trunc --filter "id=$ID" --format '{{.Status}}'; echo "exit=$?"
 ```
 
 その後 `s2rm 25`。
@@ -204,7 +224,7 @@ ID=$(cidof "$S2/25.cid") && docker stop -t 1 "$ID" && docker ps -a --no-trunc --
 ```sh
 # 26: one try; use a new number for each try (26a, 26b, ...) and change the length of the sleep a little
 N=26a
-docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1.26.11 sleep 3 && ID=$(cidof "$S2/$N.cid") && { sleep 2.8; docker stop -t 1 "$ID"; echo "stop exit=$?"; docker rm -f "$ID"; echo "rm exit=$?"; }
+samed && docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1.26.11 sleep 3 && ID=$(cidof "$S2/$N.cid") && samed && { sleep 2.5; docker stop -t 1 "$ID"; echo "stop exit=$?"; docker rm -f "$ID"; echo "rm exit=$?"; }
 ```
 
 1回ごとに `s2rm "$N"`。
@@ -233,7 +253,7 @@ docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1
 - 前景の hub は、端末 A で動かす（stderr に hub の行が出る。生の行は、自分の画面で見るだけにし、PR やコメントに貼らない。`op` の失敗の行に参照が出うる）。端末 B で、要求を送り、コンテナを見る。
 - **合格の条件（#31）:** 前景の形だけで、handshake（`initialize`）の成功、許可の一覧（`X-MCP-Tools`）と完全に同じ16の名前、SIGINT で終了コード 0、コンテナが残らないこと、の4つを見る。
 
-1. 端末 A と B のどちらも、§6 の「準備」のとおり `B`、`D`、`DI` を入れ、次を貼る（`mkdir` の行は、端末 B で1回だけ）。
+1. 端末 A と B のどちらも、§6 の「準備」のとおり `B`、`D`、`DI` を入れ、§6 の「#57、#58 の準備（S1）」の 2 の関数の塊（`dsame`、`noteid` など）と、次を貼る（`mkdir` の行は、端末 B で1回だけ）。
 
    ```sh
    setopt INTERACTIVE_COMMENTS
@@ -251,20 +271,27 @@ docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1
      k=$(/usr/bin/openssl rand -hex 16) && [[ "$k" =~ '^[0-9a-f]{32}$' ]] && echo "front $k" >> "$D/keys" && echo "$k" > "$D/s/$1.key" || { echo "no key was made: do not run fghub $1"; return 1; }
      echo "key of $1: $k"
    }
-   fghub() { local k; k=$(fgkey "$1") || return 1; "$B/mcp-repo-relay" hub --config "$D/repo/.config/mcp-repo-relay/$2.toml" --key "$k" --socket "$D/s/$1.sock"; echo "exit=$?"; date; }
-   fgps() { local k; k=$(fgkey "$1") || return 1; docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}'; echo "docker ps exit=$?"; }
+   fghub() {
+     local k
+     k=$(fgkey "$1") && dsame || { echo "not started"; return 1; }
+     ( set -C; : > "$D/s/$1.started" ) || { echo "not started: one start for one name; take another name with fgnew"; return 1; }
+     "$B/mcp-repo-relay" hub --config "$D/repo/.config/mcp-repo-relay/$2.toml" --key "$k" --socket "$D/s/$1.sock"; echo "exit=$?"; date
+   }
+   fgps() { local k; k=$(fgkey "$1") && dsame || return 1; docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}'; echo "docker ps exit=$?"; }
+   fgid() { local k; k=$(fgkey "$1") && noteid "$k"; }
    fgask() { curl -s --max-time 60 --unix-socket "$D/s/$1.sock" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$2" http://hub/mcp; }
    ```
 
-   `<起動の名前>`（`h31` など）ごとに、`fgnew` が新しい key（16進32桁）を作り、片づけの照らしのために `$D/keys` に控える。**`key of ...` の行が出たときだけ、`fghub` へ進む。** `fghub <起動の名前> <定義の名前>` がその key で hub を動かし（key がなければ、何も起動しない）、`fgps <起動の名前>` が、その key のコンテナだけを出す。
+   `<起動の名前>`（`h31` など）ごとに、`fgnew` が新しい key（16進32桁）を作り、片づけの照らしのために `$D/keys` に控える。**`key of ...` の行が出たときだけ、`fghub` へ進む。** `fghub <起動の名前> <定義の名前>` がその key で hub を動かし（key がないか、Docker の daemon が控えと違えば、何も起動しない。1つの名前で起動できるのは1回だけ）、`fgps <起動の名前>` が、その key のコンテナだけを出す。`fgid <起動の名前>` は、その key のコンテナがちょうど1つのときに、完全な ID を、daemon と key と一緒に `$D/ids` に控える。**`id noted: ...` が出ないままその hub が終わったら、その起動は未解決**（`dcleanup` は `$D` を残す。オーケストレーターに知らせる）。
 2. **【本物の op】【本物のコンテナ】【外向きを止めない】#31。** 端末 B で `fgnew h31`。端末 A で `fghub h31 srv` を実行し、1Password のダイアログを承認する。`hub is ready` の行を待つ。
 3. 端末 B で、コンテナの完全な ID を控え、handshake と、tool の名前を見る。
 
    ```sh
    fgps h31
+   fgid h31
    ```
 
-   ちょうど1行（64 桁の ID と `mcp-repo-relay-srv-<8桁の16進>`）と `docker ps exit=0`。**ID を書き留める。** 1行でなければ、4 の Ctrl-C で止めて、結果を書き留める。
+   ちょうど1行（64 桁の ID と `mcp-repo-relay-srv-<8桁の16進>`）と `docker ps exit=0`、続けて `id noted: ...`（同じ ID）。出なければ、4 の Ctrl-C で止めて、結果を書き留める。
 
    ```sh
    fgask h31 '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' | /usr/bin/perl -MJSON::PP -ne 's/^data: //; next unless /^\{/; my $j = decode_json($_); print((ref($j->{result}) eq "HASH" && $j->{result}{protocolVersion}) ? "initialize: ok\n" : "initialize: no result\n")'
@@ -276,10 +303,10 @@ docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1
    ```
 
    合格: `initialize: ok`、`16`、`tools: the same names as X-MCP-Tools`。
-4. 端末 A で Ctrl-C を押す。合格: `exit=0`。端末 B で `fgps h31` をもう一度実行し、コンテナの行がなく、`docker ps exit=0`。合格しなかったときは、通らなかった所、終了コード、残ったコンテナの数を書き留める。**残ったコンテナを消してよいのは、`fgps h31` に出た ID が、3 で控えた ID と同じときだけ**（`docker rm -f <その ID>`。名前で消さない）。
-5. **【本物の op】【本物のコンテナ】【外向きを止めない】#30（任意）。** port だけを変えた定義 `$D/repo/.config/mcp-repo-relay/p30.toml` を使う（§6 の「#57、#58 の準備（S1）」の 6 で作っていなければ、その 6 の `sed`、`chmod`、`grep` の3つを打って作る。参照はコマンドラインに出ない）。端末 B で `fgnew h30`、端末 A で `fghub h30 p30` を実行し、承認する。待っている間に `fgps h30` で ID を控える。合格: 30 秒（`ready_timeout`）ほどの後に hub が終わり、`exit=2`。エラーの先頭に、`upstream.port` と `ready_timeout` を確かめる案内がある（README §10 の D49）。`fgps h30` にコンテナの行がない（残れば、4 と同じ決まりで消す）。
-6. **【本物の op】【本物のコンテナ】【外向きを止めない】#29（任意。ユーザーがその場で決める）。** Docker Desktop の一時停止は、ほかのコンテナ（`dev` を含む）にも効く。行うなら、`fgnew h29` と `fghub h29 srv` で hub を起動し、`hub is ready` の後に、**`fgps h29` で ID を控えてから**、Docker Desktop を一時停止（Pause）する。端末 B で `date` を打ってから、端末 A で Ctrl-C を押す。端末 A の `exit=` と `date` の時刻、`upstream cleanup failed` の行が出たかを書き留める（期待は、表の #29 の行）。Docker Desktop を戻し（Resume）、`fgps h29` に出た ID が、控えた ID と同じときだけ、`docker rm -f <その ID>` で消す。
-7. 終わったら、`$D/s` はそのまま残す（§6 の「docker の upstream を使った後の、片づけの前提」の `dcleanup` が、ここの key を照らしてから、`$D` ごと消す）。
+4. 端末 A で Ctrl-C を押す。合格: `exit=0`。端末 B で `fgps h31` をもう一度実行し、コンテナの行がなく、`docker ps exit=0`。合格しなかったときは、通らなかった所、終了コード、残ったコンテナの数を書き留める。**残ったコンテナを消してよいのは、`fgps h31` に出た ID が、3 で控えた ID と同じときだけ**（`dsame && docker rm -f <その ID>`。名前で消さない）。
+5. **【本物の op】【本物のコンテナ】【外向きを止めない】#30（任意）。** port だけを変えた定義 `$D/repo/.config/mcp-repo-relay/p30.toml` を使う（§6 の「#57、#58 の準備（S1）」の 6 で作っていなければ、その 6 の `sed`、`chmod`、`grep` の3つを打って作る。参照はコマンドラインに出ない）。端末 B で `fgnew h30`、端末 A で `fghub h30 p30` を実行し、承認する。待っている間に `fgid h30` で ID を控える（`id noted: ...` が出るまで、打ち直す）。合格: 30 秒（`ready_timeout`）ほどの後に hub が終わり、`exit=2`。エラーの先頭に、`upstream.port` と `ready_timeout` を確かめる案内がある（README §10 の D49）。`fgps h30` にコンテナの行がない（残れば、4 と同じ決まりで消す）。
+6. **【本物の op】【本物のコンテナ】【外向きを止めない】#29（任意。ユーザーがその場で決める）。** Docker Desktop の一時停止は、ほかのコンテナ（`dev` を含む）にも効く。行うなら、`fgnew h29` と `fghub h29 srv` で hub を起動し、`hub is ready` の後に、**`fgid h29` で ID を控えてから**（`id noted: ...` が出なければ、一時停止しない）、Docker Desktop を一時停止（Pause）する。端末 B で `date` を打ってから、端末 A で Ctrl-C を押す。端末 A の `exit=` と `date` の時刻、`upstream cleanup failed` の行が出たかを書き留める（期待は、表の #29 の行）。Docker Desktop を戻し（Resume）、`fgps h29` に出た ID が、控えた ID と同じときだけ、`dsame && docker rm -f <その ID>` で消す。
+7. 終わったら、`$D/s` はそのまま残す（§6 の「docker の upstream を使った後の、片づけの前提」の `dcleanup` が、ここの key と、控えた ID を照らしてから、`$D` ごと消す）。
 
 ## 3. port の窓についての Docker の前提を、本物の Docker で確かめる（M4）
 
@@ -309,11 +336,10 @@ README §7 の「docker 方式の port」の行と D52 は、次の前提に立�
 どの端末でも、最初に `setopt INTERACTIVE_COMMENTS` を単独で打ち（下の貼るブロックには、コメントがある）、§2 の「S2 の道具」の2つ目の塊を貼る（`S2D=` の値も入れる）。
 
 ```sh
-mkdir -p bin
-WORK=$(mktemp -d "$PWD/bin/m4-port.XXXXXX") && PN=$(/usr/bin/openssl rand -hex 6) && echo "WORK=$WORK PN=$PN"
+mkdir -p bin && WORK=$(mktemp -d "$PWD/bin/m4-port.XXXXXX") && WI=$(stat -f '%d:%i' "$WORK") && PN=$(/usr/bin/openssl rand -hex 6) && echo "WORK=$WORK WI=$WI PN=$PN"
 ```
 
-最後の行が出なければ止める。別の端末では、出た値を `WORK=` と `PN=` に入れる。
+最後の行が出なければ止める。別の端末では、出た値を `WORK=`、`WI=`、`PN=` に入れる。
 
 `$WORK/server.go` に、次を書く（`:8080` で listen し、どの要求にも `ok` を返す。`LISTEN_AFTER=<秒>` なら、起動してからその秒数だけ待ってから listen する。`EXIT_AFTER=<秒>` なら、listen してからその秒数の後に自分で終わる。`CLOSE_AFTER=<秒>` なら、listen してからその秒数の後に listener だけを閉じて、プロセスは生き続ける）。
 
@@ -359,11 +385,11 @@ func main() {
 server を一度だけ作る（`$WORK/server` ができる。コンテナは linux 向けの静的なバイナリを作る）:
 
 ```sh
-docker run --rm --pull never --cidfile "$WORK/build.cid" --name "mrr-build-$PN" -v "$WORK":/src -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
-  golang:1.26.11 go build -o /src/server /src/server.go; echo "exit=$?"
+samef "$WORK" "$WI" && samed && rm -f "$WORK/server" && docker run --rm --pull never --cidfile "$WORK/build.cid" --name "mrr-build-$PN" -v "$WORK":/src -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
+  golang:1.26.11 go build -o /src/server /src/server.go && [ -s "$WORK/server" ]; echo "exit=$?"
 ```
 
-`exit=0` を見て、下の道具を貼った後に `portrm build`。
+`exit=0` でなければ、#32 と #33 へ進まない。どちらのときも、下の道具を貼った後に `portrm build` を打つ（やり直すのは、`gone: ...` が出た後だけ）。
 
 host の側の道具を、シェルの関数として定義する（どの端末でも使うので、端末ごとに貼る）。bind は、Go の既定と同じく `SO_REUSEADDR` を立てて、`127.0.0.1:<port>` に行う（調査メモの相手と同じ形）。2つ目の引数に `rp` を渡すと、`SO_REUSEPORT` も立てる。Docker の側の listener が `SO_REUSEPORT` を立てていれば、同じ uid の相手は、その隣に並んで bind できる（macOS では、後に bind した側が接続をすべて取った。調査メモ §5.1.2 の表）。そのときは「Docker が port を持っている」ことが、同じユーザーの相手への守りにならない。
 
@@ -374,8 +400,8 @@ bind_once() { /usr/bin/perl -MSocket -e 'my ($p, $mode) = @ARGV; $mode = "" unle
 bind_poll() { /usr/bin/perl -MSocket -MTime::HiRes=time,sleep -e 'my ($p, $mode) = @ARGV; $mode = "" unless defined $mode; my $start = time; printf "poll-start=%.6f\n", $start; while (time - $start < 180) { socket(my $s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n"; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n"; if ($mode eq "rp") { setsockopt($s, SOL_SOCKET, SO_REUSEPORT, 1) or die "setsockopt: $!\n" } if (bind($s, pack_sockaddr_in($p, inet_aton("127.0.0.1")))) { printf "bound=%.6f\n", time; exit 0 } close $s; sleep 0.001 } print "not bound within 180 s\n"; exit 1' "$@"; }
 # listen on a free 127.0.0.1 port for 120 s and print it
 hold_port() { /usr/bin/perl -MSocket -e 'socket(my $s, PF_INET, SOCK_STREAM, 0) or die "socket: $!\n"; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1) or die "setsockopt: $!\n"; bind($s, pack_sockaddr_in(0, inet_aton("127.0.0.1"))) or die "bind: $!\n"; listen($s, 16) or die "listen: $!\n"; my ($port) = unpack_sockaddr_in(getsockname($s)); print "holding 127.0.0.1:$port\n"; sleep 120'; }
-# run a command and print its exit status and the time it ended
-timed() { /usr/bin/perl -MTime::HiRes=time -e 'system(@ARGV); printf "exit=%d end=%.6f\n", $? >> 8, time' "$@"; }
+# run a command and print how it ended (exit=, or signal= when a signal ended it) and the time at which perl saw the end
+timed() { /usr/bin/perl -MTime::HiRes=time -e 'my $r = system(@ARGV); my ($t, $s, $e) = (time, $?, $!); if ($r == -1) { print "not started: $e\n"; exit 1 } printf "%s end=%.6f\n", (($s & 127) ? "signal=" . ($s & 127) : "exit=" . ($s >> 8)), $t' "$@"; }
 # print the time, then run a command
 stamped() { /usr/bin/perl -MTime::HiRes=time -e 'printf "sent=%.6f\n", time; exec @ARGV or die "exec: $!\n"' "$@"; }
 # the full id of the container that this session made last ($1 = port, port2 or build)
@@ -383,21 +409,23 @@ portid() { cidof "$WORK/$1.cid"; }
 # remove that container, by its id; the .cid file goes only after the daemon says that it is gone
 portrm() { cidrm "$WORK/$1.cid"; }
 # start the server container, attached; the arguments are -e NAME=value
-portrun() { [ ! -e "$WORK/port.cid" ] || { echo "run portrm port first"; return 1; }; timed docker run --rm --pull never --cidfile "$WORK/port.cid" --name "mrr-port-$PN" -p 127.0.0.1::8080 -v "$WORK":/src:ro "$@" golang:1.26.11 /src/server; }
-# wait for the host port of that container (up to 60 s), try both binds at once, set P
+portrun() { [ ! -e "$WORK/port.cid" ] || { echo "run portrm port first"; return 1; }; samed || return 1; timed docker run --rm --pull never --cidfile "$WORK/port.cid" --name "mrr-port-$PN" -p 127.0.0.1::8080 -v "$WORK":/src:ro "$@" golang:1.26.11 /src/server; }
+# wait for the host port of that container (up to 60 s), try both binds at once, set P; takes exactly one binding, to 127.0.0.1
 portwait() {
   local id out end=$((SECONDS+60))
   unset P
-  until id=$(portid port 2>/dev/null) && out=$(docker port "$id" 8080/tcp 2>/dev/null) && [[ "${out##*:}" =~ '^[0-9]+$' ]]; do
+  samed || return 1
+  until id=$(portid port 2>/dev/null) && out=$(docker port "$id" 8080/tcp 2>/dev/null) && [ -n "$out" ]; do
     [ "$SECONDS" -lt "$end" ] || { echo "no host port within 60 s: stop this try"; return 1; }
   done
-  P=${out##*:}; bind_once "$P"; bind_once "$P" rp; echo "$out"
+  [[ "$out" =~ '^127\.0\.0\.1:[1-9][0-9]{0,4}$' ]] && [ "${out##*:}" -le 65535 ] || { echo "not exactly one binding to 127.0.0.1: stop this try"; echo "$out"; return 1; }
+  P=${out##*:}; bind_once "$P"; bind_once "$P" rp; echo "$out"; echo "P=$P"
 }
 ```
 
-コンテナの起動の形（端末 A。attached で、hub と同じく `--rm` と `-p 127.0.0.1::<port>`。server がコンテナの PID 1 になる）: `portrun <環境変数>`（`<環境変数>` は、各手順の `-e EXIT_AFTER=20` など。要らなければ付けない）。**すぐに `exit=` の行が出て、`docker` のエラーが見えたら、作成に失敗している。** 手順を続けず、`portrm port` を打つ。`gone: ...` が出たら、原因を見る。`UNRESOLVED` なら、止めて、`$WORK` を残し、知らせる。
+コンテナの起動の形（端末 A。attached で、hub と同じく `--rm` と `-p 127.0.0.1::<port>`。server がコンテナの PID 1 になる）: `portrun <環境変数>`（`<環境変数>` は、各手順の `-e EXIT_AFTER=20` など。要らなければ付けない）。終わると `exit=<終了コード>` か、signal で終わったなら `signal=<番号>` の行が出る。**すぐにその行が出て、`docker` のエラーが見えたら、作成に失敗している。** 手順を続けず、`portrm port` を打つ。`gone: ...` が出たら、原因を見る。`UNRESOLVED` なら、止めて、`$WORK` を残し、知らせる。
 
-host の port を知る（端末 B）: `portwait`。`docker port` が空でない port を答えるまで繰り返し、答えた直後に、手で打つ間を置かずに両方の形で bind を1回ずつ試し、`docker port` の出力をそのまま出す。`P` に port が入る。**`no host port ...` で終わったら、`P` は空。その回の続き（`$P` を使う手順）を行わず、`portrm port` で片づける。**
+host の port を知る（端末 B）: `portwait`。`docker port` が空でない port を答えるまで繰り返し、答えた直後に、手で打つ間を置かずに両方の形で bind を1回ずつ試し、`docker port` の出力をそのまま出す。`P` に port が入り、終わりに `P=<port>` が出る（受けるのは、`127.0.0.1:<port>` の、ちょうど1行だけ）。**`P=` の行が出ずに終わったら、`P` は空。その回の続き（`$P` を使う手順）を行わず、`portrm port` で片づける。**
 
 **1回終わるごとに、どれかの端末で `portrm port`** を打ち、`gone: ...` を見る（次の `portrun` は、前の ID のファイルが残っていると始まらない）。
 
@@ -413,7 +441,7 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 2. 端末 B で、`portwait` を実行する。`docker port` が答えた直後に、`SO_REUSEADDR` だけの形と `rp` の形で、1回ずつ bind を試す（コンテナの中ではまだ誰も listen していない）。
 3. server が `ok` を返すようになってから、もう一度 `bind_once "${P:?}"` と `bind_once "${P:?}" rp` を実行する。
 4. port の持ち主を見る。`lsof -nP -iTCP:"$P" -sTCP:LISTEN` の COMMAND、PID と、USER の種類（`self` = 自分、`root`、`other` = ほか。**ユーザー名は書かない**）を記録する。その PID の process group と、`docker run` の CLI の process group を比べる。**どちらも、PID を選んでから、引数を出さない列（`comm`）だけで見る**（全部のプロセスの引数を並べない。ほかのプロセスの引数に、秘密がありうる）: 持ち主は `ps -o pid,pgid,comm -p <lsof の PID>`。CLI は `pgrep -f -- "--name mrr-port-$PN "`（PID だけが出る）で出た PID ごとに `ps -o pid,pgid,comm -p <その PID>`（`docker` で終わる行が CLI。`perl` の行は `timed`）。`lsof` が何も出さなければ、そのことを記録する（このセッションの sandbox で、他人のソケットが見えないことがある。調査メモ §5.1.7。そのときは、ふつうの Terminal.app で見直す）。
-5. 逆の向き: 端末 C で `hold_port` を実行し、出た port を `P2` とする。端末 B で `timed docker run --rm --pull never --cidfile "$WORK/port2.cid" --name "mrr-port2-$PN" -p 127.0.0.1:"$P2":8080 golang:1.26.11 true` を実行し、終了コードと stderr を記録する（ここでは、失敗そのものを見る）。
+5. 逆の向き: 端末 C で `hold_port` を実行し、出た port を `P2` とする。端末 B で `samed && timed docker run --rm --pull never --cidfile "$WORK/port2.cid" --name "mrr-port2-$PN" -p 127.0.0.1:"$P2":8080 golang:1.26.11 true` を実行し、終了コードと stderr を記録する（ここでは、失敗そのものを見る）。
 6. `portrm port` と `portrm port2` で消し、どちらも `gone: ...` を見る（端末 A の CLI は、それで終わる）。`port2` が `UNRESOLVED`（`.cid` がない）なら、作られなかったとは決めずに、`$WORK` を残し、知らせる（#32 の結果は、そのまま記録してよい）。
 
 想定（確かめていない。PR #32 のコメントの §3）: 2 と 3 は、どちらの形も `Address already in use`（Docker が port を持っている）。5 は `docker run` が失敗する（終了コード 125 の見込み）。持ち主は Docker Desktop の側のプロセス（`com.docker.backend` など）で、`docker run` の CLI とは別の process group の見込み。**`SO_REUSEADDR` だけの形で 2 の bind が通ったら、起動の窓がありうる。** その結果も材料にして、token を注入する upstream に exec 方式と docker 方式のどちらを勧めるかを決める（README §7 の「docker 方式の port」の行。D74）。**`rp` の形だけが通ったら、Docker の側の listener が `SO_REUSEPORT` を立てていて、同じ uid の相手が隣に並べる見込み**（4 の USER が自分なら、同じユーザーの相手への守りにならない。D53 は「hub の session の外の同じユーザー」も守る相手に入れている）。Linux で持ち主が root なら、uid が違うので並べない見込み（調査メモ §5.1.2）。
@@ -431,20 +459,20 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 
 ### 33. コンテナが終わる、または止まる途中に、host の port がいつ空くか
 
-`bind_poll` で、host の側から 1 ms おきに bind を試し、「bind が通った時刻」（`bound=`）と「`docker run` の CLI が終わった時刻」（`timed` の `end=`）を比べる。**`bound` が `end` より前なら窓があり、その差が長さ。** 180 秒の間に bind が通らなければ、port は CLI の終了の後も持たれたままか、すぐに再利用されたかで、`bind_once` で確かめ直す。
+`bind_poll` で、host の側から 1 ms おきに bind を試し、「bind が通った時刻」（`bound=`）と「`docker run` の CLI が終わった時刻」（`timed` の `end=`）を比べる。**`bound` が `end` より前なら、窓がありうる。** ただし、`end` は CLI が終わった時刻そのものでなく、`perl` が終わりを受け取った後の時刻なので、少し遅く出る（遅れの大きさは測っていない）。**小さな負の差は、測りの不確かさのある、2つの時刻の観測として書き、「窓があった」とは言い切らない。** 180 秒の間に bind が通らなければ、port は CLI の終了の後も持たれたままか、すぐに再利用されたかで、`bind_once` で確かめ直す。
 
-場面ごとに、端末 A でコンテナを起動し、端末 B で port を知って server が答えるのを待ち、端末 B で `bind_poll "${P:?}"` を始めてから、終わらせる操作をする。各場面 5 回。起動は `portrun`、port は `portwait`、1回ごとの片づけは `portrm port`（上の「準備」）。端末 C にも、`WORK`、`PN` と、上の関数を入れる。相手は、名前でなく、`portid` が出す ID。
+場面ごとに、端末 A でコンテナを起動し、端末 B で port を知って server が答えるのを待ち、端末 B で `bind_poll "${P:?}"` を始めてから、終わらせる操作をする。各場面 5 回。起動は `portrun`、port は `portwait`、1回ごとの片づけは `portrm port`（上の「準備」）。端末 C にも、`WORK`、`WI`、`PN` と、S2 の道具、上の関数を入れ、**回ごとに、端末 B の `portwait` が出した `P=<port>` の行を打つ**（前の回の値を使わない）。相手は、名前でなく、`portid` が出す ID。
 
 | 場面 | 起動のときの環境変数 | 終わらせる操作（端末 C） |
 |---|---|---|
-| a. コンテナを kill する | なし | `C=$(portid port) && stamped docker kill "$C"` |
+| a. コンテナを kill する | なし | `samed && C=$(portid port) && stamped docker kill "$C"` |
 | b. upstream が自分で終わる（hub の運転中の終了に当たる形） | `-e EXIT_AFTER=20`（server が答えるようになったら、すぐ `bind_poll` を始める） | なし（listen してから 20 秒後に server が終わる） |
-| c. `docker stop`（hub が自分で止める形。hub は先に `Drain` するので、窓があっても当たらない。比べるために測る） | なし | `C=$(portid port) && stamped docker stop -t 1 "$C"` |
-| d. コンテナの中の server だけが listener を閉じ、コンテナは生き続ける | `-e CLOSE_AFTER=20` | なし。listen してから 20 秒の後、`curl -sv "http://127.0.0.1:$P/"` の結果（接続の失敗、reset、EOF のどれか）を記録する。server が答えるようになってから 60 秒たったら、a と同じ `docker kill` の行。d では、`bound` を `end` ではなく kill の `sent` と比べる（`bound` が `sent` より前なら、コンテナが生きているうちに port が空いた） |
+| c. `docker stop`（hub が自分で止める形。hub は先に `Drain` するので、窓があっても当たらない。比べるために測る） | なし | `samed && C=$(portid port) && stamped docker stop -t 1 "$C"` |
+| d. コンテナの中の server だけが listener を閉じ、コンテナは生き続ける | `-e CLOSE_AFTER=20` | なし。listen してから 20 秒の後、端末 C で `curl -sv "http://127.0.0.1:${P:?}/"` の結果（接続の失敗、reset、EOF のどれか）を記録する。server が答えるようになってから 60 秒たったら、a と同じ `docker kill` の行。d では、`bound` を `end` ではなく kill の `sent` と比べる（`bound` が `sent` より前なら、コンテナが生きているうちに port が空いた） |
 
-想定: a〜c は分からない。差が負なら窓。`--rm` の attached の CLI は、コンテナの削除まで待ってから終わる見込みで、そうなら port が空いた後に CLI が終わり、差が負になりうる（PR #35 のレビュー役の推測。確かめていない。hub も `--rm` で起動する）。d では、コンテナが生きている間、bind は通らない（Docker が port を持ち続ける）見込み（確かめていない）。偽の `docker` では、`docker run` のプロセス自身が port を持つので、この比較はできない（PR #32 のコメントの §2）。
+想定: a〜c は分からない。差が負なら、窓がありうる（上の不確かさのある観測として書く）。`--rm` の attached の CLI は、コンテナの削除まで待ってから終わる見込みで、そうなら port が空いた後に CLI が終わり、差が負になりうる（PR #35 のレビュー役の推測。確かめていない。hub も `--rm` で起動する）。d では、コンテナが生きている間、bind は通らない（Docker が port を持ち続ける）見込み（確かめていない）。偽の `docker` では、`docker run` のプロセス自身が port を持つので、この比較はできない（PR #32 のコメントの §2）。
 
-| 場面 | Docker Desktop（macOS）: `bound` − `end`（ms。負なら窓）、5 回分 | Linux の Docker Engine（既定） | Linux の Docker Engine（`userland-proxy: false`） |
+| 場面 | Docker Desktop（macOS）: `bound` − `end`（ms。負なら、窓がありうる）、5 回分 | Linux の Docker Engine（既定） | Linux の Docker Engine（`userland-proxy: false`） |
 |---|---|---|---|
 | a. kill | | | |
 | b. 自分で終わる | | | |
@@ -452,10 +480,10 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 | d. server だけが閉じる（`bound` − kill の `sent`。`curl` の結果） | | | |
 | 窓があった場合: その間に `127.0.0.1:<P>` へ来た接続を、host の相手が受けられたか（`bind_poll` を listen する形に変えて測る。手順は、窓が見つかったときに足す） | | | |
 
-- **片づけ（#32 と #33 の後）:** `ls "$WORK"` に `.cid` のファイルが残っていれば、その名前で `portrm`。続けて `nothingleft "$WORK" "$PN"` が `nothing left` を出し、未解決の作成が1つもないときだけ、`rm -rf "${WORK:?}"`。ほかの行が出たら、フォルダを残し、触らずに知らせる。
+- **片づけ（#32 と #33 の後）:** `ls "$WORK"` に `.cid` のファイルが残っていれば、その名前で `portrm`。続けて、未解決の作成が1つもないときだけ、`nothingleft "$WORK" "$WI" "$PN" && rm -rf "${WORK:?}"`。`nothing left` のほかの行が出たら、フォルダを残し、触らずに知らせる。
 - **Linux の列は、測らない（J8 の決定 (iii)。2026-12-10）。** #32 と #33 の Linux の2つの列は空のまま残し、README §7 に「Linux は未確認」と書く（P7）。決める前に並べた案（Linux の VM、手動で起動する GitHub Actions の workflow）は、経緯として設計メモの J8 に残っている。
 - Linux では `lsof` の代わりに `ss -ltnp` が使える（Linux の列を、後で測る場合のため）。
-- **読み方は狭く取る（設計メモ §4.2）。** #33 の `bound` − `end` が正なのは、「1 ms おきの bind の試しが、`end` より前に通らなかった」という結果で、窓がないことの証明ではない（1 ms より短い窓は見逃しうる）。実測の欄には、場面ごとに「捉えた（差 ms）」か「この間隔では捉えなかった」と書き、「窓はない」とは書かない。#33 の d は、`end` でなく kill の `sent` と比べる。#32 は、2（起動の前）、3（答えるようになった後）、`rp` の形、5（逆の向き）の、どれか1つでも bind が通れば、その場面の窓がありうる。「docker は exec と同じか、それより狭い」は、この結果だけからは決まらない（exec の窓は D52 の読みで、同じ測り方で測っていない）。勧め（exec か docker か。D74）は、結果を見てユーザーが決める。
+- **読み方は狭く取る（設計メモ §4.2）。** #33 の `bound` − `end` が正なのは、「1 ms おきの bind の試しが、`end` より前に通らなかった」という結果で、窓がないことの証明ではない（1 ms より短い窓は見逃しうる）。実測の欄には、場面ごとに「捉えた（差 ms。`end` の遅れを含む）」か「この間隔では捉えなかった」と書き、「窓はない」とは書かない。#33 の d は、`end` でなく kill の `sent` と比べる。#32 は、2（起動の前）、3（答えるようになった後）、`rp` の形、5（逆の向き）の、どれか1つでも bind が通れば、その場面の窓がありうる。「docker は exec と同じか、それより狭い」は、この結果だけからは決まらない（exec の窓は D52 の読みで、同じ測り方で測っていない）。勧め（exec か docker か。D74）は、結果を見てユーザーが決める。
 - **本物の github-mcp-server のコンテナの port の持ち主（S1 で1つだけ見る。設計メモ §4.2）。** S1 の E2E の追加の段 `--pause-for-port`（§7.2 の 5、§8.3 の 3。追加の段は、§8.3 の 3 の条件がそろったときだけ走る）で、端末に出たコンテナの名前を使い、2つ目の端末で `docker port <コンテナ> 8082/tcp` を実行し、出た port を `<p>` として `lsof -nP -iTCP:<p> -sTCP:LISTEN` を実行する。COMMAND、PID と、USER の種類（`self`、`root`、`other`。ユーザー名は書かない）を、#32 の 4 の行の Docker Desktop の列に「github-mcp-server の image（S1）」と添えて書く。`lsof` が何も出さなければ、そのことを書く（#35 の材料）。【本物のコンテナ】【外向きを止めない】（E2E の run の中）
 - 結果で窓が見つかったら、README §7 の「docker 方式の port」の行と D52 を直し、docker の窓への手を決める（D53 は、docker の窓への手を決めていない）。
 
@@ -529,22 +557,26 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 
 コンテナは、作ったときに `--cidfile` が書いた ID だけで扱う（決まりは §2 の「止める、消す相手は、…」と同じ。§2 の「S2 の道具」の2つ目の塊を、どの端末にも貼る）。**`docker run` が失敗したら、そこで止まり、5 で片づける。**
 
-1. リポジトリのフォルダで、linux 向けの relay を作り（静的なバイナリ）、image の設定を見る。下のブロックと 4 は Apple silicon の Mac の形。Intel の Mac では、`arm64` を3か所とも `amd64` に替える（`GOARCH=`、`bin/linux-arm64` の2か所）。
+1. リポジトリのフォルダで、linux 向けの relay を作り（静的なバイナリ）、image の設定を見る。下のブロックと 4 は Apple silicon の Mac の形。Intel の Mac では、`arm64` を全部 `amd64` に替える（`GOARCH=` と、`bin/linux-arm64` の全部）。
 
    ```sh
-   scripts/dev.sh env GOOS=linux GOARCH=arm64 go build -o bin/linux-arm64/mcp-repo-relay ./cmd/mcp-repo-relay
    G=ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6
-   docker image inspect --format '{{json .Config.Entrypoint}} user={{json .Config.User}} {{.Os}}/{{.Architecture}}' "$G"
+   rm -f bin/linux-arm64/mcp-repo-relay && scripts/dev.sh env GOOS=linux GOARCH=arm64 go build -o bin/linux-arm64/mcp-repo-relay ./cmd/mcp-repo-relay && [ -s bin/linux-arm64/mcp-repo-relay ] && samed && docker image inspect --format '{{json .Config.Entrypoint}} user={{json .Config.User}} {{.Os}}/{{.Architecture}}' "$G"; echo "exit=$?"
    ```
 
-   見込み（確かめていない。設計メモ §4.3、§16.3）: `["/server/github-mcp-server"] user="" linux/arm64`。違えば、出た値を書き留め、`/server/github-mcp-server` のパスが違うなら、ここで止める。
-2. 作業用のフォルダと、exec の定義を作る（`bin/` の下。§3 と同じく、`-v` で渡すため）。`X=... XN=...` が出なければ止める。
+   **`exit=0` でなければ、ここで止める**（relay の build か、image の確かめが失敗している。前の回のバイナリは、先に消してある）。見込み（確かめていない。設計メモ §4.3、§16.3）: `["/server/github-mcp-server"] user="" linux/arm64`。違えば、出た値を書き留め、`/server/github-mcp-server` のパスが違うなら、ここで止める。
+2. 作業用のフォルダを作る（`bin/` の下。§3 と同じく、`-v` で渡すため）。
 
    ```sh
-   mkdir -p bin && X=$(mktemp -d "$PWD/bin/m4-exec.XXXXXX") && XN=$(/usr/bin/openssl rand -hex 6) && mkdir "$X/conf" && echo "X=$X XN=$XN"
+   mkdir -p bin && X=$(mktemp -d "$PWD/bin/m4-exec.XXXXXX") && XI=$(stat -f '%d:%i' "$X") && XN=$(/usr/bin/openssl rand -hex 6) && mkdir "$X/conf" && echo "X=$X XI=$XI XN=$XN"
    xid() { cidof "$X/$1.cid"; }
    xrm() { cidrm "$X/$1.cid"; }
-   cat > "$X/conf/github.toml" <<'EOF'
+   ```
+
+   **`X=... XI=... XN=...` が出たときだけ、** 次の塊で exec の定義を書く。`definition: written` が出なければ止める。
+
+   ```sh
+   samef "$X" "$XI" && [ -n "$XN" ] && cat > "$X/conf/github.toml" <<'EOF'
    [upstream]
    kind = "exec"
    command = "/server/github-mcp-server"
@@ -558,33 +590,33 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
    "Authorization" = "Bearer ${secrets.GITHUB_TOKEN}"
    "X-MCP-Tools" = "list_pull_requests,search_pull_requests,pull_request_read,create_pull_request,update_pull_request,issue_read,list_issues,search_issues,issue_write,add_issue_comment,add_reply_to_pull_request_comment,pull_request_review_write,add_comment_to_pending_review,actions_get,actions_list,get_job_logs"
    EOF
-   chmod 600 "$X/conf/github.toml"
+   [ -s "$X/conf/github.toml" ] && chmod 600 "$X/conf/github.toml" && echo "definition: written"
    ```
 
-3. **【本物のコンテナ】** 隔離の入れ物を作る。**2行目が `true none` を出さなければ、作れていないか、隔離されていない。先へ進まず、5 で片づける。**
+3. **【本物のコンテナ】** 隔離の入れ物を作る。**最後の行が `true none` でなければ、作れていないか、隔離されていない。先へ進まず、5 で片づける。**
 
    ```sh
-   docker run -d --pull never --cidfile "$X/iso.cid" --name "mrr-iso-$XN" --network none golang:1.26.11 sleep 3600
-   I=$(xid iso) && docker inspect --format '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$I"
+   unset I
+   samef "$X" "$XI" && samed && docker run -d --pull never --cidfile "$X/iso.cid" --name "mrr-iso-$XN" --network none golang:1.26.11 sleep 3600 && I=$(xid iso) && docker inspect --format '{{.State.Running}} {{.HostConfig.NetworkMode}}' "$I"
    ```
 
    その ID の入れ物の network namespace に、側車（`golang:1.26.11`）を入れ、外向きが止まっていることを3つとも確かめる。合格: `route` の後が見出しの1行だけ、`if_inet6` の後が `lo` の行だけ、`curl exit=7` がすぐ（4 秒より前に）出る。`curl exit=28`（timeout）か、ほかの値なら、止まっていない。**1つでも通らなければ、4 に進まず、5 で消す。**
 
    ```sh
-   docker run --rm --pull never --cidfile "$X/side.cid" --name "mrr-side-$XN" --network "container:${I:?}" golang:1.26.11 sh -c 'echo route; cat /proc/net/route; echo if_inet6; cat /proc/net/if_inet6; curl --max-time 4 -sS -o /dev/null http://192.0.2.1/; echo "curl exit=$?"'
+   samed && docker run --rm --pull never --cidfile "$X/side.cid" --name "mrr-side-$XN" --network "container:${I:?}" golang:1.26.11 sh -c 'echo route; cat /proc/net/route; echo if_inet6; cat /proc/net/if_inet6; curl --max-time 4 -sS -o /dev/null http://192.0.2.1/; echo "curl exit=$?"'
    ```
 
 4. **【本物のコンテナ】**（外向きは 3 で止めてある） 3 で確かめた、同じ ID の入れ物の namespace に、本物の image を起動し、relay に `initialize`、`notifications/initialized`、`tools/list` を送る（stdin は 60 秒開けておく）。tool は呼ばない。
 
    ```sh
-   { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 60; } | E2E_DUMMY_TOKEN=github_pat_dummyS2 docker run --rm -i --pull never --cidfile "$X/gms.cid" --name "mrr-gms-$XN" --network "container:${I:?}" --tmpfs /tmp --entrypoint /relay -v "$PWD/bin/linux-arm64/mcp-repo-relay":/relay:ro -v "$X/conf":/repo/.config/mcp-repo-relay:ro -e HOME=/tmp -e XDG_STATE_HOME=/tmp/state -e E2E_DUMMY_TOKEN "$G" github --root /repo > "$X/out.jsonl"
+   samed && { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 60; } | E2E_DUMMY_TOKEN=github_pat_dummyS2 docker run --rm -i --pull never --cidfile "$X/gms.cid" --name "mrr-gms-$XN" --network "container:${I:?}" --tmpfs /tmp --entrypoint /relay -v "$PWD/bin/linux-arm64/mcp-repo-relay":/relay:ro -v "$X/conf":/repo/.config/mcp-repo-relay:ro -e HOME=/tmp -e XDG_STATE_HOME=/tmp/state -e E2E_DUMMY_TOKEN "$G" github --root /repo > "$X/out.jsonl"
    ```
 
    60 秒の間に、2つ目の端末（`X` に 2 の値を入れ、「S2 の道具」と `xid` の関数を貼った端末）で、hub の行を見る（state home はコンテナの中の tmpfs にあるので、同じ relay のバイナリを `docker exec` で動かして読む）。`--raw` の方は、upstream が外へ出ようとした跡（`dial`、`failed to fetch` など）があるかだけを見る（設計メモ §16.3）。
 
    ```sh
-   C=$(xid gms) && docker exec -e XDG_STATE_HOME=/tmp/state "$C" /relay logs github --root /repo
-   C=$(xid gms) && docker exec -e XDG_STATE_HOME=/tmp/state "$C" /relay logs github --root /repo --raw
+   samed && C=$(xid gms) && docker exec -e XDG_STATE_HOME=/tmp/state "$C" /relay logs github --root /repo
+   samed && C=$(xid gms) && docker exec -e XDG_STATE_HOME=/tmp/state "$C" /relay logs github --root /repo --raw
    ```
 
    relay が終わった後に、`initialize` の答えと、tool の名前を見る。
@@ -598,7 +630,7 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
    ```
 
    合格: `initialize: ok`、`16`、`tools: the same names as X-MCP-Tools` の3つ。それに、hub の行に `hub is ready` があり、`upstream_not_verified` の行も、`the owner check of the upstream's port does not work on this system` の行もない。通らなければ、どこで止まったか（relay が起動しない、hub が ready にならない、確認の固定の語）を書き留める。distroless の image の中で relay と hub が動くか（`/tmp` の tmpfs、root で動くこと、bind mount した定義のファイルの持ち主と mode の検査）は確かめていない（設計メモ §4.3）。ここで止まったら、その段と固定の語を書き留めて、手順の直しをオーケストレーターに頼む。
-5. 消す（どこで止まったときも）: `docker run` を打ったものだけを、`xrm gms`、`xrm side`、`xrm iso` の順に1つずつ。どれも `gone: ...` を見る（`gms` と `side` は `--rm` でもう消えていて、`docker rm -f` が「ない」と言うことがある）。続けて `nothingleft "$X" "$XN"` が `nothing left` を出し、未解決の作成が1つもないときだけ、`rm -rf "${X:?}"`。`UNRESOLVED`（`docker run` を打ったのに `.cid` がない）や、ほかの行が出たら、フォルダを残し、触らずに知らせる。
+5. 消す（どこで止まったときも）: `docker run` を打ったものだけを、`xrm gms`、`xrm side`、`xrm iso` の順に1つずつ。どれも `gone: ...` を見る（`gms` と `side` は `--rm` でもう消えていて、`docker rm -f` が「ない」と言うことがある）。続けて、未解決の作成が1つもないときだけ、`nothingleft "$X" "$XI" "$XN" && rm -rf "${X:?}"`（`nothing left` が出たときだけ消える）。`UNRESOLVED`（`docker run` を打ったのに `.cid` がない）や、ほかの行が出たら、フォルダを残し、触らずに知らせる。
 6. 記録: 1 の出力、3 の3つの結果、4 の3つの結果、hub の行に `hub is ready` と確認の失敗がないか、`--raw` に外へ出ようとした跡があったか（あった / なかった、だけ）。生の行は写さない。
 
 ## 4. exec の upstream の、前景の hub の端末と、macOS の別のユーザー（M2）
@@ -1058,13 +1090,17 @@ killhub() {
   hubcheck || { echo "not killed: a check did not pass the second time"; return 1; }
   kill -9 "$HP" && echo "killed $HP"
 }
-cleanup() {
+rightd() {
+  local x
   case "$D" in /*) ;; *) echo "D is not an absolute path: nothing removed"; return 1 ;; esac
-  [ "$(stat -f '%d:%i' "$D")" = "$DI" ] || { echo "D is not the folder made here: nothing removed"; return 1; }
+  [ -n "$DI" ] && [ ! -L "$D" ] && [ "$(stat -f '%d:%i' "$D")" = "$DI" ] || { echo "D is not the folder made here: nothing removed"; return 1; }
   [ "$XDG_STATE_HOME" = "$D/state" ] || { echo "XDG_STATE_HOME is not the one of D: nothing removed"; return 1; }
   for x in state obs repo; do
     [ -d "$D/$x" ] && [ ! -L "$D/$x" ] || { echo "$D/$x is not a folder made here: nothing removed"; return 1; }
   done
+}
+cleanup() {
+  rightd || return 1
   cd "$D/repo" || { echo "cannot go to the repo made here: nothing removed"; return 1; }
   "$B/mcp-repo-relay" stop || { echo "stop did not end with 0: nothing removed"; return 1; }
   touch "$D/obs/stop" || { echo "the stop file was not placed: nothing removed"; return 1; }
@@ -1087,7 +1123,7 @@ cleanup() {
 - `notehub <key>` は、今回起動した hub の key、pid（その key の `meta.json` の `hub_pid`）、開始時刻（`ps -o lstart`）を、端末の変数 `HK`、`HP`、`HS` に控えて出す。出た開始時刻が、`send` の前に控えた時刻の後であることを、ここで目で確かめる（違えば、#54 に進まない）。
 - `hubcheck` は、控えた `HK`、`HP`、`HS` と、いまの値を照らす: state home が `$D` のもの（`DI` も同じ）、`meta.json` の `hub_pid`、health が HTTP 200 で、本文が JSON として読め、その `key` と `pid` が控えと同じ、実行ファイル（`ps -o comm`）が `.../mcp-repo-relay`、開始時刻が控えと同じ、fd 3 の inode とパスが、その state dir の `hub.lock` の inode と実パス（`lsof`。引数と環境は出さない）。どれかが違えば 1。前提: socket は state dir の中の `hub.sock`（作業用のフォルダのパスが短いので、代わりの置き場所の socket は使われない。使われていれば、health の確かめが通らない）。
 - `killhub` は、`hubcheck` が通り、`yes` を打ち、もう一度 `hubcheck` が通ったときだけ、控えた pid に kill -9 を送る。hub は lock を持つ間は生きているので、fd 3 の確かめの直後に送る。それでも、最後の照らしから送るまでの間に pid が使い回される隙間は、0 ではない。
-- `cleanup` は、下の「後始末」で使う。
+- `rightd` は、`D` が作ったフォルダで、この端末の state home がその下にあることだけを確かめる（何も変えない）。`cleanup` は、最初に `rightd` を通す。下の「後始末」で使う。
 - 時刻は、どこでも `date`（ローカルの時刻）で控える。`ps -o lstart` もローカルの時刻（タイムゾーンの表示はない）、`hub.log` の `time=` はローカルの時刻に offset が付いた形。`meta.json` の `started`、`ps` の `STARTED` と `LAST REQUEST` は UTC（`Z` つき）。比べるときは、そろえてから比べる。
 - 以下で、`<key>` は state dir の名前（16 桁の16進）、`<state dir>` は `$XDG_STATE_HOME/mcp-repo-relay/<key>`。macOS の `/tmp` は `/private/tmp` への symlink なので、`REPO`（`git` が返す realpath）と `lsof` のパスには `/private/tmp/...` が出る。
 
@@ -1224,82 +1260,131 @@ state home は、#53〜#56 と同じく作業用のフォルダの下に置き�
    `daemon: noted` が出なければ止める（残ったコンテナを見るときに、同じ Docker を見ていることを、この控えで確かめる）。続けて、次の関数を貼る（端末ごとに）。
 
    ```sh
-   # note the key that the current definition of server $1 gives, before every start (a start that fails counts too)
+   # the docker daemon is the one noted in $D/daemon
+   dsame() { local n d; n=$(cat "$D/daemon") && [ -n "$n" ] && d=$(docker info --format '{{.ID}}') && [ "$d" = "$n" ] || { echo "not the docker daemon noted, or it cannot be asked" >&2; return 1; }; }
+   # print the file $1; fails when it cannot be read whole, is empty, or does not end with a newline
+   whole() { local x; x=$(cat "$1" && print -n .) && [[ "$x" == *$'\n.' ]] || { echo "$1 cannot be read whole" >&2; return 1; }; print -rn -- "${x%.}"; }
+   # note the one key of server $1, before every start (a start that fails counts too)
    exkey() {
-     local k; local -a ks
-     ks=(${(f)"$("$B/mcp-repo-relay" doctor "$1" | /usr/bin/perl -ne 'print "$1\n" if m{^ok\s+state directory \S+: ".*/mcp-repo-relay/([0-9a-f]{16})"}')"})
-     [ "${#ks}" -gt 0 ] || { echo "the key of $1 cannot be told: do not start it"; return 1; }
-     for k in "${ks[@]}"; do echo "relay $k" >> "$D/keys" || { echo "the key could not be noted: do not start it"; return 1; }; done
-     echo "noted for $1: ${ks[*]}"
+     local out; local -a ks
+     dsame || { echo "do not start $1"; return 1; }
+     out=$("$B/mcp-repo-relay" doctor "$1") || { echo "doctor did not end with 0: do not start $1"; return 1; }
+     ks=(${(f)"$(print -r -- "$out" | /usr/bin/perl -ne 'print m{^ok\s+state directory \S+: ".*/mcp-repo-relay/([0-9a-f]{16})"} ? "$1\n" : "unreadable\n" if /^\S+\s+state directory /')"})
+     [ "${#ks}" -eq 1 ] && [[ "${ks[1]}" =~ '^[0-9a-f]{16}$' ]] || { echo "not exactly one key for $1: do not start it"; return 1; }
+     echo "relay ${ks[1]}" >> "$D/keys" || { echo "the key could not be noted: do not start $1"; return 1; }
+     LK=${ks[1]}; echo "noted for $1: $LK"
+   }
+   # after a start: note the complete id of the one container of the key $1 (default: the key of the last start in this terminal), with the daemon, the key and the number of the start
+   noteid() {
+     local k=${1:-$LK} out n id
+     [ -n "$k" ] && out=$(whole "$D/keys") && n=$(print -r -- "$out" | grep -cxE "(relay|front) $k") || { echo "no start is noted for this key: id not noted"; return 1; }
+     dsame && id=$(docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}}') || { echo "docker cannot be asked: id not noted"; return 1; }
+     [[ "$id" =~ '^[0-9a-f]{64}$' ]] || { echo "not exactly one container of the key $k: id not noted"; return 1; }
+     echo "$(cat "$D/daemon") $k $n $id" >> "$D/ids" || { echo "the file could not be written: id not noted"; return 1; }
+     echo "id noted: $id (key $k, start $n)"
    }
    # send, with the key noted first
    dsend() { exkey srv && send; }
-   # the relay of p30 in the background, with its key and its pid noted
+   # the relay of p30 in the background, with its key noted; "starting" stays without a pid when the pid could not be noted
    bgp30() {
-     exkey p30 && : >> "$D/bg" || return 1
+     exkey p30 && echo starting >> "$D/bg" || { echo "not started"; return 1; }
      sleep 200 | "$B/mcp-repo-relay" p30 > /dev/null &
-     RP=$!; echo "$RP" >> "$D/bg"; echo "RP=$RP"
+     RP=$!
+     echo "pid $RP" >> "$D/bg" || { echo "UNRESOLVED: the pid $RP could not be noted; keep $D and tell it"; return 1; }
+     echo "RP=$RP"
    }
    ```
 
-   **この節（#57、#58）で relay を起動するのは、`dsend` と `bgp30` だけ**（`send` を直接打たない。起動を試すたびに、片づけで照らす key を `$D/keys` に控えるため）。
+   **この節（#57、#58）で relay を起動するのは、`dsend` と `bgp30` だけ**（`send` を直接打たない。起動を試すたびに、片づけで照らす key を `$D/keys` に控えるため）。`exkey` は、`doctor` が 0 で終わり、いまの key がちょうど1つのときだけ通る（通らなければ、起動しない）。
+   **起動のたびに、`noteid` を打ち、`id noted: ...` を見る**（コンテナの完全な ID を、daemon、key と一緒に `$D/ids` に控える。`bgp30` の後は、コンテナができるまで打ち直す。別の端末では、`noteid <key>`）。`id noted: ...` が出ないまま hub が終わった起動は、コンテナができたかが分からないので、**未解決**: 片づけの確かめは通らず、`$D` が残る。オーケストレーターに知らせる。
 3. `srv.toml` を、端末のエディタ（`vi` など。TextEdit は引用符を書き換えうるので使わない）で開き、`op://<VAULT>/<ITEM>/<FIELD>` を、参照のファイル（§7.1）の1行（E2E 用の PAT の参照）に置き換える。参照はコピーと貼り付けで入れ、コマンドラインに打たない（`sed` の引数にも入れない）。**置き換えるのは、二重引用符の中だけ**（前後の `"` は残す）。参照が `"` か `\` を含むと、TOML の文字列が壊れるか、別の参照になる。そのときは、その部分（vault、item、field）を 1Password の ID（英数字だけ）に替えた参照を使う。空白と日本語は、そのままでよい。保存の後、`grep -c 'op://<VAULT>' "$D/repo/.config/mcp-repo-relay/srv.toml"` が `0` を出すことと、`"$B/mcp-repo-relay" doctor` の `config srv` の行が `ok` であることを見る（`doctor` は `op` を呼ばない）。`srv.toml` は `dcleanup` が `$D` ごと消す。
-4. 関数の、exec を前提にした所（K10 の材料。直していない）: `send` の stderr の起動の行は、docker では `waiting up to 140s` になる見込み（exec の 131s ではない）。`send` は 140 秒（0.1 秒 × 1,400 回）で stdin を閉じるので、承認が遅れると答えが来ずに終わりうる（そのときは、もう一度 `dsend`）。`upstate` と `$D/obs` は使わない（docker の upstream は lock を持たない。`cleanup` の `locksfree` は、lock のファイルがなければ通る。**だから `cleanup` は、docker のコンテナが残っていても通ってしまう。** だから、下の `dcleanup` で片づける）。違う振る舞いが出たら、関数の名前、止まった段、終了コード、この手順書にある固定の行のどれが出たか（出なかったか）だけを知らせる（出た行そのものは渡さない。`op` の文や参照が入りうる）。
+4. 関数の、exec を前提にした所（K10 の材料。直していない）: `send` の stderr の起動の行は、docker では `waiting up to 140s` になる見込み（exec の 131s ではない）。`send` は 140 秒（0.1 秒 × 1,400 回）で stdin を閉じるので、承認が遅れると答えが来ずに終わりうる（そのときは、先に `noteid`。`id noted: ...` が出てから、もう一度 `dsend` と `noteid`。hub が同じなら、同じ ID が出る）。`upstate` と `$D/obs` は使わない（docker の upstream は lock を持たない。`cleanup` の `locksfree` は、lock のファイルがなければ通る。**だから `cleanup` は、docker のコンテナが残っていても通ってしまう。** だから、下の `dcleanup` で片づける）。違う振る舞いが出たら、関数の名前、止まった段、終了コード、この手順書にある固定の行のどれが出たか（出なかったか）だけを知らせる（出た行そのものは渡さない。`op` の文や参照が入りうる）。
 5. **【本物の op】【本物のコンテナ】【外向きを止めない】** #57 の承認は2回の見込み【推測】（最初の `dsend` の hub と、kill -9 の後の `dsend` の hub）。#57 の最後の `stop` を `date; "$B/mcp-repo-relay" stop; echo "exit=$?"; date` の形で打てば、#58 の1つ目（動いている docker の hub の `stop` の時間）を兼ねる。
-6. **【本物の op】【本物のコンテナ】【外向きを止めない】#58 の2つ目（任意）:** 起動の途中の hub は、port の食い違い（#30 の形）で作る。`sed 's/^port       = 8082$/port       = 9000/' "$D/repo/.config/mcp-repo-relay/srv.toml" > "$D/repo/.config/mcp-repo-relay/p30.toml"`、`chmod 600 "$D/repo/.config/mcp-repo-relay/p30.toml"`、`grep -c '^port       = 9000$' "$D/repo/.config/mcp-repo-relay/p30.toml"`（`1` でなければ止める）。`bgp30` で relay を背景に起動し（key と pid を控える）、承認する。承認の後 30 秒（`ready_timeout`）より前に、`date; "$B/mcp-repo-relay" stop; echo "exit=$?"; date`。出た固定の行と時刻を書き留める（期待は表の #58 の行）。承認は1回の見込み【推測】。`p30.toml` は、§2 の「#29〜#31 の手順（S1）」の 5 でも使う。
+6. **【本物の op】【本物のコンテナ】【外向きを止めない】#58 の2つ目（任意）:** 起動の途中の hub は、port の食い違い（#30 の形）で作る。`sed 's/^port       = 8082$/port       = 9000/' "$D/repo/.config/mcp-repo-relay/srv.toml" > "$D/repo/.config/mcp-repo-relay/p30.toml"`、`chmod 600 "$D/repo/.config/mcp-repo-relay/p30.toml"`、`grep -c '^port       = 9000$' "$D/repo/.config/mcp-repo-relay/p30.toml"`（`1` でなければ止める）。`bgp30` で relay を背景に起動し（key と pid を控える。`RP=...` が出なければ止める）、承認する。すぐに `noteid`（`id noted: ...` が出るまで打ち直す）。承認の後 30 秒（`ready_timeout`）より前に、`date; "$B/mcp-repo-relay" stop; echo "exit=$?"; date`。出た固定の行と時刻を書き留める（期待は表の #58 の行）。承認は1回の見込み【推測】。`p30.toml` は、§2 の「#29〜#31 の手順（S1）」の 5 でも使う。
 
 #### docker の upstream を使った後の、片づけの前提（#57、#58、#29〜#31。S1）
 
-`cleanup`（§6 の「後始末」）は、`stop` の終了コードと、偽 upstream の lock だけを見る。`stop` は、hub がいなければ、コンテナが残っているかもしれないと知らせながら 0 で終わる。docker の upstream には lock がない。だから、**`cleanup` を直接打たない。** 下の `dcleanup` が、確かめを全部通したときだけ、`cleanup` を呼ぶ。**1つでも通らないか、分からなければ、`$D` も、その中の `leftovers` も残す**（どの行が出たかと key を、オーケストレーターに知らせる）。
+`cleanup`（§6 の「後始末」）は、`stop` の終了コードと、偽 upstream の lock だけを見る。`stop` は、hub がいなければ、コンテナが残っているかもしれないと知らせながら 0 で終わる。docker の upstream には lock がない。だから、**`cleanup` を直接打たない。** 下の `dcleanup` が、次の順に確かめ、全部を通したときだけ、`$D` を消す: フォルダと state home（`rightd`。通らなければ `stop` も打たない）、背景の relay が終わったこと、`stop`、観測の lock、コンテナがないこと（key のラベルと、控えた完全な ID の全部。`dockerleft`）。**1つでも通らないか、分からなければ、`$D` も、その中の `leftovers` も残す**（どの行が出たかと key を、オーケストレーターに知らせる）。
 
 1. 前景の hub（§2 の #29〜#31）は、端末 A で `exit=` の行が出ていることを見る。
-2. 次を貼る。
+2. 次を、「#57、#58 の準備（S1）」の 2 の関数を貼った端末に貼る。`bgp30` を打ったなら、その端末で行う（背景の relay の終わりを、起動したシェルで待つため）。
 
    ```sh
-   # every background relay that was started has ended
+   # every background relay that was started has ended: each "starting" has its pid, this shell waits for its own jobs, and then ps shows this shell but not the relay
    bgdone() {
-     local p
+     local out l p want=starting; local -a pids seen
      [ -e "$D/bg" ] || { echo "background: none was started"; return 0; }
-     [ -s "$D/bg" ] && [ -n "$(ps -p "$$" -o pid=)" ] || { echo "background: cannot be told: not confirmed"; return 1; }
-     while read -r p; do
-       [[ "$p" =~ '^[0-9]+$' ]] || { echo "background: a pid cannot be read: not confirmed"; return 1; }
-       [ -z "$(ps -p "$p" -o pid=)" ] || { echo "background: the relay $p still runs: wait, then try again"; return 1; }
-     done < "$D/bg"
+     out=$(whole "$D/bg") || { echo "background: the notes are not complete: not confirmed"; return 1; }
+     for l in "${(@f)out}"; do
+       if [ "$want" = starting ] && [ "$l" = starting ]; then want=pid
+       elif [ "$want" = pid ] && [[ "$l" =~ '^pid [1-9][0-9]*$' ]]; then pids+=("${l#pid }"); want=starting
+       else echo "background: a start is unresolved, or a line cannot be read: not confirmed"; return 1; fi
+     done
+     [ "$want" = starting ] || { echo "background: a start is unresolved: not confirmed"; return 1; }
+     for p in "${pids[@]}"; do
+       if [[ " ${(j: :)jobstates} " == *":$p="* ]]; then echo "background: waiting for the relay $p (up to 200 s)"; wait "$p"; fi
+       out=$(ps -o pid= -p "$$,$p") || { echo "background: ps failed: not confirmed"; return 1; }
+       seen=(${=out})
+       (( ${seen[(Ie)$$]} )) || { echo "background: ps does not show this shell: not confirmed"; return 1; }
+       (( ! ${seen[(Ie)$p]} )) || { echo "background: $p still runs: wait, then try again"; return 1; }
+     done
      echo "background: every relay has ended"
    }
-   # no container is left for any key that a start was tried with, on the docker daemon noted at the start
+   # no container is left, on the docker daemon noted at the start, for any key that a start was tried with, nor with any id that was noted; every start has its id
    dockerleft() {
-     local t k f d out bad=0; local -a rel front dirs files
-     d=$(docker info --format '{{.ID}}') && [ -n "$d" ] && [ "$d" = "$(cat "$D/daemon")" ] || { echo "not the docker daemon noted, or it cannot be asked: not confirmed"; return 1; }
-     [ -s "$D/keys" ] || { echo "no key was noted: not confirmed"; return 1; }
-     while read -r t k; do
-       if [ "$t" = relay ] && [[ "$k" =~ '^[0-9a-f]{16}$' ]]; then rel+=("$k")
-       elif [ "$t" = front ] && [[ "$k" =~ '^[0-9a-f]{32}$' ]]; then front+=("$k")
+     local l k n f d out bad=0; local -a rel front dirs files ids w; local -A tries got
+     d=$(cat "$D/daemon") && dsame || { echo "docker: not confirmed"; return 1; }
+     out=$(whole "$D/keys") || { echo "the noted keys: not confirmed"; return 1; }
+     for l in "${(@f)out}"; do
+       if [[ "$l" =~ '^relay [0-9a-f]{16}$' ]]; then rel+=("${l#* }")
+       elif [[ "$l" =~ '^front [0-9a-f]{32}$' ]]; then front+=("${l#* }")
        else echo "a line of the noted keys cannot be read: not confirmed"; return 1; fi
-     done < "$D/keys"
+       k=${l#* }; tries[$k]=$(( ${tries[$k]:-0} + 1 ))
+     done
      rel=(${(ou)rel}); front=(${(ou)front})
-     dirs=("$D"/state/mcp-repo-relay/*(N/:t)); dirs=(${(ou)dirs})
+     [ "${#rel}" -gt 0 ] || { echo "no key of a relay was noted: not confirmed"; return 1; }
+     out=$(find "$D/state/mcp-repo-relay" -mindepth 1 -maxdepth 1 -type d) && [ -n "$out" ] || { echo "the state folders cannot be listed: not confirmed"; return 1; }
+     dirs=(${(f)out}); dirs=(${(ou)dirs:t})
      [ "${rel[*]}" = "${dirs[*]}" ] || { echo "the keys noted and the state folders differ: not confirmed"; return 1; }
-     for f in "$D"/s/*.key(N); do k=$(cat "$f") || { echo "a key file cannot be read: not confirmed"; return 1; }; files+=("$k"); done
+     if [ "${#front}" -gt 0 ] || [ -e "$D/s" ]; then
+       out=$(find "$D/s" -mindepth 1 -maxdepth 1 -name '*.key') || { echo "the key files cannot be listed: not confirmed"; return 1; }
+       for f in ${(f)out}; do k=$(whole "$f") || { echo "a key file: not confirmed"; return 1; }; files+=("$k"); done
+     fi
      files=(${(ou)files})
      [ "${front[*]}" = "${files[*]}" ] || { echo "the keys noted and the key files differ: not confirmed"; return 1; }
+     out=$(whole "$D/ids") || { echo "the noted ids: not confirmed"; return 1; }
+     for l in "${(@f)out}"; do
+       w=(${=l})
+       [ "${#w}" -eq 4 ] && [ "${w[1]}" = "$d" ] && [ -n "${tries[${w[2]}]}" ] && [[ "${w[3]}" =~ '^[1-9][0-9]*$' ]] && [[ "${w[4]}" =~ '^[0-9a-f]{64}$' ]] || { echo "a line of the noted ids cannot be read, or is of another daemon or key: not confirmed"; return 1; }
+       got[${w[2]}-${w[3]}]=1; ids+=("${w[4]}")
+     done
      for k in "${rel[@]}" "${front[@]}"; do
-       out=$(docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}') || { echo "key $k: docker ps failed: not confirmed"; return 1; }
+       for (( n = 1; n <= ${tries[$k]}; n++ )); do
+         [ -n "${got[$k-$n]}" ] || { echo "key $k: no id was noted for its start $n: UNRESOLVED: not confirmed"; return 1; }
+       done
+     done
+     for k in "${rel[@]}" "${front[@]}"; do
+       dsame && out=$(docker ps -a --no-trunc --filter "label=mcp-repo-relay.key=$k" --format '{{.ID}} {{.Names}}') || { echo "key $k: docker cannot be asked: not confirmed"; return 1; }
        if [ -n "$out" ]; then echo "key $k: left:"; echo "$out"; bad=1; else echo "key $k: no container"; fi
+     done
+     for k in "${(@ou)ids}"; do
+       dsame && out=$(docker ps -a --no-trunc --filter "id=$k" --format '{{.ID}} {{.Names}}') || { echo "id $k: docker cannot be asked: not confirmed"; return 1; }
+       if [ -n "$out" ]; then echo "id $k: left:"; echo "$out"; bad=1; else echo "id $k: no container"; fi
      done
      return "$bad"
    }
-   # all of it, and only then the cleanup
+   # the folder and the state home first; then the background, stop, the locks and docker; and only then the folder goes
    dcleanup() {
-     bgdone && ( cd "$D/repo" && "$B/mcp-repo-relay" stop ) && dockerleft && bgdone || { echo "not cleaned: $D is kept"; return 1; }
-     cleanup
+     rightd && bgdone && ( cd "$D/repo" && "$B/mcp-repo-relay" stop ) && locksfree "$D/obs" && dockerleft || { echo "not cleaned: $D is kept"; return 1; }
+     cd / && rm -rf "$D" && echo "removed $D" && unset XDG_STATE_HOME
    }
    ```
 
-3. `dcleanup` を打つ。合格: `background:` の行、どの key の行も `stopped: ...` か `not running: ...`、全部の key が `no container`、終わりに `removed ...`（`$D` が消える。参照の入った定義も消える）。
+3. `dcleanup` を打つ。合格: `background:` の行、どの key の行も `stopped: ...` か `not running: ...`、全部の key と、控えた全部の ID が `no container`、終わりに `removed ...`（`$D` が消える。参照の入った定義も消える）。`cleanup` は打たない。
+   - `background: waiting ...` が出たら、待つ（`sleep` の 200 秒が過ぎるまで）。
    - `still runs` なら、`sleep` の 200 秒が過ぎるのを待ち、`dcleanup` を初めから打ち直す（待っただけで、通ったことにしない）。
-   - `left:` の行があれば、その ID が、#57、#58、#29〜#31 で**控えた ID** と同じときだけ、`docker rm -f <その ID>` で消し、`dcleanup` を初めから打ち直す。控えと合わないものは、消さずに知らせる。
-   - `not confirmed` なら、何も消さずに知らせる。
+   - `left:` の行があれば、その ID が、`$D/ids` に**控えた ID** と同じときだけ、`dsame && docker rm -f <その ID>` で消し、`dcleanup` を初めから打ち直す。控えと合わないものは、消さずに知らせる。
+   - `not confirmed` か、フォルダか state home が違うという行なら、何も消さずに知らせる。控え（`$D/keys`、`$D/ids`、`$D/bg`）を、手で書き足さない。
 
 #### read だけの github の定義（S3。#59 と、案 (a)、§9 で使う）
 
@@ -1366,7 +1451,7 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 
 | # | 確かめること | 手順の要点 | 期待する結果 | 実測（版、日付） |
 |---|---|---|---|---|
-| 57 | docker の upstream で、hub の kill -9 の後に残るコンテナと、その確かめ方と消し方（README §7 の「残った upstream」の行） | **【本物の op】【本物のコンテナ】【外向きを止めない】**（S1。上の「#57、#58 の準備（S1）」の後） `mkconf` は打たない。`"$B/mcp-repo-relay" ps` で、この専用の state home に `running` の行がないことを確かめ、`date` で時刻を控えてから `dsend`（`relay exit=0` と `answer:` の1行、stderr に `starting the hub for "srv"` の行）。`ps` で `<key>` と `UPSTREAM` の `docker "<name>"` を控え、`notehub <key>`。出た開始時刻が、控えた時刻の後であることを確かめる（違えば、ここで止めて記録する）。続けて `killhub`（照らしが控えと合ったときだけ kill -9。`not killed` なら、止めて記録する）。**その hub が使った Docker の上で**（同じ `DOCKER_HOST` と context の端末で）、`docker ps -a --no-trunc --filter label=mcp-repo-relay.key=<key> --format '{{.ID}} {{.Names}}'` で残るコンテナを見て、その ID を控える（ID と名前だけを出す。既定の `COMMAND` の欄は config の引数を出しうるので使わない）。`docker ps` は CLI のプロセスを見ないので、CLI は `ps` の行の `docker CLI pid <pid> exists` / `does not exist` で見る（自動のテスト `TestAcceptKill9` が見た `exists` は、偽の `docker` の CLI が hub の後も生き続ける形を写したもの。本物の `docker run` の CLI がどちらになるかを、ここで確かめて書き留める）。`doctor` を実行し、`it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used` の行に出た名前が、控えた ID の名前と同じときだけ、同じ Docker の上で `docker rm -f <控えた ID>` で消す（名前で消さない。確かめてから消すまでに名前が使い回されれば、名前は別のコンテナを指しうる）。別の Docker（別の `DOCKER_HOST` か context）の上で同じ名前を見ても、それが残りとは言えないので消さない。この時点の手がかりは `meta.json` にあり、`leftovers` はまだない。次に `dsend` で新しい hub を起動し（`leftovers` に持ち越される）、`stop` で止めた後、上の「片づけの前提」の `dockerleft` が、全部の key に `no container` を出して 0 で終わることと、session がないことを確かめてから、案内のとおり、対象の key の `leftovers` を消す（通らなければ、消さずに残す） | kill の後、コンテナは残る（`docker ps` に名前が1つ）。`ps` は `left` と `may be left (from meta.json): ... docker container "<name>"; ...; the container is not checked (doctor checks it)`（`meta.json` からの知らせは、次の hub が起動するまで消えない）。`doctor` は「記録のコンテナ」の行（`warn`、`exit=0`）。`docker rm -f` の後の `docker ps` は何も出さない。M3 の残りの知らせ（`ps`、`doctor`、`stop` の行と、次の hub の WARN）には `docker rm -f` が出ない（hub のログには、hub 自身の後始末の結果の `docker rm -f did not confirm ...` の WARN が出うる） | |
+| 57 | docker の upstream で、hub の kill -9 の後に残るコンテナと、その確かめ方と消し方（README §7 の「残った upstream」の行） | **【本物の op】【本物のコンテナ】【外向きを止めない】**（S1。上の「#57、#58 の準備（S1）」の後） `mkconf` は打たない。`"$B/mcp-repo-relay" ps` で、この専用の state home に `running` の行がないことを確かめ、`date` で時刻を控えてから `dsend`（`relay exit=0` と `answer:` の1行、stderr に `starting the hub for "srv"` の行）。続けて `noteid`（`id noted: ...` が出なければ、先へ進まない）。`ps` で `<key>` と `UPSTREAM` の `docker "<name>"` を控え、`notehub <key>`。出た開始時刻が、控えた時刻の後であることを確かめる（違えば、ここで止めて記録する）。続けて `killhub`（照らしが控えと合ったときだけ kill -9。`not killed` なら、止めて記録する）。**その hub が使った Docker の上で**（同じ `DOCKER_HOST` と context の端末で）、`dsame && docker ps -a --no-trunc --filter label=mcp-repo-relay.key=<key> --format '{{.ID}} {{.Names}}'` で残るコンテナを見て、その ID が、`noteid` が控えた ID と同じであることを確かめる（違えば、消さずに止めて知らせる。ID と名前だけを出す。既定の `COMMAND` の欄は config の引数を出しうるので使わない）。`docker ps` は CLI のプロセスを見ないので、CLI は `ps` の行の `docker CLI pid <pid> exists` / `does not exist` で見る（自動のテスト `TestAcceptKill9` が見た `exists` は、偽の `docker` の CLI が hub の後も生き続ける形を写したもの。本物の `docker run` の CLI がどちらになるかを、ここで確かめて書き留める）。`doctor` を実行し、`it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used` の行に出た名前が、控えた ID の名前と同じときだけ、同じ Docker の上で `dsame && docker rm -f <控えた ID>` で消す（名前で消さない。確かめてから消すまでに名前が使い回されれば、名前は別のコンテナを指しうる）。別の Docker（別の `DOCKER_HOST` か context）の上で同じ名前を見ても、それが残りとは言えないので消さない。この時点の手がかりは `meta.json` にあり、`leftovers` はまだない。次に `dsend` で新しい hub を起動し（`leftovers` に持ち越される）、続けて `noteid`（新しいコンテナの ID を控える）。`stop` で止めた後、上の「片づけの前提」の `rightd && dockerleft; echo "exit=$?"` が、全部の key と、控えた全部の ID に `no container` を出し、`exit=0` であることと、session がないことを確かめてから、案内のとおり、対象の key の `leftovers` を消す（通らなければ、消さずに残す） | kill の後、コンテナは残る（`docker ps` に名前が1つ）。`ps` は `left` と `may be left (from meta.json): ... docker container "<name>"; ...; the container is not checked (doctor checks it)`（`meta.json` からの知らせは、次の hub が起動するまで消えない）。`doctor` は「記録のコンテナ」の行（`warn`、`exit=0`）。`docker rm -f` の後の `docker ps` は何も出さない。M3 の残りの知らせ（`ps`、`doctor`、`stop` の行と、次の hub の WARN）には `docker rm -f` が出ない（hub のログには、hub 自身の後始末の結果の `docker rm -f did not confirm ...` の WARN が出うる） | |
 | 58 | `stop` の時間（本物の Docker） | **【本物の op】【本物のコンテナ】【外向きを止めない】**（S1。上の「#57、#58 の準備（S1）」の 5、6） 動いている docker の hub に `stop` を実行し、始めから結果の行までの時間を、利用者の側で測る（合否の基準にしない）。別に、upstream の ready を待っている（`ready_timeout` の中の）起動の途中の hub に `stop` を実行し、`waiting up to 2m20s for it to answer` の行からの時間を記録する | 結果は `stopped: ...`（`exit=0`）。58 秒（`StopBudget` + 10 秒）は POST を送った時からの期限で、コマンドの始めからの時間ではない。起動の途中の hub は、既定で 140 秒まで待つ（`ready_timeout` が上限の 5 分なら 410 秒）。待つ間に lock が空けば、POST を送らずに終わり、0 になりうる（その行を書き留める）。待つ間に起動が失敗すれば、`stopped: ...` 以外の結果も正しい（何が出たかを書き留める） | |
 | 59 | GUI から起動した host での PATH の補完（README §5.1、§12 の M4） | **【本物の op】【本物のコンテナ】【外向きを止めない】【MCP host】M4 の手順（2026-12-16。J1 の 1b の決定 (R)。S3）: 上の「#59 の手順（S3）」**（使い捨ての git の repo に置く、read だけの docker の定義。E2E 用の PAT の参照。先に GUI の PATH を見る）。(W)（token を持たない定義。【本物の op】なし）を選んでもよいが、部分の確かめになる（設計メモ J1、§15）。どちらで行ったかを実測の欄に書く。以下は元の手順: **本物の host は、ユーザーが起動する。** `op://` のない定義（token はダミーか `env:`）の docker の server で行う（`op://` を使うと本物の `op` を呼ぶ道になり、PATH の確かめには要らない）。前提として、`docker` が、補う先（`/opt/homebrew/bin` か `/usr/local/bin`）にだけあり、GUI の host が relay に渡す元の PATH にはないことを、記録する（元の PATH をどう見たかも）。Dock などから起動した host で server を使い、docker の upstream が起動して tool が使えることで、relay が補った PATH の `docker` が使えたことを見る。relay は補った環境を hub に渡すので、ふつうの、relay が起動した hub の `hub.log` に `added directories at the end of PATH` の行は出ない（その行は、補う前の環境で起動された hub が足したときだけ）。端末から実行した `doctor` は、host の環境を見ない | 元の PATH に `docker` がなくても、docker の upstream が起動し、tool が使える | |
 | 60 | `hub.log` の量（README の D78） | 本物の host で、ふだんどおり使った後の `hub.log` の大きさを、`doctor` の `hub.log is <size>` で記録する（きれいに止まった key は `ps` に出ないので、`doctor` で読む。使った日数と、セッションの数も）。この確かめのために relay や `op` を動かさない | 回転を入れるか、入れるならどの形かを決める材料にする（README §12 の M4） | |
@@ -1405,9 +1490,9 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
   1. **パスの下見:** `scripts/manual/e2e/run.sh --resolve-only --op-ref-file <参照のファイル>`（§8.3 の 1）。出た `op` と `docker` の絶対パスが、自分の 1Password CLI と Docker の CLI でなければ、ここで止める。
   2. **【本物の op】** `op --version` の確かめ（D18）: 1 で出た `op` のフォルダを PATH の先頭にして `PATH="<1 で出た op のフォルダ>:$PATH" scripts/dev-doctor.sh --e2e`。`op` の行の版を書き留める（§1 の #3。承認のダイアログは出ない見込み）。
   3. **【本物の op】** §1 の #1〜#12、#10a、#14、#15（端末。#14 と #15 は §1 の「M4（2026-12-16）」の箇条の形）。
-  4. **【本物の op】【本物のコンテナ】【外向きを止めない】最初の本物の run = 形の照らし（E2E リポジトリを読むだけ。何も書かない）:** `scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`（§8.3 の 2）。E2E のハーネスによる relay、`op`、本物のコンテナは、ここで初めて動く。**合格しなければ、5 と 6 は行わず、止めて、渡す**（§8.6。読み方の直しは P6）。直した後（形、PAT の権限）は、4 をやり直し、合格を見てから 5 へ進む。7、8 は、5 と 6 に依らないので行ってよい。
+  4. **【本物の op】【本物のコンテナ】【外向きを止めない】最初の本物の run = 形の照らし（E2E リポジトリを読むだけ。何も書かない）:** `scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`（§8.3 の 2）。E2E のハーネスによる relay、`op`、本物のコンテナは、ここで初めて動く。**合格しなければ、5 と 6 は行わず、止めて、渡す**（§8.6。読み方の直しは P6）。直した後（形、PAT の権限）は、オーケストレーターの指示で 4 をやり直し、合格を見てから 5 へ進む。**7、8（#57、#58、#29〜#31）も、オーケストレーターが止めを解くまで始めない。** これは、4、5、6 のどの run でも、成功でなかった後は同じ。
   5. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】最初の全体の run（記録の型の1回目）:** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --pause-for-port --wait-idle --kill-upstream`（§8.3 の 3）。形の段が、4 と同じく、もう一度先に走る（通らなければ、何も書かずに止まる）。`--kill-upstream` のため、`y` の後に `run.sh` が自分のシェルで `docker context show` を1回実行する（本物の Docker の CLI。コンテナは動かさない）。#13 と #16 は、この「最初の全体の run」で見る（4 でも同じダイアログが出るが、そこでは見なくてよい。§1 の「M4（2026-12-16）」の箇条）。追加の段で、#32 の github-mcp-server の port の持ち主（§3）、#52、#50 を見る（追加の段は、§8.3 の 3 の条件がそろったときだけ走る）。
-  6. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】権限の 403 があれば:** 止めて、渡す。オーケストレーターが、足す権限と、次に走らせるものを返す（§8.5）。PAT の権限を変えるのは、ユーザー。
+  6. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】権限の 403 があれば:** 止めて、渡す。オーケストレーターが、足す権限の指示と、（変えた後に）次に走らせるものの指示を、別々に返す（§8.5）。PAT の権限を変えるのは、ユーザー。
   7. **【本物の op】【本物のコンテナ】【外向きを止めない】#57、#58:** §6 の「#57、#58 の準備（S1）」の後、表の行のとおり。
   8. **【本物の op】【本物のコンテナ】【外向きを止めない】任意:** #31 の前景の形（SIGINT と終了コード 0。J12）、#30、#29（§2 の「#29〜#31 の手順（S1）」）。行わなければ、その行に「行わなかった」と書く。
   9. **終わり:** 5、6 の記録のフォルダの名前をオーケストレーターに渡す（§8.8）。オーケストレーターが、記録の全部から、何も残っていないことを確かめる（§8.6.4）。PAT の権限を変えたなら、元に戻すか、推奨に入れるかを決める（§8.5）。#57、#58、#29〜#31 の作業用のフォルダは、**§6 の「docker の upstream を使った後の、片づけの前提」の `dcleanup` で**消す（通らなければ残る）。
@@ -1467,10 +1552,10 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 |---|---|---|---|
 | 1 | 本物の server の答えの形が、偽物と違う（tool の一覧、404 の文、検索、Actions の答え） | ふつうは書く前に止まる。行は、止まった所で違う。**行 1（tool の一覧）:** `row 1 (tools/list): did not pass (...)` と `missing tool:` などの行、または `row 1 (tools/list): the answer could not be read (or it has a next page)`。**行 1a（merge の試し）:** `row 1a (allowlist probe): <passed でない語>`。1 か 1a が通らなければ、続けて `rows 1 and 1a did not pass: nothing is written`。**形の段（行 2〜5）:** `the read-only stage did not pass: nothing is written (no settling, no sweep, no group)` | 止めて、渡す。この run は、何も書いていない。端末の内容そのものは、PR やコメントに貼らない |
 | 2 | hub の socket のパスが、Mac の上限（103 バイト）を超える | `y` の前の説明と、始めの `e2e: temporary folder for the socket: /tmp/mrr-e2e-...` | 何もしない（ハーネスが `/tmp/mrr-e2e-*`（0700）に切り替える。後片づけで消える）。失敗ではない |
-| 3 | Docker の context の違いで、image が見つからない（ハーネスは `DOCKER_*` の変数なしの、HOME の Docker の設定で動く） | 書く前に止まる。`docker image inspect of the image of the preset did not end with 0, with the Docker settings of your HOME (no DOCKER_* variable): ...` | 止めて、渡す。`DOCKER_*` の変数を外した端末での `docker context show` と、`docker image inspect --format '{{.Id}}' <image>` の結果を添える（§7.1 の U5） |
+| 3 | Docker の context の違いで、image が見つからない（ハーネスは `DOCKER_*` の変数なしの、HOME の Docker の設定で動く） | 書く前に止まる。`docker image inspect of the image of the preset did not end with 0, with the Docker settings of your HOME (no DOCKER_* variable): ...` | 止めて、渡す。`DOCKER_*` の変数を外した端末で `docker context show` と `docker image inspect --format '{{.Id}}' <image>` を見て（§7.1 の U5）、2つだけを添える: context が、image を pull した端末のものと同じか（同じ / 違う）、image があるか（ある / ない）。**context の名前は渡さない**（ユーザー名を含みうる） |
 | 4 | 1Password の承認が遅れる、断られる、出ない | `e2e: approve the 1Password prompt now` の後、進まないか、relay A が起動しない（`relay A did not start: ...`） | 書き込みはない（承認は、読みより前）。secret の解決は 90 秒の枠。`initialize` には期限がないので、固まったら Ctrl-C（§8.7）。何秒で何が出たかを書き留める（§1 の #6 の材料）。止めて、渡す |
 | 5 | 形の段は通ったが、最初の作成の後の、同一性の読みが合わない（形の段は、同一性とページ分けを確かめない） | `row 6 (create the issue): the item is not one of this run ...`（PR なら `rows 11 and 12 (create and label the pull request): ...`）。run は止まり、終わりの回収が、その番号をもう一度読んで閉じようとする。それでも確かめられなかったときだけ、`NOT RECOVERED:` の一覧が出る。続く `the run made an item and could not confirm it by reading it again: ...` の行は、一覧の全体に付くので、どの番号のことかは示さない | 止めて、渡す |
-| 6 | 要求に答えがない（期限の 120 秒を過ぎた。または、その前に答えが失われた: relay が終わった、relay の出力を読めなかった、など） | 10 秒を過ぎると `e2e: waiting for the answer to <何> (it is given up after 2m0s)`（`<何>` は tool の名前。method があれば、空白と method が続く。tool の一覧なら `tools/list`）。期限が来ると `no answer to <何> within 2m0s: taken as no answer`、ほかの理由なら `no answer to <何>: <固定の誤り>`。run は、決まった境目（次の行や、次の組に進む前）で止まり、回収へ進む。もう始まっていた操作、掃き出し、回収は、その中の呼び出しを、まだ続けることがある（止まるときの行は `a request got no answer within 2m0s: the run stops (the recovery goes on)` か `a request got no answer: the run stops (the recovery goes on)`。作成の答えがなかったときなど、run がもう止まっていれば、この行は出ない）。答えがなかったものに write があれば、終わりに `a write got no answer: ...` と一覧（送っていないと分かっている要求は、出ない） | 止めて、渡す。その run は成功にならない（`FAIL: request-without-answer`） |
+| 6 | 要求に答えがない（期限の 120 秒を過ぎた。または、その前に答えが失われた: relay が終わった、relay の出力を読めなかった、など） | 10 秒を過ぎると `e2e: waiting for the answer to <何> (it is given up after 2m0s)`（`<何>` は tool の名前。method があれば、空白と method が続く。tool の一覧なら `tools/list`）。期限が来ると `no answer to <何> within 2m0s: taken as no answer`、ほかの理由なら `no answer to <何>: <固定の誤り>`。run は、決まった境目（次の行や、次の組に進む前）で止まり、回収へ進む。もう始まっていた操作、掃き出し、回収は、その中の呼び出しを、まだ続けることがある（止まるときの行は `a request got no answer within 2m0s: the run stops (the recovery goes on)` か `a request got no answer: the run stops (the recovery goes on)`。作成の答えがなかったときなど、run がもう止まっていれば、この行は出ない）。答えがなかったものに write があれば、終わりに `a write got no answer: ...` と一覧（送っていないと分かっている要求は、出ない） | 止めて、渡す。その run は成功にならない（`FAIL: request-without-answer`）。**例外は、追加の段の要求（§8.3 の 3）:** 答えがなくても、run の判定も終了コードも変わらず、その段の結果だけが `failed` か `not-run` になる（§8.4） |
 | 7 | `initialize`、server からの要求、relay の終わり方が、偽物と違う（PR #91 の本文の 6） | 別のプロトコルの版なら、relay の起動で止まる（`relay A did not start: ...`）。呼び出しの途中で、やりとりの封筒（JSON-RPC）として読めない行が来れば、6 と同じく「答えがない」として止まる。封筒は読めて、tool の結果の形が読めなければ、想定外の失敗（`unexpected`）になる | 止めて、渡す。起動で止まったなら、書き込みはない |
 | 8 | 作成の答えが読めず、印の検索も、ちょうど1件を見つけられない（**`verdict: stopped` でも、番号の分からない issue か PR が、GitHub に残っていることがある**） | `row 6 (create the issue): the result of the creation is not known: the marker did not find exactly one item`（PR なら `rows 11 and 12 (create and label the pull request): ...`）。**`NOT RECOVERED:` も `a write got no answer: ...` も、出ないことがある** | 止めて、渡す。出た行がこれだけでも、片づいたと考えない |
 
@@ -1485,8 +1570,9 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 - **run が始まるたびに、新しい一時の state home と、新しい hub が立つ。** 始まらない起動（`--resolve-only`、`--help`、`y` のほかの答え、始める前の検査で断られたもの）のほかは、起動ごとに承認のダイアログが1回出る見込み（`--kill-upstream` では、もう1回。relay A が終わったか、relay A との接続が使えなくなって、回収のために新しい relay を起動したときも、出うる）【推測。何回出るかは、S1 で測るものの1つ】。
 - **書き込みを出しうる全部のモード**（全体、`--only`、`--sweep-only`、`--sweep-run`、`--settle`、`--settle-none`）で、先に、表の 1、1a と、2〜5 の読みだけの段（形の段）を通す。通らなければ、決着も掃き出しも組も行わずに止まる（何も書かない）。「通る」は、1 と 1a が合格し、全部の要求に答えがあり、2〜5 の読みに想定外の失敗（`unexpected`。形が合わないものを含む）がないこと。権限で断られた読み（403）、読むものがなくて行わなかった読み、artifact の download への答え（どんな答えでも）は、write を止めない（記録には残る）。
 - 起動のたびに（`--help` と、フラグや端末の検査で断られたときを除く）、`dev` コンテナで、tag つきの vet と lint、darwin のテスト用バイナリ（`bin/e2e/harness.test`）と `bin/mcp-repo-relay` のビルドを行う（数分かかりうる【推測】）。
-- **呼び出しごとの期限は 120 秒**（10 秒を過ぎると、何を待っているかの1行が出る）。答えのない要求が1つでもあれば（期限切れに限らない）、run は、次の境目で止まり、回収へ進む（§8.0 の 6）。
+- **呼び出しごとの期限は 120 秒**（10 秒を過ぎると、何を待っているかの1行が出る）。答えのない要求が1つでもあれば（期限切れに限らない）、run は、次の境目で止まり、回収へ進む（§8.0 の 6。追加の段の要求は例外で、回収はもう済んでいて、その段の結果だけに出る。§8.4）。
 - **期限のない待ちは2つ**（どちらも 1Password の承認を待つ）: 各 relay の起動（`initialize`）と、`--kill-upstream` の後の `tools/list`。固まったら Ctrl-C で抜ける（§8.7）。**例外は、回収のための新しい relay の起動:** 1回目の Ctrl-C では、この待ちは終わらない。2回目は run の全体をすぐに終わらせ、作ったものが開いたまま残りうる（§8.7 の 2）。
+- **始まった run ごとに（`--shapes-only` も）、一時のフォルダのパスを、組にして控える:** 始めに出る `temporary folder: <パス>` と、出れば `temporary folder for the socket: <パス>` の、1つか2つ。だいたいの開始の時刻も添える。異常な終わりの後に、どのフォルダがどの run のものかを示すのは、この控えだけ（§8.7）。**控えは、自分だけが見る所に置く**（パスは、PR にも、オーケストレーターにも渡さない）。
 - **同時に2つ走らせない。** ハーネスは lock を1つ取るが、その lock が防ぐのは、同じ Mac の、同じ `TMPDIR` の run どうしだけ。別の Mac や、`TMPDIR` の違う端末の run は、ユーザーが、走らせないことで守る。
 - **`bin/e2e-records/` のフォルダを、消さない、動かさない、書き換えない。** 掃き出しと決着は、起動のたびに、ここの記録の全部を読む（設計メモ §3.9）。1つのフォルダは、その run が作ったものだけでなく、前の run のものの回収と決着の行も持つので、1つでも抜けると、ほかの記録が指す相手がなくなる。S1 の `run.sh` は、全部同じ checkout から実行する。
 - **E2E の PR に、手で review を書かない。** 回収は、その PR に pending の review があれば消す（テストのものかは、確かめない）。
@@ -1549,13 +1635,13 @@ PR #91 の本文の「Where the first real run may break」による。どれも
    - 合格: `The run would use (resolved with the PATH that the relay completes; the resolution ran neither):` の後に `op:` と `docker:` の絶対パスが出て、`e2e-run: --resolve-only: the checks, the builds and the resolution ran. The dev container ran`、`with the docker of your PATH; the real op, the upstream container and GitHub were not used.`、`A run shows these paths again and asks.` の3行で終わる（終了コード 0）。2つのパスが、自分の 1Password CLI と Docker の CLI であることを見る（違えば止める）。この結果は後の起動に引き継がれない（どの起動も、もう一度見せて `y` を待つ）。
    - `op, docker, the reference file or the relay binary did not pass the checks (see above)` で終わったら、その上の固定の行を見て直す。参照のファイルの段なら `the reference file is not usable: <語>` で、語は `open`（ないか、symlink）、`not-regular`、`owner`、`mode`（0600 か 0400 でない）、`resolve`、`inside-worktree`、`read`、`not-one-line`、`form`（`op://` の参照の形でない）のどれか（`internal/e2e/reffile.go`）。
 2. **【本物の op】【本物のコンテナ】【外向きを止めない】形の照らし（最初の本物の run。何も書かない）。** relay A と hub、本物のコンテナ、E2E のハーネスによる `op` と承認が、ここで初めて動く。E2E リポジトリは読むだけ。`scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`
-   - `y` の後、`approve the 1Password prompt now` が出たら承認する。終わりに、見たダイアログの数を聞かれたら、数を打つ。
+   - `y` の後、始めに出る一時のフォルダのパスを、組にして控える（§8.1）。`approve the 1Password prompt now` が出たら承認する。終わりに、見たダイアログの数を聞かれたら、数を打つ。
    - 合格（見込み）: `row 1 (tools/list): passed`、`row 1a (allowlist probe): passed`、`the read-only stage checked: the tool list, the probe, and the forms of rows 2 to 5 (the first page of each list and search)`、`not checked before the first creation: the identity of an item (...), and the next page of a list or a search`、`--shapes-only: the read-only stage passed; the run ends before any write`、`cleanup: the hub is stopped and the temporary folders are removed`、`verdict: success (record: <記録のフォルダ>)`、`e2e-run: the test binary ended with 0`。記録の `run.txt` に `note identity-not-checked` と `note paging-not-checked` の行が入る（形の段が確かめないもの。失敗ではない）。
-   - **それ以外なら、全体の run（3）に進まない。止めて、渡す（§8.6）。** 合わなかった行は、オーケストレーターが `summary.tsv` で読む。**何かを直した後（形を直した版、PAT の権限）は、全体の run の前に、この `--shapes-only` をやり直し、合格を見てから 3 へ進む。**`--shapes-only: the read-only stage passed; ...` が出ていても、`verdict:` が `success` でないことがある（write を止めない 403 や、artifact の download の行。§8.1）。そのときも、先に渡す。
+   - **それ以外なら、全体の run（3）に進まない。止めて、渡す（§8.6）。** 合わなかった行は、オーケストレーターが `summary.tsv` で読む。**何かを直した後（形を直した版、PAT の権限）は、オーケストレーターの指示で、全体の run の前に、この `--shapes-only` をやり直し、合格を見てから 3 へ進む（やり直しも合格しなければ、また止めて、渡す）。**`--shapes-only: the read-only stage passed; ...` が出ていても、`verdict:` が `success` でないことがある（write を止めない 403 や、artifact の download の行。§8.1）。そのときも、先に渡す。
    - 形の段が見ないもの（端末の `not checked ...` の行と、PR #91 の本文）: issue と PR の同一性の欄（リポジトリ、PR の head と base）と、2ページ目より後の一覧。同一性の欄は、全体の run の最初の作成で（残りものがあれば掃き出しで）、一覧の2ページ目は掃き出しで、初めて読まれる（合わなければ、run は止まる。§8.6）。検索は、2ページ目を読まない: 結果が1ページで完結していなければ、読めない答えとして扱う（`internal/e2e/answers.go`）。
 3. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】最初の全体の run（記録の型の1回目）。** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --pause-for-port --wait-idle --kill-upstream`
    - `--kill-upstream` を付けると、`y` の後に、`run.sh` が自分のシェルの環境で `docker context show` を1回実行する（本物の Docker の CLI。コンテナは動かさない）。ハーネスは、hub の環境の context と照らし、違えば kill しない。
-   - 始めに `temporary folder: <パス>`（と、短い socket の置き場所を使うときは `temporary folder for the socket: <パス>`）が出る。**この1つか2つのパスを、run ごとに組にして控える**（異常な終わりの後に、どのフォルダがどの run のものかを示すのは、この控えだけ。§8.7）。前の run の一時のフォルダが残っていれば、その一覧も出る（§8.7）。
+   - 始めに `temporary folder: <パス>`（と、短い socket の置き場所を使うときは `temporary folder for the socket: <パス>`）が出る。**この1つか2つのパスを、run ごとに組にして控える**（§8.1）。前の run の一時のフォルダが残っていれば、その一覧も出る（§8.7）。
    - `approve the 1Password prompt now` の後: #13 と #16 を見てから承認する（§1 の「M4（2026-12-16）」の箇条）。
    - 形の段（2 と同じ行が、もう一度出る）の後に、掃き出し、issue、PR、review の組、回収が続く。作成の行は `row 6: created <issue と番号>`、`row 11: created <PR と番号>`。**前の run のものを片づけられなければ、何も作らずに止まる。** 形は2つ: 掃き出しそのものが止まった（`sweep: may not close ... (<理由の語>); nothing was closed after it` の後に `the sweep stopped at the items above`）か、掃き出しは終わりまで進んだが、回収を確かめられなかったものがある（`the sweep could not confirm the recovery of an item: the run stops before it creates anything (the recovery goes on)`）。どちらも、終わりの回収がうまくいっても、その run は成功にならず、追加の段も走らない（§8.6）。止まる前の候補は、もう変わっていることがある（理由の語が `record-write` か `recovery-unverified` のとき。後のほうは、その item を閉じた後にも出る）。
    - **追加の段が走る条件**（`internal/e2e/harness/extras.go` の `ExtrasAllowed`）: 門（1、1a）が通り、run が止まらず（形の段、決着、掃き出し、同一性の確かめで止まらない）、中断も、答えのない要求もなく、未回収がない。そうでなければ、追加の段を頼んだ run では `the extra stage does not run: the run did not pass, stopped, was interrupted, got no answer to a request, or left an item unrecovered` が出て、頼んだ段は全部 `not-run` と記録される。組の行の `permission-403` や `unexpected` は、それだけでは追加の段を止めない（コードを読んだだけで、実際の run では見ていない）。追加の段が `not-run` になったときに、#32、#50、#52 をどの run で測り直すか（`--only` の run に追加の段のフラグを付けるか、全体の run をもう1回行うか）は、まだ決まっていない。そのときは、オーケストレーターに伝える。
@@ -1580,7 +1666,7 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 | `verdict:` の語 | 意味（設計メモ §3.8） |
 |---|---|
 | `unrecovered` | 作ったもの、または掃き出しか決着で引き受けたものに、回収を確かめられなかったものがある（開いたままだとは限らない） |
-| `stopped` | 1 か 1a、形の段、決着、掃き出し、作成の確かめのどれかで止まった。または、答えのない要求、Ctrl-C、`aborted` で止まった。番号の分からない作成が、GitHub に残っていることがある |
+| `stopped` | 1 か 1a、形の段、決着、掃き出し、作成の確かめのどれかで止まった。または、答えのない要求（追加の段のものを除く）、Ctrl-C、`aborted` で止まった。**止まった run でも、回収を確かめられないものが残れば、`stopped` でなく `unrecovered` になる**（重いほうが先）。番号の分からない作成が、GitHub に残っていることがある |
 | `failed` | 想定外の失敗（`unexpected`）の行がある。または、ほかは成功のはずの run で、記録の書き込みに失敗した |
 | `permission-403` | 権限の 403 の行がある（§8.5） |
 | `success` | 1 と 1a が合格し、作ったものの回収が全部確かめられ、表に `unexpected` と `permission-403` がない |
@@ -1598,16 +1684,16 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 | `request-without-answer` | 答えのない要求があった（期限の 120 秒を過ぎたものと、その前に答えが失われたもの。追加の段の要求は数えない） |
 | `aborted` | relay が起動しなかった、relay A、B、C が1つの hub を使っていなかった、または、ハーネスが run の終わりの前に抜けた（`the harness leaves before the end of the run: ...`）。`hubs-not-one`、`interrupted`、`verdict-<語>` も一緒に出る（判定は `success` にならない）。その前に write を済ませていることがある（`the run ended before its recovery` は、回収を確かめていないものがある、という行。開いたままだとは限らない） |
 
-- **`verdict:` も `FAIL:` も出ない、0 でない終了がある:** 始める前の断り（`e2e-run: ...` か `e2e: ...` の固定の文が出て終わる）と、強制終了（§8.7 の 3）。どちらかを自分で決めずに、出た最後の行を渡す（§8.6.2）。
+- **`verdict:` も `FAIL:` も出ない、0 でない終了がある:** 始める前の断り（`e2e-run: ...` か `e2e: ...` の固定の文が出て終わる）と、強制終了（§8.7 の 3）。どちらかを自分で決めずに、§8.6.2 の「`verdict:` の行がなければ」のとおりに渡す。
 - `unfixable-403`（Checks の `get_check_runs` など。足せる権限がない）と `not-run`（行わなかった）は、それだけでは run を失敗にしない。完了には数えない（J12）。
 - 記録の `swept` は「回収のために引き取った」という意味で、GitHub を変えたとは限らない。`recovered` は、その番号の、その時点での最新の結果。
 
 ### 8.5 権限の 403 のとき（設計メモ §3.8、J7、J12）
 
 1. **止めて、渡す**（§8.6）。403 の行ごとの、行の番号、tool、メソッド、分類、HTTP の3桁は、オーケストレーターが、渡された名前の記録の `summary.tsv` で読む。
-2. オーケストレーターが、**足す権限と、次に走らせるもの**を返す。足すのは、その 403 に要る権限だけ（たとえば Contents: Read）。Contents: write、Actions: write、Administration、Secrets、Workflows は足さない（README §14.4）。
-3. **PAT の権限を変えるのは、ユーザー**（GitHub の画面の、fine-grained の token の編集の Repository permissions）。権限を変えても token の値は変わらない見込み【推測】。変わったら、1Password の item を直してから進む。
-4. 指示された run を行う（新しい hub と承認。先に門と形の段が走る）。
+2. オーケストレーターが、**足す権限**を返す（1つ目の指示。run は、まだ始めない）。足すのは、その 403 に要る権限だけ（たとえば Contents: Read）。Contents: write、Actions: write、Administration、Secrets、Workflows は足さない（README §14.4）。
+3. **PAT の権限を変えるのは、ユーザー**（GitHub の画面の、fine-grained の token の編集の Repository permissions）。指示された権限だけを変え、変えたことを渡して、止まる。権限を変えても token の値は変わらない見込み【推測】。変わったら、1Password の item を直してから渡す。
+4. **次に走らせるものは、別の指示（2つ目）を待つ。** 指示された run だけを行う（新しい hub と承認。先に門と形の段が走る）。**その run も成功でなければ、また §8.6 に戻る**（止めて、渡す。続けて権限を変えない、もう一度走らせない）。
 5. **終わりに、足した権限を外すか、推奨に入れるかを決める。** 403 だった行を完了に数えてよいのは、J12 の (q1) のとおり、**広げた権限での run が成功し、かつ、その権限を推奨に入れると決めたとき**だけ（入れるのは、P7 で README §14.4 と雛形の注記に）。外すなら、その行は「権限の 403 のまま」と書き、完了に数えない。**やり直した run で、同じ要求がもう出なかった行は、「確かめていない」と数える**（回収の途中の 403 など）。権限を変えたまま S1 を終えない。
 
 `unexpected` と `unfixable-403` の行では、権限を変えない（PAT を広げる根拠にならない）。
@@ -1622,8 +1708,8 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 
 - **GitHub の上で、何も変えない**（閉じない、ラベルを付けない、review を消さない、merge しない）。
 - **記録（`bin/e2e-records/`）を、動かさない、書き換えない、消さない。**
-- **次の run を始めない**（`--resolve-only` はよい）。
-- 下の「渡すもの」をオーケストレーターに渡し、**次の一手の指示を待つ。** 指示は、1回に1つ（どのフラグで走らせるか、または、手で何を変えるか）。
+- **`run.sh` を、どのフラグでも起動しない**（`--resolve-only` も、指示があるときだけ）。S1 のほかの起動（#57、#58、#29〜#31）も、オーケストレーターが止めを解くまで始めない。
+- 下の「渡すもの」をオーケストレーターに渡し、**次の一手の指示を待つ。** 指示は、1回に1つ（どのフラグで走らせるか、手で何を変えるか、PAT のどの権限を変えるか、のどれか1つ）。その1つを終えたら、結果を渡して、また待つ。指示された run が成功でなければ、ここの初めに戻る。
 
 E2E リポジトリに issue や PR が開いたまま残っても、急がない（private で、E2E 専用）。
 
@@ -1643,15 +1729,22 @@ E2E リポジトリに issue や PR が開いたまま残っても、急がな�
 
 - `verdict: <語>` と、記録のフォルダの名前（`bin/e2e-records/` の下の、時刻の名前だけ）。
 - `FAIL:` の語の全部と、終了コード（`e2e-run: the test binary ended with <n>`）。
-- `sweep:` の行の、種類と番号と、括弧の中の理由の語。
+- `sweep:` の行の、種類と番号と、括弧の中の理由の語。item のない行は、番号の所が `-`（そのまま `-` と渡す）。
 - `NOT RECOVERED:` の一覧の、種類と番号。
-- `a write got no answer:` の一覧の、tool の名前と番号。
+- `a write got no answer:` の一覧の、tool の名前と番号。答えのない作成の行には、番号がない（「番号なし」と渡す。`whose title starts with` の後の印は、写さなくてよい）。
 - `cleanup:` の行（パスは除く）。`... did not end within ...` の行（§8.7）。
 - ほかに出た案内の行が、どれであったか（固定の文の部分）。
 
-**`verdict:` の行がなければ**、出た最後の `e2e:` か `e2e-run:` の行と、その起動の記録のフォルダがあるかを渡す。判定がないことは、強制終了の証拠にも、何も書いていない証拠にもならない。run id を自分で作らない（印を保存する前に終わった run には、run id がない）。
+**`verdict:` の行がなければ、** 端末の最後の行をそのまま写さず（パスや、端末だけの文を含みうる）、次の4つを渡す。**どれも「分からない」でよい:**
 
-渡さないもの: server の答えの文（`[terminal only, not recorded]` のかたまり。`answer of ...` の後）、relay の stderr と hub の行、一時のフォルダの中身、token、参照、vault と item の名前、ユーザー名、ホームのパス。
+- 出た行のうち、最後の「この手順書（§8）に書いてある固定の行」が、どれか（固定の部分だけ。`<パス>` などの所は書かない）。どれとも合わなければ「この手順書にない行」とだけ書く。
+- あれば、wrapper の終了の行（`e2e-run: the test binary ended with <n>`）。
+- その run の、だいたいの開始の時刻。
+- 分かれば、その起動の記録のフォルダの名前。
+
+判定がないことは、強制終了の証拠にも、何も書いていない証拠にもならない。run id を自分で作らない（印を保存する前に終わった run には、run id がない）。
+
+渡さないもの: server の答えの文（`[terminal only, not recorded]` のかたまり。`answer of ...` の後）、relay の stderr と hub の行、一時のフォルダの中身、token、参照、vault と item の名前、ユーザー名、パス（ホームも、一時のフォルダも）、Docker の context の名前（「同じか」だけを渡す。§8.0 の 3）。
 
 記録のファイルは、オーケストレーターが、checkout の中で読む。ユーザーは、写さない。`grep` などで読んで、自分で判断しない。
 
@@ -1664,6 +1757,14 @@ E2E リポジトリに issue や PR が開いたまま残っても、急がな�
 1. **元の印**（その番号を作った run の印）を持つ run の記録が、この checkout に、ちょうど1つある（後の run の記録に出てくるだけでは足りない）。
 2. **種類と番号**が、記録と合う。番号が記録にないなら、その run に、その種類の、まだ片のついていない作成の予告がある。
 3. その run が、動いていない（ほかの Mac でも）。
+
+**1 と 2 は、その run の記録だけでなく、この checkout の、読める記録の全部（`bin/e2e-records/` の全部のフォルダ）にわたって、食い違いがないことを確かめる。** 次の1つでも当てはまれば、指示を出さずに断る:
+
+- 記録の全部で、その番号に、違う印か、違う種類が結びついている（番号ごとに、印と種類は、ちょうど1つ）。
+- 記録の全部で、その印と種類に、違う番号が結びついている（印と種類ごとに、番号は、ちょうど1つ。2 の「番号が記録にない」ときは、どの記録にも番号がないこと。同じ印で、題の印がなくなった2つ目は、画面では見落とすため）。
+- 元の run の記録に、その結果と合う（同じ種類の）作成の予告がない。後の run の `swept` や決着の行だけでは、元の run がその作成を試したことにならない。
+- 食い違う決着がある（別の番号、または「作られなかった」（`--settle-none`）の決着）。
+- 読めない記録が1つでもある（食い違いがないと言えない）。
 
 ユーザーが、GitHub の画面で確かめるもの:
 
@@ -1700,17 +1801,29 @@ E2E リポジトリに issue や PR が開いたまま残っても、急がな�
 setopt INTERACTIVE_COMMENTS
 T='<その run の temporary folder: の行のパス>'
 DOCKER='<その run の docker: の行の絶対パス>'
-ls "$T/s/mcp-repo-relay"; echo "exit=$?"                   # 名前（16桁の16進）が key。ふつうは1つ
-ps -axww -o comm= | grep -c -E '(^|/)harness\.test$'; echo "exit=${pipestatus[1]}"      # 動いているハーネスの数
-ps -axww -o comm= | grep -c -E '(^|/)mcp-repo-relay$'; echo "exit=${pipestatus[1]}"     # hub と relay の数（E2E のほかの分も入る）
+# 動いているプロセスのうち、実行ファイルの名前が $1 のものの数。ps と grep の両方の終了コードを見る
+cnt() {
+  local n; local -a st
+  n=$(ps -axww -o comm= | grep -c -E "(^|/)$1\$"; st=(${pipestatus}); print -r -- "ps=${st[1]} grep=${st[2]}")
+  st=(${(f)n})
+  if [ "${#st}" -eq 2 ] && [[ "${st[1]}" =~ '^[0-9]+$' ]] && [[ "${st[2]}" =~ '^ps=0 grep=[01]$' ]]; then echo "$1: ${st[1]}"; else echo "$1: failed (${st[-1]})"; return 1; fi
+}
+# key $1 のコンテナの状態。1行がコンテナ1つ。終わりの行が ok のときだけ使える
+dcnt() {
+  [[ "$1" =~ '^[0-9a-f]{16}$' ]] || { echo "containers: failed (not a key of 16 hex digits)"; return 1; }
+  ( unset -m 'DOCKER_*' && [ -z "$(typeset +m 'DOCKER_*')" ] || { echo "containers: failed (the DOCKER_ variables are still set)"; exit 1; }
+    "$DOCKER" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$1" --format '{{.State}}' && echo "containers: ok" || { echo "containers: failed (docker ps)"; exit 1; } )
+}
+ls "$T/s/mcp-repo-relay"; echo "exit=$?"     # 名前（16桁の16進）が key。ふつうは1つ
+cnt 'harness\.test'                          # 動いているハーネスの数
+cnt mcp-repo-relay                           # hub と relay の数（E2E のほかの分も入る）
 ```
 
 ```sh
-K='<出た key>'
-( unset -m 'DOCKER_*'; "$DOCKER" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$K" --format '{{.State}}' ); echo "exit=$?"     # 1行がコンテナ1つ
+dcnt '<出た key>'
 ```
 
-- **渡すのは、key、出た数、コンテナの行の数と状態の語、それぞれの `exit` だけ**（パスは渡さない）。`exit` が 0 でなければ、その数は使えない。「失敗した」と渡す（「ない」とは書かない）。
+- **渡すのは、key、出た数、コンテナの行の数と状態の語、`ls` の `exit`、`ok` か `failed` かだけ**（パスは渡さない）。`exit` が 0 でないか、`failed` なら、その数は使えない。「失敗した」と渡す（「ない」とは書かない）。
 - `ls` で何も出ないことは、hub がない証拠にならない。そのときは、2つ目の塊を打たずに、そのまま渡す。
 
 `--keep` を付けた run は、ふつうに終わっても一時のフォルダを残す（`cleanup: the hub is stopped; the temporary folders are kept: ...`）。S1 の手順では使わない。中に、参照の入った `github.toml` と、生の `hub.log` があるので、中身を貼らない。
