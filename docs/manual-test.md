@@ -1257,19 +1257,19 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
   1. **パスの下見:** `scripts/manual/e2e/run.sh --resolve-only --op-ref-file <参照のファイル>`（§8.3 の 1）。出た `op` と `docker` の絶対パスが、自分の 1Password CLI と Docker の CLI でなければ、ここで止める。
   2. **【本物の op】** `op --version` の確かめ（D18）: 1 で出た `op` のフォルダを PATH の先頭にして `PATH="<1 で出た op のフォルダ>:$PATH" scripts/dev-doctor.sh --e2e`。`op` の行の版を書き留める（§1 の #3。承認のダイアログは出ない見込み）。
   3. **【本物の op】** §1 の #1〜#12、#10a、#14、#15（端末。#14 と #15 は §1 の「M4（2026-12-16）」の箇条の形）。
-  4. **【本物の op】【本物のコンテナ】【外向きを止めない】最初の本物の run = 形の照らし（E2E リポジトリを読むだけ。何も書かない）:** `scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`（§8.3 の 2）。relay A、本物の `op`、本物のコンテナは、ここで初めて動く。**合格しなければ、5 と 6 は行わない。** 合わなかった行の分類（`summary.tsv`）をオーケストレーターに渡す（P6 で読み方を直す）。直した後（形、PAT の権限）は、4 をやり直し、合格を見てから 5 へ進む。7、8 は、5 と 6 に依らないので行ってよい。
+  4. **【本物の op】【本物のコンテナ】【外向きを止めない】最初の本物の run = 形の照らし（E2E リポジトリを読むだけ。何も書かない）:** `scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`（§8.3 の 2）。E2E のハーネスによる relay、`op`、本物のコンテナは、ここで初めて動く。**合格しなければ、5 と 6 は行わず、止めて、渡す**（§8.6。読み方の直しは P6）。直した後（形、PAT の権限）は、4 をやり直し、合格を見てから 5 へ進む。7、8 は、5 と 6 に依らないので行ってよい。
   5. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】最初の全体の run（記録の型の1回目）:** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --pause-for-port --wait-idle --kill-upstream`（§8.3 の 3）。形の段が、4 と同じく、もう一度先に走る（通らなければ、何も書かずに止まる）。`--kill-upstream` のため、`y` の後に `run.sh` が自分のシェルで `docker context show` を1回実行する（本物の Docker の CLI。コンテナは動かさない）。#13 と #16 は、この「最初の全体の run」で見る（4 でも同じダイアログが出るが、そこでは見なくてよい。§1 の「M4（2026-12-16）」の箇条）。追加の段で、#32 の github-mcp-server の port の持ち主（§3）、#52、#50 を見る（追加の段は、§8.3 の 3 の条件がそろったときだけ走る）。
-  6. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】権限の 403 があれば:** PAT の権限を変えて、§8.5 の表のとおりにやり直す（どの起動をやり直すかは、行の番号と目的の欄で決まる。回収の 403 は `--sweep-only` が先、形の段の 403 は `--shapes-only`、ほかは `--only <組>`）。想定外の失敗（`unexpected`）では、権限を変えない。
+  6. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】権限の 403 があれば:** 止めて、渡す。オーケストレーターが、足す権限と、次に走らせるものを返す（§8.5）。PAT の権限を変えるのは、ユーザー。
   7. **【本物の op】【本物のコンテナ】【外向きを止めない】#57、#58:** §6 の「#57、#58 の準備（S1）」の後、表の行のとおり。
   8. **【本物の op】【本物のコンテナ】【外向きを止めない】任意:** #31 の前景の形（SIGINT と終了コード 0。J12）、#30、#29（§2 の「#29〜#31 の手順（S1）」）。行わなければ、その行に「行わなかった」と書く。
-  9. **終わり:** 5、6 の後の `bin/e2e-records/` の記録をオーケストレーターに渡す（§8.8）。PAT の権限を変えたなら、元に戻すか、推奨に入れるかを決める（§8.5）。#57、#58、#29〜#31 の作業用のフォルダは、**§6 の「docker の upstream を使った後の、片づけの前提」を全部通してから**、`cleanup` で消す（通らなければ残す）。
+  9. **終わり:** 5、6 の記録のフォルダの名前をオーケストレーターに渡す（§8.8）。オーケストレーターが、記録の全部から、何も残っていないことを確かめる（§8.6.4）。PAT の権限を変えたなら、元に戻すか、推奨に入れるかを決める（§8.5）。#57、#58、#29〜#31 の作業用のフォルダは、**§6 の「docker の upstream を使った後の、片づけの前提」を全部通してから**、`cleanup` で消す（通らなければ残す）。
 - **ユーザーが承認するもの:**
   - `run.sh` の起動ごと（`--resolve-only` を除く）の、パスとこの run が行うことの確かめ（`y`）。`--sweep-run`、`--settle`、`--settle-none` は、さらに1つずつ問いがある（§8.6）。
-  - E2E リポジトリへの write（5、6 と、要れば §8.6 の `--sweep-only` などの実行そのもの）。
-  - 1Password のダイアログ。**下の数は、どれも見込み【推測】**（hub が1つ立つごとに1回、と置いて数えた。実際に何回出るかは、S1 で測るものの1つで、1Password の設定と版でも変わる。違っても、手順の失敗ではない。見たとおりの数を書く）: 1 は 0。2 は 0。3 は 10 回前後。4 は 1。5 は 2（最初の hub と、`--kill-upstream` の後の hub。回収のために新しい relay を起動したら、もう1回出うる）。6 は、やり直しの起動ごとに 1。§8.6 の `--sweep-only`、`--sweep-run`、`--settle`、`--settle-none` も、起動ごとに 1。7 は 2（`send` の最初の hub と、kill -9 の後の hub）と、#58 の2つ目で 1。8 は #31 で 1、#30 で 1、#29 で 1。合わせて、任意と、403 と掃き出しの起動を除いて 15 回前後。
+  - E2E リポジトリへの write（5、6 と、§8.6 の指示で行う起動）。
+  - 1Password のダイアログ。**下の数は、どれも見込み【推測】**（hub が1つ立つごとに1回、と置いて数えた。実際に何回出るかは、S1 で測るものの1つで、1Password の設定と版でも変わる。違っても、手順の失敗ではない。見たとおりの数を書く）: 1 は 0。2 は 0。3 は 10 回前後。4 は 1。5 は 2（最初の hub と、`--kill-upstream` の後の hub。回収のために新しい relay を起動したら、もう1回出うる）。6 は、やり直しの起動ごとに 1（§8.6 の指示で行う起動も同じ）。7 は 2（`send` の最初の hub と、kill -9 の後の hub）と、#58 の2つ目で 1。8 は #31 で 1、#30 で 1、#29 で 1。合わせて、任意と、403 と掃き出しの起動を除いて 15 回前後。
   - PAT の権限の変更（6。GitHub の画面で、ユーザーが行う）。
 - **記録:** §1 の実測の欄（文の型と終了コード）。§1 の #13〜#16、§3 の #32 の4（持ち主）、§5 の #50、#52 の実測の欄（`run.txt` の `extra` の行と、端末に出た固定の行。§8.3 の 3、§8.8）。`bin/e2e-records/<時刻>/` の `run.txt` と `summary.tsv`。#57、#58（と任意の #29〜#31）の実測の欄。承認のダイアログの回数（5 の終わりにハーネスが聞く）。
-- **失敗したときの戻し方:** 最初の本物の run で起きそうなことは §8.0。§8.6（残ったものを片づける。§8.6.2 の表で場合を選ぶ。手で閉じるのは §8.6.1 を通したものだけ）と §8.7（異常な終わりで残るもの）。#57、#58、#29〜#31 は、§6 の「docker の upstream を使った後の、片づけの前提」（通るまで `$D` を消さない）。PAT の権限を変えたまま終わらない。
+- **失敗したときの戻し方:** `run.sh` は、**止めて、渡す**（§8.6。GitHub の上でも、残った hub やフォルダにも、何もせずに、指示を待つ。異常な終わりは §8.7。最初の本物の run で起きそうなことは §8.0）。#57、#58、#29〜#31 は、§6 の「docker の upstream を使った後の、片づけの前提」（通るまで `$D` を消さない）。PAT の権限を変えたまま終わらない。
 
 ### 7.3 S2: Docker の前提（見込み 1〜1.5 時間【推測。測っていない】。`op` なし、E2E リポジトリなし）
 
@@ -1307,22 +1307,22 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 
 ## 8. E2E（`scripts/manual/e2e/run.sh`。S1）
 
-**誰も実行していない下書き**（§7 の頭と同じ）。フラグと端末の行は、PR #91（P2b）の `scripts/manual/e2e/run.sh` と `internal/e2e`、`internal/e2e/harness` の、`d7caab2` の時点のもの（2026-12-22 に合わせ直した時点で、PR #91 はまだ main に入っていない。入る前に名前や振る舞いが変わったら、この節を直す）。E2E の設計は、設計メモ §3。
+**誰も実行していない下書き**（§7 の頭と同じ）。フラグと端末の行は、PR #91（P2b）の `scripts/manual/e2e/run.sh` と `internal/e2e`、`internal/e2e/harness` の、`fe7ebba` の時点のもの（2026-12-22 に合わせ直した時点で、PR #91 はまだ main に入っていない。入る前に名前や振る舞いが変わったら、この節を直す）。E2E の設計は、設計メモ §3。
 
 ### 8.0 最初の本物の run で起きそうなこと（起きやすい順）
 
-PR #91 の本文の「Where the first real run may break」による。どれも推測で、まだ誰も見ていない。
+PR #91 の本文の「Where the first real run may break」による。どれも推測で、まだ誰も見ていない。「止めて、渡す」は §8.6 のとおり。
 
 | # | 起きること | 何が見えるか | 何をするか |
 |---|---|---|---|
-| 1 | 本物の server の答えの形が、偽物と違う（tool の一覧、404 の文、検索、Actions の答え） | ふつうは書く前に止まる。行は、止まった所で違う。**行 1（tool の一覧）:** `row 1 (tools/list): did not pass (...)` と `missing tool:` などの行、または `row 1 (tools/list): the answer could not be read (or it has a next page)`。**行 1a（merge の試し）:** `row 1a (allowlist probe): <passed でない語>`。1 か 1a が通らなければ、続けて `rows 1 and 1a did not pass: nothing is written`。**形の段（行 2〜5）:** `the read-only stage did not pass: nothing is written (no settling, no sweep, no group)` | 何も書いていない。端末に出た、合わなかった所（行の番号、tool、メソッド、固定の語）と `summary.tsv` の該当の行を控えて、オーケストレーターに伝える。端末の内容そのものは、PR やコメントに貼らない。前の run が残したものがあれば §8.6 の (i) |
-| 2 | hub の socket のパスが、Mac の上限（103 バイト）を超える | `y` の前の説明と、始めの `e2e: temporary folder for the socket: /tmp/mrr-e2e-...` | 何もしない（ハーネスが `/tmp/mrr-e2e-*`（0700）に切り替える。後片づけで消える）。残ったときは §8.7 |
-| 3 | Docker の context の違いで、image が見つからない（ハーネスは `DOCKER_*` の変数なしの、HOME の Docker の設定で動く） | 書く前に止まる。`docker image inspect of the image of the preset did not end with 0, with the Docker settings of your HOME (no DOCKER_* variable): ...` | 同じ端末で、`DOCKER_*` の変数を外して `docker context show` と `docker image inspect <image>` を見る。image がなければ pull（§7.1 の U5。合意済みの image）。context が違えば、ユーザーが直す |
-| 4 | 1Password の承認が遅れる、断られる、出ない | `e2e: approve the 1Password prompt now` の後、進まないか、relay A が起動しない（`relay A did not start: ...`） | 書き込みはない（承認は、読みより前）。secret の解決は 90 秒の枠。`initialize` には期限がないので、固まったら Ctrl-C（§8.7）。何秒で何が出たかを書き留める（§1 の #6 の材料） |
-| 5 | 形の段は通ったが、最初の作成の後の、同一性の読みが合わない（形の段は、同一性とページ分けを確かめない） | `row 6 (create the issue): the item is not one of this run ...`（PR なら `rows 11 and 12 (create and label the pull request): ...`）。run は止まり、終わりの回収が、その番号をもう一度読んで閉じようとする。それでも確かめられなかったときだけ、`NOT RECOVERED:` の一覧が出る | まず、終わりの回収の結果を見る（`NOT RECOVERED:` に出なければ、回収は確かめられている）。出たら §8.6 の (g) |
-| 6 | 要求に答えがない（期限の 120 秒を過ぎた。または、その前に答えが失われた: relay が終わった、relay の出力を読めなかった、など） | 10 秒を過ぎると `e2e: waiting for the answer to <何> (it is given up after 2m0s)`（`<何>` は tool の名前。method があれば、空白と method が続く。tool の一覧なら `tools/list`）。期限が来ると `no answer to <何> within 2m0s: taken as no answer`、ほかの理由なら `no answer to <何>: <固定の誤り>`。run は、決まった境目（次の行や、次の組に進む前）で止まり、回収へ進む。もう始まっていた操作、掃き出し、回収は、その中の呼び出しを、まだ続けることがある（止まるときの行は `a request got no answer within 2m0s: the run stops (the recovery goes on)` か `a request got no answer: the run stops (the recovery goes on)`。作成の答えがなかったときなど、run がもう止まっていれば、この行は出ない）。答えがなかったものに write があれば、終わりに `a write got no answer: ...` と一覧 | write の一覧が出たら §8.6 の (h)。出なければ、出た固定の行を控えて、オーケストレーターに伝える。どちらでも、その run は成功にならない（`FAIL: request-without-answer`） |
-| 7 | `initialize`、server からの要求、relay の終わり方が、偽物と違う（PR #91 の本文の 6） | 別のプロトコルの版なら、relay の起動で止まる（`relay A did not start: ...`）。呼び出しの途中で、ハーネスが読めない行が1つでも来れば、6 と同じく「答えがない」として止まる | 起動で止まったなら、書き込みはない。出た固定の行を控えて、オーケストレーターに伝える。途中なら 6 と同じ |
-| 8 | 作成の答えが読めず、印の検索も、ちょうど1件を見つけられない（**`verdict: stopped` でも、番号の分からない issue か PR が、GitHub に残っていることがある**） | `row 6 (create the issue): the result of the creation is not known: the marker did not find exactly one item`（PR なら `rows 11 and 12 (create and label the pull request): ...`）。**`NOT RECOVERED:` も `a write got no answer: ...` も、出ないことがある** | §8.6 の (e)。片づいたと考える前に、必ず見る |
+| 1 | 本物の server の答えの形が、偽物と違う（tool の一覧、404 の文、検索、Actions の答え） | ふつうは書く前に止まる。行は、止まった所で違う。**行 1（tool の一覧）:** `row 1 (tools/list): did not pass (...)` と `missing tool:` などの行、または `row 1 (tools/list): the answer could not be read (or it has a next page)`。**行 1a（merge の試し）:** `row 1a (allowlist probe): <passed でない語>`。1 か 1a が通らなければ、続けて `rows 1 and 1a did not pass: nothing is written`。**形の段（行 2〜5）:** `the read-only stage did not pass: nothing is written (no settling, no sweep, no group)` | 止めて、渡す。この run は、何も書いていない。端末の内容そのものは、PR やコメントに貼らない |
+| 2 | hub の socket のパスが、Mac の上限（103 バイト）を超える | `y` の前の説明と、始めの `e2e: temporary folder for the socket: /tmp/mrr-e2e-...` | 何もしない（ハーネスが `/tmp/mrr-e2e-*`（0700）に切り替える。後片づけで消える）。失敗ではない |
+| 3 | Docker の context の違いで、image が見つからない（ハーネスは `DOCKER_*` の変数なしの、HOME の Docker の設定で動く） | 書く前に止まる。`docker image inspect of the image of the preset did not end with 0, with the Docker settings of your HOME (no DOCKER_* variable): ...` | 止めて、渡す。`DOCKER_*` の変数を外した端末での `docker context show` と、`docker image inspect --format '{{.Id}}' <image>` の結果を添える（§7.1 の U5） |
+| 4 | 1Password の承認が遅れる、断られる、出ない | `e2e: approve the 1Password prompt now` の後、進まないか、relay A が起動しない（`relay A did not start: ...`） | 書き込みはない（承認は、読みより前）。secret の解決は 90 秒の枠。`initialize` には期限がないので、固まったら Ctrl-C（§8.7）。何秒で何が出たかを書き留める（§1 の #6 の材料）。止めて、渡す |
+| 5 | 形の段は通ったが、最初の作成の後の、同一性の読みが合わない（形の段は、同一性とページ分けを確かめない） | `row 6 (create the issue): the item is not one of this run ...`（PR なら `rows 11 and 12 (create and label the pull request): ...`）。run は止まり、終わりの回収が、その番号をもう一度読んで閉じようとする。それでも確かめられなかったときだけ、`NOT RECOVERED:` の一覧が出る。続く `the run made an item and could not confirm it by reading it again: ...` の行は、一覧の全体に付くので、どの番号のことかは示さない | 止めて、渡す |
+| 6 | 要求に答えがない（期限の 120 秒を過ぎた。または、その前に答えが失われた: relay が終わった、relay の出力を読めなかった、など） | 10 秒を過ぎると `e2e: waiting for the answer to <何> (it is given up after 2m0s)`（`<何>` は tool の名前。method があれば、空白と method が続く。tool の一覧なら `tools/list`）。期限が来ると `no answer to <何> within 2m0s: taken as no answer`、ほかの理由なら `no answer to <何>: <固定の誤り>`。run は、決まった境目（次の行や、次の組に進む前）で止まり、回収へ進む。もう始まっていた操作、掃き出し、回収は、その中の呼び出しを、まだ続けることがある（止まるときの行は `a request got no answer within 2m0s: the run stops (the recovery goes on)` か `a request got no answer: the run stops (the recovery goes on)`。作成の答えがなかったときなど、run がもう止まっていれば、この行は出ない）。答えがなかったものに write があれば、終わりに `a write got no answer: ...` と一覧（送っていないと分かっている要求は、出ない） | 止めて、渡す。その run は成功にならない（`FAIL: request-without-answer`） |
+| 7 | `initialize`、server からの要求、relay の終わり方が、偽物と違う（PR #91 の本文の 6） | 別のプロトコルの版なら、relay の起動で止まる（`relay A did not start: ...`）。呼び出しの途中で、やりとりの封筒（JSON-RPC）として読めない行が来れば、6 と同じく「答えがない」として止まる。封筒は読めて、tool の結果の形が読めなければ、想定外の失敗（`unexpected`）になる | 止めて、渡す。起動で止まったなら、書き込みはない |
+| 8 | 作成の答えが読めず、印の検索も、ちょうど1件を見つけられない（**`verdict: stopped` でも、番号の分からない issue か PR が、GitHub に残っていることがある**） | `row 6 (create the issue): the result of the creation is not known: the marker did not find exactly one item`（PR なら `rows 11 and 12 (create and label the pull request): ...`）。**`NOT RECOVERED:` も `a write got no answer: ...` も、出ないことがある** | 止めて、渡す。出た行がこれだけでも、片づいたと考えない |
 
 **Known limit（計画したが、入っていないもの。PR #91 の本文の Known limits にもある）:** E2E リポジトリに、終わった workflow の run が1つもないと、`actions` の組のうち、終わった run を要る呼び出し（run、job、log、artifact）は、`not-run`（理由 `precondition`）と記録されて終わる。設計メモ §3.5 は、PR を作った後に `actions` の組をやり直すと書くが、ハーネスは、やり直さない。それだけでは run は失敗にならず、行わなかった行は完了に数えない（J12）。終わった run は、もうあるので、ふつうは当たらない見込み。当たったら、E2E リポジトリの workflow が1回終わった後に `--only actions` を行うかを、オーケストレーターと決める（`--only actions` も掃き出しを行う。§8.2）。
 
@@ -1336,9 +1336,10 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 - **書き込みを出しうる全部のモード**（全体、`--only`、`--sweep-only`、`--sweep-run`、`--settle`、`--settle-none`）で、先に、表の 1、1a と、2〜5 の読みだけの段（形の段）を通す。通らなければ、決着も掃き出しも組も行わずに止まる（何も書かない）。「通る」は、1 と 1a が合格し、全部の要求に答えがあり、2〜5 の読みに想定外の失敗（`unexpected`。形が合わないものを含む）がないこと。権限で断られた読み（403）、読むものがなくて行わなかった読み、artifact の download への答え（どんな答えでも）は、write を止めない（記録には残る）。
 - 起動のたびに（`--help` と、フラグや端末の検査で断られたときを除く）、`dev` コンテナで、tag つきの vet と lint、darwin のテスト用バイナリ（`bin/e2e/harness.test`）と `bin/mcp-repo-relay` のビルドを行う（数分かかりうる【推測】）。
 - **呼び出しごとの期限は 120 秒**（10 秒を過ぎると、何を待っているかの1行が出る）。答えのない要求が1つでもあれば（期限切れに限らない）、run は、次の境目で止まり、回収へ進む（§8.0 の 6）。
-- **期限のない待ちは2つ**（どちらも 1Password の承認を待つ）: 各 relay の起動（`initialize`）と、`--kill-upstream` の後の `tools/list`。固まったら Ctrl-C で抜ける（§8.7）。**例外は、回収のための新しい relay の起動:** 1回目の Ctrl-C では、この待ちは終わらない。2回目は run の全体をすぐに終わらせ、作ったものが開いたまま残る（§8.7 の「回収のための新しい relay」）。
+- **期限のない待ちは2つ**（どちらも 1Password の承認を待つ）: 各 relay の起動（`initialize`）と、`--kill-upstream` の後の `tools/list`。固まったら Ctrl-C で抜ける（§8.7）。**例外は、回収のための新しい relay の起動:** 1回目の Ctrl-C では、この待ちは終わらない。2回目は run の全体をすぐに終わらせ、作ったものが開いたまま残りうる（§8.7 の 2）。
 - **同時に2つ走らせない。** ハーネスは lock を1つ取るが、その lock が防ぐのは、同じ Mac の、同じ `TMPDIR` の run どうしだけ。別の Mac や、`TMPDIR` の違う端末の run は、ユーザーが、走らせないことで守る。
 - **`bin/e2e-records/` のフォルダを、消さない、動かさない、書き換えない。** 掃き出しと決着は、起動のたびに、ここの記録の全部を読む（設計メモ §3.9）。1つのフォルダは、その run が作ったものだけでなく、前の run のものの回収と決着の行も持つので、1つでも抜けると、ほかの記録が指す相手がなくなる。S1 の `run.sh` は、全部同じ checkout から実行する。
+- **E2E の PR に、手で review を書かない。** 回収は、その PR に pending の review があれば消す（テストのものかは、確かめない）。
 - 端末の行の頭は、`run.sh` の行が `e2e-run: `、ハーネスの行が `e2e: `（下では、この頭を省いて書く）。relay の stderr、hub の行、`e2e: [terminal only, not recorded] ...` のかたまりは、端末にだけ出る。端末の内容を、PR やコメントに貼らない（参照や `op` の文が出うる）。
 
 ### 8.2 フラグ（PR #91 の本文の一覧）
@@ -1347,17 +1348,17 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 |---|---|
 | `--op-ref-file <path>` | 必須。参照のファイル（§7.1 の U3）。ハーネスに渡るのはパスだけ |
 | `--help`、`-h` | フラグを出して終わる。端末の検査の前に答える。何もビルドせず、何も実行しない |
-| `--resolve-only` | `This run:` の一覧と `y` の問いの**前**に終わる。門（1、1a）も形の段も走らない。一緒に渡したほかのフラグの組が正しいかも見ない（組の誤りは、`y` の後にしか分からない。下の「フラグの組」）。`dev` コンテナで、vet、lint、テスト用バイナリと relay のビルドを行い、テスト用バイナリを resolve の形で実行する（`op` と `docker` の解決、参照のファイル、relay のバイナリを確かめる）。2つの絶対パスを出して 0 で終わる。Docker が動かすのは `dev` コンテナだけ（端末の PATH の `docker` で）。本物の `op`、upstream のコンテナ、GitHub は使わない |
+| `--resolve-only` | `This run:` の一覧と `y` の問いの**前**に終わる。門（1、1a）も形の段も走らない。一緒に渡したほかのフラグの組が正しいかは、一部しか見ない（下の「フラグの組」）。`dev` コンテナで、vet、lint、テスト用バイナリと relay のビルドを行い、テスト用バイナリを resolve の形で実行する（`op` と `docker` の解決、参照のファイル、relay のバイナリを確かめる）。2つの絶対パスを出して 0 で終わる。Docker が動かすのは `dev` コンテナだけ（端末の PATH の `docker` で）。本物の `op`、upstream のコンテナ、GitHub は使わない |
 | `--shapes-only` | 表の 1、1a と、2〜5 の読みだけ（形の段）。何も書かない |
 | `--only <組>` | `read`、`actions`、`issue`、`pr`、`review`（`review` は `pr` も行う）。くり返してよいが、同じ組を2回渡さない。先に形の段、その後に掃き出し、その後に組。`--only read` と `--only actions` は何も作らないが、**掃き出しは行う**（前の run が残したものに書く） |
-| `--sweep-only` | 1、1a、形の段、掃き出し（表の 0）。前の run が残したものを閉じる（書く。作らない）。1〜5 が通ったときだけ |
-| `--sweep-run <run id>` | 終わりの行のないその run を、**今回の掃き出しに限って**「終わった」とみなす（動いていないことを問われる）。記録に終わりの行は足さないので、次の起動でも要れば、もう一度渡す。掃き出しは、その run だけでなく、残り全部を見る。くり返してよいが、同じ run id を2回渡さない。`--sweep-only` を含む |
-| `--settle <run id> <issue\|pr> <number>` | その run の、番号の分からない作成は `<number>` だった、と決着する。その後に掃き出し。`--sweep-only` を含む。終わりの行のない run なら、`--sweep-run <run id>` も一緒に渡す（§8.6 の (e)） |
-| `--settle-none <run id> <issue\|pr>` | その run の、番号の分からない作成は、作られなかった、と決着する。その後に掃き出し。`--sweep-only` を含む。**以後、その作成を印で探さなくなる**（§8.6 の (e)） |
+| `--sweep-only` | 1、1a、形の段、掃き出し（表の 0）。前の run が残したものを閉じる（書く。作らない）。1〜5 が通ったときだけ。掃き出しの後は、そのまま終わりの回収へ進む |
+| `--sweep-run <run id>` | 終わりの行のないその run を、**今回の掃き出しに限って**「終わった」とみなす（動いていないことを問われる）。記録に終わりの行は足さない。掃き出しは、その run だけでなく、残り全部を見る。くり返してよいが、同じ run id を2回渡さない。`--sweep-only` を含む。オーケストレーターの指示があるときだけ使う（§8.6） |
+| `--settle <run id> <issue\|pr> <number>` | その run の、番号の分からない作成は `<number>` だった、と決着する。その後に掃き出し。`--sweep-only` を含む。オーケストレーターの指示があるときだけ使う（§8.6） |
+| `--settle-none <run id> <issue\|pr>` | その run の、番号の分からない作成は、作られなかった、と決着する。その後に掃き出し。`--sweep-only` を含む。**以後、その作成を印で探さなくなる。** オーケストレーターの指示があるときだけ使う（§8.6） |
 | `--keep` | ふつうに終わっても、一時のフォルダを消さない |
 | `--pause-for-port` | 追加の段: upstream のコンテナを出して、Enter を待つ（`docker port`、`lsof`） |
 | `--wait-idle` | 追加の段: 100 秒、要求を送らず、その後に `tools/list`（#52。期限は 120 秒。答えがなければ、続く `--kill-upstream` は行わない） |
-| `--kill-upstream` | 追加の段: upstream のコンテナを `docker kill` し、その後に `tools/list`（#50。承認がもう1回。この `tools/list` には期限がない） |
+| `--kill-upstream` | 追加の段: upstream のコンテナを `docker kill` し、その後に `tools/list`（#50。承認が、もう1回出る見込み。出たかを記録するが、#50 の合格の条件ではない。この `tools/list` には期限がない） |
 
 - run id は、印 `[mcp-repo-relay-e2e run <UTC の時刻>-<乱数>]` の `run ` と `]` の間（例: `20261216T120000Z-0a1b2c3d`）。
 - **フラグの組**（`internal/e2e/harness/plan.go` の `ParsePlan`）:
@@ -1365,11 +1366,11 @@ PR #91 の本文の「Where the first real run may break」による。どれも
   - `--sweep-only`（含まれる形も）は、`--only`、追加の段の3つと、一緒に渡さない。
   - `--settle` と `--settle-none` は、合わせて1つまで。`--sweep-run` とは一緒に渡してよい。
   - `--only` の同じ組、`--sweep-run` の同じ run id を、2回渡さない。
-  - 正しくない組は、`y` などの問いの後に、ハーネスが `e2e: the flags of the run are not ones the harness takes, or do not go together` で断る（relay も `op` も起動しない）。`--kill-upstream` を渡していると、断られる前に、`run.sh` が `docker context show` を1回実行する。
+  - 形の悪い引数と、2つ目の `--settle`／`--settle-none` は、`run.sh` が、始めに `e2e-run: ...` の行で断る（`--resolve-only` でも）。ほかの正しくない組は、`y` などの問いの後に、ハーネスが `e2e: the flags of the run are not ones the harness takes, or do not go together` で断る（relay も `op` も起動しない）。`--kill-upstream` を渡していると、断られる前に、`run.sh` が `docker context show` を1回実行する。
 - **問いの順:** (1) `op` と `docker` のパス（下の表の後の問い）→ (2) `--sweep-run` ごとの、その run が動いていないことの確かめ → (3) 決着の確かめ。どれも `y` のほかの答えなら、始めずに終わる。
 - **run の中の順:** 門（1、1a）→ 形の段（`read` と `actions` の2つの組。行 2〜5）→ 決着 → 掃き出し → 書く組（`issue`、`pr`、`review`）→ 回収 → 追加の段 → 承認の数の問い → 後片づけ。読むだけの2つの組は、どのフラグでも、いつも両方が、掃き出しの前に走る。掃き出しの後に、もう一度は走らない（`--only read` でも `--only actions` でも、違いは出ない）。
 
-**`y` の前に出る `This run:` の一覧。** 渡したフラグで行が変わる。`y` を打つ前に、下の表の「出るとき」と照らし、思っていた run と違えば `y` を打たない。`y` のほかの答えなら、`e2e-run: not confirmed; the run did not start (the real op, the upstream container and GitHub were not used)` を出して 1 で終わる（`dev` コンテナでのビルドは済んでいる）。
+**`y` の前に出る `This run:` の一覧。** 渡したフラグで行が変わる。`y` を打つ前に、下の表の「出るとき」と照らし、思っていた run と違えば `y` を打たない。`y` のほかの答えを打って Enter を押せば、`e2e-run: not confirmed; the run did not start (the real op, the upstream container and GitHub were not used)` を出して 1 で終わる（`dev` コンテナでのビルドは済んでいる）。Ctrl-D で閉じると、この行なしに終わる（run は始まっていない）。
 
 | 出るとき | 行の始まり（端末では、途中で折り返す） | 意味 |
 |---|---|---|
@@ -1385,7 +1386,7 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 | いつも | `runs a real container of the github-mcp-server image with the Docker CLI above (one per` | 本物のコンテナ。終わりに止める |
 | `--pause-for-port` | `--pause-for-port: after the calls, when nothing is left to recover, shows the upstream` | 追加の段 |
 | `--wait-idle` | `--wait-idle: after the calls, when nothing is left to recover, waits 100 s and sends` | 追加の段 |
-| `--kill-upstream` | `--kill-upstream: after the calls, when nothing is left to recover, kills the upstream` | 追加の段。承認がもう1回 |
+| `--kill-upstream` | `--kill-upstream: after the calls, when nothing is left to recover, kills the upstream` | 追加の段。承認が、もう1回出る見込み（§8.3 の 3） |
 | いつも | `gives up a request that gets no answer within 120 s. The waits for your 1Password approval` | 期限と、期限のない待ち（`--kill-upstream` なら2つ、なければ relay の起動だけ）。続けて `One start is different: the new relay that the recovery starts when relay A has ended or` で、Ctrl-C の例外（§8.7） |
 | いつも | `makes its temporary folder in <TMPDIR> (mrr-e2e-*) and, when the socket path of the` | 一時のフォルダ。続きは、`--keep` なら `--keep: they are kept at the end`、なければ `they are removed at the end, unless a check of the cleanup fails` |
 
@@ -1397,23 +1398,23 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 1. **パスの下見。** `scripts/manual/e2e/run.sh --resolve-only --op-ref-file <参照のファイル>`
    - 合格: `The run would use (resolved with the PATH that the relay completes; the resolution ran neither):` の後に `op:` と `docker:` の絶対パスが出て、`e2e-run: --resolve-only: the checks, the builds and the resolution ran. The dev container ran`、`with the docker of your PATH; the real op, the upstream container and GitHub were not used.`、`A run shows these paths again and asks.` の3行で終わる（終了コード 0）。2つのパスが、自分の 1Password CLI と Docker の CLI であることを見る（違えば止める）。この結果は後の起動に引き継がれない（どの起動も、もう一度見せて `y` を待つ）。
    - `op, docker, the reference file or the relay binary did not pass the checks (see above)` で終わったら、その上の固定の行を見て直す。参照のファイルの段なら `the reference file is not usable: <語>` で、語は `open`（ないか、symlink）、`not-regular`、`owner`、`mode`（0600 か 0400 でない）、`resolve`、`inside-worktree`、`read`、`not-one-line`、`form`（`op://` の参照の形でない）のどれか（`internal/e2e/reffile.go`）。
-2. **【本物の op】【本物のコンテナ】【外向きを止めない】形の照らし（最初の本物の run。何も書かない）。** relay A と hub、本物の `op` と承認、本物のコンテナが、ここで初めて動く。E2E リポジトリは読むだけ。`scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`
+2. **【本物の op】【本物のコンテナ】【外向きを止めない】形の照らし（最初の本物の run。何も書かない）。** relay A と hub、本物のコンテナ、E2E のハーネスによる `op` と承認が、ここで初めて動く。E2E リポジトリは読むだけ。`scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`
    - `y` の後、`approve the 1Password prompt now` が出たら承認する。終わりに、見たダイアログの数を聞かれたら、数を打つ。
    - 合格（見込み）: `row 1 (tools/list): passed`、`row 1a (allowlist probe): passed`、`the read-only stage checked: the tool list, the probe, and the forms of rows 2 to 5 (the first page of each list and search)`、`not checked before the first creation: the identity of an item (...), and the next page of a list or a search`、`--shapes-only: the read-only stage passed; the run ends before any write`、`cleanup: the hub is stopped and the temporary folders are removed`、`verdict: success (record: <記録のフォルダ>)`、`e2e-run: the test binary ended with 0`。記録の `run.txt` に `note identity-not-checked` と `note paging-not-checked` の行が入る（形の段が確かめないもの。失敗ではない）。
-   - **それ以外なら、全体の run（3）に進まない。** その記録の `summary.tsv` の、結果の欄が `ok` と `expected-rejection` でない行（行の番号、tool、メソッド、結果の分類、HTTP の3桁）を、オーケストレーターに渡す（§8.0 の 1。HTTP の欄は、読めなければ `none`）。端末に出た答えの文は渡さない。**何かを直した後（形を直した版、PAT の権限）は、全体の run の前に、この `--shapes-only` をやり直し、合格を見てから 3 へ進む。**`--shapes-only: the read-only stage passed; ...` が出ていても、`verdict:` が `success` でないことがある（write を止めない 403 や、artifact の download の行。§8.1）。そのときも、先に渡す。
-   - 形の段が見ないもの（端末の `not checked ...` の行と、PR #91 の本文）: issue と PR の同一性の欄（リポジトリ、PR の head と base）と、2ページ目より後の一覧。同一性の欄は、全体の run の最初の作成で（残りものがあれば掃き出しで）、一覧の2ページ目は掃き出しで、初めて読まれる（合わなかったときは §8.6 の表）。検索は、2ページ目を読まない: 結果が1ページで完結していなければ、読めない答えとして扱う（`internal/e2e/answers.go`）。
+   - **それ以外なら、全体の run（3）に進まない。止めて、渡す（§8.6）。** 合わなかった行は、オーケストレーターが `summary.tsv` で読む。**何かを直した後（形を直した版、PAT の権限）は、全体の run の前に、この `--shapes-only` をやり直し、合格を見てから 3 へ進む。**`--shapes-only: the read-only stage passed; ...` が出ていても、`verdict:` が `success` でないことがある（write を止めない 403 や、artifact の download の行。§8.1）。そのときも、先に渡す。
+   - 形の段が見ないもの（端末の `not checked ...` の行と、PR #91 の本文）: issue と PR の同一性の欄（リポジトリ、PR の head と base）と、2ページ目より後の一覧。同一性の欄は、全体の run の最初の作成で（残りものがあれば掃き出しで）、一覧の2ページ目は掃き出しで、初めて読まれる（合わなければ、run は止まる。§8.6）。検索は、2ページ目を読まない: 結果が1ページで完結していなければ、読めない答えとして扱う（`internal/e2e/answers.go`）。
 3. **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】最初の全体の run（記録の型の1回目）。** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --pause-for-port --wait-idle --kill-upstream`
    - `--kill-upstream` を付けると、`y` の後に、`run.sh` が自分のシェルの環境で `docker context show` を1回実行する（本物の Docker の CLI。コンテナは動かさない）。ハーネスは、hub の環境の context と照らし、違えば kill しない。
    - 始めに `temporary folder: <パス>`（と、短い socket の置き場所を使うときは `temporary folder for the socket: <パス>`）が出る。**この1つか2つのパスを、run ごとに組にして控える**（異常な終わりの後に、どのフォルダがどの run のものかを示すのは、この控えだけ。§8.7）。前の run の一時のフォルダが残っていれば、その一覧も出る（§8.7）。
    - `approve the 1Password prompt now` の後: #13 と #16 を見てから承認する（§1 の「M4（2026-12-16）」の箇条）。
-   - 形の段（2 と同じ行が、もう一度出る）の後に、掃き出し、issue、PR、review の組、回収が続く。作成の行は `row 6: created <issue と番号>`、`row 11: created <PR と番号>`。**掃き出しが、前の run のものの回収を確かめられなかったときは、何も作らずに止まる**（`the sweep could not confirm the recovery of an item: the run stops before it creates anything (the recovery goes on)`）。終わりの回収のやり直しがうまくいっても、その run は成功にならず、追加の段も走らない（§8.6 の (a)）。
-   - **追加の段が走る条件**（`internal/e2e/harness/extras.go` の `ExtrasAllowed`）: 門（1、1a）が通り、run が止まらず（形の段、決着、掃き出し、同一性の確かめで止まらない）、中断も、答えのない要求もなく、未回収がない。そうでなければ `the extra stage does not run: the run did not pass, stopped, was interrupted, got no answer to a request, or left an item unrecovered` が出て、頼んだ段は全部 `not-run` と記録される。組の行の `permission-403` や `unexpected` は、それだけでは追加の段を止めない（コードを読んだだけで、実際の run では見ていない）。追加の段が `not-run` になったときに、#32、#50、#52 をどの run で測り直すか（`--only` の run に追加の段のフラグを付けるか、全体の run をもう1回行うか）は、まだ決まっていない。そのときは、オーケストレーターに伝える。
+   - 形の段（2 と同じ行が、もう一度出る）の後に、掃き出し、issue、PR、review の組、回収が続く。作成の行は `row 6: created <issue と番号>`、`row 11: created <PR と番号>`。**前の run のものを片づけられなければ、何も作らずに止まる。** 形は2つ: 掃き出しそのものが止まった（`sweep: may not close ... (<理由の語>); nothing was closed after it` の後に `the sweep stopped at the items above`）か、掃き出しは終わりまで進んだが、回収を確かめられなかったものがある（`the sweep could not confirm the recovery of an item: the run stops before it creates anything (the recovery goes on)`）。どちらも、終わりの回収がうまくいっても、その run は成功にならず、追加の段も走らない（§8.6）。止まる前の候補は、もう変わっていることがある（理由の語が `record-write` か `recovery-unverified` のとき。後のほうは、その item を閉じた後にも出る）。
+   - **追加の段が走る条件**（`internal/e2e/harness/extras.go` の `ExtrasAllowed`）: 門（1、1a）が通り、run が止まらず（形の段、決着、掃き出し、同一性の確かめで止まらない）、中断も、答えのない要求もなく、未回収がない。そうでなければ、追加の段を頼んだ run では `the extra stage does not run: the run did not pass, stopped, was interrupted, got no answer to a request, or left an item unrecovered` が出て、頼んだ段は全部 `not-run` と記録される。組の行の `permission-403` や `unexpected` は、それだけでは追加の段を止めない（コードを読んだだけで、実際の run では見ていない）。追加の段が `not-run` になったときに、#32、#50、#52 をどの run で測り直すか（`--only` の run に追加の段のフラグを付けるか、全体の run をもう1回行うか）は、まだ決まっていない。そのときは、オーケストレーターに伝える。
    - 追加の段（作ったものの回収の後、hub の後片づけの前。この順）:
      - `--pause-for-port: the upstream container is <名前>. In another terminal, run` の後、2つ目の端末で、出た2つのコマンド（`docker port <名前> 8082/tcp`、`lsof -nP -iTCP:<that port> -sTCP:LISTEN`。`<that port>` は、1つ目で出た port に置き換える）を実行し、COMMAND、PID と、USER の種類（`self` = 自分、`root`、`other` = ほか。**ユーザー名は書かない**）を §3 の #32 の 4 の行に書く。`Press Enter when done:` で Enter。`--pause-for-port: the container of the hub could not be read; not run` が出たら、することはない（待たずに次の段へ進む）。#32 の 4 に「測れなかった」と、この固定の行を書き、オーケストレーターに伝える。
-     - `--wait-idle: no request for 100 s (#52)` の後、100 秒待つ。**#52 の合格は、`--wait-idle: tools/list after the wait: answered (<ms> ms)` の全体の形（`answered` のすぐ後に、時間の括弧）と、記録の `extra wait-idle passed` の両方。** `answered with an error (<ms> ms)` と `no answer (...)` は不合格で、その固定の語を #52 の実測の欄に書く。この `tools/list` の期限は 120 秒で、1回目の Ctrl-C でもやめる。答えがなければ、続く `--kill-upstream` は何も kill せずに `--kill-upstream: not run: a request of the extra stage before it got no answer` で `not-run` になる（#50 は未実施）。
-     - `--kill-upstream: killed <ID>` と、続く `--kill-upstream: approve the 1Password prompt now (the relay starts the hub again; no deadline, Ctrl-C gives it up)` の2行の後、承認する（この後の `tools/list` には期限がない。承認が出ずに固まったら Ctrl-C）。**#50 の合格は、`--kill-upstream: tools/list after the kill: answered (<ms> ms)` の全体の形、`--kill-upstream: a new hub runs (see the files respawns and hub.log in the state folder <パス>, on your screen only, before you answer the next question: the cleanup may remove the folder)`（パスを読めなければ `state folder of the hub`）、記録の `extra kill-upstream passed` の3つがそろうこと。** 実際に承認のダイアログがもう1回出たかは、ハーネスには分からないので、別に、自分で見たとおりに書く（出た / 出なかった。出なくても、#50 の結果の語は変えない）。`not run: ...` の行（docker の context が違う、hub とコンテナが読めない、id と名前と key の label が全部合うコンテナがちょうど1つでない）なら、#50 は未実施で、その固定の語を書く。`docker kill did not end with 0 (or within its deadline)`、`the hub is the same as before the kill`、`the hub after the kill is not one hub of the key: ...` なら、その行を書く。`docker kill did not end within 1m0s. It was not stopped: it may still be running, and may still take effect later` も出ていれば、その kill は後から効くことがある（#50 は数えない。片づけは §8.7 の 4）。
-     - **`respawns`（起動し直しの記録）を読む時:** 承認の数の問い（次の箇条の `How many ...`）が待っている間に、答える**前**に、2つ目の端末で読む（答えると、後片づけがフォルダを消す）。`mcp-repo-relay ps` に、この欄はない。`wc -l <state のフォルダ>/respawns`（`<state のフォルダ>` は、上の `a new hub runs ...` の行のパス。行が出なければ、この run の始めに控えた一時のフォルダの `s/mcp-repo-relay/` の下の、ただ1つのフォルダ。1行が、起動し直し1回の時刻）。ファイルがなければ「なし」と書く。行の数を #51 の材料として控える（「1件増える」とは言い切らない）。#50 の合格の条件には入れない。
-     - 追加の段の途中の Ctrl-C（1回目）: いまの段の結果は、取り消しが届いた所で決まる（答えがもう来ていれば `passed` か `failed` のまま、答えの前なら `not-run`。kill の直後なら `--kill-upstream: interrupted after the kill: tools/list was not sent` で `not-run`）。後の段は `--<段>: not run: the run was interrupted` で `not-run` になり、何も kill しない。run は `FAIL: interrupted` で終わる。
+     - `--wait-idle: no request for 100 s (#52)` の後、100 秒待つ。**#52 の合格は、`--wait-idle: tools/list after the wait: answered (<ms> ms)` の全体の形（`answered` のすぐ後に、時間の括弧）と、記録の `extra wait-idle passed` の両方。** `answered with an error (<ms> ms)` と `no answer (...)` は不合格で、その固定の語を #52 の実測の欄に書く。この `tools/list` の期限は 120 秒で、1回目の Ctrl-C でもやめる。中断でなく、答えがなければ、続く `--kill-upstream` は何も kill せずに `--kill-upstream: not run: a request of the extra stage before it got no answer` で `not-run` になる（#50 は未実施）。
+     - `--kill-upstream: killed <ID>` と、続く `--kill-upstream: approve the 1Password prompt now (the relay starts the hub again; no deadline, Ctrl-C gives it up)` の2行の後、承認する（この後の `tools/list` には期限がない。承認が出ずに固まったら Ctrl-C）。**#50 の合格は、`--kill-upstream: tools/list after the kill: answered (<ms> ms)` の全体の形、`--kill-upstream: a new hub runs (see the files respawns and hub.log in the state folder <パス>, on your screen only, before you answer the next question: the cleanup may remove the folder)`（パスを読めなければ、`<パス>` の所が `of the hub` になる。そのときは、始めに控えた一時のフォルダの中を見る。次の箇条）、記録の `extra kill-upstream passed` の3つがそろうこと。** 実際に承認のダイアログがもう1回出たかは、ハーネスには分からないので、別に、自分で見たとおりに書く（出た / 出なかった。出なくても、#50 の結果の語は変えない）。`not run: ...` の行（docker の context が違う、hub とコンテナが読めない、id と名前と key の label が全部合うコンテナがちょうど1つでない）なら、#50 は未実施で、その固定の語を書く。`docker kill did not end with 0 (or within its deadline)`、`the hub is the same as before the kill`、`the hub after the kill is not one hub of the key: ...` なら、その行を書く。`docker kill did not end within 1m0s. It was not stopped: it may still be running, and may still take effect later` も出ていれば、その kill は後から効くことがある（#50 は数えない。行を渡す。§8.7）。
+     - **`respawns`（起動し直しの記録）を読む時:** 承認の数の問い（次の箇条の `How many ...`）が待っている間に、答える**前**に、2つ目の端末で読む（答えると、後片づけがフォルダを消す）。`mcp-repo-relay ps` に、この欄はない。`wc -l <state のフォルダ>/respawns`（`<state のフォルダ>` は、上の `a new hub runs ...` の行のパス。行が出ないか、パスがなければ、この run の始めに控えた一時のフォルダの `s/mcp-repo-relay/` の下の、ただ1つのフォルダ。1行が、起動し直し1回の時刻）。ファイルがなければ「なし」と書く。行の数を #51 の材料として控える（「1件増える」とは言い切らない）。#50 の合格の条件には入れない。
+     - 追加の段の途中の Ctrl-C（1回目）: 後の段は `--<段>: not run: the run was interrupted` で `not-run` になり、何も kill しない（この行は、「前の追加の段に答えがない」の行より先に決まる）。いまの段の結果は、取り消しが届いた所で決まる（誤りの答えの後でも `not-run` になることがある。kill の直後なら `--kill-upstream: interrupted after the kill: tools/list was not sent`）。run は `FAIL: interrupted` で終わる。
      - 3つの段の結果は、記録の `run.txt` に `extra <pause-for-port|wait-idle|kill-upstream> <passed|failed|not-run>` の行で残る（判定は変えない）。#32 の持ち主（`lsof` の COMMAND、PID、USER の種類）は、ユーザーが自分で書く。
    - 終わりに `How many 1Password approval dialogs did you see in this run? Type the number and Enter:` が出たら、先に上の `respawns` を読み、その後に、この run で見たダイアログの数を、見たとおりに打つ（見込みは 2【推測】。回収のために新しい relay を起動したら（`relay A has ended, or gives no answer any more; a new relay is started for the recovery (approve the 1Password prompt if one opens)`。§8.7）、もう1回ありうる）。Ctrl-C の後は、この問いは出ない（数は「分からない」になる）。
    - 結果: ふつうの終わりでは、`verdict: <語> (record: <記録のフォルダ>)`、0 でないときは `FAIL: <語>` の行、`e2e-run: the test binary ended with <n>`。読み方は §8.4。
@@ -1422,310 +1423,153 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 
 **4つを、分けて読む。** (1) 判定（`verdict:` の語。GitHub に対して行ったことの結果）。(2) 終了の条件（`FAIL:` の語と終了コード。判定に、記録、後片づけ、hub の数、中断を足したもの）。(3) 追加の段の結果（`extra` の行。(1) にも (2) にも入らない）。(4) 行ごとの結果（`summary.tsv`。何が起きたかの細部）。
 
-**先に、記録がそろっているかを見る:** その run の `run.txt` の最後の行が `end` で始まるときだけ、記録は終わりまで書けている。`verdict` の行があっても、`end` の行がなければ、終わっていない run として扱う（§8.7 の 3）。
+**`success` で終了コードが 0、のほかは、どの語でも、することは同じ: 止めて、渡す（§8.6）。** 下の2つの表は、語の意味の説明で、道ではない。
 
-**判定がどうでも、最後に、未解決の作成がないことを見る**（§8.6.2 の 1。`stopped` でも、番号の分からないものが GitHub に残っていることがある）。
+判定の語は、当てはまるもののうち、いちばん重いものが1つだけ出る。重い順に（`internal/e2e/verdict.go`）:
 
-判定の語は、当てはまるもののうち、いちばん重いものが1つだけ出る。重い順に: `unrecovered`、`stopped`、`failed`、`permission-403`、`success`（`internal/e2e/verdict.go`）。だから、たとえば `unrecovered` の run にも、`permission-403` や `unexpected` の行がありうる。ほかの結果は `summary.tsv` で見る。
+| `verdict:` の語 | 意味（設計メモ §3.8） |
+|---|---|
+| `unrecovered` | 作ったもの、または掃き出しか決着で引き受けたものに、回収を確かめられなかったものがある（開いたままだとは限らない） |
+| `stopped` | 1 か 1a、形の段、決着、掃き出し、作成の確かめのどれかで止まった。または、答えのない要求、Ctrl-C、`aborted` で止まった。番号の分からない作成が、GitHub に残っていることがある |
+| `failed` | 想定外の失敗（`unexpected`）の行がある。または、ほかは成功のはずの run で、記録の書き込みに失敗した |
+| `permission-403` | 権限の 403 の行がある（§8.5） |
+| `success` | 1 と 1a が合格し、作ったものの回収が全部確かめられ、表に `unexpected` と `permission-403` がない |
 
-| `verdict:` の語 | 意味（設計メモ §3.8） | 次にすること |
-|---|---|---|
-| `success` | 1 と 1a が合格し、作ったものの回収が全部確かめられ、表に `unexpected` と `permission-403` がない | 終了コードが 0 なら済み。0 でなければ、下の `FAIL:` の行を見る |
-| `permission-403` | 権限の 403 の行がある | §8.5 |
-| `failed` | 想定外の失敗（`unexpected`）の行がある。または、ほかは成功のはずの run で、記録の書き込みに失敗した | 権限は変えない。`summary.tsv` の `unexpected` の行（番号、tool、メソッド、HTTP の3桁か `none`）をオーケストレーターに渡す。`unexpected` の行がなければ、下の `record-not-whole` を見る |
-| `stopped` | 1 か 1a が通らなかった、形の段（2〜5 の読み）が通らなかった、決着か掃き出しか同一性の確かめで止まった（掃き出しが回収を一度確かめられず、終わりの回収でうまくいった run も）、作成の結果が分からずに止まった、答えのない要求か Ctrl-C で止まった。**番号の分かっているものの回収は済んでいるが、番号の分からない作成が残っていることがある** | §8.6.2 の表で、端末の行から場合を選ぶ（門と形の段なら §8.0 の 1 も。Ctrl-C なら §8.7 も） |
-| `unrecovered` | 作ったもの、または掃き出しか決着で引き受けたものに、回収を確かめられなかったものがある | §8.6 の (a) |
+**終了コード 0** は、判定が `success` で、下の `FAIL:` の語が1つもないときだけ（`internal/e2e/harness/end.go` の `RunExit.Failed`）。欠けたものは、1つずつ `FAIL: <語>` の行で出る。`verdict: success` と `FAIL: interrupted` が並ぶこともある（後片づけの間の Ctrl-C）。
 
-- `unfixable-403`（Checks の `get_check_runs` など。足せる権限がない）と `not-run`（行わなかった）は、それだけでは run を失敗にしない。完了には数えない（J12）。`run.txt` の数の `not-run-dependency` は、依存で飛ばした行（理由 `dependency`）だけの数で、ほかの理由（`stopped`、`precondition`、`not-selected`）で行わなかった行は入らない。全部は `summary.tsv` の理由の欄で見る。
-- `the record of the run was not written whole: ...` が出たら、記録が欠けている。その記録のフォルダと、出た固定の行を、オーケストレーターに知らせる。
-- **終了コード 0** は、次の全部が揃ったときだけ（`internal/e2e/harness/end.go` の `RunExit.Failed`）。欠けたものは、ふつうの終わりでも、途中で抜けた終わり（下の `aborted`）でも、`FAIL: <語>` の行で1つずつ出る。判定が `success` でも、ほかが欠ければ 0 にならない（例: 後片づけの間の Ctrl-C では、`verdict: success` と `FAIL: interrupted` が並びうる）。
-- **`verdict:` も `FAIL:` も出ない 0 でない終了がある。** 始める前の失敗（`e2e: ` で始まる固定の文が1つ出て終わる。参照のファイル、image、lock など。GitHub には何もしていない）と、強制終了（2回目の Ctrl-C、kill。§8.7 の 3）。強制終了なら、出た行を控え、記録と §8.6.2 で、残ったものを見る。
+| `FAIL:` の語 | 欠けたもの |
+|---|---|
+| `verdict-<語>` | 判定が `success` でない |
+| `record-not-whole` | 記録が全部書けなかった（`the record of the run was not written whole: ...`）。**ほかの何よりも先に §8.6.1** |
+| `cleanup-not-confirmed` | 後片づけを確かめられなかった。一時のフォルダは残る（§8.7） |
+| `temporary-folder-not-removed` | 後片づけは確かめたが、一時のフォルダを消せなかった（§8.7） |
+| `hubs-not-one` | 追加の段より前に見た hub が、ちょうど1つでなかったか、読めなかった（`the hub after the calls is not the hub of relay A: it started again`、`the hub after the calls is not one hub of the key: ...`） |
+| `interrupted` | Ctrl-C で中断した（後片づけの間のものも） |
+| `request-without-answer` | 答えのない要求があった（期限の 120 秒を過ぎたものと、その前に答えが失われたもの。追加の段の要求は数えない） |
+| `aborted` | relay が起動しなかった、relay A、B、C が1つの hub を使っていなかった、または、ハーネスが run の終わりの前に抜けた（`the harness leaves before the end of the run: ...`）。`hubs-not-one`、`interrupted`、`verdict-<語>` も一緒に出る（判定は `success` にならない）。その前に write を済ませていることがある（`the run ended before its recovery` は、回収を確かめていないものがある、という行。開いたままだとは限らない） |
 
-| `FAIL:` の語 | 欠けたもの | 次にすること |
-|---|---|---|
-| `verdict-<語>` | 判定が `success` でない | 上の表 |
-| `record-not-whole` | 記録が全部書けなかった | 上の箇条 |
-| `cleanup-not-confirmed` | 後片づけを確かめられなかった（一時のフォルダは残る） | §8.7 の 4 |
-| `temporary-folder-not-removed` | 後片づけは確かめたが、一時のフォルダを消せなかった（`cleanup: the hub is stopped, but the temporary folders could not be removed: ...`） | 案内の `rm -rf` で消す |
-| `hubs-not-one` | 追加の段より前に見た hub が、ちょうど1つでなかった。2つ以上（呼び出しの後の hub が、relay A の後の hub と違う: `the hub after the calls is not the hub of relay A: it started again`）か、読めなかった（`the hub after the calls is not one hub of the key: ...`。数は「分からない」） | 出た行を控えて、オーケストレーターに伝える |
-| `interrupted` | Ctrl-C で中断した（後片づけの間の Ctrl-C も。`aborted` のときも付く） | §8.7 |
-| `request-without-answer` | 答えのない要求があった（期限の 120 秒を過ぎたものと、その前に答えが失われたもの。追加の段の要求は数えない） | §8.0 の 6。write の案内（`a write got no answer: ...`）が出ていれば §8.6 の (h) |
-| `aborted` | relay が起動しなかった（`relay A did not start: ...`、`relay B or C did not start: ...`、承認の待ちの間の1回目の Ctrl-C）か、relay A、B、C が1つの hub を使っていなかった（`the hub after relay A is not one hub of the key: ...`、`relays B and C do not share the hub of relay A: ...`）か、ハーネスが run の終わりの前に抜けた（`the harness leaves before the end of the run: ...`）。この終わり方そのものは、GitHub をもう呼ばずに、未回収の案内と後片づけだけを行う。**ただし、途中で抜けたときは、その前に write を済ませていることがある**（`the run ended before its recovery` が出たら、作ったものが開いたまま残っている）。**このときは `hubs-not-one` と `interrupted` も一緒に出る**（hub の数は「分からない」、終わり方は中断として記録される。`internal/e2e/harness/end.go` の `Abort`。判定も `success` にならないので、`verdict-<語>` も出る） | 3つが一緒に出たら、この行を読む。出た固定の行を見る（§8.0）。§8.6.2 で、未回収と未解決の作成を見る |
+- **`verdict:` も `FAIL:` も出ない、0 でない終了がある:** 始める前の断り（`e2e-run: ...` か `e2e: ...` の固定の文が出て終わる）と、強制終了（§8.7 の 3）。どちらかを自分で決めずに、出た最後の行を渡す（§8.6.2）。
+- `unfixable-403`（Checks の `get_check_runs` など。足せる権限がない）と `not-run`（行わなかった）は、それだけでは run を失敗にしない。完了には数えない（J12）。
+- 記録の `swept` は「回収のために引き取った」という意味で、GitHub を変えたとは限らない。`recovered` は、その番号の、その時点での最新の結果。
 
 ### 8.5 権限の 403 のとき（設計メモ §3.8、J7、J12）
 
-1. その run の `summary.tsv` で、結果が `permission-403` の行を全部見て、**行の番号と、目的の欄（`test` か `recovery`）の2つ**で、道を決める（2つ以上に当たれば、上から順に）:
+1. **止めて、渡す**（§8.6）。403 の行ごとの、行の番号、tool、メソッド、分類、HTTP の3桁は、オーケストレーターが、渡された名前の記録の `summary.tsv` で読む。
+2. オーケストレーターが、**足す権限と、次に走らせるもの**を返す。足すのは、その 403 に要る権限だけ（たとえば Contents: Read）。Contents: write、Actions: write、Administration、Secrets、Workflows は足さない（README §14.4）。
+3. **PAT の権限を変えるのは、ユーザー**（GitHub の画面の、fine-grained の token の編集の Repository permissions）。権限を変えても token の値は変わらない見込み【推測】。変わったら、1Password の item を直してから進む。
+4. 指示された run を行う（新しい hub と承認。先に門と形の段が走る）。
+5. **終わりに、足した権限を外すか、推奨に入れるかを決める。** 403 だった行を完了に数えてよいのは、J12 の (q1) のとおり、**広げた権限での run が成功し、かつ、その権限を推奨に入れると決めたとき**だけ（入れるのは、P7 で README §14.4 と雛形の注記に）。外すなら、その行は「権限の 403 のまま」と書き、完了に数えない。**やり直した run で、同じ要求がもう出なかった行は、「確かめていない」と数える**（回収の途中の 403 など）。権限を変えたまま S1 を終えない。
 
-   | 行と目的 | 何が 403 だったか | 権限を直した後の道（下の 3） |
-   |---|---|---|
-   | 目的が `recovery` の行（どの番号でも。`R`、`0`、`22`、`23` など） | 掃き出しか回収。閉じたものに、ラベルの欠けや pending の review が残っていることがある | (あ) まず `--sweep-only`。未回収がなくなるまで、新しいもの（全体、`issue`、`pr`、`review`）を作らない |
-   | 1a（目的 `test`） | 門の試し。**対応する `--only` の組はない** | 権限を変えない。形が違うので §8.0 の 1 としてオーケストレーターに渡す |
-   | 2〜5（目的 `test`） | 形の段の読み（`read`、`actions`） | (い) `--shapes-only` をやり直す。合格を見てから、全体の run へ進む（まだなら）。全体の run が済んでいれば、これで足りる |
-   | 6〜10（目的 `test`） | `issue` の組 | (う) `--only issue` |
-   | 11〜15（目的 `test`） | `pr` の組。11（作成）か 12（ラベル）の失敗では、`review` の組も飛ばされている | (う) 13〜15 だけなら `--only pr`。`review` の行が `not-run` なら `--only review`（`pr` も行う。`--only pr` では `review` はやり直されない） |
-   | 16〜21（目的 `test`） | `review` の組 | (う) `--only review` |
+`unexpected` と `unfixable-403` の行では、権限を変えない（PAT を広げる根拠にならない）。
 
-2. GitHub の画面で、E2E 用の PAT の権限を足す（fine-grained の token の編集の画面の Repository permissions。足すのは、その 403 に要る権限だけ。たとえば Contents: Read）。Contents: write、Actions: write、Administration、Secrets、Workflows は足さない（README §14.4）。権限を変えても token の値は変わらない見込み【推測】。変わったら、1Password の item を直してから進む。
-3. やり直す（どれも別の run。新しい hub と承認。先に門と形の段が走り、通らなければ、その先は走らない）:
-   - (あ) **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --sweep-only`。`sweep: recovered <issue か PR と番号>` が、残っていたもの全部に出て、未回収がないことを見る（残れば §8.6 の (a)）。
-   - (い) **【本物の op】【本物のコンテナ】【外向きを止めない】** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --shapes-only`（何も書かない）。
-   - (う) **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --only <組>`。組の前に掃き出しが走る。組は自分の前提（作成、ラベル、pending の review）を作り直す。
-   - 掃き出しは `--only read` と `--only actions` でも走る。読みだけを確かめ直すときは、これらでなく (い) を使う。
-4. 前に 403 だった行が、やり直した run で `ok` になり、その run の判定が `success` であることを見る。
-5. **終わりに、足した権限を外すか、推奨に入れるかを決める。** 403 だった行を完了に数えてよいのは、J12 の (q1) のとおり、**広げた権限での run が成功し（4）、かつ、その権限を推奨に入れると決めたとき**だけ（入れるのは、P7 で README §14.4 と雛形の注記に）。外すなら、その行は「権限の 403 のまま」と書き、完了に数えない。権限を変えたまま S1 を終えない。
-- `unfixable-403` の行は、やり直さない。`unexpected` の行では、権限を変えない（PAT を広げる根拠にならない）。
+### 8.6 成功でない run の後（止めて、渡す）
 
-### 8.6 残ったものを片づける（掃き出しの停止、未回収、未解決の作成、遅れた write）
+**端末に、次の行が出たら、ここに来る:** `change nothing on GitHub by hand yet, and start no other run: follow docs/manual-test.md §8.6 (never merge)`（未回収、遅れた write、止まった掃き出しの案内の終わりに出る）。この行が出なくても、成功でない run の後は、いつもここに来る。
 
-**この節は、失敗したときの、最後の守り。** ハーネスは、自分が作ったと確かめられないものには触らずに止まる。止まった後に手で行うことも、ハーネスが確かめていることより弱くしない。
+#### 8.6.1 決まり
 
-どの場合にも掛かる決まり:
+**`verdict: success` で、終了コードが 0、のほかの終わり方をした run の後は、いつも同じ: 止めて、渡す。**
 
-- **PR は merge しない。** `main` と `e2e-fixture` を変えない、消さない。issue と PR の題を書き換えない。`e2e` ラベルを外さない。
-- **出どころの分からないもの（あいまいなもの、印のないもの、知らない印のもの）は、出どころが分かるまで触らない。** 開いたまま残してよい。
-- **手で閉じてよいのは、§8.6.1 の確かめを全部通ったものだけ。** 端末の案内が、もっと短く「手で閉じる」と言っていても（例: `close them by hand on GitHub (label e2e, then close; never merge), or run scripts/manual/e2e/run.sh --op-ref-file <file> --sweep-only`）、この決まりが先。
-- **先にハーネス（`--sweep-only` など）、手は最後。** ハーネスは、同じ確かめをしてから直し、結果を記録に書く。
-- **記録（`bin/e2e-records/`）は、その場に残す**（動かさない、消さない、書き換えない。§8.1）。掃き出しが何度止まっても同じ。
-- 残りが片づくまで、新しいものを作る run（全体、`--only issue`、`--only pr`、`--only review`）を始めない。
+- **GitHub の上で、何も変えない**（閉じない、ラベルを付けない、review を消さない、merge しない）。
+- **記録（`bin/e2e-records/`）を、動かさない、書き換えない、消さない。**
+- **次の run を始めない**（`--resolve-only` はよい）。
+- 下の「渡すもの」をオーケストレーターに渡し、**次の一手の指示を待つ。** 指示は、1回に1つ（どのフラグで走らせるか、または、手で何を変えるか）。
 
-進め方: run が終わるのを待つ（強制終了なら、先に §8.7 の 3 と 4）→ §8.6.2 の 1 と 2 で、場合を選ぶ → その場合の手順 → 終わったら、もう一度 §8.6.2 の 1。
+E2E リポジトリに issue や PR が開いたまま残っても、急がない（private で、E2E 専用）。
 
-#### 8.6.1 手での片づけの手順（必ず通る）
+**次のどれかが出たら、ほかの何よりも先に、この決まりに従う**（記録が欠けているか、読めないので、どの指示も、記録を調べた後になる）:
 
-issue か PR を1つ、GitHub の画面で片づける（ラベルを付ける、閉じる、pending の review を消す）前に、**下の確かめ 1〜6 を、1つの番号ごとに、全部通す。** 1つでも通らないか、分からなければ、**触らずに**、「通らなかったとき」へ。
+- `FAIL: record-not-whole`、`the record of the run was not written whole: ...`、`the record could not take ...`、`the record of the run could not take the stage ...`
+- `sweep:` の行の理由の語が `records-unreadable`、`record-write`、`marker-reused`
+- 決着の断り `the settling of the ... was refused: ...` の終わりが `a record of an earlier run cannot be read` か `the settling could not be written to the record`
 
-| # | 確かめること | どう確かめるか |
-|---|---|---|
-| 1 | **元の印**（その番号を作った run の印）が、この checkout の記録にある | §8.6.2 の 1 の出力で、その番号の行を探す: `created <種類> <番号>`（印は、同じ `run.txt` の `marker` の行）、`swept <種類> <番号> <印>`、`settled <種類> <印> <番号>`。**いま終わった run の印を、そのまま使わない**（掃き出した前の run のものなら、元の印は前の run の印）。番号がまだ記録にない（作成の答えがなかった）ときは、`creating <種類>` のある `run.txt` の `marker` の印 |
-| 2 | 記録に、食い違いがない | 同じ出力で、その番号に印が1つ、種類が1つ。その印と種類に、番号が1つ。2つ以上あれば (f) |
-| 3 | 元の印の run が、終わっているか、動いていない | その `run.txt` の最後の行が `end` で始まる。なければ、(d) の 1 と 2 で、動いていないことを確かめる |
-| 4 | リポジトリ、種類、番号、題が合う | `https://github.com/kiyohara/mcp-repo-relay-e2e/` の下の、その番号の画面を開く。種類（issue か PR）が記録と同じ。題の**先頭**が、元の印の**全体**（`[` から `]` まで。大文字と小文字、数字も同じ）で、`]` のすぐ後が空白か、題の終わり。目だけで比べず、画面の検索（Command-F）に、記録から写した印を貼って、題の先頭で当たることを見る。画面から写した題を、端末には貼らない |
-| 5 | PR なら、枝とリポジトリが合う | base が `main`、head が `e2e-fixture` で、両方とも `kiyohara/mcp-repo-relay-e2e` のもの（head の前に、ほかの持ち主の名前が付いていれば、fork なので通らない） |
-| 6 | GitHub に、食い違う候補がない | (e) の 3 の検索で、同じ印の、同じ種類のものを、開いたものと閉じたものの両方で探す。ほかの番号が1つでもあれば (f)。（同じ印の issue 1つと PR 1つは、食い違いではない。1つの run は、種類ごとに1つずつ作る）。検索が0件でも、4 の画面で見えていれば、索引の遅れなので、通ったとしてよい |
+オーケストレーターは、次の順で道を決める: 動いていないことと手元の片づけ、記録と持ち主、止めている理由と未解決の作成、残る状態、残る番号、遅れた write、その後にだけ新しい作成。
 
-**全部通ったら、3つの条件を1つずつ見て、足りないものだけを、この順で直す。** 閉じているものでも、3つとも見る。
+事実として: 読み直しで確かめられなかった item は、後の掃き出しでも閉じられないことがある（掃き出しも、同じ読み方で確かめるため）。
 
-1. **PR なら、pending の review がない**（閉じた PR にも残りうる）。pending の review は、作った人にだけ見える（E2E の PAT は、ユーザー自身のもの）【推測】ので、自分の GitHub の画面で、その PR の会話と Files changed を見る。消すのは、テストのものと確かめたものだけ: 自分で、その PR に手で review を書いた覚えがなく、コメントがないか、コメントの本文が、その PR の元の印で始まる。言い切れなければ、消さずに報告する。
-2. **`e2e` ラベルが付いている。** なければ付ける。
-3. **閉じている。** 開いていれば閉じる（PR は merge しない）。
+#### 8.6.2 渡すもの、渡さないもの
 
-その後、画面を開き直して、3つとも満たしたことを見る。番号、種類、run id、直したことを書き留める。**続けて (a) の `--sweep-only` を行う**と、記録で未回収の番号なら、ハーネスが同じ3つを読み直し、記録に `recovered` を書く（形の段が通らない間は、行わなくてよい。書き留めたものをオーケストレーターに渡す）。
+渡すもの（出たものだけ。`e2e: ` の行の、固定の部分）:
 
-**通らなかったとき:** 何も変えない。オーケストレーターに、番号、種類、run id（分かれば）、通らなかった確かめの番号（1〜6）と、見えたこと（「題の先頭が違う」「同じ印の issue が2つ」など。題や本文の中身は写さない）を渡す。
+- `verdict: <語>` と、記録のフォルダの名前（`bin/e2e-records/` の下の、時刻の名前だけ）。
+- `FAIL:` の語の全部と、終了コード（`e2e-run: the test binary ended with <n>`）。
+- `sweep:` の行の、種類と番号と、括弧の中の理由の語。
+- `NOT RECOVERED:` の一覧の、種類と番号。
+- `a write got no answer:` の一覧の、tool の名前と番号。
+- `cleanup:` の行（パスは除く）。`... did not end within ...` の行（§8.7）。
+- ほかに出た案内の行が、どれであったか（固定の文の部分）。
 
-#### 8.6.2 どの場合かを選ぶ
+**`verdict:` の行がなければ**、出た最後の `e2e:` か `e2e-run:` の行と、その起動の記録のフォルダがあるかを渡す。判定がないことは、強制終了の証拠にも、何も書いていない証拠にもならない。run id を自分で作らない（印を保存する前に終わった run には、run id がない）。
 
-**1. 記録を見る。** 作業する checkout の root で（読むだけ。出るのは、固定の語、番号、印、時刻だけなので、オーケストレーターに渡してよい）:
+渡さないもの: server の答えの文（`[terminal only, not recorded]` のかたまり。`answer of ...` の後）、relay の stderr と hub の行、一時のフォルダの中身、token、参照、vault と item の名前、ユーザー名、ホームのパス。
 
-```sh
-grep -n -E '^(marker|creating|created|notcreated|swept|settled|recovered|unrecovered|note|verdict|end)' bin/e2e-records/*/run.txt
-```
+記録のファイルは、オーケストレーターが、checkout の中で読む。ユーザーは、写さない。`grep` などで読んで、自分で判断しない。
 
-欄の区切りは tab。フォルダの名前（UTC の時刻）が、run の順。
+#### 8.6.3 手で何かを変えるときの確かめ
 
-| 行 | 意味 |
-|---|---|
-| `marker <印>` | この run の印。`run ` と `]` の間が run id |
-| `creating <種類>` | 作成を送る前の予告（種類は `issue` か `pr`） |
-| `created <種類> <番号>`、`notcreated <種類>` | この run が作った番号。または、断られて、作られなかった |
-| `swept <種類> <番号> <印>` | 掃き出しが、前の run のもの（元の印つき）を引き受けた。この後に書き込みをする |
-| `settled <種類> <印> <番号か none>` | 前の run の未解決の作成の決着。**決着を行った run の記録に入る**（元の run の記録ではない） |
-| `recovered <種類> <番号>`、`unrecovered <種類> <番号> <語>` | 回収の結果。同じ番号に行が2つ以上あれば、いちばん新しい記録の、最後の行が、いまの状態 |
-| `end <normal か interrupted> <時刻>` | 終わりの行。最後の行のときだけ、その run は終わっている |
+**手で変えるのは、オーケストレーターの指示があるときだけ。** そのときも、番号1つごとに、次を**全部**満たすこと。例外はない。
 
-**未解決の作成**は、`creating <種類>` のうち、対になる行のないもの: 同じファイルの後ろに、同じ種類の `created` も `notcreated` もなく、後の run の記録に、その印と種類の `settled` もない。1つでもあれば、`verdict:` が何でも（`stopped` でも、`verdict` の行がなくても）、GitHub に、番号の分からない issue か PR が残っていることがある → (e)。
+オーケストレーターが記録で確かめ、指示に書くもの:
 
-**2. 端末の行から、場合を選ぶ。** 表を上から見て、当たったものを、**この順に**行う（2つ以上に当たることがある）。1 で未解決の作成が見つかれば、端末の行がなくても (e) を行う。
+1. **元の印**（その番号を作った run の印）を持つ run の記録が、この checkout に、ちょうど1つある（後の run の記録に出てくるだけでは足りない）。
+2. **種類と番号**が、記録と合う。番号が記録にないなら、その run に、その種類の、まだ片のついていない作成の予告がある。
+3. その run が、動いていない（ほかの Mac でも）。
 
-| 端末の行（`e2e: ` を省いた形） | 場合 |
-|---|---|
-| `rows 1 and 1a did not pass: nothing is written`、`the read-only stage did not pass: nothing is written (no settling, no sweep, no group)` | (i) |
-| `the settling of the <issue か pr> of run <run id> was refused: <固定の文>` | (e) の 6 |
-| `sweep: may not close <issue か pr と番号。番号がなければ -> (<理由の語>); nothing was closed after it`（見つけたものの数だけ出て、`the sweep stopped: look at the items above on GitHub; see the steps of docs/manual-test.md (--sweep-run, --settle, --settle-none)` で終わる） | 下の、理由の語の表 |
-| `row 6 (create the issue): the result of the creation is not known: the marker did not find exactly one item`、`rows 11 and 12 (create and label the pull request): ...`（同じ文） | (e) |
-| `row 6 (create the issue): the item is not one of this run that the session holds, confirmed in the E2E repository`、`rows 11 and 12 (create and label the pull request): ...`（同じ文） | (g) |
-| `sweep: the recovery of <issue か pr と番号> was not confirmed`、`the sweep could not confirm the recovery of an item: the run stops before it creates anything (the recovery goes on)`、`NOT RECOVERED: the recovery of these items was not confirmed:`、`verdict: unrecovered` | (a) |
-| `verdict:` の行がない（強制終了）、`the run ended before its recovery` | (d)。`end` の行があれば (a) |
-| `a write got no answer: GitHub may still apply it later, after the recovery. Look at these on the GitHub page:`。または、強制終了の後（この行がなくても） | (h)。いちばん後に行う |
-| どれもなく、未解決の作成もない | 残りはない |
+ユーザーが、GitHub の画面で確かめるもの:
 
-理由の語（`internal/e2e/sweep.go`）。語が2種類以上出たら、表の上の行の場合を先に行う:
+4. リポジトリが `kiyohara/mcp-repo-relay-e2e` で、種類と番号が、指示と同じ。
+5. 題の先頭が、元の印の**全体**（`[` から `]` まで）で、`]` のすぐ後が、空白か、題の終わり。指示にある印を、画面の検索（Command-F）に貼って見る。**印のない item は、どれも触らない**（出どころに心当たりがあっても）。
+6. PR なら、`e2e-fixture` → `main` で、両方とも、このリポジトリ（E2E）のもの（fork ではない）。
+7. 同じ印の、同じ種類のものが、ほかに1つもない。開いたものと閉じたものの両方を、ラベルで絞らずに見る。検索は、索引が遅れるので、それだけでは足りない（4 で見えている item が検索に出なければ、その検索は不完全）。issue と PR の一覧を、開いたものと閉じたものの両方で、その run の時刻より前まで見る。見きれなければ、満たさない。
+8. pending の review を消すなら、テストのものだという証拠がある: コメントが全部、`fixture.txt` の 1 行目に付いていて、本文の全体が `<元の印> A review comment of the E2E.`。**空の review と、ほかのコメントが混ざった review は、触らない。**
 
-| 理由の語 | 意味 | 場合 |
-|---|---|---|
-| `records-unreadable`、`marker-reused`、`record-write` | 記録が読めない、2つの run が同じ印、記録に書けない | (j) |
-| `number-mismatch`、`marker-mismatch`、`kind-mismatch` | 同じ印と種類に番号が2つ、記録と題の印が違う、同じ番号が issue でも PR でもある | (f) |
-| `no-marker` | 題が run の印で始まらない | (b) |
-| `unknown-marker` | 印が、この checkout の記録にない | (c) |
-| `run-not-ended` | その印の run に、終わりの行がない | (d) |
-| `marker-search` | 番号の分からない作成を印で探して、ちょうど1件にならなかった（0件、2件以上、**検索の失敗、読めない答え**のどれか） | (e) |
-| `unverified`、`list-unreadable`、`recovery-unverified` | その番号か一覧を、読めなかったか、E2E リポジトリのものと確かめられなかった | (k)。最初の作成の直後の番号なら (g) |
-| `gate-closed` | 1 と 1a が通る前の掃き出し（ふつうは出ない） | (i) |
+- **全部満たしたら、指示された変更だけを行う。** PR は merge しない。題を書き換えない、`e2e` ラベルを外さない、`main` と `e2e-fixture` を変えない。画面を開き直して、変わったことを見て、番号、種類、変えたことを渡す。
+- **1つでも満たせないか、分からなければ、何も変えずに**、番号、種類、満たせなかったものの番号（1〜8）と、見えたこと（「同じ印の issue が2つ」など。題や本文は写さない）を渡す。
 
-掃き出しは、候補を全部確かめてから書き始めるので、止まったときは、何も書いていない。**例外は `record-write` と `recovery-unverified`:** その前の候補には、もう回収を試みていて、**変わったかもしれない**（閉じたとは限らない）。どうなったかは、`sweep: recovered ...` と `sweep: the recovery of ... was not confirmed` の行、記録の `recovered` と `unrecovered` の行で見る。`run-not-ended`、`unknown-marker`、`marker-search` などでは、`[terminal only, not recorded] title marker:` の次の行に、その印が出る（run id を読む）。
+#### 8.6.4 S1 の終わりの確かめ
 
-#### 8.6.3 場合ごとの手順
-
-下の `--sweep-only`、`--sweep-run`、`--settle`、`--settle-none` の起動は、どれも **【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】**（承認は1回の見込み）。どれも、門と形の段が先に走る。
-
-- **(a) 未回収。** 回収の3つの条件（`e2e` ラベル、閉じている、pending の review なし）の、どれかを確かめられなかったものがある。記録の `unrecovered` の語: `no-label`、`not-closed`、`pending-review`（その条件が満たされないか、読めなかった）、`unverified`（番号を読み直して、E2E のものと確かめられなかった）、`not-attempted`（回収まで進まなかった）。
-  **全体の run と `--only` で、前の run のものの回収を掃き出しが確かめられなかったとき**は、run は何も作らずに止まり（`the sweep could not confirm the recovery of an item: ...`）、終わりの回収がもう一度試す。それがうまくいっても（`NOT RECOVERED:` に出ない）、その run は成功にならず（`verdict: stopped`）、追加の段も走らない。そのときは、記録の最後の行が `recovered` であることを見て、未解決の作成もなければ、同じ run を初めからやり直す。
-  1. `summary.tsv` に、目的が `recovery` で `permission-403` の行があれば、先に §8.5。
-  2. `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --sweep-only`。記録に残る番号を読み直して、直す。ふつうは足りないものだけを直すが、ラベルか review の一覧を**読めなかったとき**も、ラベルの付け直しと pending の review の削除を試みる（`internal/e2e/recover.go`）。
-  3. `sweep: recovered <issue か pr と番号>` が、残っていた番号の全部に出れば、済み。掃き出しが止まったら、理由の語の表へ。
-  4. それでも残る番号は、§8.6.1 を通して、手で片づける。行わないこと: `--sweep-only` を、同じ結果のまま、3回以上くり返す。
-  - 渡すもの: 番号、種類、run id、`unrecovered` の語、手で直したこと。
-- **(b) 印のないもの**（`e2e` ラベルの開いた issue か PR、または、head が `e2e-fixture` の開いた PR）。**印がないことは、E2E が作っていない証拠にならない**（題は、後から書き換えられうる）。
-  1. その番号が、§8.6.2 の 1 の出力（`created`、`swept`、`settled`）にあれば、(f) として扱う。
-  2. なければ、画面で、作った人、作った時刻、題を変えた履歴を見て、ユーザーが心当たりをたどる。
-  3. 自分が手で作ったものなど、出どころが**はっきり分かった**ものは、その持ち主が、残すか閉じるかを決める。開いている間は、掃き出しは毎回止まり、新しい全体の run には進めない。PR は、`e2e` ラベルを外しても、head が `e2e-fixture` か、題が印の形で始まる限り、また選ばれるので、ラベルを外しても直らない。
-  4. 分からなければ、触らない。
-  - 渡すもの: 番号、種類、head が `e2e-fixture` か、出どころが分かったか。
-- **(c) 知らない印。** この checkout の記録にない印。別の checkout か別の Mac の run かもしれないが、**決めつけない**（この checkout の記録が欠けた場合にも出る）。
-  1. 端末の印から run id を読み、ほかに E2E を走らせた checkout や Mac があれば、そこの root で、`grep -l -F '<run id>' bin/e2e-records/*/run.txt` を実行する。
-  2. 見つかれば、**その checkout で**、この節の手順を始めから行う（そこの記録で、(d) や (a) を選ぶ）。この checkout からは触らない。
-  3. 見つからなければ、触らない。
-  - 渡すもの: 番号、種類、run id、記録を探した所の数（パスは書かない）。
-- **(d) 終わりの行のない run**（2回目の Ctrl-C、kill、Mac の再起動。または、まだ動いている run）。
-  1. この Mac で動いていないことを確かめる: `ps -axo pid,comm | grep -E 'harness\.test$'` が何も出さない（テスト用バイナリは `bin/e2e/harness.test`）。何か出たら、その run が終わるのを待つ。
-  2. `ps` で分かるのは、この Mac だけ。別の Mac で E2E を走らせていないことを、自分で確かめる。分からなければ、ここで止まる。
-  3. その run に未解決の作成があれば（§8.6.2 の 1）、(e) へ（両方を一度に渡す）。
-  4. なければ `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --sweep-run <run id>`。終わりの行のない run がほかにもあり、それも動いていないと確かめたなら、`--sweep-run <run id>` を、その数だけ並べる（1つでも抜けると、その run のものが残っていれば、また `run-not-ended` で止まる）。`Run <run id> has no end line. Have you confirmed that it is not running (no terminal runs it)? [y/N]` に、確かめたものだけ `y`。
-  5. `--sweep-run` は、**今回の掃き出しに限って**「終わった」とみなすだけで、記録に終わりの行は足さない。だから、この起動で回収が済まなければ、次も同じフラグを付ける（`--sweep-only` だけでは、また止まる）。
-  6. 終わったら (h)（強制終了の後は、遅れた write の案内が出ていない）。
-  - 渡すもの: run id、出た行、残った番号。
-- **(e) 未解決の作成。** 作成を送ったが、答えが読めず、番号が分からない。GitHub には、できているかもしれない。
-  1. run id と種類を、`creating` の行と、同じ `run.txt` の `marker` の行から読む。その run に `end` の行がなければ、先に (d) の 1 と 2。
-  2. `verdict: stopped` の直後で、まだ掃き出しを行っていなければ、数分おいて、まず `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --sweep-only`（終わりの行のない run なら、代わりに `--sweep-run <run id>`）。印でちょうど1件見つかれば、ハーネスが番号を記録して回収し、ここで済む。`marker-search` で止まったら 3 へ。**`marker-search` は「0件だった」という意味ではない**（検索の失敗、読めない答え、1ページで完結しない結果も含む）。
-  3. GitHub の画面で、**リポジトリを指定して**、開いたものと閉じたものの両方を探す。`https://github.com/issues` の検索の欄に、issue なら `repo:kiyohara/mcp-repo-relay-e2e is:issue in:title "mcp-repo-relay-e2e run <run id>"`、PR なら `is:issue` を `is:pr` に（`is:open` を付けない。ラベルで絞らない）。検索の索引は遅れうるので、E2E リポジトリの issue の一覧と PR の一覧も、開いたものと閉じたものの両方で、新しい順に、その run の時刻のあたりまで見る。
-  4. **件数は、種類ごとに数える**（同じ印の issue 1つと PR 1つは、正しい）。
-
-     | 探している種類の件数 | 行うこと |
-     |---|---|
-     | ちょうど1件で、§8.6.1 の確かめ 4〜6 を通る | `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --settle <run id> <issue か pr> <番号>`。`This settles: the <issue か pr> #<番号> is the one that run <run id> made; ...` の後の `Is that right? [y/N]` に `y` |
-     | 0件（検索でも、一覧でも） | すぐに「ない」と決めない。時間をおいて（目安は 30 分以上【推測】）、もう一度 3 を行い、2 の掃き出しも、もう一度試す。**検索が不完全なこと、索引が遅れること、端末の `marker-search` は、「ない」の証拠にならない。** 一覧を新しい順に自分で見て、ないと言い切れるときだけ: `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --settle-none <run id> <issue か pr>`。`Have you looked at the E2E repository and confirmed that no <issue か pr> with this marker was made? [y/N]` に `y` |
-     | 2件以上、または1件だが §8.6.1 の確かめを通らない | 決着しない。(f) |
-
-     **`--settle-none` は、ユーザーの「ない」を信じて、その作成の自動の検索を終わらせる。** 後から現れても、ハーネスは、もう印で探さない（開いていて、`e2e` ラベルなどの一覧に出たときに限り、掃き出しが見つける）。言い切れなければ、決着せずに報告する。
-  5. **終わりの行のない run を決着するときは、`--sweep-run` を一緒に渡す:** `scripts/manual/e2e/run.sh --op-ref-file <参照のファイル> --sweep-run <run id> --settle <run id> <issue か pr> <番号>`（`--settle-none` でも同じ。ほかに、終わりの行がなく、動いていないと確かめた run があれば、その `--sweep-run <run id>` も）。`--settle` だけを渡すと、決着は記録されるが、続く掃き出しが `run-not-ended` で止まる。
-  6. **決着は、1回だけ。** `the <issue か pr> of run <run id> is settled; the sweep takes it on` が出たら、決着は済んでいる（この起動の記録に `settled` の行がある）。その後に掃き出しが止まっても、**同じ `--settle` をくり返さない**（もう決着済みなので断られる）。止まった理由を直し、`--sweep-only`（終わりの行のない run なら、代わりに `--sweep-run <run id>`）だけでやり直す。`the settling of the ... was refused: ...` が出たときは、文で分ける:
-     - `the creation cannot be settled: no earlier run of the marker has a creation of the kind without its result, or the records name the item with another marker`: まず §8.6.2 の 1 で、その印と種類の `settled` の行を探す。あれば、決着は済んでいるので、上のとおり掃き出しだけをやり直す。なければ、run id と種類の打ち間違いを見る。どちらでもなければ (f)。
-     - `the item named does not show the marker of the creation: nothing was settled`: 番号が違うか、読めなかった。3 からやり直す。同じ番号でまた出たら (f)。
-     - `the settling could not be written to the record`: (j)。
-  7. 未解決の作成が2つ以上あれば、1回の起動で1つずつ決着する（1つ目の起動の掃き出しは、残りの `marker-search` で止まりうる。決着は記録されているので、次の1つへ進む）。
-  - 渡すもの: run id、種類、件数、番号、行った決着、出た行。
-- **(f) 食い違い**（同じ印と種類に番号が2つ、記録と題の印が違う、など）。**いちばん危ない場面。どれを E2E が作ったかを、画面から推し量らない。印を持つものが2つあっても、どちらも閉じない。**
-  1. どの番号にも触らない。記録を動かさない。
-  2. 新しい run を始めない（掃き出しも、決着も、くり返さない）。
-  3. §8.6.2 の 1 の出力（関わる `marker`、`creating`、`created`、`swept`、`settled`、`recovered`、`unrecovered` の行）と、画面で見えた番号、種類、開いているかを、オーケストレーターに渡す。オーケストレーターが、記録の行と照らして、どれが誤りかを決める。記録を直すことが要れば、誤った記録と、それに依るほかの記録を確かめた後の、別に見直す直しとして行う（この手順の中では行わない）。
-- **(g) 作成の直後の、同一性の読みが合わない**（§8.0 の 5）。形の段は、この読みを見ないので、全体の run の最初の作成で、初めて当たりうる。番号は記録にあり、ハーネスは、終わりの回収で、もう一度読んで閉じようとしている。
-  1. **まず、終わりの回収の結果を見る。** 記録に `recovered <種類> <番号>` があり、`NOT RECOVERED:` に出ていなければ、片づいている（3 の報告だけを行う）。
-  2. `NOT RECOVERED:` に出ていれば（続く行は `the run made an item and could not confirm it by reading it again: it may still be open, and a later --sweep-only may not be able to close it` と `look at each item above on the GitHub page, and close it there if it is open (never merge). It may not have the label e2e`）、数分おいて (a) の 2 を1回行う。読みの失敗が一時のものなら、次の掃き出しで通りうる。`unverified` で止まったら、くり返さず、§8.6.1 を通して手で片づける。元の記録と GitHub の画面を見ても、同一性を確かめられなければ、触らずに残す。
-  3. 読みの形の直しが要るかもしれない。`summary.tsv` と、出た固定の行を、オーケストレーターに渡す。全体の run は、直った版が入るまで行わない（手で片づけた後も、掃き出しは、その番号を読み直して `unverified` で止まりうる。記録はそのまま残す）。
-- **(h) 答えのなかった write**（§8.0 の 6）と、**強制終了の後の見直し**。GitHub が、回収の後に、遅れて効かせることがある。ハーネスは、後から効いた write を読み直さず、後の掃き出しも、記録で `recovered` の番号は、開いた一覧に出ない限り、飛ばす。だから、手で見る。案内が出た run は成功にならず（`FAIL: request-without-answer`）、記録に `note write-may-apply-late` が残る。
-  1. ほかの場合の手順を終え、run の終わりから数分おく。
-  2. 見る相手を決める。
-     - 案内が出たとき: 端末の行ごとに、下の 3〜5。
-     - 強制終了のとき（案内は出ない）: その run の `run.txt` に、`created`、`swept`、`settled` で出る番号の全部と、`creating` の種類の全部。
-  3. **番号のある行**（`  <tool と method> on #<番号> of kiyohara/mcp-repo-relay-e2e`）: その番号は、いまの run のものとは限らない（掃き出していた前の run のものでもありうる）。元の印を、記録の `created`、`swept`、`settled` から引き、§8.6.1 を通す。**閉じていて、ラベルが付いていても、3つの条件を1つずつ見る**（遅れた review の作成が、閉じた PR に、pending の review を残すことがある）。
-  4. **作成の行**（まだ番号がない）: PR なら `  create_pull_request: look in kiyohara/mcp-repo-relay-e2e for a pull request from e2e-fixture to main, also one without the label e2e, whose title starts with <その run の印>`、issue なら `  issue_write create: look in kiyohara/mcp-repo-relay-e2e for an issue, also one without the label e2e, whose title starts with <その run の印>`。(e) の 3 のとおり探す（ラベルで絞らない）。見つかれば §8.6.1 を通す（run が自分で見つけて、もう回収していることもある）。見つからなければ、時間をおいて、もう一度探す。記録で未解決なら (e)。
-  5. **`  merge_pull_request on #<番号> of kiyohara/mcp-repo-relay-e2e`:** これだけは別。門の試し（表の 1a）の、**ないはずの番号**で、E2E が作ったものではない。その番号の画面を開いて、「ない」（404 の画面）ことを見る。あれば、触らない（この案内に出たというだけで、閉じない、ラベルを付けない、merge しない）。
-  - 渡すもの: 見た番号、種類、3つの条件のそれぞれ、直したこと。5 の番号があったなら、そのこと。
-- **(i) 門か形の段が通らない。** この run は、何も書いていない（決着も掃き出しもしていない）。同じ失敗が続く間は、`--sweep-only` も `--settle` も先へ進めない。
-  1. `summary.tsv` の合わなかった行を、オーケストレーターに渡す（§8.0 の 1。403 なら §8.5）。
-  2. 前の run が残したもの（記録の、いまの状態が `recovered` でない番号）があり、直った版を待てないときだけ、§8.6.1 を通して、手で片づける。**題が印の形で始まるというだけで、閉じない。**
-  3. 直った版が入ったら、`--shapes-only`、続けて `--sweep-only`（手で片づけたものは、読み直して `recovered` と記録される見込み【推測】）。
-- **(j) 記録の問題**（`records-unreadable`、`marker-reused`、`record-write`、`the settling could not be written to the record`）。
-  1. 記録に触らない（読めない行があっても、直さない）。新しい run を始めない。`record-write` なら、ディスクの空きを `df -h .` で見る。
-  2. `record-write` では、その前の候補に、もう回収を試みている（上の「例外」）。端末の `sweep: recovered ...` と `sweep: the recovery of ... was not confirmed` の行を控える。
-  - 渡すもの: 出た語、記録のフォルダの名前（時刻）、§8.6.2 の 1 の出力。
-- **(k) 読めない、確かめられない**（`unverified`、`list-unreadable`、`recovery-unverified`）。API の失敗、権限の不足、答えの形の違いでも出る。**何度続いても、作成の番号が誤りだという証拠にはならない。**
-  1. `summary.tsv` の行 `0` と `R` に `permission-403` があれば §8.5。
-  2. なければ、時間をおいて `--sweep-only`（終わりの行のない run があれば、代わりに `--sweep-run <run id>`）を**1回だけ**やり直す。
-  3. 同じ語で止まったら、やめる。新しいものを作る run も始めない。その番号が開いていれば、§8.6.1 を通して手で片づけてよい（通らなければ、触らない）。`recovery-unverified` は、その番号を閉じた**後**の読み直しでも出るので、もう閉じていることがある。
-  - 渡すもの: 語、番号、`summary.tsv` の行 `0` と `R`（分類と HTTP の欄だけ）、その番号の `created`、`swept`、`settled`、`recovered`、`unrecovered` の行。
+**「何も残っていない」は、端末に行が出なかったことでは決めない。** S1 の終わりに、オーケストレーターが、記録の全部（`bin/e2e-records/` の全部のフォルダ）から、次の3つが、どれも空であることを確かめ、ユーザーに知らせる: 残っている番号、番号の分からない未解決の作成、遅れて効くかもしれない write の見直し。空でなければ、S1 は終わっていない（§8.6.1 のまま、指示を待つ）。
 
 ### 8.7 異常な終わりで残るもの
 
-1. **1回目の Ctrl-C:** `interrupted: the run stops its calls, recovers what it made and stops the hub (Ctrl-C again ends at once, leaving them)` が出る。ハーネスは、新しい呼び出しを始めず、送った分の答えを待ってから、回収と後片づけへ進む（relay は自分の process group で動くので、Ctrl-C はハーネスにだけ届く）。答えを待つ問い（承認の数など）は、この後は出ない。掃き出しの途中の Ctrl-C は、その掃き出しの残りの close を止めない。期限のない待ち（relay の起動の `initialize` と、`--kill-upstream` の後の `tools/list`。どちらも承認の待ち）で固まったときも、1回目の Ctrl-C で抜ける（例外は、次の「回収のための新しい relay」）。追加の段の途中なら、残りの段は `not-run` になる（§8.3 の 3）。後片づけの間に押しても、後片づけは最後まで進み、run は `FAIL: interrupted` で終わる。
-2. **回収のための新しい relay:** 回収の前に、relay A が終わっているか、relay A との接続がもう使えないと、`relay A has ended, or gives no answer any more; a new relay is started for the recovery (approve the 1Password prompt if one opens)` と `the first Ctrl-C does not end this wait. A second one does, and it ends the whole run at once: what the run made stays open` の2行が出て、新しい relay を起動する（要求の期限が切れた、答えの形が悪かった、というだけなら、relay A をそのまま使い、この行は出ないことがある）。ダイアログが出たら承認する（hub がまだ動いていれば、出ない見込み【推測】）。**この待ちには期限がなく、1回目の Ctrl-C では抜けない**（回収は、1回目の Ctrl-C の後も続くため）。2回目の Ctrl-C（1回目をもう押した後なら、次の1回）は、run の全体をすぐに終わらせ、作ったものが開いたまま残る。だから、ダイアログが出ていないか（ほかのウィンドウの後ろも）を先に見て、承認できるなら承認する。どうしても進まないときだけ Ctrl-C で終え、3 のとおり片づける。新しい relay が起動しなければ `the relay for the recovery did not start: ...` が出る。残ったものは §8.6 の (a)。
-3. **強制終了**（2回目の Ctrl-C、ハーネスの kill、Mac の再起動）。すぐに終わり、`verdict:` も `FAIL:` も出ず、記録に終わりの行が残らない。issue と PR、hub、コンテナ、一時のフォルダが残りうる（hub とコンテナは、idle で終わるまで動き続けうる。次の run は、残った一時のフォルダを一覧に出すが、古い hub を自分では止めない）。**順:** 4 で、hub、コンテナ、フォルダを片づける → §8.6.2 の 1 と 2 で場合を選ぶ（終わりの行がないので (d)、未解決の作成があれば (e)）→ 最後に (h)（遅れた write の案内が出ていなくても、同じ見直しをする）。
-4. **hub、コンテナ、一時のフォルダの片づけ**（強制終了の後と、`cleanup: not confirmed (<語>). Left the temporary folders: <パス>` が出たとき）。端末の案内は、続けて `  stop the hub and its container as README §7 says (left upstreams), then remove them with: rm -rf <パス>` と言うが、**先に下の C1〜C6 を通す。1つでも確かめられなければ、`rm -rf` を行わない**（フォルダの中の `meta.json` と `leftovers` が、残ったコンテナを探す、ただ1つの手がかり）。
+1. **1回目の Ctrl-C:** `interrupted: the run stops its calls, recovers what it made and stops the hub (Ctrl-C again ends at once, leaving them)` が出る（出るのは、記録のフォルダを作った後。その前の Ctrl-C は、その場で run を終わらせる）。ハーネスは、次の操作を始めずに、回収と後片づけへ進む。**もう始まっていた操作は、最後まで進み、その中で呼び出しをさらに送ることがある**（作成の後の確かめとラベル、掃き出しの残りの close）。答えを待つ問い（承認の数など）は、この後は出ない。期限のない待ち（relay の起動の `initialize` と、`--kill-upstream` の後の `tools/list`。どちらも承認の待ち）も、これで抜ける（例外は 2）。後片づけの間に押しても、後片づけは最後まで進み、run は `FAIL: interrupted` で終わる。
+2. **回収のための新しい relay:** 回収の前に、relay A が終わっているか、relay A との接続がもう使えないと、`relay A has ended, or gives no answer any more; a new relay is started for the recovery (approve the 1Password prompt if one opens)` と `the first Ctrl-C does not end this wait. A second one does, and it ends the whole run at once: what the run made stays open` の2行が出る。ダイアログが出たら承認する（hub がまだ動いていれば、出ない見込み【推測】）。**この待ちには期限がなく、1回目の Ctrl-C では抜けない。** 2回目（1回目をもう押した後なら、次の1回）は、3 の強制終了になる。だから、先に、ダイアログがほかのウィンドウの後ろに隠れていないかを見る。新しい relay が起動しなければ `the relay for the recovery did not start: ...` が出る。
+3. **強制終了**（2回目の Ctrl-C、ハーネスの kill、Mac の再起動）。すぐに終わる。`verdict:` と `FAIL:` の行は、ふつう出ない（それより前に、記録を書き終えていることもある）。issue と PR、hub、コンテナ、一時のフォルダが残りうる。
+4. **残った hub、コンテナ、一時のフォルダには、触らない**（signal を送らない、`stop` や `docker rm` を打たない、フォルダを消さない）。端末の案内が `rm -rf` を示しても、同じ。フォルダの中の記録が、残ったコンテナを探す手がかりになる。片づけは、オーケストレーターの指示で行う。hub は、要求が来なくなって 30 分（`idle_timeout` の既定。E2E の定義は変えていない）ほどで、コンテナを止めて自分で終わる（README §6.3）ので、急がない。ただし、時間がたったことは、コンテナが消えた証拠にはならない。
 
-   `<語>` は、確かめられなかったもの: `relays-ended`（C2）、`stop-exit-0`、`hub-lock-free`（C3）、`hub-gone`（C4）、`no-container`（C5）。`<program> <最初の引数> did not end within <期限>. It was not stopped: it may still be running, and may still take effect later`（例: `mcp-repo-relay stop did not end within 3m0s. ...`、`docker kill did not end within 1m0s. ...`）が出ていたら、**その stop や kill は、まだ走っていて、後から効くことがある。** 数分おいてから C1 を始め、C6 の後にも、C5 の一覧をもう一度見る。
+次の行が出たら、何もせずに、行の固定の部分を渡す（§8.6.2）:
 
-   作業する checkout の root で、1つずつ:
+- `cleanup: not confirmed (<確かめの名前>). Left the temporary folders: ...`。名前は `relays-ended`、`stop-exit-0`、`hub-lock-free`、`hub-gone`、`no-container` で、コンマで並ぶことがある（全部渡す）。
+- `cleanup: the hub is stopped, but the temporary folders could not be removed: ...`。
+- `<コマンド> did not end within <期限>. It was not stopped: it may still be running, and may still take effect later`（例: `docker kill did not end within 1m0s. ...`）。補助のコマンドが、まだ走っているかもしれない、という行。後片づけの結果とは別に、run のどこででも出る（後片づけが成功した run でも）。
+- `a temporary folder of an earlier run is still there: <パス> ...`（次の run が、始めに出す）。渡すのは、行の数だけ。この一覧は、どの run のものかを示さない。
 
-   ```sh
-   setopt INTERACTIVE_COMMENTS
-   # C1. どのフォルダかを決め、止める前に、手がかりを控える（まだ何も止めない、消さない）
-   T='<その run の始めに控えた temporary folder のパス>'
-   ST="$T/t"      # temporary folder for the socket: が出た run では、そのパスに置き換える
-   DOCKER='<その run の y の前に docker: の行に出た絶対パス>'
-   ls -ld "$T" "$ST"
-   ls "$T/s/mcp-repo-relay"
-   ```
+**見るだけのコマンド。** 強制終了の後と、`cleanup: not confirmed` の後に、オーケストレーターが、残ったものの数を知るために使う。何も変えない。2つ目の端末で、1つずつ:
 
-   - **`T` と `ST` は、その run の始めに控えたパス（§8.3 の 3）で決める。** 控えがなければ、端末をさかのぼって `temporary folder:` の行を探す。次の run が出す一覧は、持ち主、モード、名前の前置きを見ただけで、**どの run のものかを示さない**。どの run のものか決められないフォルダは、消さずに残し、数をオーケストレーターに知らせる。
-   - 最後の `ls` に出る名前（1つのはず）が、その run の **key**。何も出なければ、hub は state のフォルダを作る前に終わっている（C2 と C6 へ。`K` は使わない）。2つ以上なら、止めて報告する。
+```sh
+setopt INTERACTIVE_COMMENTS
+T='<その run の temporary folder: の行のパス>'
+DOCKER='<その run の docker: の行の絶対パス>'
+ls "$T/s/mcp-repo-relay"; echo "exit=$?"                   # 名前（16桁の16進）が key。ふつうは1つ
+ps -axww -o comm= | grep -c -E '(^|/)harness\.test$'; echo "exit=${pipestatus[1]}"      # 動いているハーネスの数
+ps -axww -o comm= | grep -c -E '(^|/)mcp-repo-relay$'; echo "exit=${pipestatus[1]}"     # hub と relay の数（E2E のほかの分も入る）
+```
 
-   ```sh
-   K='<出た key>'
-   grep -E '"(name|kind|hub_pid|started|state|container)"' "$T/s/mcp-repo-relay/$K/meta.json"
-   ls "$T/s/mcp-repo-relay/$K"
-   ```
+```sh
+K='<出た key>'
+( unset -m 'DOCKER_*'; "$DOCKER" ps -a --no-trunc --filter "label=mcp-repo-relay.key=$K" --format '{{.State}}' ); echo "exit=$?"     # 1行がコンテナ1つ
+```
 
-   - hub の pid、起動時刻、コンテナの名前（`mcp-repo-relay-github-<8桁の16進>`）を控える。`leftovers` のファイルがあれば、同じ `grep` を `leftovers` にも行い、そのコンテナの名前も控える。`ps`（`mcp-repo-relay ps`）は使わない: きれいに止まった key は出ない。
+- **渡すのは、key、出た数、コンテナの行の数と状態の語、それぞれの `exit` だけ**（パスは渡さない）。`exit` が 0 でなければ、その数は使えない。「失敗した」と渡す（「ない」とは書かない）。
+- `ls` で何も出ないことは、hub がない証拠にならない。そのときは、2つ目の塊を打たずに、そのまま渡す。
 
-   ```sh
-   # C2. relay が全部終わっている
-   pgrep -lf -- "$T/r"
-   ```
-
-   - `github --root <T>/r` で終わる行が relay。出なければよい（hub の行が、別に出ることはある）。残っていれば、数十秒おいてもう一度見る。まだ残れば、その行の pid だけに `kill -TERM <pid>`。
-
-   ```sh
-   # C3. hub を止める
-   TMPDIR="$ST" XDG_STATE_HOME="$T/s" bin/mcp-repo-relay stop github --root "$T/r"; echo "exit=$?"
-   ```
-
-   - `stopped: the hub pid <pid> has ended (nobody holds hub.lock)` か `not running: nobody was seen holding hub.lock` で、`exit=0`。**`may be left (from ...)` の行が出ていれば、`exit=0` でも、コンテナが残っていることがある**（C5 で見る）。ほかの行なら、止めて報告する。
-
-   ```sh
-   # C4. 控えた hub の pid が、もうない
-   ps -p <hub の pid> -o pid=,lstart=,comm=
-   ```
-
-   - 何も出なければよい。出たら、開始の時刻を、控えた起動時刻（UTC）と比べる。合えば、まだ動いている（止めて報告する）。明らかに違えば、pid が使い回された別のプロセス（触らない）。
-
-   ```sh
-   # C5. コンテナ。ハーネスと同じ docker の実行ファイル、同じ設定（HOME の設定。DOCKER_* なし）で見る
-   D5() { env -i HOME="$HOME" PATH="${DOCKER:h}:/usr/bin:/bin:/usr/sbin:/sbin" "$DOCKER" "$@"; }
-   D5 context show
-   D5 ps -a --no-trunc --filter "label=mcp-repo-relay.key=$K" --format '{{.ID}}  {{.Names}}  {{.Label "mcp-repo-relay.key"}}'; echo "exit=$?"
-   ```
-
-   - `exit=0` で何も出なければ、残っていない（C6 へ）。`exit` が 0 でない、または、run の後に Docker の context を変えたなら、確かめられていない。フォルダを残して報告する。
-   - 出た行ごとに、**3つとも合うときだけ**消す: ID が 64 桁の16進、名前が C1 で控えた名前と同じ、key が `K` と同じ。同じ名前の行は、ちょうど1つ。`D5 rm -f <その ID の全部>`。その後、もう一度 `D5 ps ...` を打ち、何も出ないことを見る。合わないものは、触らずに報告する。
-
-   ```sh
-   # C6. C2〜C5 が全部通ったときだけ、フォルダを消す
-   printf '%s\n' "${T:?}" "${ST:?}"
-   rm -rf "${T:?}" "${ST:?}"
-   ```
-
-   - **通らなかった確かめがあれば、消さない。** 渡すもの: 通らなかった確かめ（C1〜C5 のどれか）、出た固定の行、key（`meta.json` の中身、パス、`hub.log` は渡さない）。
-   - 消した後に、E2E リポジトリに残ったものを、§8.6 で片づける（3 の順）。
-5. **後片づけは確かめたが、一時のフォルダを消せなかったとき:** `cleanup: the hub is stopped, but the temporary folders could not be removed: <パス> (remove them with: <rm -rf のコマンド>)`。hub とコンテナは、ハーネスが確かめているので、案内の `rm -rf` で消してよい。
-6. **前の run の一時のフォルダの一覧:** 次の run は、残っていれば `a temporary folder of an earlier run is still there: <パス> (once its hub and container are stopped, README §7, remove it with: rm -rf <パス>)` を出す（自分の持ち物で、0700 で、名前の前置きが合うフォルダの全部。socket だけの短いフォルダ `/tmp/mrr-e2e-*` も、対になる主のフォルダと別々に出る）。控えたパスと照らして、どの run の、どの対かが分かったものだけを、4 で片づける。
-7. **`--keep` を付けた run** は、ふつうに終わっても一時のフォルダを残す（`cleanup: the hub is stopped; the temporary folders are kept: ...`）。中に参照の入った `github.toml` と生の `hub.log` があるので、見終わったら、案内の `rm -rf` で消す。中身を貼らない。
+`--keep` を付けた run は、ふつうに終わっても一時のフォルダを残す（`cleanup: the hub is stopped; the temporary folders are kept: ...`）。S1 の手順では使わない。中に、参照の入った `github.toml` と、生の `hub.log` があるので、中身を貼らない。
 
 ### 8.8 記録と、オーケストレーターに渡してよいもの
 
-- 記録は `bin/e2e-records/<UTC の時刻>/` の `run.txt` と `summary.tsv`（`bin/` は gitignore 済み）。どちらも、ハーネスが許した欄（固定の語、数、時間、番号、run の印、版の文字列）だけでできている（設計メモ §3.10）。**この2つのファイルは、そのままオーケストレーターに渡してよい**（`summary.tsv` の表と、`run.txt` の版、数、合否、時間は、PR やコメントに書いてよい。設計メモ §3.10）。**記録が完結しているのは、`run.txt` の最後の行が `end` のときだけ**（なければ、そのことも書いて渡す。§8.7 の 3）。
-- 端末の行から渡すのは、この手順書に書いてある固定の行と語（`verdict:`、`FAIL:`、`sweep: ...`、`cleanup: ...`、`--kill-upstream: ...` など。パスの所は書かない）だけ。
-- 渡さないもの: それ以外の端末の出力（relay の stderr、hub の行、答えの文、`[terminal only, not recorded]` のかたまり）、一時のフォルダの中身（参照の入った `github.toml`、生の `hub.log`）、参照のファイル、vault と item の名前、ホームのパス。
-- `run.txt` には、ほかに次の行が入る: 追加の段の結果 `extra <pause-for-port|wait-idle|kill-upstream> <passed|failed|not-run>`（頼んだ段ごとに1行。走らなかった段は `not-run`）と、`note <identity-not-checked|paging-not-checked|write-may-apply-late>`（§8.3 の 2、§8.6 の (h)）。#50 と #52 の実測の欄には、この `extra` の行の結果と、端末の固定の行（`answered (<ms> ms)` など）を書く。
+- 記録は、作業する checkout の `bin/e2e-records/<UTC の時刻>/` の `run.txt` と `summary.tsv`（`bin/` は gitignore 済み）。どちらも、ハーネスが許した欄（固定の語、数、時間、番号、run の印、版の文字列）だけでできている（設計メモ §3.10）。**ユーザーが渡すのは、記録のフォルダの名前だけ。** 中身は、オーケストレーターが、checkout の中で読む（`summary.tsv` の表と、`run.txt` の版、数、合否、時間を、PR やコメントに書くのも、オーケストレーター）。`run.txt` の最後の行が `end` でも、記録が全部書けた証拠にはならない（`FAIL: record-not-whole` を見る。§8.4）。
+- 端末の行から渡すもの、渡さないものは、§8.6.2。
+- `run.txt` には、追加の段の結果 `extra <pause-for-port|wait-idle|kill-upstream> <passed|failed|not-run>`（頼んだ段ごとに1行。走らなかった段は `not-run`）と、`note <identity-not-checked|paging-not-checked|write-may-apply-late>` の行も入る。#50 と #52 の実測の欄には、この `extra` の行の結果（オーケストレーターが読んで知らせる）と、端末の固定の行（`answered (<ms> ms)` など）を書く。
 - 記録のファイルに入らないもの（端末にだけ出る）: #32 の port の持ち主（`lsof` の COMMAND、PID と、USER の種類 `self`、`root`、`other`。ユーザー名は書かない。ユーザーが §3 の #32 の 4 の行に書く）、`not run: ...` の理由の語、`respawns` の行の数（読んだ時 = 承認の数の問いの間、と一緒に書く。§8.3 の 3）。
 
 ## 9. slapex での試し（S3。設計メモ §7.2、J4）
