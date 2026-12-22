@@ -1,0 +1,4 @@
+#!/bin/bash
+cat > /dev/null
+echo "fake: grep fails" >&2
+exit 2

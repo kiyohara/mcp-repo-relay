@@ -1,0 +1,4 @@
+#!/bin/bash
+# "sleep 200" of bgp30 is made short; every other sleep stays as it is
+[ "$1" != 200 ] || set -- "${SHORT:-2}"
+exec /bin/sleep "$1"

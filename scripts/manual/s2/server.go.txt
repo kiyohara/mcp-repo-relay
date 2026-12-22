@@ -1,0 +1,43 @@
+// A stand-in upstream for the checks of a published port. Standard library
+// only. run.zsh copies it to server.go in its work folder and builds it in a
+// container (this file is not part of the Go module: hence .txt).
+//
+//	LISTEN_HOST=<host>    listen on this address of the container (default: all)
+//	LISTEN_AFTER=<s>      wait this long before listening
+//	EXIT_AFTER=<s>        end by itself, this long after listening began
+//	CLOSE_AFTER=<s>       close only the listener, this long after listening began
+package main
+
+import (
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+)
+
+func seconds(name string) time.Duration {
+	n, _ := strconv.Atoi(os.Getenv(name))
+	return time.Duration(n) * time.Second
+}
+
+func main() {
+	time.Sleep(seconds("LISTEN_AFTER"))
+	l, err := net.Listen("tcp", os.Getenv("LISTEN_HOST")+":8080")
+	if err != nil {
+		os.Exit(1)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok\n"))
+	})}
+	go func() { _ = srv.Serve(l) }()
+	if d := seconds("EXIT_AFTER"); d > 0 {
+		time.Sleep(d)
+		os.Exit(1) // the upstream ends by itself
+	}
+	if d := seconds("CLOSE_AFTER"); d > 0 {
+		time.Sleep(d)
+		_ = srv.Close() // close the listener; the process lives on
+	}
+	time.Sleep(24 * time.Hour)
+}

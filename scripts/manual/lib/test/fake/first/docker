@@ -1,0 +1,83 @@
+#!/bin/bash
+# A fake docker: fixed answers, and a record of the arguments. FK is the folder
+# of the scene. Containers live in $FK/ct ("<id> <name> <key>" per line).
+# The scripts must name the context ("fake"); a call without it is noted in $FK/unpinned.
+[[ "$FK" =~ ^(/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6})/fk$ ]] && w=${BASH_REMATCH[1]} && [ -d "$FK" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
+for f in log unpinned ct ct.tmp info.seq info.tmp context.seq context.tmp; do [ ! -L "$FK/$f" ] || { echo "fake: a link in the state folder" >&2; exit 99; }; done
+if [ "$1" = --context ]; then
+  [ "$2" = fake ] || { echo "fake: another context" >&2; exit 98; }
+  shift 2
+else
+  echo "$*" >> "$FK/unpinned"
+fi
+echo "docker $*" >> "$FK/log"
+cmd=$1; shift
+case "$cmd" in
+context)
+  if [ -s "$FK/context.seq" ]; then
+    head -n 1 "$FK/context.seq"
+    tail -n +2 "$FK/context.seq" > "$FK/context.tmp"; mv "$FK/context.tmp" "$FK/context.seq"
+  else
+    cat "$FK/context" 2> /dev/null || echo fake
+  fi ;;
+info)
+  [ ! -e "$FK/info.fail" ] || { echo "fake: info fails" >&2; exit 1; }
+  if [ -s "$FK/info.seq" ]; then
+    head -n 1 "$FK/info.seq"
+    tail -n +2 "$FK/info.seq" > "$FK/info.tmp"; mv "$FK/info.tmp" "$FK/info.seq"
+  else
+    cat "$FK/id"
+  fi ;;
+run)
+  cid=; name=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --cidfile) cid=$2; shift ;;
+    --name) name=$2; shift ;;
+    esac
+    shift
+  done
+  [ ! -e "$FK/run.fail" ] || exit 125
+  # the one path that it writes to must be in the folder of the scene
+  if [ -n "$cid" ]; then
+    d=$(cd "$(dirname "$cid")" && pwd -P) && [ "$d" = "$(dirname "$cid")" ] && case "$d/" in "$w"/*) [ ! -L "$cid" ] ;; *) false ;; esac || { echo "fake: a file outside of the scene" >&2; exit 99; }
+  fi
+  new=$(printf '%064x' "$$")
+  [ -z "$cid" ] || printf '%s' "$new" > "$cid"
+  echo "$new $name -" >> "$FK/ct"
+  [ ! -e "$FK/run.sig" ] || kill -KILL "$$"
+  ;;
+rm)
+  [ ! -e "$FK/rm.keep" ] || { echo "fake: rm fails" >&2; exit 1; }
+  [ -e "$FK/ct" ] || exit 0
+  grep -v "^$2 " "$FK/ct" > "$FK/ct.tmp"; mv "$FK/ct.tmp" "$FK/ct" ;;
+ps)
+  [ ! -e "$FK/ps.fail" ] || { echo "fake: ps fails" >&2; exit 1; }
+  f=; fmt=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --filter) f=$2; shift ;;
+    --format) fmt=$2; shift ;;
+    esac
+    shift
+  done
+  [ -e "$FK/ct" ] || exit 0
+  while read -r id name key; do
+    case "$f" in
+    id=*) [ "$id" = "${f#id=}" ] || continue ;;
+    name=*) case "$name" in *"${f#name=}"*) ;; *) continue ;; esac ;;
+    label=mcp-repo-relay.key=*) [ "$key" = "${f#label=mcp-repo-relay.key=}" ] || continue ;;
+    *) continue ;;
+    esac
+    case "$fmt" in
+    '{{.ID}}') echo "$id" ;;
+    '{{.State}}') echo running ;;
+    '{{.Names}}') echo "$name" ;;
+    '{{.Label "mcp-repo-relay.key"}} {{.Names}}') echo "$key $name" ;;
+    *) echo "$id $name" ;;
+    esac
+  done < "$FK/ct" ;;
+port) cat "$FK/port" ;;
+kill|stop) : ;;
+*) echo "fake: unknown $cmd" >&2; exit 64 ;;
+esac
