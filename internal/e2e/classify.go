@@ -20,8 +20,10 @@ const (
 	// a permission can fix. Only a group with one of these is run again with
 	// more permissions.
 	OutcomePermission403
-	// OutcomeUnfixable403 is the permission 403 of a call that no permission
-	// of a fine-grained PAT fixes (get_check_runs).
+	// OutcomeUnfixable403 is the refusal, for a missing permission, of a call
+	// that no permission of a fine-grained PAT is known to fix: the 403 of
+	// get_check_runs, and the refusal of GraphQL to make a pull request a
+	// draft (row 15), which shows no HTTP status.
 	OutcomeUnfixable403
 	// OutcomeUnexpected is every other failure: no answer, a JSON-RPC error,
 	// a tool error that is not of the fixed form, a 403 of a rate limit or of
@@ -116,7 +118,8 @@ func validStatus(n int) bool { return n == StatusNone || (n >= 100 && n <= 599) 
 
 // classify returns the class and the HTTP status of the answer to a call of
 // step s. err is the error of the Caller (no answer). The status is read only
-// from a tool error of the fixed form (answers.go).
+// from a tool error of the fixed form, or of the same form with field errors
+// (answers.go).
 func classify(s StepID, r Reply, err error) (Outcome, int) {
 	info := s.info()
 	switch {
@@ -135,6 +138,12 @@ func classify(s StepID, r Reply, err error) (Outcome, int) {
 		}
 		te, ok := readToolError(r.Text)
 		if !ok {
+			if info.unfixableGraphQL != "" && r.Text == graphQLRefusal(info.unfixableGraphQL) {
+				return OutcomeUnfixable403, StatusNone
+			}
+			if status, ok := readFieldErrors(r.Text); ok {
+				return OutcomeUnexpected, status
+			}
 			return OutcomeUnexpected, StatusNone
 		}
 		switch {
@@ -161,11 +170,27 @@ type RowResult struct {
 	Purpose Purpose
 	Outcome Outcome
 	// Reason is why a call was not made, and Failure why the answer of one
-	// that was made is an unexpected failure (README §10, D102).
-	Reason   NotRunReason
-	Failure  AnswerFailure
-	Status   int
+	// that was made is an unexpected failure, or a refusal of GraphQL that no
+	// permission is known to fix (README §10, D102, D104).
+	Reason  NotRunReason
+	Failure AnswerFailure
+	Status  int
+	// Duration is the time of the call; for row 10, the time from its first
+	// request to its last answer.
 	Duration time.Duration
+	// Repeats are the requests that the row sent besides the one that Outcome
+	// is of (row 10; for a row that is not run, all that it sent). The count of
+	// the calls has them.
+	Repeats int
+}
+
+// ReasonWord returns the fixed words of the reason column of summary.tsv: the
+// reason of a call that was not made, or the words of its Failure.
+func (r RowResult) ReasonWord() string {
+	if r.Outcome == OutcomeUnexpected || r.Outcome == OutcomeUnfixable403 {
+		return r.Failure.String()
+	}
+	return r.Reason.String()
 }
 
 // tracker keeps the results of the calls of a run, in order, and tells

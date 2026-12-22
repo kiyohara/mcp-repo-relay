@@ -365,7 +365,7 @@ func TestSearchIssueByMarkerNeedsBoth(t *testing.T) {
 			}
 			return h.fake.ok(map[string]any{"total_count": 1, "incomplete_results": false, "items": []map[string]any{{"number": tt.number, "title": tt.title}}}), nil, true
 		}
-		if o, err := h.s.SearchIssueByMarker(context.Background(), v); o != tt.want || err != nil {
+		if o, err := h.s.SearchIssueByMarker(context.Background(), v, h.clock.pause); o != tt.want || err != nil {
 			t.Errorf("%s: %v, %v; want %v", tt.name, o, err, tt.want)
 		}
 	}

@@ -153,6 +153,9 @@ type fakeGitHub struct {
 	// override, when set, may answer a call instead of the fake: it returns
 	// handled=true to use its answer. It runs without f.mu held.
 	override func(c fakeCall) (r e2e.Reply, err error, handled bool)
+	// searchLag is the number of searches of issues that do not show the
+	// issues with the phrase of the query, as a search index that is behind.
+	searchLag int
 }
 
 func newFake() *fakeGitHub {
@@ -425,15 +428,23 @@ func (f *fakeGitHub) answer(c fakeCall) e2e.Reply {
 		// The search of issues is a semantic one: after the hits of the
 		// phrase it shows the other issues too.
 		all, others := []map[string]any{}, []map[string]any{}
+		behind := false
 		for _, it := range f.sorted(k) {
 			hit := map[string]any{"number": it.number, "title": it.title}
 			switch {
 			case !qualified || len(phrase) != 2:
 			case strings.Contains(it.title, phrase[1]):
+				if k == e2e.KindIssue && f.searchLag > 0 {
+					behind = true
+					continue
+				}
 				all = append(all, hit)
 			case k == e2e.KindIssue:
 				others = append(others, hit)
 			}
+		}
+		if behind {
+			f.searchLag--
 		}
 		all = append(all, others...)
 		res := map[string]any{"total_count": len(all), "incomplete_results": false, "items": page(c.args, all)}

@@ -72,7 +72,7 @@ func runAllRows(t *testing.T, h *harness) (*Verified, *Verified) {
 	must("CommentIssue", o, err)
 	o, err = h.s.UpdateIssueBody(ctx, iv)
 	must("UpdateIssueBody", o, err)
-	o, err = h.s.SearchIssueByMarker(ctx, iv)
+	o, err = h.s.SearchIssueByMarker(ctx, iv, h.clock.pause)
 	must("SearchIssueByMarker", o, err)
 
 	pv, err := h.s.CreatePull(ctx)

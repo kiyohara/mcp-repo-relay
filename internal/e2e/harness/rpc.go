@@ -598,16 +598,65 @@ func (c *Client) Initialize(ctx context.Context) error {
 
 // ListTools sends tools/list and returns its result as it came, for
 // [Session.CheckToolList] (which reads it, the nextCursor included). An answer
-// with an error, or without a result, is errRPC.
+// with an error, or without a result, is errRPC, as an rpcAnswer that tells
+// the kind of the error.
 func (c *Client) ListTools(ctx context.Context) ([]byte, error) {
 	e, err := c.roundTrip(ctx, "tools/list", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
 	if e.hasError || !e.hasResult {
-		return nil, errRPC
+		return nil, &rpcAnswer{relayFailure(e)}
 	}
 	return append([]byte(nil), e.result...), nil
+}
+
+// rpcAnswer is errRPC with the kind of the error in fixed words. Its text is
+// the one of errRPC.
+type rpcAnswer struct{ failure e2e.ExtraFailure }
+
+func (e *rpcAnswer) Error() string { return errRPC.Error() }
+func (e *rpcAnswer) Unwrap() error { return errRPC }
+
+// relayErrors are the errors that the relay makes itself: the code and the
+// message of each, by its reason (internal/relay errors.go; README §10, D71).
+// The relay does not export them; TestRelayErrors compares them with its
+// source.
+var relayErrors = map[string]e2e.RPCError{
+	"hub_unavailable":     {Code: -32603, Message: "mcp-repo-relay: the hub is not available"},
+	"hub_error":           {Code: -32603, Message: "mcp-repo-relay: the hub could not pass on the request"},
+	"http_error":          {Code: -32603, Message: "mcp-repo-relay: the request failed with an HTTP error"},
+	"response_incomplete": {Code: -32603, Message: "mcp-repo-relay: the response ended before the answer to the request"},
+	"message_too_large":   {Code: -32600, Message: "mcp-repo-relay: the message is larger than the relay accepts"},
+	"session_lost":        {Code: -32603, Message: "mcp-repo-relay: the MCP session was lost; restart the server in the host"},
+	"parse_error":         {Code: -32700, Message: "mcp-repo-relay: the message is not valid JSON"},
+	"invalid_request":     {Code: -32600, Message: "mcp-repo-relay: the message is not a valid JSON-RPC request"},
+}
+
+// relayFailure returns the kind of the error of e, an answer with an error or
+// without a result. An error is one of the relay only when its code and its
+// whole message are those of relayErrors; the code of the hub is read from its
+// data.relay_error, and only a code that package e2e knows is kept. Anything
+// else is "other": nothing that the server chose is returned.
+func relayFailure(e envelope) e2e.ExtraFailure {
+	other := e2e.ExtraAnsweredError("", "")
+	if !e.hasError || e.hasResult {
+		return other
+	}
+	got := rpcErrorOf(e.errObj)
+	for reason, want := range relayErrors {
+		if *got != want {
+			continue
+		}
+		var code string
+		if m, err := objectMembers(e.errObj); err == nil {
+			if data, err := objectMembers(m["data"]); err == nil {
+				_ = jsonString(data["relay_error"], &code)
+			}
+		}
+		return e2e.ExtraAnsweredError(reason, code)
+	}
+	return other
 }
 
 // fixedClientError returns an error of the client for the terminal: its

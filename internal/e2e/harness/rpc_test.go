@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
+	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 )
 
 // relayPipe is the far end of a Client: a fake relay that reads the
@@ -532,6 +536,67 @@ func TestClientInitializeAndListTools(t *testing.T) {
 	go p.write(`{"jsonrpc":"2.0","id":2,"result":{"tools":[],"nextCursor":"n"}}`)
 	if got := string(<-list); got != `{"tools":[],"nextCursor":"n"}` {
 		t.Errorf("ListTools = %s, want the result as it came", got)
+	}
+}
+
+// TestClientListToolsError: the error of tools/list is errRPC and tells, in
+// fixed words, whether it is one that the relay made itself.
+func TestClientListToolsError(t *testing.T) {
+	const hubError = `"code":-32603,"message":"mcp-repo-relay: the hub could not pass on the request"`
+	for _, tt := range []struct{ answer, want string }{
+		{`"error":{` + hubError + `,"data":{"source":"mcp-repo-relay","reason":"hub_error","http_status":502,"relay_error":"upstream_unreachable"}}`, "answered-error:hub_error:upstream_unreachable"},
+		{`"error":{` + hubError + `}`, "answered-error:hub_error"},
+		{`"error":{` + hubError + `,"data":{"relay_error":"` + dummyWord + `"}}`, "answered-error:hub_error"},
+		{`"error":{` + hubError + `,"data":null}`, "answered-error:hub_error"},
+		{`"error":{"code":-32603,"message":"mcp-repo-relay: the hub is not available"}`, "answered-error:hub_unavailable"},
+		{`"error":{"code":-32000,"message":"mcp-repo-relay: the hub is not available"}`, "answered-error:other"},
+		{`"error":{"code":-32603,"message":"` + dummyWord + `","data":{"source":"mcp-repo-relay","reason":"hub_error"}}`, "answered-error:other"},
+		{`"result":{},"error":{` + hubError + `}`, "answered-error:other"},
+		{`"error":null`, "answered-error:other"},
+	} {
+		p := newRelayPipe(t)
+		done := make(chan error, 1)
+		go func() { _, err := p.c.ListTools(context.Background()); done <- err }()
+		p.request()
+		go p.write(`{"jsonrpc":"2.0","id":1,` + tt.answer + `}`)
+		err := <-done
+		if !errors.Is(err, errRPC) || err.Error() != errRPC.Error() || answeredError(err).String() != tt.want {
+			t.Errorf("ListTools with %s = %v (%s), want errRPC (%s)", tt.answer, err, answeredError(err), tt.want)
+		}
+	}
+}
+
+// TestRelayErrors: relayErrors and the words of package e2e are those of the
+// relay and the hub. The relay does not export its own: its source is read.
+func TestRelayErrors(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "relay", "errors.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := regexp.MustCompile(`(?m)^\t(reason[A-Z]\w*)\s+= "([a-z_]+)"$`).FindAllStringSubmatch(string(src), -1)
+	if len(names) != len(relayErrors) {
+		t.Errorf("the relay has %d reasons, want the %d of relayErrors", len(names), len(relayErrors))
+	}
+	for _, n := range names {
+		want, ok := relayErrors[n[2]]
+		m := regexp.MustCompile(`(?m)^\t` + n[1] + `:\s+"([^"]+)",$`).FindStringSubmatch(string(src))
+		if !ok || m == nil || m[1] != want.Message {
+			t.Errorf("the message of %s is not the one of the relay", n[2])
+		}
+		if got := e2e.ExtraAnsweredError(n[2], "").String(); got != "answered-error:"+n[2] {
+			t.Errorf("package e2e does not know the reason %s", n[2])
+		}
+	}
+	for name, code := range map[string]int{"codeParseError": -32700, "codeInvalidRequest": -32600, "codeInternalError": -32603} {
+		if !regexp.MustCompile(`(?m)^\t` + name + `\s+= ` + strconv.Itoa(code) + `$`).Match(src) {
+			t.Errorf("%s of the relay is not %d", name, code)
+		}
+	}
+	for _, c := range []string{hub.CodeNotFound, hub.CodeMethodNotAllowed, hub.CodeUnsupportedEncoding, hub.CodeRequestTooLarge, hub.CodeBadRequest,
+		hub.CodeUpstreamUnreachable, hub.CodeShuttingDown, hub.CodeUpstreamExited, hub.CodeUpstreamNotVerified} {
+		if got := e2e.ExtraAnsweredError("hub_error", c).String(); got != "answered-error:hub_error:"+c {
+			t.Errorf("package e2e does not know the code %s", c)
+		}
 	}
 }
 

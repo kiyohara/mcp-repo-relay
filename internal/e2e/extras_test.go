@@ -111,10 +111,10 @@ func TestSkipRestRefuses(t *testing.T) {
 func TestRecordExtra(t *testing.T) {
 	h := newHarness(t)
 	h.start()
-	if err := h.s.RecordExtra(ExtraWaitIdle, ExtraPassed); err != nil {
+	if err := h.s.RecordExtra(ExtraWaitIdle, ExtraPassed, ExtraFailure{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.s.RecordExtra(ExtraKillUpstream, ExtraNotRun); err != nil {
+	if err := h.s.RecordExtra(ExtraKillUpstream, ExtraNotRun, ExtraFailure{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
@@ -127,7 +127,11 @@ func TestRecordExtra(t *testing.T) {
 		{ExtraPauseForPort, ExtraResult(0)},
 		{ExtraPauseForPort, ExtraResult(4)},
 	} {
-		if err := h.s.RecordExtra(tt.e, tt.r); !errors.Is(err, errBadArgs) {
+		var f ExtraFailure
+		if tt.r == ExtraFailed {
+			f = ExtraNoAnswer
+		}
+		if err := h.s.RecordExtra(tt.e, tt.r, f); !errors.Is(err, errBadArgs) {
 			t.Errorf("RecordExtra(%d, %d) = %v, want errBadArgs", tt.e, tt.r, err)
 		}
 	}
@@ -141,7 +145,7 @@ func TestRecordExtra(t *testing.T) {
 	if _, err := h.s.Finish(Versions{}, Counts{}, CleanupDone, EndNormal); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.s.RecordExtra(ExtraPauseForPort, ExtraPassed); !errors.Is(err, errFinished) {
+	if err := h.s.RecordExtra(ExtraPauseForPort, ExtraPassed, ExtraFailure{}); !errors.Is(err, errFinished) {
 		t.Errorf("RecordExtra after Finish = %v, want errFinished", err)
 	}
 	// The next run reads the record with its extra lines (the sweep reads

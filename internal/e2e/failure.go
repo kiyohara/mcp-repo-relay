@@ -18,6 +18,15 @@ const (
 	// failToolError: the answer is a tool error that the row does not expect
 	// (its status, when it could be read, is in http_status).
 	failToolError
+	// failToolValidation: the tool error is the one that the server makes of a
+	// 422 of GitHub (isValidationError). Its text shows no status.
+	failToolValidation
+	// failToolFields: the tool error names the request and its status, with a
+	// list of field errors (readFieldErrors; the status is in http_status).
+	failToolFields
+	// failToolGraphQL: the tool error is the refusal of GraphQL for a missing
+	// permission (isGraphQLRefusal). GraphQL gives no HTTP status for it.
+	failToolGraphQL
 	// failNotRefused: the probe's tool answered instead of being refused.
 	failNotRefused
 	// failNotJSON: the text is not one JSON value, or one that decodeJSON
@@ -47,6 +56,11 @@ var failureWords = map[failureKind]string{
 	failRPCError:   "rpc-error",
 	failToolError:  "tool-error",
 	failNotRefused: "not-refused",
+
+	failToolValidation: "tool-error:validation",
+	failToolFields:     "tool-error:field-errors",
+	failToolGraphQL:    "tool-error:graphql-permission",
+
 	failNotJSON:    "not-json",
 	failNotObject:  "not-object",
 	failNotArray:   "not-array",
@@ -114,18 +128,33 @@ func failureOf(err error) AnswerFailure {
 	return AnswerFailure{kind: failUnreadable}
 }
 
-// replyFailure returns why classify took the reply r (or no answer, err) for
-// an unexpected failure.
-func replyFailure(r Reply, err error) AnswerFailure {
+// replyFailure returns why classify did not take the reply r (or no answer,
+// err) to a call of step.
+func replyFailure(step StepID, r Reply, err error) AnswerFailure {
 	switch {
 	case err != nil:
 		return AnswerFailure{kind: failNoAnswer}
 	case r.RPCError != nil:
 		return AnswerFailure{kind: failRPCError}
 	case r.IsError:
-		return AnswerFailure{kind: failToolError}
+		return AnswerFailure{kind: toolFailure(step, r.Text)}
 	}
 	return AnswerFailure{kind: failNotRefused}
+}
+
+// toolFailure returns the kind of the tool error text of a call of step. A
+// text of none of the known forms is failToolError.
+func toolFailure(step StepID, text string) failureKind {
+	if _, ok := readFieldErrors(text); ok {
+		return failToolFields
+	}
+	switch {
+	case isGraphQLRefusal(step.Tool(), text):
+		return failToolGraphQL
+	case isValidationError(text):
+		return failToolValidation
+	}
+	return failToolError
 }
 
 // match returns nil when ok, and a failNoMatch otherwise.

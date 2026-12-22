@@ -925,7 +925,7 @@ M2 の relay のうち、自動テストで見られないもの（設計メモ 
 | 47 | 本物の `git` で、key が期待どおりか（worktree、サブフォルダ、submodule、symlink の root） | それぞれのフォルダを cwd にして、`--root` なしで relay を起動する（host から、または端末から。host から起動するときは、本物の host をユーザーが起動する）。できた state dir の key と、hub の数を見る | key は `git rev-parse --show-toplevel` が返すフォルダ（symlink を解いた realpath）で決まる。サブフォルダは repo root と同じ key、worktree は別の key（README §6.4）。submodule と symlink の root は、結果を記録する | |
 | 48 | macOS の大文字と小文字を区別しないファイルシステムで、`--root` の書き方で key が分かれるか | 同じフォルダを、大文字と小文字だけが違う2つの `--root` で指定して、relay を起動する | 別の key、別の hub になるかを記録する（別の key なら hub が2つになる。壊れはしない。設計メモの §16 の「key のゆれ」）。直すかは、結果を見て決める | |
 | 49 | Command Line Tools のない Mac で、relay が `/usr/bin/git` を呼んだときに何が起きるか | 本物の host は、ユーザーが起動する（`[secrets]` のない config でも要る）。GUI から起動した host（狭い PATH）から、`--root` なしで relay を起動する | 結果を記録する（Command Line Tools の案内のダイアログが出うる。推測。設計メモの §16）。`--root` を書けば、relay は `git` を呼ばない | |
-| 50 | 運転中に upstream が終わった後、tool を使ったときに承認が出て、成功する（D64） | **M4 の手順（2026-12-16。手順の変更）: S1 の `scripts/manual/e2e/run.sh` の `--kill-upstream`（§7.2 の 5、§8.3 の 3）で行う。** ハーネスが、ユーザーのシェルと hub の環境の `docker context show` を照らし、hub の記録のコンテナ（id、名前と key の label で、ちょうど1つ）を `docker kill` し、relay A から `tools/list` を送る（この `tools/list` には期限がない）。承認がもう1回出る見込み【推測】。合格: `--kill-upstream: tools/list after the kill: answered (<ms> ms)` の全体の形（`answered with an error (<ms> ms)` は不合格）と `--kill-upstream: a new hub runs ...` の行と、`run.txt` の `extra kill-upstream passed`（§8.8）。実際に見たダイアログの数は、合否と別に書く。`respawns` は、承認の数の問いに答える前に、state のフォルダのファイルで読む（§8.3 の 3。`ps` には出ない）。追加の段は、§8.3 の 3 の条件がそろったときだけ走る。走らなければ `extra kill-upstream not-run` で、#50 は未実施。`respawns` は「1件増える」と言い切らない（右の「期待する結果」） | tool を呼んだときに承認が出て、承認すると成功する（その relay が残っていて、起動し直しの条件（README §6.3）を通ったとき）。今回が1件として `respawns` に記録される（窓の外の古い行は書き直しで落ちるので、行の数がちょうど1つ増えるとは限らない） | |
+| 50 | 運転中に upstream が終わった後、tool を使ったときに承認が出て、成功する（D64） | **M4 の手順（2026-12-16。手順の変更）: S1 の `scripts/manual/e2e/run.sh` の `--kill-upstream`（§7.2 の 5、§8.3 の 3）で行う。** ハーネスが、ユーザーのシェルと hub の環境の `docker context show` を照らし、hub の記録のコンテナ（id、名前と key の label で、ちょうど1つ）を `docker kill` し、kill の前の hub が終わるのを約 10 秒まで待ってから、relay A から `tools/list` を送る（終わらなければ、送らずに不合格。この `tools/list` には期限がない）。承認がもう1回出る見込み【推測】。合格: `--kill-upstream: tools/list after the kill: answered (<ms> ms)` の全体の形（`answered with an error (<誤りの種類>) (<ms> ms)` は不合格）と `--kill-upstream: a new hub runs ...` の行と、`run.txt` の `extra kill-upstream passed`（§8.8）。実際に見たダイアログの数は、合否と別に書く。`respawns` は、承認の数の問いに答える前に、state のフォルダのファイルで読む（§8.3 の 3。`ps` には出ない）。追加の段は、§8.3 の 3 の条件がそろったときだけ走る。走らなければ `extra kill-upstream not-run` で、#50 は未実施。`respawns` は「1件増える」と言い切らない（右の「期待する結果」） | tool を呼んだときに承認が出て、承認すると成功する（その relay が残っていて、起動し直しの条件（README §6.3）を通ったとき）。今回が1件として `respawns` に記録される（窓の外の古い行は書き直しで落ちるので、行の数がちょうど1つ増えるとは限らない） | |
 | 51 | 起動し直しの上限（state dir ごと（同じ state home の中の key ごと）に 10 分に 3 回）の窓の長さと回数が、本物の upstream（github-mcp-server）の落ち方に合うか | **E2E で集める分は本物の `op` を呼ぶので、先に確認し、ユーザーが在席しているときに行う。日々の利用の分は、利用者がふだん使った後に、すでにある `hub.log` と `respawns` を読むだけで、この確認のために relay や `op` を動かさない。** M4 の E2E と日々の利用で、`hub.log`（hub が終わった理由）と `respawns` を集める | 窓の長さと回数を直すかを決める（D64 の限定。README §6.3） | |
 | 52 | github-mcp-server が idle の接続を閉じる瞬間に要求が重なって、502（`upstream_unreachable`）が実際に起きるか（D66） | **M4 の手順（2026-12-16。手順の変更）: S1 の `scripts/manual/e2e/run.sh` の `--wait-idle`（§7.2 の 5、§8.3 の 3）で行う。** 追加の段は、§8.3 の 3 の条件がそろったときだけ走る。走らなければ `run.txt` に `extra wait-idle not-run` で、#52 は未実施（§8.8）。github-mcp-server v2.3.0 の HTTP server は `IdleTimeout` と `ReadTimeout` が 0（idle の接続を切らない）見込み（設計メモ §3.7。外の要約だけによる【推測】）で、hub の 90 秒が先に閉じる。ハーネスは、read だけの呼び出しの後に 100 秒あけ、`tools/list` を1回送る。合格: `--wait-idle: tools/list after the wait: answered (<ms> ms)` の全体の形（502 などは `answered with an error (<ms> ms)` になり、不合格）と、`run.txt` の `extra wait-idle passed`。分かるのは、hub が閉じた後の新しい接続の試しが通ることまでで、idle の切断と要求が重なる競合は確かめない（設計メモ §6.5） | 結果を記録する。起きるなら、送り直すか、hub の設定を見直すかを決める（D66 で採らなかった案） | |
 
@@ -1497,7 +1497,7 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 | # | 用意するもの | どの回 | 手順と、確かめ方 |
 |---|---|---|---|
 | U1 | #53〜#56（§6）を行い、結果をオーケストレーターに渡す | S1 の前 | §6 の手順のまま（本物の `op`、Docker の upstream、host は使わない）。道具の関数の出力が期待と違えば、関数の名前と、違った所を知らせる（K10。#57 で使う前に、オーケストレーターが関数を直す）。**S1 の前提。これが済み、直しが main に入るまで、S1 の #57、#58、#29〜#31 を始めない**（`killhub` の照らしと `cleanup` を、本物の docker の hub で初めて試すことになるため） |
-| U2 | E2E 用の PAT（fine-grained） | S1 | Repository access は `kiyohara/mcp-repo-relay-e2e` だけ。権限は README §14.4 の推奨（Metadata: Read、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read。Contents: No access）。有効期限は 30〜90 日。値は 1Password の item だけに置く（ほかの場所に貼らない） |
+| U2 | E2E 用の PAT（fine-grained） | S1 | Repository access は `kiyohara/mcp-repo-relay-e2e` だけ。権限は README §14.4 の推奨（Metadata: Read、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read、Contents: Read）。有効期限は 30〜90 日。値は 1Password の item だけに置く（ほかの場所に貼らない） |
 | U3 | 参照のファイル | S1（#57〜#59 の定義にも使う） | E2E 用の PAT の item の `op://` の参照を、1行だけ書いたファイル。**このリポジトリの作業ツリーの外**（ほかの worktree と、別の clone の中にも置かない。ハーネスが見るのは、`run.sh` を実行する作業ツリーの中でないことだけ）。**いまあるファイルを使わず、新しい、自分だけのフォルダに作る:** `RF=$(mktemp -d "$HOME/mrr-ref.XXXXXX") && (umask 077; set -C; : > "$RF/ref") && ls -l "$RF/ref"`（`mktemp -d` は 0700 で作る。`set -C` は、もうあるファイルに書かない。`ls` の行が出なければ止める）。`<参照のファイル>` は `$RF/ref` の絶対パス。端末のエディタで開いて、参照を貼る（参照をコマンドラインに打たない）。確かめ: `ls -l <参照のファイル>` の mode が `-rw-------`（`-r--------` も通る）で、持ち主が自分。`wc -l < <参照のファイル>` が `0` か `1`（終わりの改行は1つまで。`internal/e2e/reffile.go`）。中身を画面に出さない |
 | U4 | 照合用の 1Password の項目 | S1（§1）、S3（#45、#46 の (b)） | §1 の「準備」のとおり。**欄を2つ**（`token` = `github_pat_dummy` と、#12 で使う `token2` = `github_pat_dummy2`）。本物の PAT の項目は使わない。S3 が終わるまで消さない |
 | U5 | image | S1、S2 | 【本物のコンテナ】ではない（pull だけ）。`docker pull ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6` と `docker pull golang:1.26.11`（どちらも合意済み。README §5.2）。`scripts/dev-doctor.sh` で、github-mcp-server の image が手元にあると出る。E2E は何も pull しない。ハーネスは `DOCKER_*` の変数なしの、HOME の Docker の設定（context）で image を探すので、`DOCKER_*` を使っている端末で pull したときは、変数を外した端末で `docker context show` と `docker image inspect <image>` を見る（§8.0 の 3） |
@@ -1596,7 +1596,7 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 - **実行するのはユーザー本人だけ**（J2）。エージェントは実行しない。
 - **コマンドは、どれも、作業する checkout の root（`scripts/` のあるフォルダ）で、`scripts/manual/e2e/run.sh` と打つ。** `run.sh` だけでは、zsh の PATH にないので動かない（下の文で `run.sh` と書くのは、このスクリプトの名前）。
 - **端末から実行し、出力をファイルや pipe に向けない。** `run.sh` は、`--help`（`-h`）を除き、stdin、stdout、stderr の3つが全部端末でなければ、何もビルドせずに 1 で終わる（`run it from a terminal: stdout is not one (do not redirect or pipe it)` など）。server の答えと、relay と 1Password の診断が、端末にだけ出るようにするため。
-- `run.sh` を実行すると、何をするかの一覧（`This run:`。渡したフラグで行が変わる。§8.2 の終わりの表）を出して `y` を待つ。`y` の後は、【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】（`--resolve-only` と `--help` を除く。`--shapes-only` は E2E リポジトリを読むだけで、書かない）。送る token は、参照のファイルの E2E 用の PAT だけ。PR を merge しない（表の 1a が、いま無いと確かめた番号の PR の merge を1回だけ試し、断られることを見る）。`main` と `e2e-fixture` は変えない（PAT に Contents の権限がない）。
+- `run.sh` を実行すると、何をするかの一覧（`This run:`。渡したフラグで行が変わる。§8.2 の終わりの表）を出して `y` を待つ。`y` の後は、【本物の op】【E2E への write】【本物のコンテナ】【外向きを止めない】（`--resolve-only` と `--help` を除く。`--shapes-only` は E2E リポジトリを読むだけで、書かない）。送る token は、参照のファイルの E2E 用の PAT だけ。PR を merge しない（表の 1a が、いま無いと確かめた番号の PR の merge を1回だけ試し、断られることを見る）。`main` と `e2e-fixture` は変えない（PAT に Contents: write がない）。
 - **run が始まるたびに、新しい一時の state home と、新しい hub が立つ。** 始まらない起動（`--resolve-only`、`--help`、`y` のほかの答え、始める前の検査で断られたもの）のほかは、起動ごとに承認のダイアログが1回出る見込み（`--kill-upstream` では、もう1回。relay A が終わったか、relay A との接続が使えなくなって、回収のために新しい relay を起動したときも、出うる）【推測。何回出るかは、S1 で測るものの1つ】。
 - **書き込みを出しうる全部のモード**（全体、`--only`、`--sweep-only`、`--sweep-run`、`--settle`、`--settle-none`）で、先に、表の 1、1a と、2〜5 の読みだけの段（形の段）を通す。通らなければ、決着も掃き出しも組も行わずに止まる（何も書かない）。「通る」は、1 と 1a が合格し、全部の要求に答えがあり、2〜5 の読みに想定外の失敗（`unexpected`。形が合わないものを含む）がないこと。権限で断られた読み（403）、読むものがなくて行わなかった読み、artifact の download への答え（どんな答えでも）は、write を止めない（記録には残る）。
 - 起動のたびに（`--help` と、フラグや端末の検査で断られたときを除く）、`dev` コンテナで、tag つきの vet と lint、darwin のテスト用バイナリ（`bin/e2e/harness.test`）と `bin/mcp-repo-relay` のビルドを行う（数分かかりうる【推測】）。
@@ -1677,11 +1677,11 @@ PR #91 の本文の「Where the first real run may break」による。どれも
    - **追加の段が走る条件**（`internal/e2e/harness/extras.go` の `ExtrasAllowed`）: 門（1、1a）が通り、run が止まらず（形の段、決着、掃き出し、同一性の確かめで止まらない）、中断も、答えのない要求もなく、未回収がない。そうでなければ、追加の段を頼んだ run では `the extra stage does not run: the run did not pass, stopped, was interrupted, got no answer to a request, or left an item unrecovered` が出て、頼んだ段は全部 `not-run` と記録される。組の行の `permission-403` や `unexpected` は、それだけでは追加の段を止めない（コードを読んだだけで、実際の run では見ていない）。追加の段が `not-run` になったときに、#32、#50、#52 をどの run で測り直すか（`--only` の run に追加の段のフラグを付けるか、全体の run をもう1回行うか）は、まだ決まっていない。そのときは、オーケストレーターに伝える。
    - 追加の段（作ったものの回収の後、hub の後片づけの前。この順）:
      - `--pause-for-port: the upstream container is <名前>. In another terminal, run` の後、2つ目の端末で、出た2つのコマンド（`docker port <名前> 8082/tcp`、`lsof -nP -iTCP:<that port> -sTCP:LISTEN`。`<that port>` は、1つ目で出た port に置き換える）を実行し、COMMAND、PID と、USER の種類（`self` = 自分、`root`、`other` = ほか。**ユーザー名は書かない**）を §3 の #32 の 4 の行に書く。`Press Enter when done:` で Enter。`--pause-for-port: the container of the hub could not be read; not run` が出たら、することはない（待たずに次の段へ進む）。#32 の 4 に「測れなかった」と、この固定の行を書き、オーケストレーターに伝える。
-     - `--wait-idle: no request for 100 s (#52)` の後、100 秒待つ。**#52 の合格は、`--wait-idle: tools/list after the wait: answered (<ms> ms)` の全体の形（`answered` のすぐ後に、時間の括弧）と、記録の `extra wait-idle passed` の両方。** `answered with an error (<ms> ms)` と `no answer (...)` は不合格で、その固定の語を #52 の実測の欄に書く。この `tools/list` の期限は 120 秒で、1回目の Ctrl-C でもやめる。中断でなく、答えがなければ、続く `--kill-upstream` は何も kill せずに `--kill-upstream: not run: a request of the extra stage before it got no answer` で `not-run` になる（#50 は未実施）。
-     - `--kill-upstream: killed <ID>` と、続く `--kill-upstream: approve the 1Password prompt now (the relay starts the hub again; no deadline, Ctrl-C gives it up)` の2行の後、承認する（この後の `tools/list` には期限がない。承認が出ずに固まったら Ctrl-C）。**#50 の合格は、`--kill-upstream: tools/list after the kill: answered (<ms> ms)` の全体の形、`--kill-upstream: a new hub runs (see the files respawns and hub.log in the state folder <パス>, on your screen only, before you answer the next question: the cleanup may remove the folder)`（パスを読めなければ、`<パス>` の所が `of the hub` になる。そのときは、始めに控えた一時のフォルダの中を見る。次の箇条）、記録の `extra kill-upstream passed` の3つがそろうこと。** 実際に承認のダイアログがもう1回出たかは、ハーネスには分からないので、別に、自分で見たとおりに書く（出た / 出なかった。出なくても、#50 の結果の語は変えない）。`not run: ...` の行（docker の context が違う、hub とコンテナが読めない、id と名前と key の label が全部合うコンテナがちょうど1つでない）なら、#50 は未実施で、その固定の語を書く。`docker kill did not end with 0 (or within its deadline)`、`the hub is the same as before the kill`、`the hub after the kill is not one hub of the key: ...` なら、その行を書く。`docker kill did not end within 1m0s. It was not stopped: it may still be running, and may still take effect later` も出ていれば、その kill は後から効くことがある（#50 は数えない。行を渡す。§8.7）。
+     - `--wait-idle: no request for 100 s (#52)` の後、100 秒待つ。**#52 の合格は、`--wait-idle: tools/list after the wait: answered (<ms> ms)` の全体の形（`answered` のすぐ後に、時間の括弧）と、記録の `extra wait-idle passed` の両方。** `answered with an error (<誤りの種類>) (<ms> ms)` と `no answer (...)` は不合格で、その固定の語を #52 の実測の欄に書く。この `tools/list` の期限は 120 秒で、1回目の Ctrl-C でもやめる。中断でなく、答えがなければ、続く `--kill-upstream` は何も kill せずに `--kill-upstream: not run: a request of the extra stage before it got no answer` で `not-run` になる（#50 は未実施）。
+     - `--kill-upstream: killed <ID>`、`--kill-upstream: the hub ended (<ms> ms after the kill)`、`--kill-upstream: approve the 1Password prompt now (the relay starts the hub again; no deadline, Ctrl-C gives it up)` の3行の後、承認する（この後の `tools/list` には期限がない。承認が出ずに固まったら Ctrl-C）。**#50 の合格は、`--kill-upstream: tools/list after the kill: answered (<ms> ms)` の全体の形、`--kill-upstream: a new hub runs (see the files respawns and hub.log in the state folder <パス>, on your screen only, before you answer the next question: the cleanup may remove the folder)`（パスを読めなければ、`<パス>` の所が `of the hub` になる。そのときは、始めに控えた一時のフォルダの中を見る。次の箇条）、記録の `extra kill-upstream passed` の3つがそろうこと。** 実際に承認のダイアログがもう1回出たかは、ハーネスには分からないので、別に、自分で見たとおりに書く（出た / 出なかった。出なくても、#50 の結果の語は変えない）。`not run: ...` の行（docker の context が違う、hub とコンテナが読めない、id と名前と key の label が全部合うコンテナがちょうど1つでない）なら、#50 は未実施で、その固定の語を書く。`docker kill did not end with 0 (or within its deadline)`、`the hub did not end within 10s of the kill of its upstream: tools/list was not sent`（hub が終わらない。何も送っていない）、`the hub is the same as before the kill`、`the hub after the kill is not one hub of the key: ...` なら、その行を書く。`docker kill did not end within 1m0s. It was not stopped: it may still be running, and may still take effect later` も出ていれば、その kill は後から効くことがある（#50 は数えない。行を渡す。§8.7）。
      - **`respawns`（起動し直しの記録）を読む時:** 承認の数の問い（次の箇条の `How many ...`）が待っている間に、答える**前**に、2つ目の端末で読む（答えると、後片づけがフォルダを消す）。`mcp-repo-relay ps` に、この欄はない。`wc -l <state のフォルダ>/respawns`（`<state のフォルダ>` は、上の `a new hub runs ...` の行のパス。行が出ないか、パスがなければ、この run の始めに控えた一時のフォルダの `s/mcp-repo-relay/` の下の、ただ1つのフォルダ。1行が、起動し直し1回の時刻）。ファイルがなければ「なし」と書く。行の数を #51 の材料として控える（「1件増える」とは言い切らない）。#50 の合格の条件には入れない。
      - 追加の段の途中の Ctrl-C（1回目）: 後の段は `--<段>: not run: the run was interrupted` で `not-run` になり、何も kill しない（この行は、「前の追加の段に答えがない」の行より先に決まる）。いまの段の結果は、取り消しが届いた所で決まる（誤りの答えの後でも `not-run` になることがある。kill の直後なら `--kill-upstream: interrupted after the kill: tools/list was not sent`）。run は `FAIL: interrupted` で終わる。
-     - 3つの段の結果は、記録の `run.txt` に `extra <pause-for-port|wait-idle|kill-upstream> <passed|failed|not-run>` の行で残る（判定は変えない）。#32 の持ち主（`lsof` の COMMAND、PID、USER の種類）は、ユーザーが自分で書く。
+     - 3つの段の結果は、記録の `run.txt` に `extra <pause-for-port|wait-idle|kill-upstream> <passed|failed|not-run>` の行で残る（`failed` には、理由の語が続く。§8.8。判定は変えない）。#32 の持ち主（`lsof` の COMMAND、PID、USER の種類）は、ユーザーが自分で書く。
    - 終わりに `How many 1Password approval dialogs did you see in this run? Type the number and Enter:` が出たら、先に上の `respawns` を読み、その後に、この run で見たダイアログの数を、見たとおりに打つ（見込みは 2【推測】。回収のために新しい relay を起動したら（`relay A has ended, or gives no answer any more; a new relay is started for the recovery (approve the 1Password prompt if one opens)`。§8.7）、もう1回ありうる）。Ctrl-C の後は、この問いは出ない（数は「分からない」になる）。
    - 結果: ふつうの終わりでは、`verdict: <語> (record: <記録のフォルダ>)`、0 でないときは `FAIL: <語>` の行、`e2e-run: the test binary ended with <n>`。読み方は §8.4。
 
@@ -1715,18 +1715,20 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 | `aborted` | relay が起動しなかった、relay A、B、C が1つの hub を使っていなかった、または、ハーネスが run の終わりの前に抜けた（`the harness leaves before the end of the run: ...`）。`hubs-not-one`、`interrupted`、`verdict-<語>` も一緒に出る（判定は `success` にならない）。その前に write を済ませていることがある（`the run ended before its recovery` は、回収を確かめていないものがある、という行。開いたままだとは限らない） |
 
 - **`verdict:` も `FAIL:` も出ない、0 でない終了がある:** 始める前の断り（`e2e-run: ...` か `e2e: ...` の固定の文が出て終わる）と、強制終了（§8.7 の 3）。どちらかを自分で決めずに、§8.6.2 の「`verdict:` の行がなければ」のとおりに渡す。
-- `unfixable-403`（Checks の `get_check_runs` など。足せる権限がない）と `not-run`（行わなかった）は、それだけでは run を失敗にしない。完了には数えない（J12）。
+- `unfixable-403`（足せる権限がない）と `not-run`（行わなかった）は、それだけでは run を失敗にしない。完了には数えない（J12）。`unfixable-403` は2つ: Checks の `get_check_runs`（HTTP の欄が 403、理由の欄が `-`）と、行 15 の、PR を draft にするほう（HTTP の欄が `none`、理由の欄が `tool-error:graphql-permission`）。`count unfixable-403` は、その合計。後のほうが出たら、行 15 の「戻す」が `ok` でも、draft の切り替えが通った証拠にはならない（変わっていなければ、tool は何も呼ばない）。
+- 行の理由の欄（`summary.tsv` の最後の欄）の語は、設計メモ §3.10 の後の注（README §10 の D102、D104）。
+- 行 10（作った issue の検索）は、検索に出るまで、10 秒おきに最大 8 回送る。行は1つで、時間は待ちを含む。
 - 記録の `swept` は「回収のために引き取った」という意味で、GitHub を変えたとは限らない。`recovered` は、その番号の、その時点での最新の結果。
 
 ### 8.5 権限の 403 のとき（設計メモ §3.8、J7、J12）
 
 1. **止めて、渡す**（§8.6）。403 の行ごとの、行の番号、tool、メソッド、分類、HTTP の3桁は、オーケストレーターが、渡された名前の記録の `summary.tsv` で読む。
-2. オーケストレーターが、**足す権限**を返す（1つ目の指示。run は、まだ始めない）。足すのは、その 403 に要る権限だけ（たとえば Contents: Read）。Contents: write、Actions: write、Administration、Secrets、Workflows は足さない（README §14.4）。
+2. オーケストレーターが、**足す権限**を返す（1つ目の指示。run は、まだ始めない）。足すのは、その 403 に要る権限だけ。Contents: write、Actions: write、Administration、Secrets、Workflows は足さない（README §14.4）。
 3. **PAT の権限を変えるのは、ユーザー**（GitHub の画面の、fine-grained の token の編集の Repository permissions）。指示された権限だけを変え、変えたことを渡して、止まる。権限を変えても token の値は変わらない見込み【推測】。変わったら、1Password の item を直してから渡す。
 4. **次に走らせるものは、別の指示（2つ目）を待つ。** 指示された run だけを行う（新しい hub と承認。先に門と形の段が走る）。**その run も成功でなければ、また §8.6 に戻る**（止めて、渡す。続けて権限を変えない、もう一度走らせない）。
 5. **終わりに、足した権限を外すか、推奨に入れるかを決める。** 403 だった行を完了に数えてよいのは、J12 の (q1) のとおり、**広げた権限での run が成功し、かつ、その権限を推奨に入れると決めたとき**だけ（入れるのは、P7 で README §14.4 と雛形の注記に）。外すなら、その行は「権限の 403 のまま」と書き、完了に数えない。**やり直した run で、同じ要求がもう出なかった行は、「確かめていない」と数える**（回収の途中の 403 など）。権限を変えたまま S1 を終えない。
 
-`unexpected` と `unfixable-403` の行では、権限を変えない（PAT を広げる根拠にならない）。
+`unexpected` と `unfixable-403` の行では、権限を変えない（PAT を広げる根拠にならない）。GitHub は、足りない権限を、403 でなく 422 で返すことがある（`unexpected` の `tool-error:validation` になる）が、この決まりは同じ。2026-12-22 に Contents: Read を足したのは、ユーザーの決定で、そのときに限る（README §10 の D103）。
 
 ### 8.6 成功でない run の後（止めて、渡す）
 
@@ -1811,6 +1813,26 @@ E2E リポジトリに issue や PR が開いたまま残っても、急がな�
 
 **「何も残っていない」は、端末に行が出なかったことでは決めない。** S1 の終わりに、オーケストレーターが、記録の全部（`bin/e2e-records/` の全部のフォルダ）から、次の3つが、どれも空であることを確かめ、ユーザーに知らせる: 残っている番号、番号の分からない未解決の作成、遅れて効くかもしれない write の見直し。空でなければ、S1 は終わっていない（§8.6.1 のまま、指示を待つ）。
 
+#### 8.6.5 記録を、run の前に読んで確かめる（オーケストレーター）
+
+次の run の掃き出しは、`bin/e2e-records/` の記録を全部読み、読めない記録が1つでもあれば止まる。ユーザーに run を頼む前に、ハーネスの読み手で、同じ記録を読んでおく。**読むだけ**（GitHub、`op`、Docker に触らず、記録も変えない）。`scripts/test-darwin.sh` を、stub の `op` を PATH の先頭に置いて実行する:
+
+```sh
+env MCP_RELAY_E2E_RECORDS_DIR=<記録のフォルダの絶対パス> scripts/test-darwin.sh ./internal/e2e -- -test.v -test.run '^TestRecordsFolder$'
+```
+
+`records: ` の行が結果（環境変数がなければ skip。`SKIP` は、確かめていないということ）:
+
+| 語 | 意味 |
+|---|---|
+| `folders <n>`、`records <n>` | フォルダの数と、そのうち `run.txt` のあるものの数 |
+| `readable all` | 全部読めた |
+| `unsettled-creation <issue か pr> <印>` | 番号のない、未解決の作成。印の検索が、ちょうど1件でなければ、掃き出しは止まる（§8.6.1） |
+| `not-recovered <issue か pr> <番号>` | 回収を確かめていない番号。次の掃き出しが引き取る |
+| `not-ended <印>` | 終わりの行のない run。その印のものが開いていれば、掃き出しは止まる |
+| `stops the sweep: <語>` | **掃き出しを必ず止めるもの**（テストは FAIL）: `records-unreadable folder <名前の順の番号>`、`marker-reused <印>`、`marker-mismatch`、`kind-mismatch`、`number-mismatch` と番号 |
+| `nothing in the records alone stops the sweep` | 記録だけから分かる、止めるものはない（GitHub の側の状態は、見ていない） |
+
 ### 8.7 異常な終わりで残るもの
 
 1. **1回目の Ctrl-C:** `interrupted: the run stops its calls, recovers what it made and stops the hub (Ctrl-C again ends at once, leaving them)` が出る（出るのは、記録のフォルダを作った後。その前の Ctrl-C は、その場で run を終わらせる）。ハーネスは、次の操作を始めずに、回収と後片づけへ進む。**もう始まっていた操作は、最後まで進み、その中で呼び出しをさらに送ることがある**（作成の後の確かめとラベル、掃き出しの残りの close）。答えを待つ問い（承認の数など）は、この後は出ない。期限のない待ち（relay の起動の `initialize` と、`--kill-upstream` の後の `tools/list`。どちらも承認の待ち）も、これで抜ける（例外は 2）。後片づけの間に押しても、後片づけは最後まで進み、run は `FAIL: interrupted` で終わる。
@@ -1862,7 +1884,7 @@ dcnt '<出た key>'
 
 - 記録は、作業する checkout の `bin/e2e-records/<UTC の時刻>/` の `run.txt` と `summary.tsv`（`bin/` は gitignore 済み）。どちらも、ハーネスが許した欄（固定の語、数、時間、番号、run の印、版の文字列）だけでできている（設計メモ §3.10）。**ユーザーが渡すのは、記録のフォルダの名前だけ。** 中身は、オーケストレーターが、checkout の中で読む（`summary.tsv` の表と、`run.txt` の版、数、合否、時間を、PR やコメントに書くのも、オーケストレーター）。`run.txt` の最後の行が `end` でも、記録が全部書けた証拠にはならない（`FAIL: record-not-whole` を見る。§8.4）。
 - 端末の行から渡すもの、渡さないものは、§8.6.2。
-- `run.txt` には、追加の段の結果 `extra <pause-for-port|wait-idle|kill-upstream> <passed|failed|not-run>`（頼んだ段ごとに1行。走らなかった段は `not-run`）と、`note <identity-not-checked|paging-not-checked|write-may-apply-late>` の行も入る。#50 と #52 の実測の欄には、この `extra` の行の結果（オーケストレーターが読んで知らせる）と、端末の固定の行（`answered (<ms> ms)` など）を書く。
+- `run.txt` には、追加の段の結果 `extra <pause-for-port|wait-idle|kill-upstream> <passed|failed|not-run>`（頼んだ段ごとに1行。走らなかった段は `not-run`。`failed` のときは、4つ目の欄に理由の語: `kill-failed`、`hub-not-ended`、`no-answer`、`answered-error:<種類>`、`same-hub`、`not-one-hub`。2026-12-22 までの記録には、この欄がない）と、`note <identity-not-checked|paging-not-checked|write-may-apply-late>` の行も入る。#50 と #52 の実測の欄には、この `extra` の行の結果（オーケストレーターが読んで知らせる）と、端末の固定の行（`answered (<ms> ms)` など）を書く。
 - 記録のファイルに入らないもの（端末にだけ出る）: #32 の port の持ち主（`lsof` の COMMAND、PID と、USER の種類 `self`、`root`、`other`。ユーザー名は書かない。ユーザーが §3 の #32 の 4 の行に書く）、`not run: ...` の理由の語、`respawns` の行の数（読んだ時 = 承認の数の問いの間、と一緒に書く。§8.3 の 3）。
 
 ## 9. slapex での試し（S3。設計メモ §7.2、J4）
