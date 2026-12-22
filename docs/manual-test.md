@@ -1,5 +1,7 @@
 # 手動で確かめる項目
 
+**回の進め方は [runbooks/](runbooks/README.md) を見る。この文書は、項目ごとの詳しい資料**（2026-12-22）。
+
 自動テストでは確かめられないことの手順書（README §12 の M4、§15）。確かめたら、結果の欄を埋め、必要なら代役や README を直す。
 
 **本物の `op` を呼ぶ手順は、ユーザーの確認を得てから、ユーザーが在席しているときに行う（CLAUDE.md）。** 承認ダイアログが出る。
@@ -23,6 +25,8 @@ MCP host（Claude Code、Codex、Cursor）が stdio の MCP server をどう起�
 op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `op` の出力形式、メッセージ、終了コードを想定で作ってある。hub の `op` provider とそのテストは、この想定に乗っている。本物と違っていたら、スクリプト（`internal/testutil/opmock/testdata/bin/op`）、定数（`opmock.Msg*`）、テスト、test-doubles.md の §1.3 を直す。
 
 **この節は、S1 で行う（§7.2 の 3）。この節の行は、どれも【本物の op】。** 実測の欄に本物の文を写すときは、文をそのまま写して参照を伏せるのでなく、文の形（`[ERROR] YYYY/MM/DD HH:MM:SS <メッセージ>`）とメッセージの決まった部分の型を読み取り、placeholder（`op://<vault>/<item>/<field>`、`<vault>`）を入れた例の文を作って書く（設計メモ §5.2）。照合用の項目の vault と item の名前も、実測の欄、PR、コメントに書かない（下の例の名前は、例のまま）。
+
+**注（2026-12-22。README §10 の D100）: 要点だけを、`scripts/manual/opcheck/run.zsh` で行う**（ユーザーが起動する。スクリプトが判定し、`bin/manual-results/opcheck-<UTC の時刻>/` に、決まった欄だけの結果を残す）。行うのは #1〜#5、#7、#8、#10。下の表の「行わない（2026-12-22）」の行は、今回は行わない。照合用の項目の欄は `token` の1つでよい（`token2` は #12 だけのもの）。下の「準備」と手順は、手で行うときの資料として残す。
 
 ### 準備
 
@@ -81,14 +85,14 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 3 | 版の表示 | `op --version` | 版の番号だけの1行（例: `2.42.0`） | |
 | 4 | 失敗時の形式 | 5〜9 のどれか | stdout は空。stderr は `[ERROR] YYYY/MM/DD HH:MM:SS <メッセージ>` の1行。終了コード 1 | |
 | 5 | 承認を拒否（`denied`） | `op read "$REF"` のダイアログを閉じる（キャンセルする） | `authorization prompt dismissed, please try again`、終了コード 1 | |
-| 6 | 承認が時間切れ（`timeout`） | `op read "$REF"` のダイアログを放置する。時間切れまでの秒数も記録する | `authorization timeout`、終了コード 1 | |
+| 6 | 承認が時間切れ（`timeout`） | `op read "$REF"` のダイアログを放置する。時間切れまでの秒数も記録する | `authorization timeout`、終了コード 1 | 行わない（2026-12-22） |
 | 7 | 存在しない項目（`not_found`） | `op read "op://Private/no-such-item-xyz/token"` | `could not read secret 'op://Private/no-such-item-xyz/token': "no-such-item-xyz" isn't an item in the "Private" vault`、終了コード 1 | |
 | 8 | 存在しない vault、存在しない field | `op read "op://NoSuchVaultXyz/item/token"`、`op read "${REF%/*}/no-such-field"` | モックは 7 と同じ形のメッセージしか出さない。本物の文言を記録し、hub が読み分ける必要があるかを決める | |
-| 9 | アプリが lock されている、届かない（`locked`） | (a) 1Password アプリを lock して `op read "$REF"`（unlock を求められたら閉じる）。(b) アプリを終了して実行。(c) 設定の「1Password CLI と連携」を切って実行（確認後に戻す） | `connecting to desktop app: read: connection reset, make sure the CLI is correctly installed and Settings > Developer > Integrate with 1Password CLI is enabled in the 1Password app`、終了コード 1。**根拠が弱い想定。** (a)〜(c) で文言が違うはずなので、それぞれ記録する | |
+| 9 | アプリが lock されている、届かない（`locked`） | (a) 1Password アプリを lock して `op read "$REF"`（unlock を求められたら閉じる）。(b) アプリを終了して実行。(c) 設定の「1Password CLI と連携」を切って実行（確認後に戻す） | `connecting to desktop app: read: connection reset, make sure the CLI is correctly installed and Settings > Developer > Integrate with 1Password CLI is enabled in the 1Password app`、終了コード 1。**根拠が弱い想定。** (a)〜(c) で文言が違うはずなので、それぞれ記録する | 行わない（2026-12-22） |
 | 10 | 参照の形式が不正 | `op read "Private/item/token"`、`op read "op://Private/item"` | `could not read secret '<参照>': invalid secret reference '<参照>': secret references should match op://<vault>/<item>[/<section>]/<field>`、終了コード 1。承認ダイアログは出ない | |
-| 10a | 雛形の placeholder の参照（2026-12-16 に足した。設計メモ §15、J11 の (b)） | `op read 'op://<VAULT>/<ITEM>/<FIELD>'`（`init github` が書く雛形の文字列をそのまま。単引用符で囲む）。上の「出力の取り方」の形で実行し、**承認のダイアログが、断られる前に出たか**を書き留める | モックは何も想定していない。ダイアログが出ずに断られるなら、J11 の (b) は (i)（そのまま）。ダイアログが出てから断られるなら (iv)（hub が、雛形と完全に同じ文字列の参照だけを、`op` を呼ぶ前に断る）が候補になる。決めるのはユーザー | |
-| 11 | 承認待ちの間に kill | `op read "$REF" >"$OC/out" 2>"$OC/err" &` を打ち、続けて `kidnote op`（自分が起動した子の PID、実行ファイル、開始の時刻を控える。`noted: ...` が出なければ、もう一度打つ。それでも出なければ、signal を送らない）。ダイアログが出ている間に `kidsig TERM`、続けて `wait "$KP"; echo "exit=$?"`。別の回で、`kidsig KILL` で同じことをする。**`kidsig` は、控えた子が、まだ同じ子で動いているときだけ送る。`not sent: ...` なら、signal を送らずに、出た行を書き留める**（`pkill op` などの、名前で選ぶ形を使わない。1Password のほかの `op` を止めうる） | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | |
-| 12 | 複数の参照を続けて読む | 別々の参照（`$REF` と `$REF2`）で `op read` を2回続けて実行する。同じシェルから: `op read "$REF" >/dev/null; op read "$REF2" >/dev/null`。次に、別々のプロセスから: `REF="$REF" sh -c 'op read "$REF" >/dev/null; echo "exit=$?"'` と `REF2="$REF2" sh -c 'op read "$REF2" >/dev/null; echo "exit=$?"'` | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | |
+| 10a | 雛形の placeholder の参照（2026-12-16 に足した。設計メモ §15、J11 の (b)） | `op read 'op://<VAULT>/<ITEM>/<FIELD>'`（`init github` が書く雛形の文字列をそのまま。単引用符で囲む）。上の「出力の取り方」の形で実行し、**承認のダイアログが、断られる前に出たか**を書き留める | モックは何も想定していない。ダイアログが出ずに断られるなら、J11 の (b) は (i)（そのまま）。ダイアログが出てから断られるなら (iv)（hub が、雛形と完全に同じ文字列の参照だけを、`op` を呼ぶ前に断る）が候補になる。決めるのはユーザー | 行わない（2026-12-22） |
+| 11 | 承認待ちの間に kill | `op read "$REF" >"$OC/out" 2>"$OC/err" &` を打ち、続けて `kidnote op`（自分が起動した子の PID、実行ファイル、開始の時刻を控える。`noted: ...` が出なければ、もう一度打つ。それでも出なければ、signal を送らない）。ダイアログが出ている間に `kidsig TERM`、続けて `wait "$KP"; echo "exit=$?"`。別の回で、`kidsig KILL` で同じことをする。**`kidsig` は、控えた子が、まだ同じ子で動いているときだけ送る。`not sent: ...` なら、signal を送らずに、出た行を書き留める**（`pkill op` などの、名前で選ぶ形を使わない。1Password のほかの `op` を止めうる） | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | 行わない（2026-12-22） |
+| 12 | 複数の参照を続けて読む | 別々の参照（`$REF` と `$REF2`）で `op read` を2回続けて実行する。同じシェルから: `op read "$REF" >/dev/null; op read "$REF2" >/dev/null`。次に、別々のプロセスから: `REF="$REF" sh -c 'op read "$REF" >/dev/null; echo "exit=$?"'` と `REF2="$REF2" sh -c 'op read "$REF2" >/dev/null; echo "exit=$?"'` | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | 行わない（2026-12-22） |
 
 5、6、9 は、先に bizdate の README のトラブルシュート表（README §11-4 と §15 が参照先に挙げている）と突き合わせる。
 
@@ -97,9 +101,9 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | # | 確かめること | 手順 | 実測 |
 |---|---|---|---|
 | 13 | TTY のない常駐プロセスから `op read` を呼んだときに、承認ダイアログが出るか | hub（M1 以降）を detach して起動する。hub がまだなければ、`REF="$REF" OC="$OC" nohup sh -c 'op read "$REF" >/dev/null 2>"$OC/err"; echo "exit=$?" >>"$OC/err"' </dev/null >/dev/null 2>&1 &` で代用する | |
-| 14 | 承認した後、同じ hub からの2回目の `op read` で承認が求められないか。別の hub からではどうか | 13 に続けて実行する | |
-| 15 | `op` が成功したとき（終了コード 0）、自分の process group に補助のプロセスを残すか | hub（または 13 の代用の形）から `op read "$REF"` を承認し、`op` が終わった直後に、その process group の残りを、pgid の列で絞って見る（`ps -axo pid,pgid,stat,comm \| awk -v g=<pgid> '$2 == g'`。引数の列は出さない）。hub は、成功の経路では group を kill しない（README §12 の M4）。残る場合は、hub が出力の読み取りを待つ時間（`KillGrace` + 1 秒）で戻るか、その時間を縮められるかも記録する | |
-| 16 | TTY のない hub から呼んだ `op` が、`/dev/tty` を開こうとして SIGTTIN で止まらないか | 13 と同じ形で起動する。hub は `op` を背景の process group で、stdin を `/dev/null` にして起動する。承認を待つ間に `op` の状態（`ps -o stat`。`T` なら止まっている）を見る。止まると、hub には secret の解決の時間切れに見える | |
+| 14 | 承認した後、同じ hub からの2回目の `op read` で承認が求められないか。別の hub からではどうか | 13 に続けて実行する | 行わない（2026-12-22） |
+| 15 | `op` が成功したとき（終了コード 0）、自分の process group に補助のプロセスを残すか | hub（または 13 の代用の形）から `op read "$REF"` を承認し、`op` が終わった直後に、その process group の残りを、pgid の列で絞って見る（`ps -axo pid,pgid,stat,comm \| awk -v g=<pgid> '$2 == g'`。引数の列は出さない）。hub は、成功の経路では group を kill しない（README §12 の M4）。残る場合は、hub が出力の読み取りを待つ時間（`KillGrace` + 1 秒）で戻るか、その時間を縮められるかも記録する | 行わない（2026-12-22） |
+| 16 | TTY のない hub から呼んだ `op` が、`/dev/tty` を開こうとして SIGTTIN で止まらないか | 13 と同じ形で起動する。hub は `op` を背景の process group で、stdin を `/dev/null` にして起動する。承認を待つ間に `op` の状態（`ps -o stat`。`T` なら止まっている）を見る。止まると、hub には secret の解決の時間切れに見える | 行わない（2026-12-22。止まれば、E2E の起動が時間切れで失敗する） |
 
 M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動する（新しい session の leader で、制御端末を持たない。README §6.2）ようになったので、13 と 16 は、relay が起動した hub で行う（下の §5 の #45 の形で relay を起動すると、hub はこの形で起動される。README §11-4）。`nohup` の代用の形は、hub がなかったときのためのもの。
 
@@ -1469,6 +1473,17 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 
 **この節と §8、§9 の手順は、誰も実行していない下書き（2026-12-16 に書いた。M3 の §6 と同じ扱い）。** 期待する行と終了コードは、設計メモ [design/m4-github-e2e.md](design/m4-github-e2e.md)（§3、§4、§5、§7、§11、§15）と、`scripts/manual/e2e/run.sh` とそのハーネス（`internal/e2e`）の文と照らして書いた（端末の行と `run.sh` の文は、2026-12-22 に、§8 の頭の時点のものと照らし直した）。行う人（ユーザー）が、確かめながら直す。直したところは、オーケストレーターに知らせる。
 
+**注（2026-12-22。README §10 の D99〜D101）: 進め方を変えた。いまの進め方は [runbooks/](runbooks/README.md)。** 下の文は、そのまま資料として残す（「ユーザー本人が行う」「任意」「見込み」の文が下の表と食い違うときは、下の表が正）。
+
+| 項目 | だれが、何で |
+|---|---|
+| #53〜#55 | オーケストレーター。`scripts/manual/pre-s1/run.zsh` |
+| S2 の全部（#17〜#28、#32、#33、#38） | オーケストレーター。`scripts/manual/s2/run.zsh` |
+| #57、#58 の1つ目（動いている hub の `stop` の時間） | オーケストレーター。`scripts/manual/leftover/run.zsh`（token なしの形） |
+| §1 の #1〜#5、#7、#8、#10 | ユーザー。`scripts/manual/opcheck/run.zsh`（[runbooks/s1.md](runbooks/s1.md)） |
+| E2E（§8）と #13、#50、#52 | ユーザー。`scripts/manual/e2e/s1.sh`（同上。§8 の `run.sh` を、`--shapes-only`、続けて `--wait-idle --kill-upstream` で呼ぶだけなので、§8 はそのまま生きている） |
+| 今回は行わない | #6、#9、#10a、#11、#12、#14、#15（§1）。#16 の `ps`、`--pause-for-port`（#32 の 4）、`respawns` の数（E2E の途中の、2つ目の端末での手作業）。#29〜#31、#56、#58 の2つ目（任意の項目） |
+
 - **この版で行うのは、S1 と S2 だけ。S3 は、この版では行わない**（S3 の前に、もう一度直して、レビューを受ける。2026-12-22）。
 - 回は3つ。S1（1Password と E2E）と S2（Docker の前提）は、ユーザーが Mac の前にいるときに行う。S3（host とユーザーの確かめ）は、ユーザーだけが行い、何回かに分けてよい。**どの項目も、ちょうど1つの回に入れる**（任意の項目も。行わなければ、その行に「行わなかった」と書き、ほかの回に回さない。設計メモ §11）。
 - 順: S2 は、いつ行ってもよい（この手順書が main に入った後）。S1 は、P1、P2a、P2b（PR #91。main に入った）とこの手順書が main に入った後。S3 は S1 の後。
@@ -1476,6 +1491,8 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 - 結果は、各番号の行の実測の欄に、ユーザーが直接書くか、記録をオーケストレーターに渡す。どちらでも、次は書かない: 参照（`op://` の実際の文字列）、vault と item の名前、ホームのパス、ユーザー名（プロセスの持ち主は `self`、`root`、`other` のどれかで書く）、tool の答えの本文、生の `hub.log` と端末の出力（参照や `op` の文が出うる）。**手順が思ったとおりにいかなかったときも同じ:** 渡すのは、止まった段、終了コード、この手順書に書いてある固定の行と語のどれが出たか、だけ。E2E リポジトリの名前と、issue と PR の番号は書いてよい（設計メモ §3.10）。
 
 ### 7.1 回の前に用意するもの（ユーザー）
+
+**注（2026-12-22）:** ユーザーが用意するのは U2、U3、U4 だけ（[runbooks/s1.md](runbooks/s1.md) の 1）。U3 は `scripts/manual/e2e/make-ref-file.sh` が作る。U4 の欄は `token` の1つ。U1（#56 を除く）と U5〜U7 はオーケストレーターが行う。U8 は S3 のもの。端末は1つでよい。
 
 | # | 用意するもの | どの回 | 手順と、確かめ方 |
 |---|---|---|---|
@@ -1491,6 +1508,8 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 オーケストレーターが、S1 の前に行うこと: github-mcp-server v2.3.x の patch が出ていないかを確かめる（J9。security の修正でなければ v2.3.0 のまま）。
 
 ### 7.2 S1: 1Password と E2E（見込み 2.5〜3 時間【推測】。任意の項目を除く）
+
+**注（2026-12-22）:** 下の「行うこと」のうち、2 と 3 は `scripts/manual/opcheck/run.zsh`、4 と 5 は `scripts/manual/e2e/s1.sh` の1回の起動にまとめた（5 の `--pause-for-port` は付けない）。1（`--resolve-only`）は別に行わない（どの起動も、パスを見せて `y` を待つ）。7 の #57 と #58 の1つ目は、token なしの形でオーケストレーターが行う。#58 の2つ目と 8 は行わない。6 と 9、§8.6 の「止めて、渡す」は、そのまま。見込みは 30〜40 分、ダイアログは 5 回（うち1回はキャンセル）【推測】。
 
 見込みの内訳（2026-12-16 に数え直した。どれも推測）: `run.sh` は起動ごとに、`dev` コンテナでの vet、lint、ビルド（数分）を行う。`--resolve-only`（下の 1）はそこで終わり、ほかの起動は、`y` の後に、1、1a、形の段（2〜5 の読み）を行う。S1 の起動は、少なくとも3回（下の 1、4、5）で、403 や掃き出しがあれば増える。5 は、追加の段（`--wait-idle` の 100 秒、`--pause-for-port` の別の端末での確かめ、`--kill-upstream` の承認）を含む。3 の §1 は 30〜45 分、7 の #57、#58 は 20〜30 分。
 
@@ -1514,6 +1533,8 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 - **失敗したときの戻し方:** `run.sh` は、**止めて、渡す**（§8.6。GitHub の上でも、残った hub やフォルダにも、何もせずに、指示を待つ。異常な終わりは §8.7。最初の本物の run で起きそうなことは §8.0）。#57、#58、#29〜#31 は、§6 の「docker の upstream を使った後の、片づけの前提」（通るまで `$D` を消さない）。PAT の権限を変えたまま終わらない。
 
 ### 7.3 S2: Docker の前提（見込み 1〜1.5 時間【推測。測っていない】。`op` なし、E2E リポジトリなし）
+
+**注（2026-12-22）:** S2 の全部を、オーケストレーターが `scripts/manual/s2/run.zsh` で行う（secret も GitHub も使わないため）。ユーザーの作業はない。下の「行うこと」と「失敗したときの戻し方」の決まりは、スクリプトにもそのまま当たる。
 
 - **前提:** この手順書が main に入っている。§7.1 の U5、U6。
 - **行うこと:** §2 の #17〜#28。§3 の #32、#33（Docker Desktop の列だけ。Linux の列は測らない。J8）。§3 の「#38 の手順（S2）」。どれも【本物のコンテナ】。
