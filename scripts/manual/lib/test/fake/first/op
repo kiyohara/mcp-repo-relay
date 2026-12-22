@@ -1,0 +1,4 @@
+#!/bin/bash
+# A fake op: it records the call and fails. No scene should reach it.
+echo "op $*" >> "$FK/oplog"
+exit 1

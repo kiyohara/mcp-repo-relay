@@ -1,0 +1,11 @@
+#!/bin/bash
+# Stands in for scripts/dev.sh in the scenes: "builds" the file after -o.
+while [ $# -gt 0 ]; do
+  if [ "$1" = -o ]; then
+    case "$2" in /*) f=$2 ;; *) f=$PWD/$2 ;; esac
+    echo played > "$f"
+    exit
+  fi
+  shift
+done
+exit 1

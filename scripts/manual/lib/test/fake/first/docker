@@ -1,0 +1,62 @@
+#!/bin/bash
+# A fake docker: fixed answers, and a record of the arguments. FK is the folder
+# of the scene. Containers live in $FK/ct ("<id> <name> <key>" per line).
+[[ "$FK" =~ ^/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6}/fk$ ]] && [ -d "$FK" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
+echo "docker $*" >> "$FK/log"
+cmd=$1; shift
+case "$cmd" in
+info)
+  [ ! -e "$FK/info.fail" ] || { echo "fake: info fails" >&2; exit 1; }
+  if [ -s "$FK/info.seq" ]; then
+    head -n 1 "$FK/info.seq"
+    tail -n +2 "$FK/info.seq" > "$FK/info.tmp"; mv "$FK/info.tmp" "$FK/info.seq"
+  else
+    cat "$FK/id"
+  fi ;;
+run)
+  cid=; name=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --cidfile) cid=$2; shift ;;
+    --name) name=$2; shift ;;
+    esac
+    shift
+  done
+  [ ! -e "$FK/run.fail" ] || exit 125
+  new=$(printf '%064x' "$$")
+  [ -z "$cid" ] || printf '%s' "$new" > "$cid"
+  echo "$new $name -" >> "$FK/ct"
+  [ ! -e "$FK/run.sig" ] || kill -KILL "$$"
+  ;;
+rm)
+  [ ! -e "$FK/rm.keep" ] || { echo "fake: rm fails" >&2; exit 1; }
+  [ -e "$FK/ct" ] || exit 0
+  grep -v "^$2 " "$FK/ct" > "$FK/ct.tmp"; mv "$FK/ct.tmp" "$FK/ct" ;;
+ps)
+  [ ! -e "$FK/ps.fail" ] || { echo "fake: ps fails" >&2; exit 1; }
+  f=; fmt=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --filter) f=$2; shift ;;
+    --format) fmt=$2; shift ;;
+    esac
+    shift
+  done
+  [ -e "$FK/ct" ] || exit 0
+  while read -r id name key; do
+    case "$f" in
+    id=*) [ "$id" = "${f#id=}" ] || continue ;;
+    name=*) case "$name" in *"${f#name=}"*) ;; *) continue ;; esac ;;
+    label=mcp-repo-relay.key=*) [ "$key" = "${f#label=mcp-repo-relay.key=}" ] || continue ;;
+    *) continue ;;
+    esac
+    case "$fmt" in
+    '{{.ID}}') echo "$id" ;;
+    '{{.State}}') echo running ;;
+    *) echo "$id $name" ;;
+    esac
+  done < "$FK/ct" ;;
+port) cat "$FK/port" ;;
+kill|stop) : ;;
+*) echo "fake: unknown $cmd" >&2; exit 64 ;;
+esac
