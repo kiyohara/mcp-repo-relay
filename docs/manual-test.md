@@ -161,17 +161,19 @@ M2 の後（2026-12-07）: relay が hub を `setsid` で切り離して起動�
   samed() { local d; d=$(docker info --format '{{.ID}}') && [ -n "$S2D" ] && [ "$d" = "$S2D" ] || { echo "not the docker daemon of the start, or it cannot be asked" >&2; return 1; }; }
   # the folder $1 is the one that was made here ($2 = the device and inode noted then)
   samef() { [ -n "$2" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -f '%d:%i' "$1")" = "$2" ] || { echo "not the folder made here: $1" >&2; return 1; }; }
-  # remove the container whose id is in the file $1; forget the id only after the same daemon says that it is gone
+  # remove the container whose id is in the file $3.cid of the folder $1 ($2 = the folder's device and inode); the file is
+  # read only in the folder made here, and the id is forgotten only after the same daemon says that the container is gone
   cidrm() {
-    local id left
-    samed || { echo "NOT REMOVED: $1 is kept"; return 1; }
-    id=$(cidof "$1") || { echo "UNRESOLVED: remove nothing by name; tell it"; return 1; }
+    local id left f="$1/$3.cid"
+    samef "$1" "$2" || { echo "NOT REMOVED: the ids in this folder are not used; tell it"; return 1; }
+    samed || { echo "NOT REMOVED: $f is kept"; return 1; }
+    id=$(cidof "$f") || { echo "UNRESOLVED: remove nothing by name; tell it"; return 1; }
     docker rm -f "$id"
-    samed && left=$(docker ps -a --no-trunc --filter "id=$id" --format '{{.ID}}') || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed; $1 is kept"; return 1; }
-    [ -z "$left" ] || { echo "STILL THERE: $1 is kept"; return 1; }
-    rm -f "$1" && echo "gone: $1"
+    samed && left=$(docker ps -a --no-trunc --filter "id=$id" --format '{{.ID}}') || { echo "NOT CONFIRMED: the daemon changed, or docker ps failed; $f is kept"; return 1; }
+    [ -z "$left" ] || { echo "STILL THERE: $f is kept"; return 1; }
+    rm -f "$f" && echo "gone: $f"
   }
-  s2rm() { cidrm "$S2/$1.cid"; }
+  s2rm() { cidrm "$S2" "$S2I" "$1"; }
   # the folder $1 is the one made here ($2 = its device and inode), it holds no .cid file, and no container has the name part $3
   nothingleft() {
     local n; local -a f
@@ -224,7 +226,7 @@ samed && ID=$(cidof "$S2/25.cid") && docker stop -t 1 "$ID" && samed && docker p
 ```sh
 # 26: one try; use a new number for each try (26a, 26b, ...) and change the length of the sleep a little
 N=26a
-samed && docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1.26.11 sleep 3 && ID=$(cidof "$S2/$N.cid") && samed && { sleep 2.5; docker stop -t 1 "$ID"; echo "stop exit=$?"; docker rm -f "$ID"; echo "rm exit=$?"; }
+samed && docker run -d --rm --pull never --name "$S2N-$N" --cidfile "$S2/$N.cid" golang:1.26.11 sleep 3 && ID=$(cidof "$S2/$N.cid") && sleep 2.5 && samed && { docker stop -t 1 "$ID"; echo "stop exit=$?"; } && samed && { docker rm -f "$ID"; echo "rm exit=$?"; }
 ```
 
 1回ごとに `s2rm "$N"`。
@@ -389,7 +391,7 @@ samef "$WORK" "$WI" && samed && rm -f "$WORK/server" && docker run --rm --pull n
   golang:1.26.11 go build -o /src/server /src/server.go && [ -s "$WORK/server" ]; echo "exit=$?"
 ```
 
-`exit=0` でなければ、#32 と #33 へ進まない。どちらのときも、下の道具を貼った後に `portrm build` を打つ（やり直すのは、`gone: ...` が出た後だけ）。
+`exit=0` でなければ、#32 と #33 へ進まない。**`not the folder made here: ...` が出たら、build は試していない。`portrm build` を打たずに（そのフォルダの `.cid` を信じない）、フォルダに触らずに知らせる。** それ以外は、`exit=0` でもそうでなくても、下の道具を貼った後に `portrm build` を打つ（やり直すのは、`gone: ...` が出た後だけ）。
 
 host の側の道具を、シェルの関数として定義する（どの端末でも使うので、端末ごとに貼る）。bind は、Go の既定と同じく `SO_REUSEADDR` を立てて、`127.0.0.1:<port>` に行う（調査メモの相手と同じ形）。2つ目の引数に `rp` を渡すと、`SO_REUSEPORT` も立てる。Docker の側の listener が `SO_REUSEPORT` を立てていれば、同じ uid の相手は、その隣に並んで bind できる（macOS では、後に bind した側が接続をすべて取った。調査メモ §5.1.2 の表）。そのときは「Docker が port を持っている」ことが、同じユーザーの相手への守りにならない。
 
@@ -404,10 +406,10 @@ hold_port() { /usr/bin/perl -MSocket -e 'socket(my $s, PF_INET, SOCK_STREAM, 0) 
 timed() { /usr/bin/perl -MTime::HiRes=time -e 'my $r = system(@ARGV); my ($t, $s, $e) = (time, $?, $!); if ($r == -1) { print "not started: $e\n"; exit 1 } printf "%s end=%.6f\n", (($s & 127) ? "signal=" . ($s & 127) : "exit=" . ($s >> 8)), $t' "$@"; }
 # print the time, then run a command
 stamped() { /usr/bin/perl -MTime::HiRes=time -e 'printf "sent=%.6f\n", time; exec @ARGV or die "exec: $!\n"' "$@"; }
-# the full id of the container that this session made last ($1 = port, port2 or build)
-portid() { cidof "$WORK/$1.cid"; }
+# the full id of the container that this session made last ($1 = port, port2 or build); read only in the folder made here
+portid() { samef "$WORK" "$WI" && cidof "$WORK/$1.cid"; }
 # remove that container, by its id; the .cid file goes only after the daemon says that it is gone
-portrm() { cidrm "$WORK/$1.cid"; }
+portrm() { cidrm "$WORK" "$WI" "$1"; }
 # start the server container, attached; the arguments are -e NAME=value
 portrun() { [ ! -e "$WORK/port.cid" ] || { echo "run portrm port first"; return 1; }; samed || return 1; timed docker run --rm --pull never --cidfile "$WORK/port.cid" --name "mrr-port-$PN" -p 127.0.0.1::8080 -v "$WORK":/src:ro "$@" golang:1.26.11 /src/server; }
 # wait for the host port of that container (up to 60 s), try both binds at once, set P; takes exactly one binding, to 127.0.0.1
@@ -557,26 +559,32 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 
 コンテナは、作ったときに `--cidfile` が書いた ID だけで扱う（決まりは §2 の「止める、消す相手は、…」と同じ。§2 の「S2 の道具」の2つ目の塊を、どの端末にも貼る）。**`docker run` が失敗したら、そこで止まり、5 で片づける。**
 
-1. リポジトリのフォルダで、linux 向けの relay を作り（静的なバイナリ）、image の設定を見る。下のブロックと 4 は Apple silicon の Mac の形。Intel の Mac では、`arm64` を全部 `amd64` に替える（`GOARCH=` と、`bin/linux-arm64` の全部）。
+1. リポジトリのフォルダで、image の設定を見る。
 
    ```sh
    G=ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6
-   rm -f bin/linux-arm64/mcp-repo-relay && scripts/dev.sh env GOOS=linux GOARCH=arm64 go build -o bin/linux-arm64/mcp-repo-relay ./cmd/mcp-repo-relay && [ -s bin/linux-arm64/mcp-repo-relay ] && samed && docker image inspect --format '{{json .Config.Entrypoint}} user={{json .Config.User}} {{.Os}}/{{.Architecture}}' "$G"; echo "exit=$?"
+   samed && docker image inspect --format '{{json .Config.Entrypoint}} user={{json .Config.User}} {{.Os}}/{{.Architecture}}' "$G"; echo "exit=$?"
    ```
 
-   **`exit=0` でなければ、ここで止める**（relay の build か、image の確かめが失敗している。前の回のバイナリは、先に消してある）。見込み（確かめていない。設計メモ §4.3、§16.3）: `["/server/github-mcp-server"] user="" linux/arm64`。違えば、出た値を書き留め、`/server/github-mcp-server` のパスが違うなら、ここで止める。
-2. 作業用のフォルダを作る（`bin/` の下。§3 と同じく、`-v` で渡すため）。
+   **`exit=0` でなければ、ここで止める。** 見込み（確かめていない。設計メモ §4.3、§16.3）: `["/server/github-mcp-server"] user="" linux/arm64`。違えば、出た値を書き留め、`/server/github-mcp-server` のパスが違うなら、ここで止める。
+2. 作業用のフォルダを作り（`bin/` の下。§3 と同じく、`-v` で渡すため）、その中に、linux 向けの relay と、exec の定義を置く。
 
    ```sh
    mkdir -p bin && X=$(mktemp -d "$PWD/bin/m4-exec.XXXXXX") && XI=$(stat -f '%d:%i' "$X") && XN=$(/usr/bin/openssl rand -hex 6) && mkdir "$X/conf" && echo "X=$X XI=$XI XN=$XN"
    xid() { cidof "$X/$1.cid"; }
-   xrm() { cidrm "$X/$1.cid"; }
+   xrm() { cidrm "$X" "$XI" "$1"; }
    ```
 
-   **`X=... XI=... XN=...` が出たときだけ、** 次の塊で exec の定義を書く。`definition: written` が出なければ止める。
+   **`X=... XI=... XN=...` が出たときだけ、** 次の塊で、linux 向けの relay（静的なバイナリ）を、そのフォルダの中に作る（前からあるファイルには触らない）。Apple silicon の Mac の形。Intel の Mac では、`GOARCH=arm64` を `GOARCH=amd64` に替える。**`relay: built` が出なければ、先へ進まず、5 で片づける**（やり直すときは、新しいフォルダから）。
 
    ```sh
-   samef "$X" "$XI" && [ -n "$XN" ] && cat > "$X/conf/github.toml" <<'EOF'
+   samef "$X" "$XI" && [ ! -e "$X/relay" ] && scripts/dev.sh env GOOS=linux GOARCH=arm64 go build -o "bin/${X:t}/relay" ./cmd/mcp-repo-relay && [ -s "$X/relay" ] && echo "relay: built"
+   ```
+
+   続けて、exec の定義を書く。**`definition: written` が出なければ、先へ進まず、5 で片づける。**
+
+   ```sh
+   samef "$X" "$XI" && [ -n "$XN" ] && cat > "$X/conf/github.toml" <<'EOF' && [ -s "$X/conf/github.toml" ] && chmod 600 "$X/conf/github.toml" && echo "definition: written"
    [upstream]
    kind = "exec"
    command = "/server/github-mcp-server"
@@ -590,7 +598,6 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
    "Authorization" = "Bearer ${secrets.GITHUB_TOKEN}"
    "X-MCP-Tools" = "list_pull_requests,search_pull_requests,pull_request_read,create_pull_request,update_pull_request,issue_read,list_issues,search_issues,issue_write,add_issue_comment,add_reply_to_pull_request_comment,pull_request_review_write,add_comment_to_pending_review,actions_get,actions_list,get_job_logs"
    EOF
-   [ -s "$X/conf/github.toml" ] && chmod 600 "$X/conf/github.toml" && echo "definition: written"
    ```
 
 3. **【本物のコンテナ】** 隔離の入れ物を作る。**最後の行が `true none` でなければ、作れていないか、隔離されていない。先へ進まず、5 で片づける。**
@@ -609,7 +616,7 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 4. **【本物のコンテナ】**（外向きは 3 で止めてある） 3 で確かめた、同じ ID の入れ物の namespace に、本物の image を起動し、relay に `initialize`、`notifications/initialized`、`tools/list` を送る（stdin は 60 秒開けておく）。tool は呼ばない。
 
    ```sh
-   samed && { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 60; } | E2E_DUMMY_TOKEN=github_pat_dummyS2 docker run --rm -i --pull never --cidfile "$X/gms.cid" --name "mrr-gms-$XN" --network "container:${I:?}" --tmpfs /tmp --entrypoint /relay -v "$PWD/bin/linux-arm64/mcp-repo-relay":/relay:ro -v "$X/conf":/repo/.config/mcp-repo-relay:ro -e HOME=/tmp -e XDG_STATE_HOME=/tmp/state -e E2E_DUMMY_TOKEN "$G" github --root /repo > "$X/out.jsonl"
+   samef "$X" "$XI" && [ -s "$X/relay" ] && samed && { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual","version":"0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 60; } | E2E_DUMMY_TOKEN=github_pat_dummyS2 docker run --rm -i --pull never --cidfile "$X/gms.cid" --name "mrr-gms-$XN" --network "container:${I:?}" --tmpfs /tmp --entrypoint /relay -v "$X/relay":/relay:ro -v "$X/conf":/repo/.config/mcp-repo-relay:ro -e HOME=/tmp -e XDG_STATE_HOME=/tmp/state -e E2E_DUMMY_TOKEN "$G" github --root /repo > "$X/out.jsonl"
    ```
 
    60 秒の間に、2つ目の端末（`X` に 2 の値を入れ、「S2 の道具」と `xid` の関数を貼った端末）で、hub の行を見る（state home はコンテナの中の tmpfs にあるので、同じ relay のバイナリを `docker exec` で動かして読む）。`--raw` の方は、upstream が外へ出ようとした跡（`dial`、`failed to fetch` など）があるかだけを見る（設計メモ §16.3）。
@@ -1633,7 +1640,7 @@ PR #91 の本文の「Where the first real run may break」による。どれも
 
 1. **パスの下見。** `scripts/manual/e2e/run.sh --resolve-only --op-ref-file <参照のファイル>`
    - 合格: `The run would use (resolved with the PATH that the relay completes; the resolution ran neither):` の後に `op:` と `docker:` の絶対パスが出て、`e2e-run: --resolve-only: the checks, the builds and the resolution ran. The dev container ran`、`with the docker of your PATH; the real op, the upstream container and GitHub were not used.`、`A run shows these paths again and asks.` の3行で終わる（終了コード 0）。2つのパスが、自分の 1Password CLI と Docker の CLI であることを見る（違えば止める）。この結果は後の起動に引き継がれない（どの起動も、もう一度見せて `y` を待つ）。
-   - `op, docker, the reference file or the relay binary did not pass the checks (see above)` で終わったら、その上の固定の行を見て直す。参照のファイルの段なら `the reference file is not usable: <語>` で、語は `open`（ないか、symlink）、`not-regular`、`owner`、`mode`（0600 か 0400 でない）、`resolve`、`inside-worktree`、`read`、`not-one-line`、`form`（`op://` の参照の形でない）のどれか（`internal/e2e/reffile.go`）。
+   - `op, docker, the reference file or the relay binary did not pass the checks (see above)` で終わったら、**何も変えずに（参照のファイルも、その権限も）止めて、その上の固定の行を渡す（§8.6）。直すのも、やり直すのも、オーケストレーターの指示があってから。** 参照のファイルの段なら `the reference file is not usable: <語>` で、語は `open`（ないか、symlink）、`not-regular`、`owner`、`mode`（0600 か 0400 でない）、`resolve`、`inside-worktree`、`read`、`not-one-line`、`form`（`op://` の参照の形でない）のどれか（`internal/e2e/reffile.go`）。
 2. **【本物の op】【本物のコンテナ】【外向きを止めない】形の照らし（最初の本物の run。何も書かない）。** relay A と hub、本物のコンテナ、E2E のハーネスによる `op` と承認が、ここで初めて動く。E2E リポジトリは読むだけ。`scripts/manual/e2e/run.sh --shapes-only --op-ref-file <参照のファイル>`
    - `y` の後、始めに出る一時のフォルダのパスを、組にして控える（§8.1）。`approve the 1Password prompt now` が出たら承認する。終わりに、見たダイアログの数を聞かれたら、数を打つ。
    - 合格（見込み）: `row 1 (tools/list): passed`、`row 1a (allowlist probe): passed`、`the read-only stage checked: the tool list, the probe, and the forms of rows 2 to 5 (the first page of each list and search)`、`not checked before the first creation: the identity of an item (...), and the next page of a list or a search`、`--shapes-only: the read-only stage passed; the run ends before any write`、`cleanup: the hub is stopped and the temporary folders are removed`、`verdict: success (record: <記録のフォルダ>)`、`e2e-run: the test binary ended with 0`。記録の `run.txt` に `note identity-not-checked` と `note paging-not-checked` の行が入る（形の段が確かめないもの。失敗ではない）。
@@ -1763,7 +1770,7 @@ E2E リポジトリに issue や PR が開いたまま残っても、急がな�
 - 記録の全部で、その番号に、違う印か、違う種類が結びついている（番号ごとに、印と種類は、ちょうど1つ）。
 - 記録の全部で、その印と種類に、違う番号が結びついている（印と種類ごとに、番号は、ちょうど1つ。2 の「番号が記録にない」ときは、どの記録にも番号がないこと。同じ印で、題の印がなくなった2つ目は、画面では見落とすため）。
 - 元の run の記録に、その結果と合う（同じ種類の）作成の予告がない。後の run の `swept` や決着の行だけでは、元の run がその作成を試したことにならない。
-- 食い違う決着がある（別の番号、または「作られなかった」（`--settle-none`）の決着）。
+- 食い違う決着がある（別の番号、または「作られなかった」（`--settle-none`）の決着）か、元の run の記録で、その種類の結果が「作られなかった」（`notcreated` の行）になっている。後の run の `swept` の行が番号を与えていても、断る。
 - 読めない記録が1つでもある（食い違いがないと言えない）。
 
 ユーザーが、GitHub の画面で確かめるもの:
