@@ -107,6 +107,13 @@ type shared struct {
 	// reviewComment is the id of the comment of row 17, read by row 19, for
 	// row 20.
 	reviewComment map[Item]int64
+
+	// recoveryRan is set when RecoverAll has run (SkipRest); extras are the
+	// checks of the extra stage recorded so far (RecordExtra); notes are the
+	// notes recorded so far (RecordNote).
+	recoveryRan bool
+	extras      map[Extra]bool
+	notes       map[Note]bool
 }
 
 // NewSession returns a session that calls through c, keeps its record in j,

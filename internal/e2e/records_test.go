@@ -254,6 +254,17 @@ func TestLoadRecords(t *testing.T) {
 		{"settled\tissue\t" + m.String() + "\t0"},
 		{"settled\tissue\t" + m.String() + "\t05"},
 		{"settled\tissue\t" + m.String() + "\tnothing"},
+		// G-4: an extra line is read as strictly as it is written, and so
+		// is a note line.
+		{"extra\twait-idle"},
+		{"extra\twait-idle\tpassed\tmore"},
+		{"extra\tsleep\tpassed"},
+		{"extra\twait-idle\tmaybe"},
+		{"extra\twait-idle\tpassed", "extra\twait-idle\tfailed"},
+		{"note"},
+		{"note\tidentity-not-checked\tmore"},
+		{"note\tunknown"},
+		{"note\twrite-may-apply-late", "note\twrite-may-apply-late"},
 	} {
 		dir := filepath.Join(t.TempDir(), "records")
 		writeRecord(t, dir, "x", bad...)

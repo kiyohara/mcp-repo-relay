@@ -328,10 +328,10 @@ func TestExportedAPI(t *testing.T) {
 		"Session": {
 			"Actions", "ActionsNotRun", "AddReviewComment", "CheckToolList", "CommentIssue", "CreateIssue",
 			"CreatePendingReview", "CreatePull", "CreateReview", "DeletePendingReview", "Finish",
-			"GetReviewComments", "ListPulls", "ProbeAllowlist", "ReadIssue", "ReadPull", "RecordDir", "Recover",
+			"GetReviewComments", "ListPulls", "ProbeAllowlist", "ReadIssue", "ReadPull", "RecordDir", "RecordExtra", "RecordNote", "Recover",
 			"RecoverAll", "ReplyToReviewComment", "Rows", "SaveMarker", "SearchIssueByMarker",
 			"SearchIssuesNoHit", "SearchPullsNoHit", "SetPullDraft", "SettleCreation", "SettleCreationNone",
-			"SkipGroup", "Stage", "Stop", "Stopped",
+			"SkipGroup", "SkipRest", "Stage", "Stop", "Stopped",
 			"SubmitReview", "Sweep", "Unrecovered", "UpdateIssueBody", "UpdatePullTitleBody", "Via",
 		},
 		"Journal": {"Close", "Dir"},

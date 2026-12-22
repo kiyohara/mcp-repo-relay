@@ -325,6 +325,71 @@ func TestGate(t *testing.T) {
 	if err != nil || !slices.Contains(files, filepath.Join(root, e2eDir, "gate_test.go")) {
 		t.Errorf("the files of %s were not found (%v)", e2eDir, err)
 	}
+	// The harness is a package below e2eDir: the check reads its files (the
+	// walk goes into the folders below; TestGateDetects plants files there),
+	// and its files with the tag are there.
+	tagged, err := filepath.Glob(filepath.Join(root, e2eDir, "harness", "*_e2e_test.go"))
+	if err != nil || len(tagged) == 0 {
+		t.Errorf("the files with the e2e tag of %s/harness were not found (%v)", e2eDir, err)
+	}
+	// Both files of the harness that start processes are there: a run
+	// without one of them would not build, or would not run (Q9).
+	for _, name := range []string{"run_e2e_test.go", "proc_e2e_test.go"} {
+		if !slices.Contains(tagged, filepath.Join(root, e2eDir, "harness", name)) {
+			t.Errorf("%s/harness/%s was not found", e2eDir, name)
+		}
+	}
+	for _, p := range tagged {
+		f, err := readGateFile(p)
+		if err != nil || !requiresTag(f.expr, e2eTag) {
+			t.Errorf("%s: does not require the e2e build tag (%v)", p, err)
+			continue
+		}
+		// The tag is not enough to build it nowhere: with e2e, the file
+		// builds on the targets that run the E2E and its checks.
+		for _, target := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}} {
+			if !buildsWith(f.expr, e2eTag, target[0], target[1]) {
+				t.Errorf("%s: does not build with the e2e tag on %s/%s", p, target[0], target[1])
+			}
+		}
+	}
+}
+
+// TestBuildsWith: a constraint that the e2e tag cannot satisfy on a target is
+// caught (Q9).
+func TestBuildsWith(t *testing.T) {
+	for line, want := range map[string]bool{
+		"//go:build e2e":                      true,
+		"//go:build e2e && (darwin || linux)": true,
+		"//go:build e2e && unix":              true,
+		"//go:build e2e && windows":           false,
+		"//go:build e2e && ignore":            false,
+		"//go:build e2e && !e2e":              false,
+		"//go:build e2e && cgo":               false,
+		"//go:build e2e && go1.26":            true,
+		"//go:build e2e && go1.999":           false,
+		"//go:build e2e && !go1.26":           false,
+	} {
+		e, err := constraint.Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := buildsWith(e, e2eTag, "darwin", "arm64"); got != want {
+			t.Errorf("buildsWith(%s) = %t, want %t", line, got, want)
+		}
+	}
+}
+
+// buildsWith reports whether a file with the constraint e builds with tag on
+// goos/goarch, with the tags that the go command sets there (unix, gc, and
+// the release tags of the Go that built this test, go1.1 up to its own).
+func buildsWith(e constraint.Expr, tag, goos, goarch string) bool {
+	if e == nil {
+		return true
+	}
+	return e.Eval(func(t string) bool {
+		return t == tag || t == goos || t == goarch || t == "unix" || t == "gc" || slices.Contains(build.Default.ReleaseTags, t)
+	})
 }
 
 // gateCases are made-up files for TestGateDetects and
@@ -360,6 +425,8 @@ var gateCases = []struct {
 	{"os/exec without tag", map[string]string{"internal/e2e/bad.go": untagExec}, "internal/e2e/bad.go: imports os/exec"},
 	{"os/exec in a test without tag", map[string]string{"internal/e2e/bad_test.go": untagExec}, "internal/e2e/bad_test.go: imports os/exec"},
 	{"os/exec in a subfolder", map[string]string{"internal/e2e/sub/bad.go": untagExec}, "internal/e2e/sub/bad.go: imports os/exec"},
+	{"os/exec in a test of a subfolder", map[string]string{"internal/e2e/harness/bad_test.go": untagExec}, "internal/e2e/harness/bad_test.go: imports os/exec"},
+	{"e2e test without tag in a subfolder", map[string]string{"internal/e2e/harness/x_e2e_test.go": plain}, "internal/e2e/harness/x_e2e_test.go: does not name"},
 	{"os/exec under another tag", map[string]string{"internal/e2e/linux.go": "//go:build linux\n\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, "internal/e2e/linux.go: imports os/exec"},
 	{"os/exec with the old tag after the package doc", map[string]string{"internal/e2e/doc.go": "// Package x.\n// +build e2e\npackage x\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n"}, "internal/e2e/doc.go: imports os/exec"},
 }
