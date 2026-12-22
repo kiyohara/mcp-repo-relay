@@ -1,10 +1,18 @@
 #!/bin/bash
 # A fake docker: fixed answers, and a record of the arguments. FK is the folder
 # of the scene. Containers live in $FK/ct ("<id> <name> <key>" per line).
-[[ "$FK" =~ ^/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6}/fk$ ]] && [ -d "$FK" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
+# The scripts must name the context ("fake"); a call without it is noted in $FK/unpinned.
+[[ "$FK" =~ ^(/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6})/fk$ ]] && w=${BASH_REMATCH[1]} && [ -d "$FK" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
+if [ "$1" = --context ]; then
+  [ "$2" = fake ] || { echo "fake: another context" >&2; exit 98; }
+  shift 2
+else
+  echo "$*" >> "$FK/unpinned"
+fi
 echo "docker $*" >> "$FK/log"
 cmd=$1; shift
 case "$cmd" in
+context) cat "$FK/context" 2> /dev/null || echo fake ;;
 info)
   [ ! -e "$FK/info.fail" ] || { echo "fake: info fails" >&2; exit 1; }
   if [ -s "$FK/info.seq" ]; then
@@ -23,6 +31,10 @@ run)
     shift
   done
   [ ! -e "$FK/run.fail" ] || exit 125
+  # the one path that it writes to must be in the folder of the scene
+  if [ -n "$cid" ]; then
+    d=$(cd "$(dirname "$cid")" && pwd -P) && case "$cid:$d/" in /*:"$w"/*) [ ! -L "$cid" ] ;; *) false ;; esac || { echo "fake: a file outside of the scene" >&2; exit 99; }
+  fi
   new=$(printf '%064x' "$$")
   [ -z "$cid" ] || printf '%s' "$new" > "$cid"
   echo "$new $name -" >> "$FK/ct"
@@ -53,6 +65,8 @@ ps)
     case "$fmt" in
     '{{.ID}}') echo "$id" ;;
     '{{.State}}') echo running ;;
+    '{{.Names}}') echo "$name" ;;
+    '{{.Label "mcp-repo-relay.key"}} {{.Names}}') echo "$key $name" ;;
     *) echo "$id $name" ;;
     esac
   done < "$FK/ct" ;;

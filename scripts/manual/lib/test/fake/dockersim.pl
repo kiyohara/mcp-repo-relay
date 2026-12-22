@@ -3,12 +3,16 @@
 #   dockersim.pl STATE_FOLDER <docker arguments>
 # A "container" is a process of its own (it goes on when the CLI is killed). It
 # holds a real port of 127.0.0.1, as Docker does, from its start to its end.
-# It runs only sleep, true and sh -c of the arguments, on this Mac; everything
-# else (the server, go build, the real image, the relay in a container) is
-# played. It knows only what the scripts use, and how the design expects the
-# real Docker to behave; files in STATE_FOLDER/knob make it behave otherwise.
+# It runs only sleep, true and the fixed sh -c texts in %SH, on this Mac;
+# everything else (the server, go build, the real image, the relay in a
+# container) is played. It writes only in the folder of the scene: the files
+# that the arguments name are checked (inside). It knows only what the scripts
+# use, and how the design expects the real Docker to behave; files in
+# STATE_FOLDER/knob make it behave otherwise. The scripts name the context
+# ("fake"); a call without it (the hub's) is noted in STATE_FOLDER/unpinned.
 use strict;
 use warnings;
+use Cwd ();
 use Errno ();
 use IO::Select;
 use IO::Socket::INET;
@@ -18,12 +22,24 @@ use Time::HiRes qw(sleep time);
 my $FK = shift // '';
 # it writes and removes only in the folder of a scene (../safe.zsh)
 $FK =~ m{\A/private/tmp/mrr-t\.\w{6}/w\.\w{6}/fk\z} && -d $FK && !-l $FK or die "dockersim: not the folder of a scene\n";
+my ($W) = $FK =~ m{\A(.+)/fk\z};
 my $GMS = 'ghcr.io/github/github-mcp-server@sha256:';
+# the sh -c texts of ../../../s2/items.zsh that are run, word for word
+my %SH = map { $_ => 1 } ('echo "value:$MRR_FOO"', 'echo "value:${MRR_FOO+set}"', 'trap "exit 7" TERM; echo up; sleep 300 & wait');
 $| = 1;
+# the path $_[0] is in the folder of the scene, also when the links in it are followed
+sub inside {
+    my $p = shift // '';
+    return 0 if $p !~ m{\A\Q$W\E/} || $p =~ m{/\.\.?(?:/|\z)} || -l $p;
+    my $r = Cwd::realpath(-d $p ? $p : $p =~ s{/[^/]*\z}{}r) // '';
+    return "$r/" =~ m{\A\Q$W\E/} ? 1 : 0;
+}
 sub knob { return -e "$FK/knob/$_[0]" }
 sub put { my ($f, $t) = @_; open(my $h, '>', "$f.tmp") or die "$f: $!"; print $h $t; close $h; rename("$f.tmp", $f) or die }
 sub get { open(my $h, '<', $_[0]) or return ''; local $/; my $t = <$h>; return $t // '' }
 sub fail { my ($code, $text) = @_; print STDERR "$text\n"; exit $code }
+if (($ARGV[0] // '') eq '--context') { fail(98, 'sim: another context') if ($ARGV[1] // '') ne 'fake'; splice @ARGV, 0, 2 }
+else { open(my $h, '>>', "$FK/unpinned") or die; syswrite $h, ($ARGV[0] // '') . "\n" }
 { open(my $h, '>>', "$FK/log") or die; syswrite $h, 'docker ' . join(' ', map { s/\s+/ /gr } @ARGV) . "\n" }
 
 # every container: { id, name, labels, state, ... }
@@ -51,12 +67,14 @@ sub gone_within { my ($c, $s) = @_; my $end = time + $s; while (time < $end) { r
 sub drop { my $d = shift; $d =~ m{\A\Q$FK\E/c/[0-9a-f]{64}\z} && !-l $d or die "dockersim: not the folder of a container\n"; unlink glob "$d/*"; rmdir $d }
 
 my $cmd = shift // '';
+if ($cmd eq 'context') { print "fake\n"; exit 0 }
 if ($cmd eq 'info') { fail(1, 'no daemon') if knob('info-fails'); print get("$FK/id") || "daemon-A\n"; exit 0 }
-if ($cmd eq 'version') { print "0.0.0-fake\n"; exit 0 }
+if ($cmd eq 'version') { print knob('version-odd') ? "/a path\nof two lines\n" : "0.0.0-fake\n"; exit 0 }
 if ($cmd eq 'image') {
     my $img = $ARGV[-1];
     fail(1, 'Error: No such image') if $img =~ /no-such-image/ && !knob('image-found');
     fail(1, 'Error: No such image') if $img !~ /no-such-image/ && knob('images-missing');
+    fail(1, 'Error: No such image') if $img eq 'mcp-repo-relay-dev' && knob('dev-image-missing');
     my $arch = 'arm64';
     print "@ARGV" =~ /Entrypoint/ ? "[\"/server/github-mcp-server\"] \"\" linux $arch\n" : "sha256:0\n";
     exit 0;
@@ -65,7 +83,9 @@ if ($cmd eq 'ps') {
     my ($all, $fmt, @f) = (0, '{{.ID}}');
     while (@ARGV) { my $a = shift; if ($a eq '-a') { $all = 1 } elsif ($a eq '--filter') { push @f, shift } elsif ($a eq '--format') { $fmt = shift } }
     fail(1, 'ps fails') if knob('ps-fails');
-    C: for my $c (all()) {
+    # a container that somebody else made, with whatever key is asked for
+    my @other = knob('foreign') ? map { /\Alabel=([^=]+)=(.*)/ ? { id => 'f' x 64, name => 'somebody-else', labels => { $1 => $2 }, state => 'running' } : () } @f : ();
+    C: for my $c (all(), @other) {
         next if !$all && $c->{state} ne 'running';
         for (@f) {
             if (/\Aid=(.+)/) { next C if index($c->{id}, $1) != 0 }
@@ -77,13 +97,13 @@ if ($cmd eq 'ps') {
     }
     exit 0;
 }
-if ($cmd eq 'inspect') { my $c = find($ARGV[-1]) or fail(1, 'Error: No such object'); print form($ARGV[1], $c), "\n"; exit 0 }
+if ($cmd eq 'inspect') { fail(1, 'inspect fails') if knob('inspect-fails'); my $c = find($ARGV[-1]) or fail(1, 'Error: No such object'); print form($ARGV[1], $c), "\n"; exit 0 }
 if ($cmd eq 'port') {
     my $c = find($ARGV[0]);
     fail(knob('port-odd') ? 0 : 1, 'Error response from daemon: No such container') if !$c || $c->{state} ne 'running';
     my $p = get("$c->{dir}/port");
     fail(1, 'no public port') if $p eq '';
-    print "127.0.0.1:$p\n";
+    print "127.0.0.1:$p", (knob('port-no-newline') ? '' : "\n"), (knob('port-blank-line') ? "\n" : '');
     print "[::1]:$p\n" if knob('port-ipv6');
     exit 0;
 }
@@ -91,6 +111,7 @@ if ($cmd eq 'stop' || $cmd eq 'kill') {
     my $t = 10;
     if ($cmd eq 'stop' && $ARGV[0] eq '-t') { shift; $t = shift }
     my $c = find($ARGV[0]) or fail(1, 'Error response from daemon: No such container');
+    fail(1, "Error response from daemon: $cmd fails") if knob("$cmd-fails");
     if ($cmd eq 'stop') {
         put("$c->{dir}/term", '') if -d $c->{dir};
         if (gone_within($c, $t)) { print "$ARGV[0]\n"; exit 0 }
@@ -116,8 +137,9 @@ if ($cmd eq 'rm') {
 if ($cmd eq 'exec') {
     while (@ARGV && $ARGV[0] =~ /\A-/) { my $a = shift; shift if $a eq '-e' }
     my $c = find(shift) or fail(1, 'Error: No such container');
-    if ($ARGV[0] eq 'curl') { exit 7 if !-e "$c->{dir}/listening"; print "ok\n"; exit 0 }
+    if ($ARGV[0] eq 'curl') { exit 7 if !-e "$c->{dir}/listening" || knob('exec-fails'); print "ok\n"; exit 0 }
     if ($ARGV[0] eq '/relay') {
+        fail(1, 'the log cannot be read') if "@ARGV" =~ /--raw/ && knob('raw-log-fails');
         print "level=INFO msg=\"hub is ready\"\n" if !knob('hub-not-ready');
         print "level=WARN msg=\"x\" class=upstream_not_verified\n" if knob('owner-not-verified');
         print "level=INFO msg=\"upstream output\" line=\"dial tcp: lookup example.invalid: no such host\"\n" if "@ARGV" =~ /--raw/ && knob('egress-tried');
@@ -141,6 +163,8 @@ while (@ARGV) {
     else { $image = $a; last }
 }
 fail(64, 'sim: a run must not pull') if ($o{'--pull'} // '') ne 'never';
+for ($o{'--cidfile'} // (), map { m{\A(.+?):/} ? $1 : '' } @vol) { fail(64, 'sim: a path outside of the scene') if !inside($_) }
+fail(64, 'sim: a command that it does not know') if !known();
 fail(125, 'docker: Error response from daemon: No such image') if $image =~ /no-such-image/;
 fail(125, 'docker: the container name is already in use') if find($o{'--name'});
 fail(125, 'docker: container ID file found') if $o{'--cidfile'} && -e $o{'--cidfile'};
@@ -166,6 +190,7 @@ my $port;
 if (defined $o{'-p'}) {
     my ($host, $want) = split /:/, $o{'-p'};
     $port = IO::Socket::INET->new(LocalAddr => $host, LocalPort => $want || 0, Listen => 16, Proto => 'tcp', ReuseAddr => 1);
+    if (!$port && knob('held-port-odd')) { drop($dir); fail(125, 'docker: Error response from daemon: something else') }
     if (!$port && !knob('held-port-ok')) { drop($dir); fail(125, 'docker: Error response from daemon: ports are not available: address already in use') }
     if ($port) {
         put("$dir/port", $port->sockport);
@@ -200,6 +225,16 @@ sub container {
     put("$FK/x/$id", $code);
 }
 
+# the arguments are something that is played, or one of the few commands that are run
+sub known {
+    return 1 if ($o{'--entrypoint'} // '') eq '/relay' || $image =~ /\A\Q$GMS\E|no-such-image/;
+    my $c = $ARGV[0] // '';
+    return 1 if $c eq '/src/server' || $c eq 'go';
+    return $ARGV[1] =~ /\A[0-9]{1,4}\z/ if $c eq 'sleep' && @ARGV == 2;
+    return @ARGV == 1 if $c eq 'true';
+    return $c eq 'sh' && @ARGV == 3 && $ARGV[1] eq '-c' && ($SH{$ARGV[2]} || $ARGV[2] =~ m{\Aecho route; cat /proc/net/route });
+}
+
 sub program {
     my $ep = $o{'--entrypoint'} // '';
     return relay() if $ep eq '/relay';
@@ -207,19 +242,25 @@ sub program {
     if ($ARGV[0] eq 'go') {
         return 1 if knob('build-fails');
         my ($src) = map { m{\A(.+):/src} ? $1 : () } @vol;
+        inside("$src/server") or return 1;
         put("$src/server", "played\n");
         return 0;
     }
     return server($env{LISTEN_AFTER} // 0) if $ARGV[0] eq '/src/server';
     if ("@ARGV" =~ /if_inet6/) {
-        print "route\nIface\tDestination\tGateway\n";
+        # played: this text is never run here
+        print "route\n";
+        return 3 if knob('route-read-fails');
+        print "Iface\tDestination\tGateway\n" if !knob('route-empty');
         print "eth0\t00000000\t010011AC\n" if knob('has-route');
-        print "if_inet6\n00000000000000000000000000000001 01 80 10 80       lo\n";
+        print "if_inet6\n";
+        return 4 if knob('inet6-read-fails');
+        print "00000000000000000000000000000001 01 80 10 80       lo\n" if !knob('inet6-empty');
         print "fe800000000000000000000000000001 02 40 20 80     eth0\n" if knob('has-inet6');
         print 'curl exit=', (knob('curl-28') ? 28 : 7), "\n";
         return 0;
     }
-    # sleep, true and sh -c run here, in a process group of their own
+    # what known let through (sleep, true and the texts of %SH) runs here, in a process group of its own
     my $ps1 = "@ARGV";
     my $c = fork // die;
     setpgrp($c, $c) if $c > 0; # as the child does itself: whoever is first

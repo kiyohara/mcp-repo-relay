@@ -1,4 +1,5 @@
 #!/bin/bash
 # A fake op: it records the call and fails. No scene should reach it.
+[[ "$FK" =~ ^/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6}/fk$ ]] && [ -d "$FK" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
 echo "op $*" >> "$FK/oplog"
 exit 1

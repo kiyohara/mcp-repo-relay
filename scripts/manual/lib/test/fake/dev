@@ -1,8 +1,11 @@
 #!/bin/bash
-# Stands in for scripts/dev.sh in the scenes: "builds" the file after -o.
+# Stands in for scripts/dev.sh in the scenes: "builds" the file after -o, which
+# must be in the folder of the scene (FK is a folder in it).
+[[ "$FK" =~ ^(/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6})/fk$ ]] && w=${BASH_REMATCH[1]} && [ -d "$FK" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
 while [ $# -gt 0 ]; do
   if [ "$1" = -o ]; then
-    case "$2" in /*) f=$2 ;; *) f=$PWD/$2 ;; esac
+    f=$2
+    d=$(cd "$(dirname "$f")" && pwd -P) && case "$f:$d/" in /*:"$w"/*) [ ! -L "$f" ] ;; *) false ;; esac || { echo "fake: a file outside of the scene" >&2; exit 99; }
     echo played > "$f"
     exit
   fi

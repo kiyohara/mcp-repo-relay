@@ -12,8 +12,10 @@ use POSIX ();
 
 alarm 120; # it ends by itself, also when a scene was cut short
 my ($dir, $key, @k) = @ARGV;
-$dir =~ m{\A/private/tmp/mrr-t\.\w{6}/w\.\w{6}/} or die "not in the folder of a scene";
+my ($w) = $dir =~ m{\A(/private/tmp/mrr-t\.\w{6}/w\.\w{6}/)} or die "not in the folder of a scene";
 my %k = map { split /=/, $_, 2 } @k;
+# what it writes is in the folder of the scene
+for ($dir, $k{lock} // ()) { m{\A\Q$w\E} && !m{/\.\.?(?:/|\z)} or die "a file outside of the scene" }
 open(my $l, '>>', $k{lock} // "$dir/hub.lock") or die;
 if (fileno($l) != 3) { POSIX::dup2(fileno($l), 3); open($l, '>>&=', 3) or die }
 flock($l, LOCK_EX | LOCK_NB) or die;
