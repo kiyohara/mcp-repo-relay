@@ -2,7 +2,9 @@ package e2e
 
 import (
 	"context"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // This file holds the entries of the rows of the table that are not the
@@ -48,12 +50,15 @@ func (s *Session) runMarker() (Marker, error) {
 	return m, nil
 }
 
-// searchCheck returns a check that the answer is a complete search result
-// whose hits satisfy want.
-func searchCheck(want func([]searchHit) bool) func(Reply) bool {
-	return func(r Reply) bool {
-		hits, err := readSearch(r.Text)
-		return err == nil && want(hits)
+// searchCheck returns a check that the answer is a complete search result of
+// the kind k whose hits satisfy want.
+func searchCheck(k Kind, want func([]searchHit) bool) func(Reply) error {
+	return func(r Reply) error {
+		hits, err := readSearch(k, r.Text)
+		if err != nil {
+			return err
+		}
+		return match(want(hits))
 	}
 }
 
@@ -64,9 +69,9 @@ func searchCheck(want func([]searchHit) bool) func(Reply) bool {
 // (readPullList) is an unexpected failure, so that the read-only stage finds
 // it before any write.
 func (s *Session) ListPulls(ctx context.Context) (Outcome, error) {
-	_, o, err := s.test(ctx, StepReadListPulls, nil, map[string]any{argState: pullStateOpen}, func(r Reply) bool {
+	_, o, err := s.test(ctx, StepReadListPulls, nil, map[string]any{argState: pullStateOpen}, func(r Reply) error {
 		_, err := readPullList(r.Text)
-		return err == nil
+		return err
 	})
 	return o, err
 }
@@ -78,7 +83,14 @@ func (s *Session) SearchPullsNoHit(ctx context.Context) (Outcome, error) {
 	return s.searchNoHit(ctx, StepReadSearchPulls, KindPull)
 }
 
-// SearchIssuesNoHit is SearchPullsNoHit for search_issues.
+// SearchIssuesNoHit is SearchPullsNoHit for search_issues, whose answer may
+// have issues, but none whose title has the phrase or starts with the marker
+// of this run: nothing of the run may be there before it creates anything.
+// [read] v2.3.0 sends search_issues as a semantic search
+// (pkg/github/issues.go), which takes the quotes off the phrase and ranks by
+// meaning: once the repository has an issue of an earlier run, the search may
+// show it, and "no issue at all" would then stop every later run, its sweep
+// included.
 func (s *Session) SearchIssuesNoHit(ctx context.Context) (Outcome, error) {
 	return s.searchNoHit(ctx, StepReadSearchIssues, KindIssue)
 }
@@ -88,9 +100,17 @@ func (s *Session) searchNoHit(ctx context.Context, step StepID, k Kind) (Outcome
 	if err != nil {
 		return OutcomeNotRun, err
 	}
-	q := searchQuery(k, quotedPhrase(m.String()+" "+noHitSuffix))
+	phrase := m.String() + " " + noHitSuffix
+	q := searchQuery(k, quotedPhrase(phrase))
 	_, o, err := s.test(ctx, step, nil, map[string]any{argQuery: q, argPerPage: searchPageSize},
-		searchCheck(func(h []searchHit) bool { return len(h) == 0 }))
+		searchCheck(k, func(h []searchHit) bool {
+			if k == KindPull {
+				return len(h) == 0
+			}
+			return !slices.ContainsFunc(h, func(x searchHit) bool {
+				return strings.Contains(x.title, phrase) || strings.HasPrefix(x.title, m.String())
+			})
+		}))
 	return o, err
 }
 
@@ -172,20 +192,20 @@ func (s *Session) Actions(ctx context.Context, c ActionsCall, id int64) (Actions
 	}
 	var res ActionsAnswer
 	extra := map[string]any{}
-	var check func(Reply) bool
+	var check func(Reply) error
 	switch c {
 	case ActionsListWorkflows:
 		extra[argPerPage] = actionsPageSize
-		check = func(r Reply) bool { w, err := readWorkflows(r.Text); res.Workflows = w; return err == nil }
+		check = func(r Reply) (err error) { res.Workflows, err = readWorkflows(r.Text); return err }
 	case ActionsListWorkflowRuns:
 		extra[argResourceID], extra[argPerPage] = strconv.FormatInt(id, 10), actionsPageSize
-		check = func(r Reply) bool { w, err := readWorkflowRuns(r.Text); res.Runs = w; return err == nil }
+		check = func(r Reply) (err error) { res.Runs, err = readWorkflowRuns(r.Text); return err }
 	case ActionsListWorkflowJobs:
 		extra[argResourceID], extra[argPerPage] = strconv.FormatInt(id, 10), actionsPageSize
-		check = func(r Reply) bool { ids, err := readIDs(r.Text, "jobs"); res.IDs = ids; return err == nil }
+		check = func(r Reply) (err error) { res.IDs, err = readJobs(r.Text); return err }
 	case ActionsListArtifacts:
 		extra[argResourceID], extra[argPerPage] = strconv.FormatInt(id, 10), actionsPageSize
-		check = func(r Reply) bool { ids, err := readIDs(r.Text, "artifacts"); res.IDs = ids; return err == nil }
+		check = func(r Reply) (err error) { res.IDs, err = readArtifacts(r.Text); return err }
 	case ActionsJobLogs:
 		extra[argJobID] = id
 	case ActionsFailedJobLogs:
@@ -261,7 +281,8 @@ func (s *Session) UpdateIssueBody(ctx context.Context, v *Verified) (Outcome, er
 }
 
 // SearchIssueByMarker runs row 10: a search with the repo: qualifier and the
-// marker of the issue v, which must find v.
+// marker of the issue v, which must find v: its number, with the marker at
+// the start of the title.
 func (s *Session) SearchIssueByMarker(ctx context.Context, v *Verified) (Outcome, error) {
 	it, err := s.held(v)
 	if err != nil {
@@ -269,13 +290,11 @@ func (s *Session) SearchIssueByMarker(ctx context.Context, v *Verified) (Outcome
 	}
 	q := searchQuery(KindIssue, quotedPhrase(v.marker.String()))
 	_, o, err := s.test(ctx, StepIssueSearch, nil, map[string]any{argQuery: q, argPerPage: searchPageSize},
-		searchCheck(func(h []searchHit) bool {
-			for _, x := range h {
-				if x.number == it.Number {
-					return true
-				}
-			}
-			return false
+		searchCheck(KindIssue, func(h []searchHit) bool {
+			return slices.ContainsFunc(h, func(x searchHit) bool {
+				m, ok := titleMarker(x.title)
+				return x.number == it.Number && ok && sameMarker(m, v.marker)
+			})
 		}))
 	return o, err
 }
@@ -381,10 +400,9 @@ func (s *Session) GetReviewComments(ctx context.Context, v *Verified) (Outcome, 
 		return OutcomeNotRun, errNotVerified
 	}
 	var id int64
-	_, o, err := s.test(ctx, StepReviewGetComments, v, nil, func(r Reply) bool {
-		n, err := readReviewCommentID(r.Text, reviewComment(v.marker))
-		id = n
-		return err == nil
+	_, o, err := s.test(ctx, StepReviewGetComments, v, nil, func(r Reply) (err error) {
+		id, err = readReviewCommentID(v.item, r.Text, reviewComment(v.marker))
+		return err
 	})
 	if o == OutcomeOK {
 		s.mu.Lock()

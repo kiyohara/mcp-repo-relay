@@ -130,6 +130,9 @@ func classify(s StepID, r Reply, err error) (Outcome, int) {
 		}
 		return OutcomeUnexpected, StatusNone
 	case r.IsError:
+		if info.expectNoArtifact && r.Text == artifactNotFound {
+			return OutcomeExpectedRejection, 404
+		}
 		te, ok := readToolError(r.Text)
 		if !ok {
 			return OutcomeUnexpected, StatusNone
@@ -154,10 +157,13 @@ func classify(s StepID, r Reply, err error) (Outcome, int) {
 // and how it went. Every field is a constant of the harness, a fixed class,
 // a number or a duration (§3.10).
 type RowResult struct {
-	Step     StepID
-	Purpose  Purpose
-	Outcome  Outcome
+	Step    StepID
+	Purpose Purpose
+	Outcome Outcome
+	// Reason is why a call was not made, and Failure why the answer of one
+	// that was made is an unexpected failure (README §10, D102).
 	Reason   NotRunReason
+	Failure  AnswerFailure
 	Status   int
 	Duration time.Duration
 }

@@ -97,9 +97,10 @@ func TestRecordHasAllowedFieldsOnly(t *testing.T) {
 		"13\tpull_request_read\tget_check_runs\ttest\tunfixable-403\t403\t",
 		"13\tpull_request_read\tget_diff\ttest\tpermission-403\t403\t",
 		"13\tpull_request_read\tget_status\ttest\tunexpected\tnone\t",
+		"\ttool-error\n", "\trpc-error\n", "\tno-answer\n",
 	} {
 		if !strings.Contains(summary, want) {
-			t.Errorf("summary.tsv has no line that starts %q", want)
+			t.Errorf("summary.tsv has no line with %q", want)
 		}
 	}
 }
@@ -109,6 +110,8 @@ var (
 	fieldWord   = regexp.MustCompile(`^[a-z0-9-]+$`)
 	fieldNumber = regexp.MustCompile(`^[0-9]+$`)
 	fieldTime   = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+	// fieldReason is the reason of summary.tsv that names a field.
+	fieldReason = regexp.MustCompile(`^key-(missing|value):[A-Za-z_]+$|^key-type:[A-Za-z_]+:[a-z]+$`)
 )
 
 // checkRunFields checks that every field of run.txt is a fixed word, a
@@ -151,7 +154,7 @@ func checkSummaryFields(t *testing.T, summary string) {
 			t.Errorf("summary.tsv line %d names no step of the table", n+2)
 		}
 		for i, field := range f[3:] {
-			if !fieldWord.MatchString(field) {
+			if !fieldWord.MatchString(field) && (i != 4 || !fieldReason.MatchString(field)) {
 				t.Errorf("summary.tsv line %d field %d is not a fixed word or a number", n+2, i+4)
 			}
 		}
@@ -175,6 +178,11 @@ func TestSummaryLine(t *testing.T) {
 			"7\tissue_read\tget\ttest\tunexpected\tnone\t0\t-\n"},
 		{RowResult{Step: StepIssueGet, Purpose: PurposeTest, Outcome: OutcomeUnexpected, Status: 42, Duration: -time.Second},
 			"7\tissue_read\tget\ttest\tunexpected\tnone\t0\t-\n"},
+		{RowResult{Step: StepIssueGet, Purpose: PurposeTest, Outcome: OutcomeUnexpected, Failure: AnswerFailure{kind: failKeyType, field: "labels", jsonType: "null"}},
+			"7\tissue_read\tget\ttest\tunexpected\tnone\t0\tkey-type:labels:null\n"},
+		// Only an unexpected failure has the words of one.
+		{RowResult{Step: StepIssueGet, Purpose: PurposeTest, Outcome: OutcomeOK, Failure: AnswerFailure{kind: failNotJSON}},
+			"7\tissue_read\tget\ttest\tok\tnone\t0\t-\n"},
 	} {
 		if got := summaryLine(tt.r); got != tt.want {
 			t.Errorf("summaryLine = %q, want %q", got, tt.want)

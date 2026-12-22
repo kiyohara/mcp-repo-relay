@@ -493,7 +493,7 @@ func TestSweepClosedItemOfTheRecords(t *testing.T) {
 	leftIssue(h.fake, 6, m2)
 	h.fake.override = func(c fakeCall) (Reply, error, bool) {
 		if c.tool == "list_issues" {
-			return Reply{Text: `{"issues":[{"number":5},{"number":6}],"pageInfo":{"hasNextPage":false,"endCursor":""}}`}, nil, true
+			return Reply{Text: `{"issues":[{"number":5},{"number":6}],"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":""}}`}, nil, true
 		}
 		return Reply{}, nil, false
 	}

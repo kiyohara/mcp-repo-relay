@@ -204,18 +204,18 @@ type stepInfo struct {
 	group Group
 	deps  []StepID
 	// expect404 is true when a tool error with HTTP 404 is the expected
-	// answer; expectUnknownTool is true for the probe of §3.6;
-	// unfixable403 is true when a 403 cannot be fixed by a permission (§3.8).
+	// answer, and expectNoArtifact when it is the tool error of a missing
+	// artifact (artifactNotFound); expectUnknownTool is true for the probe of
+	// §3.6; unfixable403 is true when a 403 cannot be fixed by a permission
+	// (§3.8).
 	expect404         bool
+	expectNoArtifact  bool
 	expectUnknownTool bool
 	unfixable403      bool
 }
 
-// The names of the arguments. [guess] The names are those of v2.3.0 as far
-// as docs/investigation/m0-github-mcp-server.md has them, and otherwise
-// the names that the GitHub API and the other tools of the server use; none
-// was checked against the schema. tools/list shows them in S1, before any
-// write (P2b, the read-only stage of S1); P6 changes this table only.
+// The names of the arguments. [read] They are those of the schemas of v2.3.0
+// (pkg/github/actions.go, issues.go, pullrequests.go, search_utils.go).
 const (
 	issueNumberArg = "issue_number"
 	pullNumberArg  = "pullNumber"
@@ -272,7 +272,7 @@ var steps = [numSteps]stepInfo{
 	StepActionsGetJob:           {row: "4", tool: "actions_get", method: "get_workflow_job", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListJobs}},
 	StepActionsGetRunUsage:      {row: "4", tool: "actions_get", method: "get_workflow_run_usage", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
 	StepActionsGetRunLogsURL:    {row: "4", tool: "actions_get", method: "get_workflow_run_logs_url", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
-	StepActionsDownloadArtifact: {row: "4", tool: "actions_get", method: "download_workflow_run_artifact", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListArtifacts}, expect404: true},
+	StepActionsDownloadArtifact: {row: "4", tool: "actions_get", method: "download_workflow_run_artifact", methodArg: true, extras: []string{argResourceID}, group: GroupActions, deps: []StepID{StepActionsListArtifacts}, expectNoArtifact: true},
 
 	StepJobLogsByJob:      {row: "5", tool: "get_job_logs", method: "job_id", extras: []string{argJobID}, group: GroupActions, deps: []StepID{StepActionsListJobs}},
 	StepJobLogsFailedOnly: {row: "5", tool: "get_job_logs", method: "run_id_failed_only", extras: []string{argRunID, argFailedOnly}, group: GroupActions, deps: []StepID{StepActionsListRuns}},
@@ -318,7 +318,7 @@ var steps = [numSteps]stepInfo{
 
 	StepRecoverDeletePending: {row: "R", tool: "pull_request_review_write", method: "delete_pending", methodArg: true, numberArg: pullNumberArg, target: KindPull, write: true},
 	StepRecoverLabel:         {row: "R", tool: "issue_write", method: "update", methodArg: true, numberArg: issueNumberArg, extras: []string{argLabels}, write: true},
-	StepRecoverGetLabels:     {row: "R", tool: "issue_read", method: "get_labels", methodArg: true, numberArg: issueNumberArg},
+	StepRecoverGetLabels:     {row: "R", tool: "issue_read", method: "get_labels", methodArg: true, numberArg: issueNumberArg, target: KindIssue},
 	StepRecoverIssueGet:      {row: "R", tool: "issue_read", method: "get", methodArg: true, numberArg: issueNumberArg, target: KindIssue},
 	StepRecoverPullGet:       {row: "R", tool: "pull_request_read", method: "get", methodArg: true, numberArg: pullNumberArg, target: KindPull},
 	StepRecoverGetReviews:    {row: "R", tool: "pull_request_read", method: "get_reviews", methodArg: true, numberArg: pullNumberArg, target: KindPull, extras: []string{argPerPage, argPage}},

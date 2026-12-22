@@ -435,6 +435,32 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 - **記録（§3.10）:** 形式の版は 2。行は、追記だけで、1行ごとに sync する。終わりの行は、形が正しく、最後の行のときだけ、終わりと読む。未知の名前は、分類と数だけ（同じ）。
 - **行き止まりとして残るもの（分かっている限り。直し方は PR #89 の本文）:** 作成の答えの番号が、ずっと誤っている場合と、誤った番号に1回だけ合う読みが返った後の決着は、決着の入口では直せない。ユーザーが、リポジトリを手で確かめてから、その run の記録のフォルダを退ける。GraphQL を使う tool の誤りは、固定の形に合わないので、権限の 403 でも「想定外」になる（S1 で形が分かったら、P6）。
 
+**注: 答えの形を v2.3.0 のソースに合わせた（2026-12-22。E2E の1回目の後。§3.4、§3.5、§3.8〜§3.10 への注）。**
+
+- **1回目（`--shapes-only`）で分かったこと【実測】:** 読み取りだけの段で止まった（合否は「止まった」。write は 0）。`search_pull_requests`、`list_workflow_jobs`、`list_workflow_run_artifacts` の3行が「想定外の失敗」になった。GitHub の側の失敗ではなく、ハーネスの読み手が【推測】の形のままだったため。
+- そこで、読み手の全部を、github-mcp-server v2.3.0 と、それが使う go-github v92.0.0 のソースと照らした【読んだ: 原文。関数の名前は `internal/e2e/answers.go` のコメントにある】。§3.4 の注の「形は【推測】のまま」は、次の形に置き換わる。読み手は、この形だけを受ける。
+
+| 答え | v2.3.0 の形 |
+|---|---|
+| `search_pull_requests` | go-github の型のまま。0 件のとき `items` の欄がない（`omitempty`）。`search_issues` は別の型で、0 件でも `items` が `[]`（1回目に片方だけ通った理由） |
+| `list_workflow_jobs` | `{"jobs":{"total_count":n,"jobs":[…]}}`（二重の入れ子） |
+| `list_workflow_run_artifacts`、`list_workflows` | 0 件のとき一覧の欄がない（`{"total_count":0}`）。欄がないことを 0 件と読むのは、`total_count` が 0 のときだけ |
+| `issue_read` と `pull_request_read` の `get`、`list_pull_requests` のラベル | 名前の文字列の一覧。ラベルがなければ欄がない |
+| `issue_read` の `get_labels` | `{"labels":[{"name":…}],"totalCount":n}`。GraphQL の `issue(number:)` で引く |
+| 作成、更新、返信 | `{"id":"…","url":"…"}` だけ。番号は `url` から読む（`id` は番号ではない） |
+| `get_review_comments` | `{"review_threads":[{"comments":[{"body":…,"html_url":…}]}],…}`。数の id の欄はなく、`html_url` の `#discussion_r<数>` から読む |
+| `pull_request_review_write`、`add_comment_to_pending_review` | 固定の文（JSON ではない。読み手はない） |
+| REST の誤り | `<文>: <METHOD> <URL>: <3桁> <message> []`。URL は `?page=…` を含みうる。文は大文字で始まることも、`-` を含むこともある |
+| ない artifact の取得 | `failed to get artifact download URL: unexpected status code: 404 Not Found`（REST の誤りの形ではない） |
+
+- **表の 2 の「0 件」の読み方を変えた。** `search_issues` は、既定で意味の検索（semantic search）になり、引用符の絞りが落ちる【読んだ】。リポジトリに issue が1つでもあると、この run の印と関わりのない issue が返りうる。そのため `search_issues` の「当たりなし」は、**探した語を題に含むものも、いまの run の印で始まる題のものもない**ことで見る（まだ何も作っていないので、いまの印の issue があってはいけない）。`search_pull_requests` は、これまでどおり 0 件だけを受ける。10 は、作った issue の番号が、印で始まる題で結果に入っていることを見る（番号だけでも、印だけでも、合格にしない）。
+- **数の照らし【読んだ】。** 一覧が全部そろったことを、答えの中の数で見る。`get_labels` は `totalCount` と件数、`get_review_comments` は、次のページがないこと、thread の数（`totalCount`）、thread ごとのコメントの数（`total_count`。返るのは先頭の 100 件までで、続きがあることは、この数にしか出ない）。掃き出しの `list_issues` は、全ページの件数と `totalCount`（同じ絞りの全件の数）。`list_workflow_jobs` と `list_workflow_runs` は、数が正なのに一覧が空なら、想定外（「なし」と読んで、後の行を黙って飛ばさない）。
+- **回収の読み直し（§3.9 の3つ）のうち、PR のラベルは `pull_request_read` の `get` で読む。** `get_labels` は GraphQL の `issue(number:)` で引くので、PR の番号では誤りになる見込み【推測。GitHub の側の動き】で、元の形では、PR の回収がいつも「ラベルなし」になりえた。issue は `get_labels` のまま。この `get` でも、同じ PR であること（リポジトリ、branch、印）を確かめ、違えば、その後の write をせずに「確かめられない」で終わる。答えがないとき（tool の誤りを含む）は「ラベルが分からない」で、付け直しと close は続ける。
+- **作成の行は、番号を読めたときだけ `ok`。** 読めない答えは、印の検索で1件に決まっても、「想定外の失敗」と理由の語を残す（run は成功にならない。作ったものの回収は、同じように行う）。
+- **作った後の誤り【読んだ】。** `issue_write` の `create` は、issue を作った後に、ラベルが付ききらなければ、tool の誤り（`issue created but requested labels were not fully applied`）を返す。誤りの文は、権限の 403 の固定の形に合わないので、「作られなかった」とは読まず、印の検索に進む（1件なら、その番号で確かめ、ラベルがなければ、すぐに回収する。見つからなければ、未解決で止まる）。`create_pull_request` の、作った後の誤りは、reviewer を頼んだときだけで、ハーネスは頼まない。
+- **「想定外の失敗」の行の理由（§3.10 の「固定の分類」に足す。README §10 の D102）。** `summary.tsv` の理由の欄に、次の固定の語を書く: `no-answer`、`rpc-error`、`tool-error`、`not-refused`、`not-json`、`not-object`、`not-array`、`key-missing:<欄>`、`key-type:<欄>:<型>`、`key-value:<欄>`、`count-mismatch`、`item-unreadable`、`no-match`、`unreadable`。`<欄>` は読み手が読む欄の名前（package の定数）、`<型>` は JSON の型の名前（`null`、`bool`、`number`、`string`、`array`、`object`）だけで、どちらも一覧にないものは `unknown` と書く。答えの値、答えにあった知らない欄の名前、誤りの文は書かない。
+- **ソースからは決められないもの【推測】:** ない artifact に GitHub が 404 を返すこと。review のコメントの `html_url` が `#discussion_r<数>` で終わること。作ったばかりの issue が 10 の検索に出ること。意味の検索の `total_count` が、返った件数と合うこと。外れたときは、どれも成功とは読まず、「想定外の失敗」になる。
+
 ## 4. Docker
 
 ### 4.1 Docker Desktop から GitHub API（R7、N8）
@@ -1048,6 +1074,8 @@ E2E の記録（`bin/e2e-records/`）は許した欄だけから組み立てる�
 | distroless の image の中で relay と hub が動くか（`/tmp` の tmpfs、root で動くこと） | S2（#38） | J6 の E1 が成り立つか |
 | E2E リポジトリの workflow の run が終わるまでの時間 | S1 | §16.2 の待ちの上限 |
 | `tool_timeout_sec = 60` で `get_job_logs` が足りるか | S3（Codex） | §7.2 |
+
+- **注（2026-12-22）:** 答えの形は、v2.3.0 のソースで確かめた。形と、まだ【推測】のものは、§3.10 の後の注「答えの形を v2.3.0 のソースに合わせた」にある。
 
 ### 16.4 M5 への申し送り
 

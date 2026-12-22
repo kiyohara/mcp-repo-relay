@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"sort"
 )
 
@@ -14,9 +15,9 @@ const (
 	FailureNone RecoveryFailure = iota
 	// FailureUnverified means that a get did not show the item as one of
 	// the run in the E2E repository (or could not be read). When it is the
-	// first get, nothing was written to the item; when it is the last one
-	// (the re-read after the writes), the label, the review deletion or the
-	// close may have been sent to it.
+	// first get, nothing was written to the item; when it is a later one
+	// (the labels of a pull request, the re-read after the writes), the
+	// review deletion, the label or the close may have been sent to it.
 	FailureUnverified
 	// FailureNoLabel means that the re-read of the labels did not show
 	// Label.
@@ -86,7 +87,9 @@ const (
 //  2. for a pull request, delete a pending review that is left (or whose
 //     absence cannot be read to the last page);
 //  3. put Label back when the labels do not show it (or cannot be read); a
-//     failure here does not stop the close;
+//     failure here does not stop the close. The labels of a pull request are
+//     read with its get: when that does not show the same item any more,
+//     nothing more is written (FailureUnverified);
 //  4. close it when it is open (row 22 for a pull request, 23 for an issue);
 //  5. read again, separately, the labels, the state and (for a pull request)
 //     every page of the reviews. The recovery is confirmed only when all
@@ -136,7 +139,11 @@ func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryF
 			s.write(ctx, StepRecoverDeletePending, it, nil)
 		}
 	}
-	if has, err := s.hasLabel(ctx, it); err != nil || !has {
+	has, err := s.hasLabel(ctx, it, m)
+	if errors.Is(err, errNotVerified) {
+		return FailureUnverified
+	}
+	if err != nil || !has {
 		s.write(ctx, StepRecoverLabel, it, map[string]any{argLabels: []string{Label}})
 	}
 	if !view.closed {
@@ -149,17 +156,20 @@ func (s *Session) recoverSteps(ctx context.Context, it Item, m Marker) RecoveryF
 
 	// The three re-reads, each on its own. The get must show the same item
 	// again (repository, refs, marker): when it does not, the item is not the
-	// one checked, and the caller stops (FailureUnverified). When the get
-	// lists the labels, they must have Label too: two reads that disagree
-	// confirm nothing.
-	if has, err := s.hasLabel(ctx, it); err != nil || !has {
+	// one checked, and the caller stops (FailureUnverified). Its labels must
+	// have Label too: two reads that disagree confirm nothing.
+	has, err = s.hasLabel(ctx, it, m)
+	switch {
+	case errors.Is(err, errNotVerified):
+		return FailureUnverified
+	case err != nil || !has:
 		return FailureNoLabel
 	}
 	view, confirmed = s.verify(ctx, getStep(it.Kind), PurposeRecovery, it, m, false)
 	switch {
 	case !confirmed:
 		return FailureUnverified
-	case view.labels && !view.labeled:
+	case !view.labeled:
 		return FailureNoLabel
 	case !view.closed:
 		return FailureNotClosed
@@ -182,9 +192,21 @@ func (s *Session) write(ctx context.Context, step StepID, it Item, extra map[str
 	_, _, _ = s.call(ctx, step, PurposeRecovery, a)
 }
 
-// hasLabel reads the labels of it (get_labels) and reports whether Label is
-// one of them.
-func (s *Session) hasLabel(ctx context.Context, it Item) (bool, error) {
+// hasLabel reads the labels of it, in a call of its own, and reports whether
+// Label is one of them: issue_read get_labels for an issue, and
+// pull_request_read get for a pull request. get_labels asks GraphQL for the
+// issue of the number ([read] GetIssueLabels, pkg/github/issues.go), and a
+// pull request is not one there.
+//
+// The get of a pull request shows what it is as well: the error is
+// errNotVerified when it was answered and does not show it with the marker m
+// (the caller then writes nothing more to it), and another error when the
+// labels are not known (no answer, a tool error, a form that is not the one of
+// get_labels).
+func (s *Session) hasLabel(ctx context.Context, it Item, m Marker) (bool, error) {
+	if it.Kind == KindPull {
+		return s.hasPullLabel(ctx, it, m)
+	}
 	a, err := args(StepRecoverGetLabels, &it, nil)
 	if err != nil {
 		return false, err
@@ -194,6 +216,26 @@ func (s *Session) hasLabel(ctx context.Context, it Item) (bool, error) {
 		return false, errUnreadable
 	}
 	return readLabels(r.Text)
+}
+
+func (s *Session) hasPullLabel(ctx context.Context, it Item, m Marker) (bool, error) {
+	a, err := args(StepRecoverPullGet, &it, nil)
+	if err != nil {
+		return false, err
+	}
+	var view itemView
+	var other error
+	_, o, err := s.callCheck(ctx, StepRecoverPullGet, PurposeRecovery, a, func(r Reply) error {
+		view, other = identify(it, m, r)
+		return other
+	})
+	switch {
+	case other != nil:
+		return false, errNotVerified
+	case err != nil || o != OutcomeOK:
+		return false, errUnreadable
+	}
+	return view.labeled, nil
 }
 
 // pendingReviews reads every page of the reviews of the pull request it

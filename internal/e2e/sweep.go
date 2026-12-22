@@ -450,8 +450,9 @@ func findMarker(list []Marker, m Marker) (Marker, bool) {
 }
 
 // listOpenIssues reads every page of the open issues with Label. A page
-// that repeats a number or a cursor, or a list longer than the bound, is
-// not read to its end.
+// that repeats a number or a cursor, a list longer than the bound, or one
+// whose issues are not as many as its last page counts, is not read to its
+// end.
 func (s *Session) listOpenIssues(ctx context.Context) ([]int, bool) {
 	var all []int
 	seen := map[int]bool{}
@@ -470,25 +471,25 @@ func (s *Session) listOpenIssues(ctx context.Context) ([]int, bool) {
 		if err != nil || o != OutcomeOK {
 			return nil, false
 		}
-		numbers, next, more, err := readIssueList(r.Text)
+		p, err := readIssueList(r.Text)
 		if err != nil {
 			return nil, false
 		}
-		for _, n := range numbers {
+		for _, n := range p.numbers {
 			if seen[n] {
 				return nil, false
 			}
 			seen[n] = true
 		}
-		all = append(all, numbers...)
-		if !more {
-			return all, true
+		all = append(all, p.numbers...)
+		if !p.more {
+			return all, p.total == len(all)
 		}
-		if cursors[next] {
+		if cursors[p.next] {
 			return nil, false
 		}
-		cursors[next] = true
-		cursor = next
+		cursors[p.next] = true
+		cursor = p.next
 	}
 	return nil, false
 }

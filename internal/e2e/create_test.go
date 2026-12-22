@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -98,18 +97,19 @@ type createParts struct {
 	search string // the search tool of the kind
 	path   string // the path of the POST of the creation
 	verb   string // the verb of the tool error
+	step   StepID // the row of the creation
 }
 
 func partsOf(k Kind) createParts {
 	if k == KindPull {
 		return createParts{
 			create: func(s *Session, ctx context.Context) (*Verified, error) { return s.CreatePull(ctx) },
-			search: "search_pull_requests", path: "/pulls", verb: "create pull request",
+			search: "search_pull_requests", path: "/pulls", verb: "create pull request", step: StepPullCreate,
 		}
 	}
 	return createParts{
 		create: func(s *Session, ctx context.Context) (*Verified, error) { return s.CreateIssue(ctx) },
-		search: "search_issues", path: "/issues", verb: "create issue",
+		search: "search_issues", path: "/issues", verb: "create issue", step: StepIssueCreate,
 	}
 }
 
@@ -125,6 +125,16 @@ func TestCreateNotAnswered(t *testing.T) {
 		p := partsOf(k)
 		refused := ghError(p.verb, p.path, 422, "Unprocessable Entity")
 		permission := ghError(p.verb, p.path, 403, permissionMessage)
+		// The tool errors that v2.3.0 writes after GitHub created the item.
+		after := Reply{HasResult: true, IsError: true, Text: `issue created but requested labels were not fully applied: requested=["e2e"], applied=[], missing=["e2e"], unexpected=[], issue_url="` +
+			htmlBase + `issues/101"; the caller may lack AddLabelsToLabelable permission`}
+		afterReason := "tool-error"
+		if k == KindPull {
+			// The harness asks for no reviewers; the error is of the fixed form
+			// of a 403, of another path than the creation.
+			after = httpError("POST", "request reviewers", "/pulls/101/requested_reviewers", 403, permissionMessage)
+			afterReason = ""
+		}
 		for _, tt := range []struct {
 			name    string
 			create  bool
@@ -134,9 +144,12 @@ func TestCreateNotAnswered(t *testing.T) {
 			badHits bool // the search answers an incomplete result
 			lag     bool // the search finds nothing (its index lags behind)
 			want    error
-			number  bool // the run takes the number of the item that the search found
-			notCrt  bool // the record says that nothing was created
+			number  bool   // the run takes the number of the item that the search found
+			notCrt  bool   // the record says that nothing was created
+			reason  string // the reason of the row of the creation ("" for any)
 		}{
+			{name: "error of a later step, one hit", create: true, reply: after, number: true, reason: afterReason},
+			{name: "error of a later step, search lags", create: true, reply: after, lag: true, want: errCreateUnresolved, reason: afterReason},
 			{name: "lost, one hit", create: true, callErr: errors.New("broken pipe"), number: true},
 			{name: "lost, two hits", create: true, callErr: errors.New("broken pipe"), dups: 1, want: errCreateUnresolved},
 			{name: "lost, no hit", callErr: errors.New("timeout"), want: errCreateUnresolved},
@@ -150,8 +163,9 @@ func TestCreateNotAnswered(t *testing.T) {
 			{name: "permission 403 of a GET", reply: httpError("GET", p.verb, p.path, 403, permissionMessage), want: errCreateUnresolved},
 			{name: "permission 403 of another path", reply: ghError(p.verb, p.path+"/1", 403, permissionMessage), want: errCreateUnresolved},
 			{name: "permission 403 with an rpc error", reply: Reply{IsError: true, Text: permission.Text, RPCError: &RPCError{Code: -32603, Message: "internal"}}, want: errCreateUnresolved},
-			{name: "unreadable ok answer, one hit", create: true, reply: Reply{Text: `{"id":"x"}`}, number: true},
-			{name: "unreadable ok answer, no hit", reply: Reply{Text: `null`}, want: errCreateUnresolved},
+			{name: "unreadable ok answer, one hit", create: true, reply: Reply{Text: `{"id":"x"}`}, number: true, reason: "key-missing:url"},
+			{name: "answer with another url, one hit", create: true, reply: Reply{Text: `{"id":"1","url":"https://github.com/someone/elsewhere/` + dummyToken + `"}`}, number: true, reason: "key-value:url"},
+			{name: "unreadable ok answer, no hit", reply: Reply{Text: `null`}, want: errCreateUnresolved, reason: "not-object"},
 			{name: "rpc error, no hit", reply: Reply{RPCError: &RPCError{Code: -32603, Message: "internal"}}, want: errCreateUnresolved},
 		} {
 			t.Run(k.String()+"/"+tt.name, func(t *testing.T) {
@@ -165,7 +179,7 @@ func TestCreateNotAnswered(t *testing.T) {
 					prev := h.fake.override
 					h.fake.override = func(c fakeCall) (Reply, error, bool) {
 						if c.tool == p.search {
-							return Reply{Text: `{"total_count":0,"incomplete_results":` + strconv.FormatBool(tt.badHits) + `,"items":[]}`}, nil, true
+							return noHits(k, tt.badHits), nil, true
 						}
 						return prev(c)
 					}
@@ -175,12 +189,17 @@ func TestCreateNotAnswered(t *testing.T) {
 					t.Errorf("marker searches = %d, want 1", n)
 				}
 				run := h.readFile(runFileName)
+				// Whatever the search finds, the row keeps the result of
+				// the creation itself: it is never ok here.
+				rows := rowsOf(h.s.Rows(), p.step)
+				if len(rows) != 1 || rows[0].Outcome == OutcomeOK || (tt.reason != "" && (rows[0].Outcome != OutcomeUnexpected || rows[0].Failure.String() != tt.reason)) {
+					t.Errorf("rows of the creation = %+v, want one that is not ok (%s)", rows, tt.reason)
+				}
 				if tt.number {
-					rowOK := tt.callErr == nil && !tt.reply.IsError && tt.reply.RPCError == nil
-					if k == KindPull && !rowOK {
+					if k == KindPull {
 						// Row 12 (the label) needs a create row that
-						// passed: a pull request found by its marker after
-						// an error is recovered at once.
+						// passed: a pull request found by its marker is
+						// recovered at once.
 						if !errors.Is(err, errLabelRecovered) {
 							t.Fatalf("create = %v, want the number that the marker found, recovered", err)
 						}
@@ -273,16 +292,20 @@ func TestCreateIdentityFailureStops(t *testing.T) {
 
 // TestIssueWithoutLabelIsClosedAtOnce: when row 6 does not see the label,
 // the issue is recovered at once (row 23) and the other rows of the issue
-// group are skipped. The error tells whether the recovery was confirmed.
+// group are skipped. The error tells whether the recovery was confirmed. The
+// server itself answers such a creation with a tool error ([read]
+// CreateIssue): the issue is then found by its marker.
 func TestIssueWithoutLabelIsClosedAtOnce(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
+		toolErr  bool
 		failLbl  bool
 		want     error
 		recovers bool
 	}{
-		{"recovered", false, errLabelRecovered, true},
-		{"not recovered", true, errLabelUnrecovered, false},
+		{"recovered", false, false, errLabelRecovered, true},
+		{"recovered after the tool error", true, false, errLabelRecovered, true},
+		{"not recovered", false, true, errLabelUnrecovered, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -292,6 +315,9 @@ func TestIssueWithoutLabelIsClosedAtOnce(t *testing.T) {
 				case c.tool == "issue_write" && c.method() == "create":
 					c.args[argLabels] = []string{}
 					r, err := h.fake.answerLocked(c)
+					if tt.toolErr {
+						r = Reply{HasResult: true, IsError: true, Text: "issue created but requested labels were not fully applied: requested=[\"e2e\"], applied=[]"}
+					}
 					return r, err, true
 				case tt.failLbl && c.tool == "issue_write" && c.method() == "update" && c.args[argLabels] != nil:
 					return ghError("update issue", "/issues/101", 403, permissionMessage), nil, true

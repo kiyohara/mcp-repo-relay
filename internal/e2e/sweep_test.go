@@ -345,16 +345,21 @@ func TestSweepListsUnreadable(t *testing.T) {
 	}{
 		{"pulls of another form", "list_pull_requests", func(fakeCall) Reply { return Reply{Text: `{"unexpected": true}`} }, KindPull},
 		{"pulls null", "list_pull_requests", func(fakeCall) Reply { return Reply{Text: `null`} }, KindPull},
-		{"pulls without labels", "list_pull_requests", func(fakeCall) Reply {
-			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"}}]`}
+		{"pulls with labels null", "list_pull_requests", func(fakeCall) Reply {
+			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"},"labels":null}]`}
 		}, KindPull},
 		{"pulls repeat", "list_pull_requests", func(fakeCall) Reply {
-			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"},"labels":[]}]`}
+			return Reply{Text: `[{"number":7,"title":"x","head":{"ref":"x"}}]`}
 		}, KindPull},
-		{"issues null", "list_issues", func(fakeCall) Reply { return Reply{Text: `{"issues":null,"pageInfo":{"hasNextPage":false}}`} }, KindIssue},
-		{"issues without page info", "list_issues", func(fakeCall) Reply { return Reply{Text: `{"issues":[]}`} }, KindIssue},
+		{"issues null", "list_issues", func(fakeCall) Reply {
+			return Reply{Text: `{"issues":null,"totalCount":0,"pageInfo":{"hasNextPage":false}}`}
+		}, KindIssue},
+		{"issues without page info", "list_issues", func(fakeCall) Reply { return Reply{Text: `{"issues":[],"totalCount":0}`} }, KindIssue},
 		{"issues cursor repeats", "list_issues", func(fakeCall) Reply {
-			return Reply{Text: `{"issues":[],"pageInfo":{"hasNextPage":true,"endCursor":"same"}}`}
+			return Reply{Text: `{"issues":[],"totalCount":0,"pageInfo":{"hasNextPage":true,"endCursor":"same"}}`}
+		}, KindIssue},
+		{"fewer issues than their count", "list_issues", func(fakeCall) Reply {
+			return Reply{Text: `{"issues":[],"totalCount":1,"pageInfo":{"hasNextPage":false}}`}
 		}, KindIssue},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -381,7 +386,7 @@ func TestSweepLeavesClosedListCandidates(t *testing.T) {
 	h.fake.add(&fakeItem{kind: KindIssue, number: 7, title: "made by hand", closed: true})
 	h.fake.override = func(c fakeCall) (Reply, error, bool) {
 		if c.tool == "list_issues" {
-			return Reply{Text: `{"issues":[{"number":7}],"pageInfo":{"hasNextPage":false,"endCursor":""}}`}, nil, true
+			return Reply{Text: `{"issues":[{"number":7}],"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":""}}`}, nil, true
 		}
 		return Reply{}, nil, false
 	}
