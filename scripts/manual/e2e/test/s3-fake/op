@@ -1,0 +1,16 @@
+#!/bin/bash
+# A fake op for test/s3.sh: it notes the call. A line in <scene>/op-denies
+# makes one call fail, as when the approval is refused.
+scene=${0%/bin/op}
+case "$scene" in
+  */mrr-s3-test.??????/*) ;;
+  *) echo "fake op: not in a scene" >&2; exit 99 ;;
+esac
+echo op >>"$scene/op-calls"
+if [ -s "$scene/op-denies" ]; then
+  sed 1d "$scene/op-denies" >"$scene/op-denies.new"
+  mv "$scene/op-denies.new" "$scene/op-denies"
+  echo "[ERROR] authorization denied" >&2
+  exit 1
+fi
+printf '%s' github_pat_dummyS3

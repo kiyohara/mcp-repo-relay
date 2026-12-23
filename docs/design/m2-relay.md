@@ -509,7 +509,7 @@ L1 の引き換え:
 
 ### 5.3 hub の起動（spawn）
 
-- コマンドは `HubCommand`（既定は `[os.Executable(), "hub"]`）に §5.2 の引数を足したもの。cwd は repo root（exec の upstream の cwd もここになる。M1 のメモ §2.1 の「M2 以降は repo root」）。環境は `Options.Env` そのまま（cli は `os.Environ()`。hub は M1 のとおり `CleanPath` に通す）。
+- コマンドは `HubCommand`（既定は `[os.Executable(), "hub"]`）に §5.2 の引数を足したもの。cwd は repo root（exec の upstream の cwd もここになる。M1 のメモ §2.1 の「M2 以降は repo root」）。環境は `Options.Env` そのまま（cli は `os.Environ()`。hub は M1 のとおり `CleanPath` に通す）。**注（2026-12-23）:** `PWD` だけは例外で、`Options.Root` に揃える（あれば置き換え、なければ足す。PR #102。README §10 の D110）。
 - `SysProcAttr{Setsid: true}`: hub は新しい session の leader になり、制御端末を持たない【実測: 子の sid と pgid が自分の pid になる。Linux と macOS】。**理由は切り離しだけ**（README §6.2 の「`setsid` で detach」）: host の端末や process group への signal は hub に届かない（D43 の SIGHUP は、端末からは来ない）。relay が終わっても hub は動き続ける。
   - 持ち主の確認（D53）の前提ではない。もう1本の判断点 7 が (e)（hub が upstream の子を `Setsid`（子だけの session）で起動する）に決まり、守りの境界は upstream の子の session になった。hub が session leader であることは、確認の前提でなくなった（もう1本の §1.2、§7。前提にする形（(a)〜(c)）に伴うものは、採らなかった案。§14.4）。
 - stdin は §5.2 の pipe、stdout と stderr は `hub.log`（`O_WRONLY|O_APPEND|O_CREATE`、0600）の `*os.File`。`*os.File` なので Go は pipe を作らずに fd を直接渡す。relay が終わっても、hub のログは失われず、読まれずに詰まることもない（M1 のメモ §8 の申し送り）。

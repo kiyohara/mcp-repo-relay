@@ -1,0 +1,131 @@
+#!/bin/bash
+# A fake mcp-repo-relay for test/s3.sh. A "hub" is a folder of the state home
+# with files (no process); its container is a file of the fake docker. s3.sh
+# copies this file to <scene>/home/mrr-s3.<random>/bin/mcp-repo-relay, so the
+# scene is known from its path. Files in <scene>/knob change what it does.
+scene=${0%/home/mrr-s3.*}
+case "$scene" in
+  */mrr-s3-test.??????/*) ;;
+  *) echo "fake relay: not in a scene" >&2; exit 99 ;;
+esac
+knob() { [ -e "$scene/knob/$1" ]; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+state=${XDG_STATE_HOME:-$scene/home/.local/state}/mcp-repo-relay
+case "$state" in "$scene"/*) ;; *) echo "fake relay: a state home outside of the scene" >&2; exit 99 ;; esac
+root=$(pwd -P)
+key() { /sbin/md5 -q -s "$root $1" | cut -c1-16; }
+
+case "$1" in
+  doctor)
+    # What s3.sh wrote is kept for the checks of the scene.
+    cp "$root"/.config/mcp-repo-relay/*.toml "$root/.mcp.json" "$scene/seen/"
+    cp "$root/.codex/config.toml" "$scene/seen/codex.toml"
+    git -C "$root" remote >"$scene/seen/remotes"
+    if knob doctor-fails; then echo 'error upstream github: the image is not present'; exit 1; fi
+    echo "ok    git: \"/usr/bin/git\""
+    echo "ok    docker: \"$scene/bin/docker\""
+    echo "ok    op: \"$scene/bin/op\""
+    for f in "$root"/.config/mcp-repo-relay/*.toml; do
+      n=${f##*/}
+      n=${n%.toml}
+      echo "ok    state directory $n: \"$state/$(key "$n")\" (not created yet)"
+    done
+    exit 0
+    ;;
+  ps)
+    [ ! -e "$state/broken" ] || { echo "mcp-repo-relay: ps: cannot use the state home" >&2; exit 1; }
+    echo "KEY  REPO  SERVER  STATE  STARTED  LAST REQUEST  UPSTREAM  LOG"
+    for d in "$state"/*; do
+      k=${d##*/}
+      if [ -e "$d/running" ]; then
+        echo "$k  \"$root\"  $(cat "$d/name")  running  $(cat "$d/running")  $(cat "$d/last")  docker  1B"
+      elif [ -e "$d/busy" ]; then
+        echo "$k  ?  ?  busy  ?  ?  ?  1B"
+      elif [ -e "$d/left" ]; then
+        echo "$k  \"$root\"  $(cat "$d/name")  left  ?  ?  exec pid=1  1B"
+        echo "  may be left (from meta.json): exec: upstream pid 1 exists"
+      elif [ -e "$d/warned" ]; then
+        echo "$k  \"$root\"  $(cat "$d/name")  stopped  ?  ?  -  1B"
+        echo "  \"$d/leftovers\" cannot be used: it is not of the known form"
+      fi
+    done
+    # a row of another repository
+    if knob other-repo-unknown; then
+      echo "0123456789abcdef  ?  ?  unknown  ?  ?  ?  ?"
+      exit 2
+    fi
+    # a part could not be written
+    ! knob ps-not-whole || exit 2
+    exit 0
+    ;;
+  stop)
+    # stop <name> --root <the clone>, and nothing wider
+    [ $# = 4 ] && [ "$3" = --root ] && [ "$4" = "$root" ] || { echo "stop-otherwise" >>"$scene/calls"; exit 1; }
+    ! knob stop-fails || exit 2
+    d=$state/$(key "$2")
+    if [ "$2" = selftest-claude ] && [ -e "$d/running" ] && knob selftest-left; then : >"$d/left"; fi
+    if [ "$2" = selftest-claude ] && [ -e "$d/running" ] && knob stopped-warned; then : >"$d/warned"; fi
+    rm -f "$d/running" "$d/busy"
+    if [ "$2" = github ]; then
+      knob container-stays || rm -f "$scene"/ct/*
+      echo stop >>"$scene/calls"
+      # the folder is another one from here on
+      ! knob stop-changes-mark || echo other >"${root%/repo}/mark"
+    fi
+    exit 0
+    ;;
+esac
+
+# relay mode
+name=$1
+[ -f "$root/.config/mcp-repo-relay/$name.toml" ] || exit 1
+dir=$state/$(key "$name")
+# the hub of the host has ended just before: a new one is started
+if [ "$name" = selftest-claude ] && knob selftest-replaced; then rm -f "$dir/running"; fi
+# a second hub, in another state home, that never gets ready
+if [ "$name" = github ] && [ "$state" = "$scene/home/other-state/mcp-repo-relay" ] && knob second-hub-starts; then
+  mkdir -p "$dir" && : >"$dir/busy"
+  exit 1
+fi
+if [ ! -e "$dir/running" ]; then
+  mkdir -p "$dir"
+  echo "$name" >"$dir/name"
+  if [ "$name" = github ]; then
+    : >"$dir/busy"
+    sleep 2
+    if ! "$scene/bin/op" read --no-newline op://fake >/dev/null; then
+      rm -f "$dir/busy"
+      exit 1
+    fi
+    id=$(/usr/bin/openssl rand -hex 32)
+    echo "$(key github)" >"$scene/ct/$id"
+  fi
+  echo 'level=INFO msg="hub is ready"' >"$dir/hub.log"
+  if [ "$name" = selftest-codex ] && knob owner-check-fails; then
+    echo "level=ERROR msg=\"the owner check of the upstream's port does not work on this system (x)\"" >"$dir/hub.log"
+  fi
+  knob no-pid || echo "{\"hub_pid\": $$}" >"$dir/meta.json"
+  echo - >"$dir/last"
+  now >"$dir/running"
+  rm -f "$dir/busy"
+fi
+# ready, but no request gets an answer
+if [ "$name" = selftest-claude ] && knob selftest-silent; then exit 1; fi
+tools=$(cat "$scene/tools")
+while IFS= read -r l; do
+  now >"$dir/last"
+  case "$l" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{}}}' ;;
+    *'"tools/list"'*)
+      ! knob tools-silent || exit 1
+      list=
+      for t in $tools; do list="$list${list:+,}{\"name\":\"$t\"}"; done
+      more=
+      if knob tools-more; then more=',"nextCursor":"x"'; fi
+      echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[$list]$more}}"
+      ;;
+    *'"id"'*) echo '{"jsonrpc":"2.0","id":3,"result":{}}' ;;
+  esac
+done
+! knob relay-ends-badly || exit 1
+exit 0
