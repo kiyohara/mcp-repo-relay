@@ -108,8 +108,8 @@ func Init(ctx context.Context, o Options, r InitRequest) int {
 		return ExitError
 	}
 	root, problem := FindRoot(ctx, o, "")
-	if problem != "" {
-		errLine(o.Stderr, "init: %s", problem)
+	if problem != nil {
+		errLine(o.Stderr, "init: %s", problem.withoutRootFlag())
 		return ExitError
 	}
 	w := &initRun{o: o, root: root, preset: r.Preset, data: data}

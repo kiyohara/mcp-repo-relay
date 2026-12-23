@@ -186,8 +186,8 @@ func Select(ctx context.Context, o Options, s Selection) (*Targets, string) {
 	t := &Targets{}
 	if !s.All {
 		root, problem := FindRoot(ctx, o, s.Root)
-		if problem != "" {
-			return nil, problem
+		if problem != nil {
+			return nil, problem.withRootFlag()
 		}
 		t.Root = root
 		t.Configs, t.Ignored = ReadConfigs(root, s.Name)
@@ -205,34 +205,86 @@ func Select(ctx context.Context, o Options, s Selection) (*Targets, string) {
 	return t, ""
 }
 
+// RootProblem is why FindRoot found no repo root. It holds the reason only.
+// What to do about it depends on the command, so the caller asks for the
+// line with the advice: withRootFlag for a command that has --root (stop,
+// logs), withoutRootFlag for one that has not (init, doctor).
+type RootProblem struct {
+	reason string
+	kind   rootProblemKind
+}
+
+// rootProblemKind is what the advice depends on.
+type rootProblemKind int
+
+const (
+	// rootUnusable: the value of --root cannot be used. The reason says why,
+	// and no advice follows.
+	rootUnusable rootProblemKind = iota
+	// rootNoGit: git is not in PATH.
+	rootNoGit
+	// rootNoDir: the working directory is not known.
+	rootNoDir
+	// rootGitSlow: git did not finish in time.
+	rootGitSlow
+	// rootNotFound: git gave no usable root (outside a repository, say).
+	rootNotFound
+)
+
+// withRootFlag is the line for stderr (without the prefix) of a command that
+// has --root.
+func (p *RootProblem) withRootFlag() string {
+	switch p.kind {
+	case rootUnusable:
+		return p.reason
+	case rootNotFound:
+		return p.reason + "; run inside a git repository or use --root"
+	default:
+		return p.reason + "; use --root"
+	}
+}
+
+// withoutRootFlag is the line for stderr (without the prefix) of a command
+// that has no --root.
+func (p *RootProblem) withoutRootFlag() string {
+	switch p.kind {
+	case rootUnusable:
+		return p.reason
+	case rootNoGit:
+		return p.reason + "; install git or fix PATH"
+	default:
+		return p.reason + "; run inside a git repository"
+	}
+}
+
 // FindRoot returns the repo root: root (the value of --root) resolved with
 // state.ResolveRoot, or, when it is "", the output of git rev-parse
 // --show-toplevel in o.Dir, with git looked up in the PATH of o.Env. A
-// failure is a fixed line for stderr: the error of internal/state is not
-// shown, only its class (§10.2).
-func FindRoot(ctx context.Context, o Options, root string) (string, string) {
+// failure has a fixed reason: the error of internal/state is not shown, only
+// its class (§10.2).
+func FindRoot(ctx context.Context, o Options, root string) (string, *RootProblem) {
 	if root != "" {
 		r, err := state.ResolveRoot(root)
 		if err != nil {
-			return "", fmt.Sprintf("cannot use the root %q: %s", root, errorClass(err))
+			return "", &RootProblem{kind: rootUnusable, reason: fmt.Sprintf("cannot use the root %q: %s", root, errorClass(err))}
 		}
-		return r, ""
+		return r, nil
 	}
 	if o.Dir == "" {
-		return "", "cannot find the working directory to look for the repository root; use --root"
+		return "", &RootProblem{kind: rootNoDir, reason: "cannot find the working directory to look for the repository root"}
 	}
 	gitCtx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	r, err := state.RepoRoot(gitCtx, o.Dir, o.Env)
 	switch {
 	case err == nil:
-		return r, ""
+		return r, nil
 	case errors.Is(err, procenv.ErrNotFound):
-		return "", "git is not in PATH; use --root"
+		return "", &RootProblem{kind: rootNoGit, reason: "git is not in PATH"}
 	case errors.Is(err, context.DeadlineExceeded):
-		return "", "git rev-parse --show-toplevel did not finish in time; use --root"
+		return "", &RootProblem{kind: rootGitSlow, reason: "git rev-parse --show-toplevel did not finish in time"}
 	}
-	return "", "the repository root could not be found with git rev-parse --show-toplevel; run inside a git repository or use --root"
+	return "", &RootProblem{kind: rootNotFound, reason: "the repository root could not be found with git rev-parse --show-toplevel"}
 }
 
 // configDirName is the folder of the server definitions below the repo root

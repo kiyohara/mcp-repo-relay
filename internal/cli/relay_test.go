@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -994,14 +995,100 @@ func (f *relayFixture) sdkSession(env []string) (stderr string, err error) {
 }
 
 // requireSDKSession runs sdkSession in the test's goroutine, and fails the
-// test on an error.
-func (f *relayFixture) requireSDKSession() string {
+// test on an error, unless the port of an upstream was taken (portTaken, for
+// the current definition of f.root): then it returns true, for
+// retryTakenPort.
+func (f *relayFixture) requireSDKSession() (taken bool) {
 	f.t.Helper()
-	stderr, err := f.sdkSession(f.env())
+	_, err := f.sdkSession(f.env())
+	if f.portTaken(f.dir(f.root)) {
+		return true
+	}
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return stderr
+	return false
+}
+
+// ---- the port of an exec upstream, taken by something else ----
+
+// retryTakenPort returns the function of a parallel test that runs body, and
+// runs it again from the start, up to portAttempts times in all, when body
+// returns true: something else (an upstream of a parallel test, say) took the
+// port that a hub had picked for its exec upstream, before the upstream bound
+// it (docs/design/m1-hub.md §5.1). The hub does not try again, and no relay
+// test is about that. body makes a new fixture each time: the relay starts
+// hubs by itself, and the tests count their starts and the calls of op read,
+// so an attempt cannot go on halfway.
+//
+// body returns true only when portTaken says so, which it asks once a relay
+// has answered (or a session is over) and before it checks anything that
+// depends on the start of a hub. Any other failure fails the test at once.
+func retryTakenPort(body func(t *testing.T) (taken bool)) func(t *testing.T) {
+	return func(t *testing.T) {
+		t.Parallel()
+		for attempt := 1; body(t); attempt++ {
+			if attempt == portAttempts {
+				t.Fatalf("the port of the upstream was taken in each of %d attempts", attempt)
+			}
+			t.Log("the port of the upstream was taken; running the test again from the start")
+		}
+	}
+}
+
+// portTaken reports whether hub.log of dir tells that an exec upstream could
+// not bind its port. The fake docker binds the port itself and keeps it, so a
+// docker fixture has no such race.
+func (f *relayFixture) portTaken(dir *state.Dir) bool {
+	f.t.Helper()
+	if f.kind != config.KindExec {
+		return false
+	}
+	data, err := os.ReadFile(dir.LogPath())
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			f.t.Errorf("hub.log: %v", err)
+		}
+		return false
+	}
+	return bindFailedLine.Match(data)
+}
+
+// bindFailedLine matches the line of hub.log for the failed bind of an
+// upstream: its own output, not what the hub says (a failed bind of hub.sock,
+// say, is not this race).
+var bindFailedLine = regexp.MustCompile(`(?m)^time=\S+ level=INFO msg="upstream output" .*address already in use`)
+
+// TestBindFailedLine: only an upstream that says that its port is taken makes
+// a test run again.
+func TestBindFailedLine(t *testing.T) {
+	t.Parallel()
+	const bind = "listen tcp 127.0.0.1:4242: bind: address already in use"
+	for _, tt := range []struct {
+		name string
+		log  func(l *slog.Logger)
+		want bool
+	}{
+		{"output of the upstream", func(l *slog.Logger) {
+			l.Info("upstream process started", "pid", 1)
+			l.Info("upstream output", "line", "fake: "+bind)
+		}, true},
+		{"other output", func(l *slog.Logger) { l.Info("upstream output", "line", "listening on 127.0.0.1:4242") }, false},
+		{"a line of the hub", func(l *slog.Logger) { l.Error("the hub cannot listen", "err", bind) }, false},
+		{"on two lines", func(l *slog.Logger) {
+			l.Info("upstream output", "line", "x")
+			l.Error("the hub cannot listen", "err", bind)
+		}, false},
+		{"nothing", func(*slog.Logger) {}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var log bytes.Buffer
+			tt.log(slog.New(slog.NewTextHandler(&log, nil)))
+			if got := bindFailedLine.Match(log.Bytes()); got != tt.want {
+				t.Errorf("match = %v, want %v:\n%s", got, tt.want, log.String())
+			}
+		})
+	}
 }
 
 // ---- the tests ----
@@ -1222,8 +1309,7 @@ func TestRelayHostSequence(t *testing.T) {
 		if tt.socket {
 			stdio = "socket"
 		}
-		t.Run(string(tt.kind)+"/"+stdio+"/"+tt.version, func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(tt.kind)+"/"+stdio+"/"+tt.version, retryTakenPort(func(t *testing.T) (taken bool) {
 			f := newRelayFixture(t, tt.kind, fixtureOptions{})
 			dir := f.dir(f.root)
 			release := holdLock(t, dir)
@@ -1238,7 +1324,11 @@ func TestRelayHostSequence(t *testing.T) {
 			}
 			release()
 
-			res := result(t, p.call(2, "initialize", initializeParams(tt.version)))
+			answer := p.call(2, "initialize", initializeParams(tt.version))
+			if f.portTaken(dir) {
+				return true
+			}
+			res := result(t, answer)
 			if got := res["protocolVersion"]; got != tt.version {
 				t.Errorf("protocolVersion = %v, want %s", got, tt.version)
 			}
@@ -1260,7 +1350,8 @@ func TestRelayHostSequence(t *testing.T) {
 			if n := len(f.op.ReadCalls()); n != 1 {
 				t.Errorf("op read was called %d times, want 1", n)
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1279,8 +1370,7 @@ var relayKinds = []config.Kind{config.KindExec, config.KindDocker}
 func TestRelayParallel(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(kind), retryTakenPort(func(t *testing.T) (taken bool) {
 			f := newRelayFixture(t, kind, fixtureOptions{})
 			dir := f.dir(f.root)
 			env := f.env()
@@ -1291,6 +1381,14 @@ func TestRelayParallel(t *testing.T) {
 				wg.Go(func() { hosts[i], errs[i] = f.openSDK(env) })
 			}
 			wg.Wait()
+			if f.portTaken(dir) {
+				for _, h := range hosts {
+					if h != nil {
+						_, _ = h.close()
+					}
+				}
+				return true
+			}
 			for i, err := range errs {
 				if err != nil {
 					t.Errorf("relay %d: %v", i, err)
@@ -1346,7 +1444,8 @@ func TestRelayParallel(t *testing.T) {
 				}
 				waitFor(t, "the lock after SIGTERM to the hub of the health's pid", func() bool { return f.lockFree(dir) })
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1355,8 +1454,7 @@ func TestRelayParallel(t *testing.T) {
 func TestRelayRoots(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(kind), retryTakenPort(func(t *testing.T) (taken bool) {
 			f := newRelayFixture(t, kind, fixtureOptions{})
 			other := filepath.Join(realDir(t, t.TempDir()), "repo2")
 			data, err := os.ReadFile(f.configPath(f.root))
@@ -1365,14 +1463,20 @@ func TestRelayRoots(t *testing.T) {
 			}
 			f.writeConfig(other, string(data))
 
-			f.requireSDKSession()
+			if f.requireSDKSession() {
+				return true
+			}
 			cmd, _ := f.command(t.TempDir(), f.env(), relayName, "--root", other)
 			p := startRelayCmd(t, cmd, false)
-			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
+			answer := p.call(1, "initialize", initializeParams("2025-11-25"))
+			first, second := f.dir(f.root), f.dir(other)
+			if f.portTaken(second) {
+				return true
+			}
+			result(t, answer)
 			p.closeStdin()
 			p.requireExit(ExitOK)
 
-			first, second := f.dir(f.root), f.dir(other)
 			if first.Key == second.Key || first.Path == second.Path {
 				t.Fatalf("the roots share the key %s", first.Key)
 			}
@@ -1384,7 +1488,8 @@ func TestRelayRoots(t *testing.T) {
 			if n := len(f.op.ReadCalls()); n != 2 {
 				t.Errorf("op read was called %d times, want 2", n)
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1421,8 +1526,7 @@ func TestRelayRootSpelling(t *testing.T) {
 		{"root flag of a link from the link", false, link, link, disk},
 		{"git from the link", false, link, nil, disk},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+		t.Run(tt.name, retryTakenPort(func(t *testing.T) (taken bool) {
 			f := newRelayFixture(t, config.KindExec, fixtureOptions{})
 			if tt.foldsCase {
 				requireFoldsCase(t, f.root, upper(f))
@@ -1436,19 +1540,24 @@ func TestRelayRootSpelling(t *testing.T) {
 				args = []string{"--root", tt.rootFlag(f)}
 			}
 			p := f.start(relayStart{dir: wd, env: f.env("PWD=" + wd), args: args})
-			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
+			answer := p.call(1, "initialize", initializeParams("2025-11-25"))
+			want := tt.want(f)
+			dir := f.dir(want)
+			if f.portTaken(dir) {
+				return true
+			}
+			result(t, answer)
 			p.closeStdin()
 			p.requireExit(ExitOK)
 
-			want := tt.want(f)
-			dir := f.dir(want)
 			if n := readyLines(dir); n != 1 {
 				t.Errorf("hub.log of the key of %q has %d ready lines, want 1", want, n)
 			}
 			if m, err := dir.ReadMeta(); err != nil || m == nil || m.Root != want {
 				t.Errorf("meta.json = %+v, %v; want the root %q", m, err, want)
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1478,17 +1587,20 @@ func requireFoldsCase(t *testing.T, dir, other string) {
 func TestRelayConfigChange(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(kind), retryTakenPort(func(t *testing.T) (taken bool) {
 			f := newRelayFixture(t, kind, fixtureOptions{})
-			f.requireSDKSession()
+			if f.requireSDKSession() {
+				return true
+			}
 			first := f.dir(f.root)
 			data, err := os.ReadFile(f.configPath(f.root))
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.writeConfig(f.root, string(data)+"\n")
-			f.requireSDKSession()
+			if f.requireSDKSession() {
+				return true
+			}
 			second := f.dir(f.root)
 
 			if first.Key == second.Key {
@@ -1500,7 +1612,8 @@ func TestRelayConfigChange(t *testing.T) {
 			if health, status, ok := dirHealth(first); !ok || status != http.StatusOK || health.Key != first.Key {
 				t.Errorf("the first hub does not answer any more: %+v, %d, %v", health, status, ok)
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1517,8 +1630,7 @@ const gatedTokenRef = "op://Vault/Gated/token"
 func TestRelayApprovalWait(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(kind), retryTakenPort(func(t *testing.T) (taken bool) {
 			f := newRelayFixture(t, kind, fixtureOptions{ref: gatedTokenRef})
 			f.op.SetGate()
 			env := f.env()
@@ -1540,7 +1652,11 @@ func TestRelayApprovalWait(t *testing.T) {
 			f.op.OpenGate()
 
 			for _, p := range []*relayProc{first, second} {
-				result(t, p.answer(1))
+				answer := p.answer(1)
+				if f.portTaken(f.dir(f.root)) {
+					return true
+				}
+				result(t, answer)
 				p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 				tools, _ := result(t, p.call(2, "tools/list", map[string]any{}))["tools"].([]any)
 				var name any
@@ -1562,7 +1678,8 @@ func TestRelayApprovalWait(t *testing.T) {
 			if n := readyLines(f.dir(f.root)); n != 1 {
 				t.Errorf("hub.log has %d ready lines, want 1", n)
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1573,8 +1690,7 @@ func TestRelayApprovalWait(t *testing.T) {
 func TestRelayEndWhileWaiting(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(kind), retryTakenPort(func(t *testing.T) (taken bool) {
 			f := newRelayFixture(t, kind, fixtureOptions{ref: gatedTokenRef})
 			f.op.SetGate()
 			dir := f.dir(f.root)
@@ -1592,14 +1708,17 @@ func TestRelayEndWhileWaiting(t *testing.T) {
 			f.op.SetSecret(gatedTokenRef, testToken)
 			f.op.OpenGate()
 
-			f.requireSDKSession()
+			if f.requireSDKSession() {
+				return true
+			}
 			if n := len(f.op.ReadCalls()); n != 1 {
 				t.Errorf("op read was called %d times, want 1", n)
 			}
 			if n := readyLines(dir); n != 1 {
 				t.Errorf("hub.log has %d ready lines, want 1", n)
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1738,8 +1857,7 @@ func TestRelayStartFailure(t *testing.T) {
 func TestRelayKilledHub(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(kind), retryTakenPort(func(t *testing.T) (taken bool) {
 			// The upstream of the killed hub is left behind (its cleanup is
 			// M3's): the test ends it. An exec upstream stops by itself once
 			// the stop file exists (made before the hubs are stopped: the
@@ -1758,7 +1876,9 @@ func TestRelayKilledHub(t *testing.T) {
 				})
 			}
 			dir := f.dir(f.root)
-			f.requireSDKSession()
+			if f.requireSDKSession() {
+				return true
+			}
 			pid := healthPID(dir)
 			if pid <= 0 {
 				t.Fatal("no pid in the health of the hub")
@@ -1768,14 +1888,17 @@ func TestRelayKilledHub(t *testing.T) {
 			}
 			waitFor(t, "the lock of the killed hub", func() bool { return f.lockFree(dir) })
 
-			f.requireSDKSession()
+			if f.requireSDKSession() {
+				return true
+			}
 			if n := len(f.op.ReadCalls()); n != 2 {
 				t.Errorf("op read was called %d times, want 2", n)
 			}
 			if got := healthPID(dir); got <= 0 || got == pid {
 				t.Errorf("pid of the new hub = %d (the killed one was %d)", got, pid)
 			}
-		})
+			return false
+		}))
 	}
 }
 
@@ -1816,8 +1939,7 @@ func (f *relayFixture) requireUpstreamStarts(dir *state.Dir, n int) {
 func TestRelayLostHub(t *testing.T) {
 	t.Parallel()
 	for _, kind := range relayKinds {
-		t.Run(string(kind), func(t *testing.T) {
-			t.Parallel()
+		t.Run(string(kind), retryTakenPort(func(t *testing.T) (taken bool) {
 			var o fixtureOptions
 			if kind == config.KindExec {
 				o.stopFile = filepath.Join(t.TempDir(), "stop")
@@ -1825,13 +1947,21 @@ func TestRelayLostHub(t *testing.T) {
 			f := newRelayFixture(t, kind, o)
 			dir := f.dir(f.root)
 			p := f.start(relayStart{})
-			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
+			answer := p.call(1, "initialize", initializeParams("2025-11-25"))
+			if f.portTaken(dir) {
+				return true
+			}
+			result(t, answer)
 			p.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 			result(t, p.call(2, "tools/list", map[string]any{}))
 			first := healthPID(dir)
 
 			f.endUpstream(dir, o.stopFile)
-			requireEcho(t, result(t, p.call(3, "tools/call", map[string]any{"name": fakeupstream.ToolName})))
+			answer = p.call(3, "tools/call", map[string]any{"name": fakeupstream.ToolName})
+			if f.portTaken(dir) {
+				return true
+			}
+			requireEcho(t, result(t, answer))
 			if got := healthPID(dir); got <= 0 || got == first {
 				t.Errorf("pid of the new hub = %d (the first one was %d)", got, first)
 			}
@@ -1844,7 +1974,8 @@ func TestRelayLostHub(t *testing.T) {
 				t.Errorf("the record of respawns has %d lines, want 1", n)
 			}
 			f.requireUpstreamStarts(dir, 2)
-		})
+			return false
+		}))
 	}
 }
 
