@@ -3,6 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    # The orchestrator's notes. A push that changes this file only runs no CI;
+    # a pull request always does.
+    paths-ignore: [progress.md]
   pull_request:
 
 permissions:
@@ -26,9 +29,9 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
-      # There is no macOS runner. The darwin code is type-checked and vetted
-      # here for both Mac architectures (nothing is run); the darwin tests run
-      # on the Mac with scripts/test-darwin.sh.
+      # The darwin code is type-checked and vetted here for both Mac
+      # architectures (nothing is run). The job test-macos runs the tests on
+      # macOS.
       - run: GOOS=darwin GOARCH=arm64 go vet ./...
       - run: GOOS=darwin GOARCH=amd64 go vet ./...
       - run: go test ./...
@@ -38,6 +41,18 @@ jobs:
       - run: go test -race ./...
         env:
           CGO_ENABLED: "1"
+
+  # The tests on macOS (arm64), on a standard runner, which is free for a
+  # public repository (README §10 D122). No race detector here: on macOS it
+  # runs on the Mac, with scripts/test-darwin.sh --race.
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
 
   lint:
     runs-on: ubuntu-latest
