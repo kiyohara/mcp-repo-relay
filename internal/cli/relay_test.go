@@ -276,7 +276,7 @@ func (f *relayFixture) dir(root string) *state.Dir {
 // has the op mock, the fake git (and the fake docker) first, and only then
 // /usr/bin:/bin for the scripts of the mocks; the test checks that `op`,
 // `git` (and `docker`) resolve to the test doubles in it. The relay passes
-// it to the hub as it is. It has no GORACE: the relay and the hub are
+// it to the hub with only PWD set. It has no GORACE: the relay and the hub are
 // product code (D42).
 func (f *relayFixture) env(extra ...string) []string {
 	f.t.Helper()
@@ -1385,6 +1385,90 @@ func TestRelayRoots(t *testing.T) {
 				t.Errorf("op read was called %d times, want 2", n)
 			}
 		})
+	}
+}
+
+// TestRelayRootSpelling: the hub gets the root in the spelling of the relay,
+// whatever the relay's PWD and working directory are, so it computes the same
+// key and starts (bindStateDir). On a volume that ignores case (the default
+// on macOS), one folder has several spellings, and each spelling of the root
+// is a key of its own; the rows with another case are skipped on a volume
+// that does not. A symbolic link to the root gives the key of its target.
+func TestRelayRootSpelling(t *testing.T) {
+	t.Parallel()
+	// The folder is <base>/repo on the disk.
+	disk := func(f *relayFixture) string { return f.root }
+	upper := func(f *relayFixture) string { return filepath.Join(filepath.Dir(f.root), "REPO") }
+	link := func(f *relayFixture) string { return filepath.Join(filepath.Dir(f.root), "linked-root") }
+	elsewhere := func(f *relayFixture) string { return f.home }
+	for _, tt := range []struct {
+		name string
+		// foldsCase: the row needs a volume that ignores case.
+		foldsCase bool
+		// wd is the working directory of the relay, and its PWD, as after cd
+		// in a shell.
+		wd func(*relayFixture) string
+		// rootFlag is --root; nil is none (the fake git prints the spelling on
+		// the disk, as git does).
+		rootFlag func(*relayFixture) string
+		// want is the root whose key the hub has.
+		want func(*relayFixture) string
+	}{
+		{"root flag in another case from another folder", true, elsewhere, upper, upper},
+		{"git from the folder in another case", true, upper, nil, disk},
+		{"root flag and folder in another case", true, upper, upper, upper},
+		{"root flag from the folder in another case", true, upper, disk, disk},
+		{"root flag of a link from the link", false, link, link, disk},
+		{"git from the link", false, link, nil, disk},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRelayFixture(t, config.KindExec, fixtureOptions{})
+			if tt.foldsCase {
+				requireFoldsCase(t, f.root, upper(f))
+			}
+			if err := os.Symlink(f.root, link(f)); err != nil {
+				t.Fatal(err)
+			}
+			wd := tt.wd(f)
+			var args []string
+			if tt.rootFlag != nil {
+				args = []string{"--root", tt.rootFlag(f)}
+			}
+			p := f.start(relayStart{dir: wd, env: f.env("PWD=" + wd), args: args})
+			result(t, p.call(1, "initialize", initializeParams("2025-11-25")))
+			p.closeStdin()
+			p.requireExit(ExitOK)
+
+			want := tt.want(f)
+			dir := f.dir(want)
+			if n := readyLines(dir); n != 1 {
+				t.Errorf("hub.log of the key of %q has %d ready lines, want 1", want, n)
+			}
+			if m, err := dir.ReadMeta(); err != nil || m == nil || m.Root != want {
+				t.Errorf("meta.json = %+v, %v; want the root %q", m, err, want)
+			}
+		})
+	}
+}
+
+// requireFoldsCase skips the test when other, the path of the folder dir with
+// another case, does not exist: the volume of the test tells case apart.
+func requireFoldsCase(t *testing.T, dir, other string) {
+	t.Helper()
+	want, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.Stat(other)
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("the volume of the temporary directory is case-sensitive")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(want, got) {
+		t.Fatalf("%q is not the folder %q", other, dir)
 	}
 }
 

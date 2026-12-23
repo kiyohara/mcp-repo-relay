@@ -432,8 +432,7 @@ func (s *starter) spawn(ctx context.Context, deadline time.Time, lock *state.Loc
 	)
 	cmd := exec.Command(command[0], args...)
 	cmd.Dir = o.Root
-	// A nil Env would give the hub the environment of this process.
-	cmd.Env = append([]string{}, o.Env...)
+	cmd.Env = hubEnv(o.Env, o.Root)
 	cmd.Stdin = stdin
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -478,6 +477,26 @@ func (s *starter) spawn(ctx context.Context, deadline time.Time, lock *state.Loc
 		s.spawned(cmd.Process, h.done)
 	}
 	return h, nil
+}
+
+// hubEnv returns the environment of a hub that starts in root: env, with PWD
+// set to root, exactly once. It is never nil (a nil exec.Cmd.Env would give
+// the hub the environment of this process).
+//
+// The hub computes its key again from its working directory, and refuses to
+// start when it is not --key (docs/design/m3-lifecycle.md §5.2). os.Getwd
+// returns PWD when that names the working directory, and what the system says
+// otherwise. On a volume that ignores case, one folder has several
+// spellings: with the relay's own PWD, the hub could get another spelling
+// than root, and so another key. os/exec sets PWD only when Env is nil.
+func hubEnv(env []string, root string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "PWD=") {
+			out = append(out, kv)
+		}
+	}
+	return append(out, "PWD="+root)
 }
 
 // closeOnExec marks every open descriptor of this process from 3 up as
