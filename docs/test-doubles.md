@@ -84,7 +84,13 @@ if n := len(m.ReadCalls()); n != 1 { ... }               // op read が何回呼
 
 ### 1.3 出力形式と終了コード（想定）
 
-**本物の `op` とは、まだ照合していない。** 下の表は想定で、スクリプトの冒頭とテスト（`opmock_test.go`）にも同じ内容を書いてある。照合する項目は [manual-test.md](manual-test.md) の §1。メッセージは `opmock.Msg*` の定数にあり、hub のテストはそれを参照する（文字列を写さない）。
+**本物の `op` とは、要点だけを照合した**（2026-12-22。`op` 2.42.0。README §10 の D100。結果は [results/m4.md](results/m4.md) の §5）。
+
+- **想定のとおりだったもの:** 成功の stdout と終了コード 0。失敗（承認の拒否、ない項目、不正な参照。ほかに、ない vault とない欄）の終了コード 1、空の stdout、時刻つきの `[ERROR]` の1行という形。
+- **違ったもの:** エラーの文言。承認の拒否、ない項目、不正な参照のどれも、下の表の文と、ちょうどは同じでない。本物の文言は、参照を含みうるので記録しておらず、表とモックの文は、まだ直していない。
+- **照合していないもの:** `timeout` と `locked` の行の全部、`op` が残す補助のプロセス、読み取りを待つ時間。
+
+下の表は、照合の前の想定のままで、スクリプトの冒頭とテスト（`opmock_test.go`）にも同じ内容を書いてある。照合の項目は [manual-test.md](manual-test.md) の §1。メッセージは `opmock.Msg*` の定数にあり、hub のテストはそれを参照する（文字列を写さない）。
 
 | 場面 | stdout | stderr | 終了コード |
 |---|---|---|---|
@@ -99,12 +105,12 @@ if n := len(m.ReadCalls()); n != 1 { ... }               // op read が何回呼
 
 - `locked` のメッセージは、特に根拠が弱い。「アプリに届かない」ときの文言を当てているだけで、lock 中に本物が何を出すかは分かっていない。
 - `denied` と `timeout` のメッセージは、bizdate の README のトラブルシュート表（README §15）と突き合わせていない（このブランチの作業では、ほかのリポジトリを読めなかった）。M1 で hub のエラー処理を書くときに確かめる。
-- hub は、照合が済むまで、メッセージの文字列で分岐しないほうがよい。
+- hub は、メッセージの文字列で分岐しない（照合で、文言が想定と違うことも分かった）。
 
 ### 1.4 モックで確かめられないこと
 
-- TTY のない常駐プロセスから呼んだときに、承認ダイアログが本当に出るか（README §11-4。M4）。
-- 複数の参照を続けて `op read` したときに、承認が何回求められるか。`op read` を参照ごとに呼ぶか、`op inject` でまとめるか（README §5.3）の判断材料になるので、[manual-test.md](manual-test.md) の §1 に入れた。M1 で `op read` に決まった（README §10 の D23）ので、いまは `op inject` に切り替える条件の確認になる（承認が複数回なら切り替える）。
+- TTY のない常駐プロセスから呼んだときに、承認ダイアログが本当に出るか（README §11-4。M4）。→ 出ることを、本物で確かめた（2026-12-23。[results/m4.md](results/m4.md) の §6.4）。
+- 複数の参照を続けて `op read` したときに、承認が何回求められるか。`op read` を参照ごとに呼ぶか、`op inject` でまとめるか（README §5.3）の判断材料になるので、[manual-test.md](manual-test.md) の §1 に入れた。M1 で `op read` に決まった（README §10 の D23）ので、いまは `op inject` に切り替える条件の確認になる（承認が複数回なら切り替える）。→ M4 では行わなかった（#12。README §10 の D100）。切り替えるかは未決のまま。
 
 ## 2. 偽 upstream
 
@@ -280,7 +286,7 @@ README §10 には、ここへの参照だけを置いている。
 |---|---|---|
 | T1 | op のモックは bash のスクリプトにする（Go で書いてテスト用バイナリを起動し直す形にしない） | `op` という名前で PATH に置く必要があり、hub のような別プロセスからも呼ばれる。スクリプトなら、hook を入れる相手を選ばず、Go のない Mac でもそのまま動く。`#!/bin/bash` にして、Mac では標準の bash 3.2 で動くことをテストで確かめている |
 | T2 | スクリプトは `internal/testutil/opmock/testdata/bin/op` に置き、テストは cwd から上にたどって見つける。埋め込んで一時フォルダに書き出す形にはしない | helper の package の下に置けば、ほかの package のテストからも同じ方法で使える。実行ファイルを書き出してすぐ実行すると、並行する fork と競合して ETXTBSY で失敗することがある。リポジトリの中のファイルをそのまま使えば起きない。テスト用バイナリはパッケージのフォルダを cwd にして実行する取り決め（README §14.1）なので、たどれば必ず見つかる |
-| T3 | 対応するのは `op read` と `op --version` だけ。`op inject` と `op run` は終了コード 64 で失敗させる | README §14.3 は「hub が実際に使うものだけ」としていて、`read` と `inject` のどちらを使うかは M1 で決める（README §5.3）。使わないコマンドの挙動を想定で作ると、照合する項目だけが増える。M1 で `inject` を選んだら、そこで足す。M1 で `op read` に決まった（README §10 の D23）ので、足すものはない（M4 の確認で `op inject` に切り替えるときに足す） |
+| T3 | 対応するのは `op read` と `op --version` だけ。`op inject` と `op run` は終了コード 64 で失敗させる | README §14.3 は「hub が実際に使うものだけ」としていて、`read` と `inject` のどちらを使うかは M1 で決める（README §5.3）。使わないコマンドの挙動を想定で作ると、照合する項目だけが増える。M1 で `inject` を選んだら、そこで足す。M1 で `op read` に決まった（README §10 の D23）ので、足すものはない（M4 の確認で `op inject` に切り替えるときに足す。注（2026-12-24）: M4 では、その確認を行わなかった。D100） |
 | T4 | モックの使い方の誤りは、終了コード 64 と `op mock:` の接頭辞で、`op` の失敗（終了コード 1）と区別する | テストの設定の誤りを、hub の「secret を解決できなかった」と取り違えないため |
 | T5 | 遅延は、標準入出力を切り離した `sleep` を背景で動かして待つ。SIGTERM と SIGINT では `sleep` を止めてから、同じシグナルで自分を終わらせる | hub が承認待ちをあきらめて `op` を kill する場面を試せるようにするため。`exec.CommandContext` は SIGKILL を送るので、スクリプトは後始末ができない。`sleep` が呼び出し元の pipe を持ったままだと、`Wait` が `sleep` の終わりまで戻らない。SIGKILL の場合、`sleep` は残り時間だけ生き残る（害はない） |
 | T6 | 呼び出しの記録は、遅延の前に、1回の追記で書く。引数だけを書き、値は書かない。引数の中のタブ、改行、`%` は `%` 記法で書く | 「待っている間に呼ばれたこと」を外から確かめられる。並列に呼ばれても行が壊れない。引数にタブや改行があっても、1行が1回の呼び出し、タブが引数の区切り、という形が崩れない。`\` で逃がす形にしなかったのは、`${var//pattern/replacement}` の中の `\` と `&` の扱いが bash 3.2 と 5.2 で違うため |
@@ -452,11 +458,11 @@ helper の一覧（`_test.go` から使う）
 
 - **「`docker run` の CLI だけが終わって、コンテナが残る」場面は、M3 から作れる**（T30）。CLI か、その process group を SIGKILL する。M1 の偽物では作れなかったので、`Done` の後の `Stop` が `rm -f` を呼ぶことは、`crash_after` の後で `Calls()` の最後を見て確かめていた（設計メモ m1-hub.md §8）。
 - **CLI とコンテナのつなぎ方は、本物の仕組みとは違う。** 本物の CLI は daemon を通してコンテナにつながる。偽物の CLI は、コンテナの親のプロセスで、pipe でつながる。コンテナが状態を書いた後、CLI の返事を待つ手順（§6.4、T31）は、偽物だけのもの。本物で、CLI が起動の途中で kill されたときにコンテナが残るかどうかは、確かめていない。
-- **SIGKILL されたときの `docker run` の終わり方が違う。** `docker stop` の時間切れや `docker rm -f` でコンテナが SIGKILL されると、偽物の `docker run`（CLI）も同じシグナルで自分を終わらせる（Go の `ExitCode()` は -1。T32）。本物の attached の `docker run` は、コンテナの終了コード（SIGKILL なら 137 の見込み。確かめていない）で、ふつうに終わるはず。テストは、この場合の終了コードやシグナルの名前を期待値にしない。
+- **SIGKILL されたときの `docker run` の終わり方が違う。** `docker stop` の時間切れや `docker rm -f` でコンテナが SIGKILL されると、偽物の `docker run`（CLI）も同じシグナルで自分を終わらせる（Go の `ExitCode()` は -1。T32）。本物の attached の `docker run` は、コンテナの終了コードで、ふつうに終わる（`docker stop` の時間切れの SIGKILL でも、`docker rm -f` でも 137。Docker Desktop で確かめた。2026-12-22。[results/m4.md](results/m4.md) の §2.1 の #19、#25）。テストは、この場合の終了コードやシグナルの名前を期待値にしない。
 - **`docker ps` は、本物よりずっと狭い**（§6.2）。filter は label だけ、`--format` は必須で、欄は7つだけ。`State` と `Status` はいつも `running` と `Up`。本物の `-a` は、終わったコンテナ（`Exited`、`Removal In Progress` など）も出すが、偽物のコンテナは終わると消えるので、出すものがない。本物の `{{.Labels}}` の並び順は、決まっていないと思われる【推測。確かめていない】（偽物は key の順）。読む側は、`{{.Labels}}` の並びに頼らず、`{{.Label "<key>"}}` を使う。
 - `docker run` の引数の綴りは、本物より厳しい（§6.2）。
 - **`--listen-host` の扱いは、本物のコンテナと逆。** 偽物は、偽 upstream の規則を写しているので、`--listen-host 127.0.0.1` を通し、`0.0.0.0` を終了コード 2 で断る。本物のコンテナでは、loopback に bind すると port の公開ごしに届かず、全インターフェイスに bind するのが正しい。GitHub のプリセットは `args = ["http"]` で、`--listen-host` を付けないので、当たらない。hub のテストでも、docker の upstream に `--listen-host` を付けない。
-- **ready の遅延の間の失敗の形が違う【推測。本物では試していない】。** 偽物は、listen したまま accept しないので、ready の `GET` は応答を待ち続け、1回ごとの期限（2 秒）で失敗する。本物（Docker Desktop の port の転送）は、コンテナの中でまだ誰も listen していないとき、接続を受けてすぐに閉じる（EOF や reset になる）と思われる。hub の ready の確認は、期限切れだけでなく、EOF や reset も「待って繰り返す」として扱う必要があるが、その誤りは、偽物では見つからない。
+- **ready の遅延の間の失敗の形が違う（本物の形は、2026-12-22 に Docker Desktop で確かめた。接続はすぐに閉じられ、EOF になる。[results/m4.md](results/m4.md) の §2.1 の #20）。** 偽物は、listen したまま accept しないので、ready の `GET` は応答を待ち続け、1回ごとの期限（2 秒）で失敗する。本物（Docker Desktop の port の転送）は、コンテナの中でまだ誰も listen していないとき、接続を受けてすぐに閉じる。hub の ready の確認は、期限切れだけでなく、EOF や reset も「待って繰り返す」として扱う必要があるが、その誤りは、偽物では見つからない。
 - `port` と `-p` が食い違ったとき、本物は「起動するが、届かない」（ready にならない）。偽物は、起動の失敗（終了コード 2）にする（§6.2）。
 - メッセージ（`Cannot connect to the Docker daemon ...`、`Error response from daemon: No such container: ...` など）は、本物に似せた近似。hub は、docker の文言で分岐しない。
 - `docker image inspect` の出力は、本物の項目を持たない（JSON の配列ではある）。
@@ -483,7 +489,7 @@ helper の一覧（`_test.go` から使う）
 | T27 | `exit_early` と `FAKE_DOCKER_READY_DELAY` を重ねると、状態を書いてから、遅延の後に、接続を受け付けないまま終了コード 1 で終わる。`exit_early` だけなら、状態を書く前に終わる（同じ決定） | 「`docker port` は成功したが、ready の前に `docker run` が終わる」場面を、決まった形で作る。hub の ready の `GET` のループが、子の終了を見て `StageExited` にすること（設計メモ §2.4）を試せる。T25 で、`crash_after` ではこの場面を作れなくなったので、ここで作る |
 | T28 | image の後ろに `--port` がなければ、upstream は 8082 で listen するとみなし、`-p` のコンテナの port と比べる。違えば終了コード 2（同じ決定） | 本物は `--port` なしで 8082 で listen するので、`-p 127.0.0.1::9000` と `http` だけでは届かない。config の `port` と `args` の食い違いを、`--port` を書かないプリセットの形でも見つける |
 | T29 | `docker stop -t 0` は 64 にする。`-t` なしは受け付ける（同じ決定） | hub は、`StopGrace` を秒に切り上げて 1 以上にする（設計メモ §5）。0 は切り上げの誤り（`500ms` → `0` など）なので、`Calls()` を見なくても表に出す（T19 と同じ考え方）。`-t` なしは、設計メモ §5.3 の表（`docker stop [-t N] <n>`）のとおり |
-| T30 | `docker run` の CLI と、コンテナを別のプロセスにする（M3。設計メモ m3-lifecycle.md §11.4）。コンテナは、テスト用バイナリの `fake-docker-container` の役で、自分の process group で動く。コンテナの stdout と stderr は、1つの pipe で CLI に渡り、CLI が自分の stderr に中継する。CLI は、書けなくても読み続ける。偽 upstream の `-hold-lock DIR` も、同じ M3 の観測のための口（§2.2） | 本物では、`docker run` の CLI そのものを SIGKILL しても、コンテナは動き続ける（設計メモ m1-hub.md §2.4 の「`Stop` は、`Done` が閉じた後…」の項の、レビューの実測。実測したのはこの場合だけ）。その「CLI は終わり、コンテナは残る」場面を作る。hub は、止まらない upstream の process group に SIGKILL を送るので、コンテナは別の group に置く。hub だけが kill -9 されたときに本物の CLI がどうなるかは、確かめていない。コンテナが CLI の呼び出し元の pipe（hub の stderr の読み取り）を直接持つと、`os/exec` の `Wait` がコンテナの終わりまで戻らないので、出力は CLI を通す。役の名前は記録しない（呼び出しの記録は `docker` のコマンドだけ） |
+| T30 | `docker run` の CLI と、コンテナを別のプロセスにする（M3。設計メモ m3-lifecycle.md §11.4）。コンテナは、テスト用バイナリの `fake-docker-container` の役で、自分の process group で動く。コンテナの stdout と stderr は、1つの pipe で CLI に渡り、CLI が自分の stderr に中継する。CLI は、書けなくても読み続ける。偽 upstream の `-hold-lock DIR` も、同じ M3 の観測のための口（§2.2） | 本物では、`docker run` の CLI そのものを SIGKILL しても、コンテナは動き続ける（設計メモ m1-hub.md §2.4 の「`Stop` は、`Done` が閉じた後…」の項の、レビューの実測。実測したのはこの場合だけ）。その「CLI は終わり、コンテナは残る」場面を作る。hub は、止まらない upstream の process group に SIGKILL を送るので、コンテナは別の group に置く。hub だけが kill -9 されたときに本物の CLI がどうなるかは、確かめていない（注（2026-12-24）: M4 で確かめた。CLI も、コンテナも、hub の後に生き続ける。[results/m4.md](results/m4.md) の §3 の #57）。コンテナが CLI の呼び出し元の pipe（hub の stderr の読み取り）を直接持つと、`os/exec` の `Wait` がコンテナの終わりまで戻らないので、出力は CLI を通す。役の名前は記録しない（呼び出しの記録は `docker` のコマンドだけ） |
 | T31 | コンテナは、状態を書いた後、fd 3 で CLI に知らせ、stdin で CLI の返事を待つ。返事の前に CLI が終わっていれば（EOF）、状態を消して終了コード 1 で終わる。待っている間の SIGTERM と SIGINT では 0 で終わる | CLI が起動の途中で kill されたとき、誰にも見られていないコンテナが残らないようにする。テストの後始末（`New`）が一覧を作った後でコンテナが現れても、残らない |
 | T32 | CLI は、SIGTERM と SIGINT をコンテナに伝え、コンテナと同じ終了コードで終わる。シグナルで終わったコンテナなら、そのシグナルを既定の動きに戻して、自分に送り直す | M1 からの、ほかのパッケージのテストの期待（`docker stop` の後の 0、`docker rm -f` の後の SIGKILL での終わり）を、書き換えずに保つ。本物の `--sig-proxy` にも当たる |
 | T33 | `docker ps` は、label の filter と `--format`（Go の template）だけを受け付け、欄を7つに限る。失敗の再現は、失敗、途中で切れた出力、同じ行の2回の3つ | M3 の `doctor` が、key ごとに `docker ps -a --filter label=...` で残りのコンテナを探す（設計メモ m3-lifecycle.md §7）。それに要る形だけを作り、ほかは 64 で見せる（T19 と同じ考え方）。切れた出力と2回の出力は、`doctor` が「分からない」に分ける場合（同 §11.3）を作るため。切れた行は、最後の行の半分（切り上げ）にして、改行を付けない |
@@ -493,7 +499,7 @@ helper の一覧（`_test.go` から使う）
 
 ## 7. 偽の `git`
 
-relay が repo root を求める `git rev-parse --show-toplevel`（`state.RepoRoot`）を、本物の `git` なしで試すための代役。仕様の出どころは設計メモ [m2-relay.md](design/m2-relay.md) の §4.1。`internal/state` のテストと、M2 の cli のテスト（relay の入口）が使うので、package 専用にせず `internal/testutil` に置く。本物の `git` での確認（worktree、submodule、Command Line Tools のない Mac の `/usr/bin/git`）は、M4 の手動の確認に回す（設計メモ §16）。
+relay が repo root を求める `git rev-parse --show-toplevel`（`state.RepoRoot`）を、本物の `git` なしで試すための代役。仕様の出どころは設計メモ [m2-relay.md](design/m2-relay.md) の §4.1。`internal/state` のテストと、M2 の cli のテスト（relay の入口）が使うので、package 専用にせず `internal/testutil` に置く。本物の `git` での確認（worktree、submodule、Command Line Tools のない Mac の `/usr/bin/git`）は、M4 の手動の確認に回す（設計メモ §16）。→ worktree と submodule は、本物の `git` で確かめた（2026-12-23。[results/m4.md](results/m4.md) の §9）。Command Line Tools のない Mac は、行わない（README §10 の D109）。
 
 - **POSIX の sh のスクリプト**（`testdata/bin/git`）。開発用のコンテナでは dash、macOS では bash 3.2（sh として）で動く。op のモックと同じく、リポジトリの中のファイルをそのまま使う（`New` が cwd から上にたどって探す。cwd を変える前に呼ぶ）。mode 100755 でコミットしてある。
 - **受け付けるのは `rev-parse --show-toplevel` の2つの引数だけ。** ほかの引数（`-C`、`--git-dir`、引数の追加など）は、終了コード 64 と、`git mock:` で始まる stderr（偽物の使い方の誤り）。
@@ -531,6 +537,6 @@ calls := g.Calls()                           // 実行ごとの cwd（pwd の出
 
 ### 7.3 本物と違うところ
 
-- `rev-parse --show-toplevel` 以外は何もできない。`GIT_DIR`、`safe.directory`、worktree、submodule の扱いは、本物でしか確かめられない（M4 の手動の確認）。
+- `rev-parse --show-toplevel` 以外は何もできない。`GIT_DIR`、`safe.directory`、worktree、submodule の扱いは、本物でしか確かめられない（M4 の手動の確認）。→ worktree と submodule は確かめた（2026-12-23。[results/m4.md](results/m4.md) の §9）。`GIT_DIR` と `safe.directory` は、確かめていない。
 - 本物は、git の外で終了コード 128 と `fatal: not a git repository ...` を出す。Command Line Tools のない Mac の `/usr/bin/git` は、インストールの案内を出して 0 でない終了コードで終わる【推測。この文書では試していない】。偽物は、どちらも `SetExit` で作る。relay は終了コードだけを見て、文言で分岐しない。
 - 記録の cwd は `pwd` の出力なので、symlink を解いていないことがある。テストは `filepath.EvalSymlinks` を通して比べる。
