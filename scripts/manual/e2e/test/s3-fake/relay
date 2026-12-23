@@ -33,6 +33,7 @@ case "$1" in
     exit 0
     ;;
   ps)
+    [ ! -e "$state/broken" ] || { echo "mcp-repo-relay: ps: cannot use the state home" >&2; exit 1; }
     echo "KEY  REPO  SERVER  STATE  STARTED  LAST REQUEST  UPSTREAM  LOG"
     for d in "$state"/*; do
       k=${d##*/}
@@ -40,17 +41,29 @@ case "$1" in
         echo "$k  \"$root\"  $(cat "$d/name")  running  $(cat "$d/running")  $(cat "$d/last")  docker  1B"
       elif [ -e "$d/busy" ]; then
         echo "$k  ?  ?  busy  ?  ?  ?  1B"
+      elif [ -e "$d/left" ]; then
+        echo "$k  \"$root\"  $(cat "$d/name")  left  ?  ?  exec pid=1  1B"
+        echo "  may be left (from meta.json): exec: upstream pid 1 exists"
       fi
     done
+    # a row of another repository
+    if knob other-repo-unknown; then
+      echo "0123456789abcdef  ?  ?  unknown  ?  ?  ?  ?"
+      exit 2
+    fi
     exit 0
     ;;
   stop)
+    # stop <name> --root <the clone>, and nothing wider
+    [ $# = 4 ] && [ "$3" = --root ] && [ "$4" = "$root" ] || { echo "stop-otherwise" >>"$scene/calls"; exit 1; }
     ! knob stop-fails || exit 2
-    for d in "$state"/*; do
-      rm -f "$d/running"
-    done
-    knob container-stays || rm -f "$scene"/ct/*
-    echo stop >>"$scene/calls"
+    d=$state/$(key "$2")
+    if [ "$2" = selftest-claude ] && [ -e "$d/running" ] && knob selftest-left; then : >"$d/left"; fi
+    rm -f "$d/running"
+    if [ "$2" = github ]; then
+      knob container-stays || rm -f "$scene"/ct/*
+      echo stop >>"$scene/calls"
+    fi
     exit 0
     ;;
 esac
@@ -76,11 +89,13 @@ if [ ! -e "$dir/running" ]; then
   if [ "$name" = selftest-codex ] && knob owner-check-fails; then
     echo "level=ERROR msg=\"the owner check of the upstream's port does not work on this system (x)\"" >"$dir/hub.log"
   fi
-  echo "{\"hub_pid\": $$}" >"$dir/meta.json"
+  knob no-pid || echo "{\"hub_pid\": $$}" >"$dir/meta.json"
   echo - >"$dir/last"
   now >"$dir/running"
   rm -f "$dir/busy"
 fi
+# ready, but no request gets an answer
+if [ "$name" = selftest-claude ] && knob selftest-silent; then exit 1; fi
 tools=$(cat "$scene/tools")
 while IFS= read -r l; do
   now >"$dir/last"
@@ -90,9 +105,12 @@ while IFS= read -r l; do
       ! knob tools-silent || exit 1
       list=
       for t in $tools; do list="$list${list:+,}{\"name\":\"$t\"}"; done
-      echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[$list]}}"
+      more=
+      if knob tools-more; then more=',"nextCursor":"x"'; fi
+      echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[$list]$more}}"
       ;;
     *'"id"'*) echo '{"jsonrpc":"2.0","id":3,"result":{}}' ;;
   esac
 done
+! knob relay-ends-badly || exit 1
 exit 0

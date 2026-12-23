@@ -15,6 +15,12 @@
 #   s3-config.pl toml FILE FRONT HOST
 #       change the configuration of a host in place: its one server
 #       github-op-integrated starts FRONT, and selftest-HOST is added
+#   s3-config.pl new OUT
+#       what comes from stdin
+#
+# github, selftest and new make a new file: they fail when there is something
+# at OUT, a symbolic link included. The folders above a file are not looked at
+# here (s3.sh does).
 use strict;
 use warnings;
 use Fcntl qw(O_CREAT O_EXCL O_NOFOLLOW O_RDONLY O_TRUNC O_WRONLY S_ISREG);
@@ -30,9 +36,10 @@ sub slurp {
     local $/;
     return scalar(<$h>) // '';
 }
+sub put_new { return put(@_, O_CREAT | O_EXCL) }
 sub put {
-    my ($file, $text) = @_;
-    sysopen(my $h, $file, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600) or stop('a file could not be written');
+    my ($file, $text, $how) = @_;
+    sysopen(my $h, $file, O_WRONLY | O_NOFOLLOW | ($how // O_TRUNC), 0600) or stop('a file could not be written');
     binmode $h;
     print {$h} $text and close $h or stop('a file could not be written');
     slurp($file, 'a written file') eq $text or stop('a file was not written whole');
@@ -65,11 +72,11 @@ if ($cmd eq 'github' && @ARGV == 3) {
     ($text =~ s{^# ("X-MCP-Readonly" = "true")$}{$1}mg) == 1
       or stop('the preset has no line for read-only use, or more than one');
     $text !~ /^\[lifecycle\]/m or stop('the preset has a [lifecycle] already');
-    put($out, "$text\n[lifecycle]\nidle_timeout = \"2h\"\n");
+    put_new($out, "$text\n[lifecycle]\nidle_timeout = \"2h\"\n");
 } elsif ($cmd eq 'selftest' && @ARGV == 2) {
     my ($binary, $out) = @ARGV;
     my $command = toml($binary);
-    put($out, <<"EOF");
+    put_new($out, <<"EOF");
 # The fake upstream of internal/hub's test binary. No secret.
 [upstream]
 kind = "exec"
@@ -84,6 +91,9 @@ ready_path = "/.well-known/oauth-protected-resource"
 [inject.env]
 FAKE_UPSTREAM_MAX_LIFETIME = "3h"
 EOF
+} elsif ($cmd eq 'new' && @ARGV == 1) {
+    binmode STDIN;
+    put_new($ARGV[0], do { local $/; <STDIN> } // '');
 } elsif ($cmd eq 'json' && @ARGV == 3) {
     my ($file, $front, $host) = @ARGV;
     my $j = eval { JSON::PP->new->utf8->decode(slurp($file, 'a configuration')) };

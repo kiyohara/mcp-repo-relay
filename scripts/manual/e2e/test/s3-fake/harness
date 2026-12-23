@@ -1,0 +1,18 @@
+#!/bin/bash
+# A fake of the test binary of internal/e2e/harness for test/s3.sh: only what
+# s3-resolve.sh asks of it. The folder that it adds at the end of PATH stands
+# for those that the relay adds. s3.sh copies this file to
+# <scene>/home/mrr-s3.<random>/bin/harness.test.
+scene=${0%/home/mrr-s3.*}
+case "$scene" in
+  */mrr-s3-test.??????/*) ;;
+  *) echo "fake harness: not in a scene" >&2; exit 99 ;;
+esac
+[ "$MCP_RELAY_E2E $MCP_RELAY_E2E_MODE $*" = '1 resolve -test.run ^TestE2E$ -test.timeout=2m' ] || exit 1
+case "$PWD" in */internal/e2e/harness) ;; *) exit 1 ;; esac
+[ "$(cat "$MCP_RELAY_E2E_OP_REF_FILE")" = op://none/none/none ] && [ -x "$MCP_RELAY_E2E_BIN" ] || exit 1
+[ ! -e "$scene/knob/resolve-fails" ] || exit 1
+PATH=$PATH:$scene/bin
+echo "e2e-resolved: op $(command -v op)"
+echo "e2e-resolved: docker $(command -v docker)"
+echo PASS
