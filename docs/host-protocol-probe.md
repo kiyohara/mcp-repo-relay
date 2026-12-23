@@ -436,6 +436,8 @@ cat "${CHECK:?}/.mcp.json" "${CHECK:?}/.codex/config.toml" "${CHECK:?}/.cursor/m
 
 **M4 の S3 では、Cursor（IDE と cursor-agent）は、既定を「未測定」とする（2026-12-22。[manual-test.md](manual-test.md) の §7.4、§9）。** ユーザーの Cursor の設定ファイル（`~/.cursor/mcp.json`）を変える手順は、ユーザーが選んだときだけ、S3 の前の PR で書く。
 
+**注（2026-12-23。README §10 の D106）:** 上の既定は、使わなかった。S3 を `scripts/manual/e2e/s3.sh` に替え、slapex の使い捨ての複製の中の設定で、Cursor（IDE と cursor-agent）も測った（`~/.cursor/mcp.json` は変えていない）。結果は [results/m4.md](results/m4.md) の §10。この文書の、host の確認の未測定の回は、行っていない（D109）。
+
 1. `CHECK` のフォルダで host を起動し、求められたら、フォルダの trust と、`probe` の承認（または有効化）を許可する。
 2. host の画面で、MCP server の状態を見る。**プロンプトは送らない。**
 3. host を終了する。
