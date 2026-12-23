@@ -16,7 +16,6 @@ concurrency:
 
 env:
   CGO_ENABLED: "0"
-  GOTOOLCHAIN: auto
 
 jobs:
   release:
