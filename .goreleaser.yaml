@@ -1,0 +1,68 @@
+# The release build (docs/design/m5-release.md). It runs only in GitHub Actions:
+# release.yml publishes a pushed v* tag, and release-check.yml builds a snapshot
+# in pull requests without publishing.
+version: 2
+
+project_name: mcp-repo-relay
+
+builds:
+  - &build
+    id: darwin
+    main: ./cmd/mcp-repo-relay
+    binary: mcp-repo-relay
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    # .Version has no leading "v". It is put back, so that the output of
+    # `mcp-repo-relay version` has the same form as with `go install`.
+    ldflags:
+      - -s -w -X github.com/kiyohara/mcp-repo-relay/internal/version.version=v{{ .Version }}
+    goos: [darwin]
+    goarch: [amd64, arm64]
+  - <<: *build
+    id: linux
+    goos: [linux]
+
+# One archive per OS, so that the cask can select the macOS ones.
+archives:
+  - &archive
+    id: darwin
+    ids: [darwin]
+    formats: [tar.gz]
+    files:
+      - LICENSE
+      - THIRD_PARTY_LICENSES
+  - <<: *archive
+    id: linux
+    ids: [linux]
+
+# The generated list of commits would be mostly updates of progress.md.
+changelog:
+  disable: true
+
+release:
+  prerelease: auto
+  header: |
+    What changed: [CHANGELOG.md](https://github.com/kiyohara/mcp-repo-relay/blob/{{ .Tag }}/CHANGELOG.md)
+
+homebrew_casks:
+  - name: mcp-repo-relay
+    ids: [darwin]
+    repository:
+      owner: kiyohara
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: https://github.com/kiyohara/mcp-repo-relay
+    description: Share one MCP server per repository across agent sessions
+    # A pre-release tag (v1.2.3-rc1) does not update the tap.
+    skip_upload: auto
+    # The binary is not signed or notarized by Apple, so Gatekeeper would block
+    # it. Apple may stop this from working in a future macOS.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}"]
+          end

@@ -1,0 +1,52 @@
+# Publishes a release: the GitHub release of this repository and the cask in
+# kiyohara/homebrew-tap (docs/design/m5-release.md). It runs only when a v* tag
+# is pushed. Do not add another trigger: the job holds a write token and the
+# credential of the tap.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CGO_ENABLED: "0"
+  GOTOOLCHAIN: auto
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    # The actions are pinned to a commit, and GoReleaser to one version. Change
+    # them together with release-check.yml, which tries them in a pull request.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./...
+      # GoReleaser uses this credential only after the GitHub release is public.
+      # A missing or expired one stops the job here, before anything is public.
+      # This does not show that the credential can write to the tap.
+      - name: Check the credential of the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: gh api --silent repos/kiyohara/homebrew-tap
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
