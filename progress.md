@@ -50,6 +50,8 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 - **再開のときの確かめ:** `scripts/dev-doctor.sh` は警告 0（Docker 29.10.1、`dev` の image、Go 1.26.11、golangci-lint 2.15.0、github-mcp-server v2.3.0 の image）。main は clean で origin と同じ（`c1ce10b`）。worktree は 5 つとも残っている。PR #101 の作者の未コミットの変更は、控え（`.git/orch-notes/M4-S3-host-wip/`）と同じ。動いているプロセスなし、コンテナ 0。`bin/e2e-records/` 11、`bin/manual-results/` 7、参照のフォルダ 1 つ（0700、0600。中身は読んでいない）。**scratchpad は消えていた**（オーケストレーターの stub の `op` を、同じ場所に作り直した。ワーカーのメモと stub も消えた）。
 - **PR #101 の作者（`aa460758d54c832aa`）を再開した（SendMessage）。** 依頼は、前の 2 通のまま。
 - **PR #102 の merge を、ユーザーに聞き直した。**
+- **PR #102 を merge した（2026-12-23。ユーザーの確認「merge する」。merge commit `6bda5b2`、先頭 `f25bf51` を指定）。** main の `internal/` は、PR の先頭と同じ（main と PR の先頭の違いは、PR #100 の 14 ファイルと `progress.md` だけ）。変わったファイルは、PR の 4 つと同じ。main の CI（run 51258254965）は成功（`gh run view` で確かめた）。ブランチ（remote、local）と、ワーカー `a7bf2c46fe40c2e0b` の worktree を消した。
+- **main（`6bda5b2`）から、`scripts/build-darwin.sh` と `scripts/test-darwin.sh ./internal/hub -- -test.run '^$'` の後、`scripts/manual/keys/run.zsh` を流した（#47、#48。本物の `git` 2.54.0）: pass 14、fail 0、not-run 0、unresolved 0**（3 秒。終了コード 0）。直しの前に fail だった 2 件（`root-other-case`、`git-from-other-case`）も pass。#48 の記録: 綴りごとに別の hub（`root-other-case` の後は `hubs=2`）。stub の `op` は呼ばれていない。写しは `.git/orch-notes/M4-results/keys-20261223T053959Z`。**macOS は 27.3.1**（メンテナンスの前は 27.3。S1、S2 の結果の文書の版と違う。S3 の結果には、27.3.1 と書く）。PR #101 の作者に、結果を伝えた（手順書 #47／#48 の結果の欄に入れてもらう）。
 
 - **main:** `ee236a6` の後、この記録のコミット。clean、origin と同じ。PR #93〜#100 は merge 済み。main の CI は成功（最後に確かめたのは、PR #100 の merge commit `589f98c`）。
 - **open の PR は 2 つ:**
