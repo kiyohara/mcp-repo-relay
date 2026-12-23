@@ -1,0 +1,37 @@
+#!/bin/bash
+# A fake sudo: it runs the program as the same user. It takes exactly the two
+# command lines that ../../items.zsh uses, and nothing else. The first argument
+# is the folder of the scene (the wrapper that scene.zsh writes puts it there).
+#   knob/refuse   ends with 1, as sudo does without a password
+#   knob/ask      waits until knob/give-up is there (up to 20 s), then the same
+#   knob/hang     starts nothing, and stays for 20 s
+#   knob/patch    Perl that changes the program before it is run (patch.pl)
+#   knob/no-kill  the second command line fails
+FK=$1
+shift
+[[ "$FK" =~ ^/private/tmp/mrr-t\.[A-Za-z0-9]{6}/w\.[A-Za-z0-9]{6}/fk$ ]] && [ -d "$FK" ] && [ ! -L "$FK/sudo.log" ] || { echo "fake: not the folder of a scene" >&2; exit 99; }
+here=$(cd "$(dirname "$0")" && pwd -P) || exit 99
+echo "sudo $*" >> "$FK/sudo.log"
+case "$*" in
+"-u nobody /usr/bin/perl - mrr-other-user")
+  [ ! -e "$FK/knob/refuse" ] || exit 1
+  if [ -e "$FK/knob/ask" ]; then
+    trap '' INT TERM
+    for i in {1..200}; do [ ! -e "$FK/knob/give-up" ] || break; /bin/sleep 0.1; done
+    exit 1
+  fi
+  [ ! -e "$FK/knob/hang" ] || exec /bin/sleep 20
+  echo "$$" > "$FK/sudo.pid"
+  # a child of this process, as with the real sudo
+  if [ -e "$FK/knob/patch" ]; then /usr/bin/perl "$here/patch.pl" "$FK/knob/patch" mrr-other-user; else /usr/bin/perl - mrr-other-user; fi
+  exit $?
+  ;;
+"-n -u nobody /bin/kill -TERM "*)
+  [ ! -e "$FK/knob/no-kill" ] || exit 1
+  p=$6
+  # only the program that this fake started for this scene
+  [ "$#" -eq 6 ] && [[ "$p" =~ ^[1-9][0-9]*$ ]] && [ "$p" -gt 1 ] && [ "$(/bin/ps -p "$p" -o ppid= | tr -d ' ')" = "$(cat "$FK/sudo.pid")" ] || { echo "fake: not the program of this scene" >&2; exit 99; }
+  kill -TERM "$p"
+  ;;
+*) echo "fake: not a command line of items.zsh" >&2; echo bad >> "$FK/sudo.bad"; exit 99 ;;
+esac
