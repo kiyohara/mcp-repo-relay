@@ -26,8 +26,8 @@ type Options struct {
 	// Dir is the state directory of the key, already opened.
 	Dir *state.Dir
 	// Env is the environment for the hub (the cli passes os.Environ() with
-	// PATH completed, D20). The
-	// relay also reads it for its own decisions (TMPDIR for the fallback
+	// PATH completed, D20); the hub gets it with PWD set to Root (hubEnv).
+	// The relay also reads it for its own decisions (TMPDIR for the fallback
 	// socket).
 	Env []string
 	// HubCommand is the start of the command that runs the hub; the relay

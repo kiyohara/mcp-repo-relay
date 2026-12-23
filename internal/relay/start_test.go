@@ -632,6 +632,71 @@ func TestStartReady(t *testing.T) {
 	}
 }
 
+// TestStartPWD: the hub gets PWD exactly once, set to the root as the relay
+// has it, whatever PWD the relay has; so os.Getwd in the hub gives that same
+// spelling, from which the hub computes its key again. The other spelling
+// here is a symbolic link, which every file system has (the spellings of a
+// volume that ignores case are in TestRelayRootSpelling of internal/cli).
+func TestStartPWD(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		pwd  func(t *testing.T, root string) []string
+	}{
+		{"another folder", func(t *testing.T, _ string) []string {
+			return []string{"PWD=" + t.TempDir()}
+		}},
+		{"another spelling of the root", func(t *testing.T, root string) []string {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(root, link); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"PWD=" + link}
+		}},
+		{"none", func(*testing.T, string) []string { return nil }},
+		{"twice", func(t *testing.T, root string) []string {
+			return []string{"PWD=" + root, "PWD=" + t.TempDir()}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, true)
+			// The root of the relay has no symbolic links (types.go).
+			f.root = evalSymlinks(t, f.root)
+			base := f.env
+			f.env = append(tt.pwd(t, f.root), base...)
+			given := slices.Clone(f.env)
+			s, stderr := f.starter()
+			if _, err := s.start(f.ctx, false); err != nil {
+				t.Fatalf("start: %v\n%s", err, stderr)
+			}
+			starts := f.starts()
+			if len(starts) != 1 {
+				t.Fatalf("starts = %d, want 1", len(starts))
+			}
+			r := starts[0]
+			var pwd, rest []string
+			for _, kv := range r.Env {
+				if strings.HasPrefix(kv, "PWD=") {
+					pwd = append(pwd, kv)
+				} else {
+					rest = append(rest, kv)
+				}
+			}
+			if want := []string{"PWD=" + f.root}; !slices.Equal(pwd, want) {
+				t.Errorf("PWD of the hub = %q, want %q", pwd, want)
+			}
+			if !slices.Equal(rest, base) {
+				t.Errorf("the rest of the hub's environment = %q, want %q", rest, base)
+			}
+			if r.Dir != f.root {
+				t.Errorf("os.Getwd in the hub = %q, want the root as the relay has it, %q", r.Dir, f.root)
+			}
+			if !slices.Equal(f.env, given) {
+				t.Errorf("Options.Env was changed: %q, want %q", f.env, given)
+			}
+		})
+	}
+}
+
 func evalSymlinks(t *testing.T, path string) string {
 	t.Helper()
 	p, err := filepath.EvalSymlinks(path)
