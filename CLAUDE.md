@@ -73,6 +73,7 @@
   - upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言）。外の package のエラーは、固定の分類と型の名前だけをログに出す（README §10 の D34）。secret を伏せる仕組み（`Redactor`）は、upstream の子プロセスの出力に使うもので、この決まりを守る手段にはしない。
   - hub のプロセスでは `slog.SetDefault` を使わない。標準の `log` の出力が slog に流れ、`net/http` がそこに書く upstream のバイト列がログに出るため。
   - relay も、同じ決まりに従う（README §10 の D71、D73）。relay が自分で書くもの（stderr、エラー、relay が作る JSON-RPC の error）に、hub か upstream が決められるバイト列、外の package のエラーの文言、config の値を出さない。relay のプロセスでも `slog.SetDefault` を使わず、標準の `log` は、入口で、固定の1行だけを出す writer に向ける。
+    - 例外は1つ（README §6.2、§10 の D39）。hub の起動が失敗したとき、relay は、hub が自分で書いた WARN と ERROR の行を、`hub.log` から stderr に写す。`op` の失敗の行には、`op` の stderr の最後の行と、形の正しい `op://` の参照（secret の値ではない）が出うる。これを広げない。
 - `.worktreeinclude` には、raw secret を含むファイルを載せない。
 
 ## 実装上の原則（README §15）
