@@ -54,8 +54,10 @@ sub toml {
 
 if ($cmd eq 'github' && @ARGV == 3) {
     my ($template, $ref_file, $out) = @ARGV;
-    # The same rules as the harness (internal/e2e/reffile.go) for the file
-    # itself: a regular file of the user, 0600, one line, of the usual form.
+    # Not all of the rules of the harness (internal/e2e/reffile.go): a regular
+    # file of the user, one line, of the usual form, as there; the mode must be
+    # 0600, as make-ref-file.sh makes it (the harness also takes 0400); and it is
+    # not looked at whether the file is outside of the working tree.
     sysopen(my $h, $ref_file, O_RDONLY | O_NOFOLLOW) or stop('the reference file cannot be read (or is a link)');
     my @st = stat $h;
     S_ISREG($st[2]) && $st[4] == $> or stop('the reference file is not a regular file of yours');

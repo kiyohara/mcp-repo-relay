@@ -13,7 +13,11 @@ fi
 echo "docker $*" >>"$scene/docker-calls"
 case "$1" in
   context) echo fake ;;
-  info) if [ -n "${DOCKER_HOST:-}" ]; then echo daemon-of-the-host; else cat "$scene/daemon"; fi ;;
+  info)
+    if [ -n "${DOCKER_HOST:-}" ]; then echo daemon-of-the-host; else cat "$scene/daemon"; fi
+    # it says the right thing, and fails
+    [ ! -e "$scene/knob/docker-info-fails" ] || exit 1
+    ;;
   image) exit 0 ;;
   # only in --real, where docker run fails and the hub then removes it by name
   rm) exit 0 ;;

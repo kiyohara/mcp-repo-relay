@@ -18,8 +18,9 @@
 #      github, read only, and the E2E token. Each host also gets a server
 #      selftest-<host> with a fake upstream and no secret (#34).
 #   3. It shows which op and docker the relay would use, and waits for "y".
-#      When a host would make the relay use others, or another Docker, or starts
-#      it outside of the clone, s3-front.sh does not start the relay.
+#      When a host would make the relay use others, or another Docker, or a
+#      state home that this script does not look at, or starts it outside of the
+#      clone, s3-front.sh does not start the relay.
 #   4. The user opens the clone in Cursor, from the Dock. When a hub is ready,
 #      the script connects a relay of its own to it, and looks whether
 #      tools/list is exactly the tools that read. Only then it gives the
@@ -36,6 +37,14 @@
 # that it made (place, device and inode, and a mark). It removes no container:
 # what is left is told. The state folders of the hubs stay in the state home
 # (their logs, which hold no secret).
+#
+# Known limits: another process of the same user that waits for the moment
+# between a check and the use after it, and then puts another file or folder in
+# the place on purpose, is not guarded against. It has the rights of the user: it
+# could stop the hubs, or change and remove the files, by itself, and this script
+# gives it nothing more. What is guarded against is what can happen by accident
+# (another environment of a host, a file or link that a host makes, a look that
+# fails), and that something that could not be seen is taken for good.
 #
 # The result is bin/manual-results/s3-<UTC time>/summary.txt: only words and
 # numbers of fixed forms. No reference, no path, no value of PATH, and nothing
@@ -86,6 +95,7 @@ work_id=""
 work_mark=""
 repo_id=""
 result_dir=""
+result_id=""
 home_dir=""
 slapex=""
 slapex_before=""
@@ -95,11 +105,17 @@ docker_path=""
 docker_ctx=""
 daemon=""
 homes=()
+# The same ones as the environment spells them: a host can pass them on so.
+homes_spelled=()
 key_github=""
 keys_selftest=""
 container_ids=""
 containers_missed=0
+containers_blind=0
 hub_checked=""
+notes=""
+# A whole note of s3-front.sh.
+note_form=$'^cwd (root|below|other)\ndocker (approved|other|none)\nop (approved|other|none)\ngit (found|none)\nxdg_state_home (set|unset)\nstart (relay|not-in-the-clone|other-state-home|other-op|other-docker|other-daemon|cannot-tell)$'
 
 usage() {
   cat <<'EOF'
@@ -241,7 +257,10 @@ relay_in() {
 }
 
 dk() { "${docker_path}" --context "${docker_ctx}" "$@"; }
-same_daemon() { [ -n "${daemon}" ] && [ "$(dk info --format '{{.ID}}' 2>/dev/null)" = "${daemon}" ]; }
+same_daemon() {
+  local id
+  [ -n "${daemon}" ] && id="$(dk info --format '{{.ID}}' 2>/dev/null)" && [ "${id}" = "${daemon}" ]
+}
 
 # containers prints the complete ids of the containers of the hub's key; fails
 # when Docker cannot be asked, or is another one than at the start.
@@ -274,9 +293,12 @@ see_containers() {
     note_containers && return 0
     sleep 1
   done
+  missed_containers
+  return 1
+}
+missed_containers() {
   [ "${containers_missed}" != 0 ] || problem container-look "Docker could not be asked for the containers of the clone"
   containers_missed=$((containers_missed + 1))
-  return 1
 }
 
 # real_path <absolute path>: the path with its links resolved, as far as it is
@@ -307,14 +329,19 @@ one_home() {
 }
 
 # ps_of <state home>: what ps shows. Fails when ps could not list the state
-# home. The status 2 is not a failure here: it tells of a row of any repository
-# that is unknown. The rows of the clone are looked at by their keys.
+# home, or the list may not be whole. The status 2 is not a failure when a row
+# tells why: a hub of any repository is unknown. (Without such a row, a part
+# could not be written.) The rows of the clone are looked at by their keys.
 ps_of() {
   local out status
   out="$(relay_in "$1" ps 2>/dev/null)"
   status=$?
-  [ "${status}" = 0 ] || [ "${status}" = 2 ] || return 1
   [[ "${out}" == "KEY "* ]] || return 1
+  case "${status}" in
+    0) ;;
+    2) grep -qE '^[^ ]+ +(\?|".*") +[^ ]+ +unknown( |$)' <<<"${out}" || return 1 ;;
+    *) return 1 ;;
+  esac
   printf '%s\n' "${out}"
 }
 
@@ -361,14 +388,15 @@ look_hubs() {
   done
 }
 
-# same_hub: exactly one hub runs, and it is the one that was checked. A look
-# can fall between two states, so it looks a few times.
+# same_hub: exactly one hub runs, it is the one that was checked, and no other
+# one starts or stops. A look can fall between two states, so it looks a few
+# times.
 same_hub() {
   local i
   for i in 1 2 3 4 5; do
     look_hubs
     if [ "${hub_unknown}" = 0 ]; then
-      [ "${hub_count}" = 1 ] && [ "${hub_id}" = "${hub_checked}" ] && return 0
+      [ "${hub_count}" = 1 ] && [ "${hub_id}" = "${hub_checked}" ] && [ "${hub_busy}" = 0 ] && return 0
       [ "${hub_count}" -le 1 ] || break
     fi
     sleep 1
@@ -379,6 +407,9 @@ same_hub() {
   elif [ "${hub_count}" -gt 1 ]; then
     note hubs "${hub_count}"
     stop more-than-one-hub "more than one hub runs for the clone"
+  elif [ "${hub_busy}" = 1 ]; then
+    note hubs busy
+    stop hub-busy "another hub starts or stops for the clone"
   elif [ "${hub_count}" = 0 ]; then
     note hubs 0
     stop hub-gone "the hub does not run any more"
@@ -488,7 +519,7 @@ new_key() {
 # look_first: what the relay finds in the clone. doctor starts nothing and
 # does not run op.
 look_first() {
-  local out host key op_path
+  local out host key op_path found
   out="$(relay_in "${homes[0]}" doctor)" || {
     printf '%s\n' "${out}" >&2
     stop doctor "doctor found a problem in the clone (see above)"
@@ -500,7 +531,7 @@ look_first() {
     /*#/*) ;;
     *) stop doctor "op or docker was not found" || return 1 ;;
   esac
-  printf 'op %s\ndocker %s\n' "${op_path}" "${docker_path}" >"${work}/approved" || { stop folder "a file could not be written" || return 1; }
+  (set -C && printf 'op %s\ndocker %s\n' "${op_path}" "${docker_path}" >"${work}/approved") || { stop folder "a file could not be written" || return 1; }
   key_github="$(new_key github "${out}")" || { stop doctor "the key of the clone is not new, or could not be read" || return 1; }
   note key "github ${key_github}"
   for host in ${hosts}; do
@@ -509,7 +540,7 @@ look_first() {
     note key "selftest-${host} ${key}"
   done
   # What s3-front.sh will ask in each host, asked here first.
-  [ "$(cd "${work}/repo" && "${work}/bin/s3-resolve.sh")" = "$(cat "${work}/approved")" ] \
+  found="$(cd "${work}/repo" && "${work}/bin/s3-resolve.sh")" && [ "${found}" = "$(cat "${work}/approved")" ] \
     || { stop resolve "op and docker could not be found the way that the relay finds them, or are others than those of doctor" || return 1; }
 
   echo >&2
@@ -524,19 +555,22 @@ look_first() {
 
   docker_ctx="$("${docker_path}" context show 2>/dev/null)" && [ -n "${docker_ctx}" ] \
     && daemon="$(dk info --format '{{.ID}}' 2>/dev/null)" && [ -n "${daemon}" ] \
-    && [ -z "$(containers || echo unknown)" ] && printf '%s\n' "${daemon}" >"${work}/daemon" \
+    && [ -z "$(containers || echo unknown)" ] && (set -C && printf '%s\n' "${daemon}" >"${work}/daemon") \
     || { stop docker "Docker could not be asked, or a container has the key of the clone already" || return 1; }
 }
 
 # --- the hosts --------------------------------------------------------------
 
 # wait_ready: until the first hub runs. Its container is noted as soon as
-# there is one.
+# there is one. When a hub came and went, and Docker could not be asked once in
+# that time, its container was perhaps never seen: containers_blind.
 wait_ready() {
-  local end=$((SECONDS + limit_ready)) failed=0 busy=0 unknown=0 ready=0 status
+  local end=$((SECONDS + limit_ready)) failed=0 busy=0 unknown=0 ready=0 status looked seen=0
   while :; do
     look_hubs
-    note_containers
+    looked=0
+    ! note_containers || looked=1
+    cursor_notes || break
     if [ "${hub_unknown}" = 1 ]; then
       unknown=$((unknown + 1))
       if [ "${unknown}" -ge 10 ]; then
@@ -551,18 +585,21 @@ wait_ready() {
         break
       fi
     fi
-    if refused cursor; then
-      note host "cursor $(front cursor github)"
-      stop refused "the relay was not started: from Cursor, it would not use what you approved, or not in the clone"
-      break
-    fi
     if [ "${hub_unknown}" = 1 ]; then
       : # neither starting nor ended
     elif [ "${hub_busy}" = 1 ]; then
-      [ "${busy}" = 1 ] || say "a hub is starting: approve the 1Password dialog"
-      busy=1
+      if [ "${busy}" = 0 ]; then
+        say "a hub is starting: approve the 1Password dialog"
+        busy=1
+        seen=0
+      fi
+      [ "${looked}" = 0 ] || seen=1
     elif [ "${busy}" = 1 ]; then
       busy=0
+      if [ "${seen}" = 0 ]; then
+        missed_containers
+        containers_blind=1
+      fi
       failed=$((failed + 1))
       say "the hub ended before it was ready (no approval in time?). Turn github-op-integrated off and on once in Cursor, or type q and Enter to stop"
     fi
@@ -589,16 +626,17 @@ wait_answer() {
 }
 
 # ask_relay <state home> <definition> <file>: a relay of this script asks for
-# initialize and tools/list; the answers go to the file. Fails when an answer
-# did not come, or the relay did not end well.
+# initialize and tools/list; the answers go to the file, which must be a new one
+# (a host could have put something there). Fails when an answer did not come, or
+# the relay did not end well.
 ask_relay() {
-  : >"$3" || return 1
+  [ ! -e "$3" ] && [ ! -L "$3" ] || return 1
   {
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"s3-check","version":"0"}}}' \
       && wait_answer "$3" 1 \
       && printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
       && wait_answer "$3" 2
-  } | relay_in "$1" "$2" >"$3" 2>/dev/null
+  } | (set -C && relay_in "$1" "$2" 2>/dev/null >"$3")
 }
 
 # check_tools: a relay of this script, on the hub that runs. The tools must be
@@ -619,58 +657,121 @@ check_tools() {
   same_hub
 }
 
-# refused <host>: did s3-front.sh refuse to start a relay for it?
-refused() { cat "${work}/front/$1."* 2>/dev/null | grep '^start ' | grep -vxc 'start relay' | grep -qvx 0; }
+# note_text <file>: a note of s3-front.sh, when it is whole and has only the
+# known words.
+note_text() {
+  local text
+  [ -f "$1" ] && [ ! -L "$1" ] && text="$(cat "$1" 2>/dev/null)" && [[ "${text}" =~ ${note_form} ]] || return 1
+  printf '%s\n' "${text}"
+}
+
+# starts_of <host> [definition]: the word of every start that s3-front.sh noted
+# (relay, or why not), or unreadable; one on a line.
+starts_of() {
+  local file text i
+  [ -d "${work}/front" ] && [ -r "${work}/front" ] || { echo unreadable && return; }
+  # One that is being written gets its name in a moment.
+  for i in 1 2 3; do
+    [ -n "$(find "${work}/front" -name ".new.$1.${2:-*}.*" 2>/dev/null)" ] || break
+    sleep 1
+  done
+  for file in "${work}/front/.new.$1."${2:-*}.* "${work}/front/$1."${2:-*}.*; do
+    [ -e "${file}" ] || [ -L "${file}" ] || continue
+    case "${file##*/}" in .new.*) echo unreadable && continue ;; esac
+    if text="$(note_text "${file}")"; then echo "${text##*start }"; else echo unreadable; fi
+  done
+}
+
+# look_notes <host>: notes is refused (s3-front.sh did not start a relay for it,
+# at least once), unreadable (a note could not be read), or good.
+look_notes() {
+  local words
+  words="$(starts_of "$1")"
+  notes=good
+  ! grep -qx unreadable <<<"${words}" || notes=unreadable
+  [ -z "$(grep -vx -e relay -e unreadable <<<"${words}")" ] || notes=refused
+}
+
+# cursor_notes: nothing that Cursor started was refused, and all can be read.
+cursor_notes() {
+  look_notes cursor
+  [ "${notes}" != good ] || return 0
+  note host "cursor $(front cursor github)"
+  note selftest "cursor not-asked $(front cursor selftest-cursor)"
+  if [ "${notes}" = refused ]; then
+    stop refused "the relay was not started: from Cursor, it would not use what you approved, or not in the clone"
+  else
+    stop cannot-tell "it cannot be told how Cursor started the relay"
+  fi
+}
 
 # front <host> <definition>: what s3-front.sh noted, as one line of known
 # words: how often it was started, whether every start was alike, and the
-# first start.
+# first start; then how many notes could not be read, and every reason why a
+# relay was not started, when there are any.
 front() {
-  local file first="" starts=0 alike=yes text name value out=""
+  local file first="" starts=0 alike=yes text name value out="" words
   for file in "${work}/front/$1.$2."*; do
-    [ -f "${file}" ] || continue
+    text="$(note_text "${file}")" || continue
     starts=$((starts + 1))
-    text="$(cat "${file}")"
     [ -n "${first}" ] || first="${text}"
     [ "${text}" = "${first}" ] || alike=no
   done
   while read -r name value; do
-    case "${name}:${value}" in
-      cwd:root | cwd:below | cwd:other | docker:approved | docker:other | docker:none | op:approved | op:other | op:none | git:found | git:none | xdg_state_home:set | xdg_state_home:unset | \
-        start:relay | start:not-in-the-clone | start:other-op | start:other-docker | start:other-daemon | start:cannot-tell)
-        out="${out} ${name}=${value}"
-        ;;
-    esac
+    [ -z "${name}" ] || out="${out} ${name}=${value}"
   done <<<"${first}"
-  echo "starts=${starts} alike=${alike}${out}"
+  words="$(starts_of "$1" "$2" | sort -u)"
+  ! grep -qx unreadable <<<"${words}" || out="${out} unreadable=yes"
+  words="$(grep -vx -e relay -e unreadable <<<"${words}" | grep . | tr '\n' ,)"
+  echo "starts=${starts} alike=${alike}${out}${words:+ refused=${words%,}}"
 }
 
-# answers <state home> <host> <key>: the hub of the host's selftest runs, and a
-# request through it reaches the fake upstream.
+# selftest_hub <state home> <host> <key>: the start time and the pid of the hub
+# of the host's selftest. Fails when none runs, or it cannot be told.
+selftest_hub() {
+  local rows row started pid running="^$3 +\"[^\"]*\" +selftest-$2 +running +([0-9TZ:-]+) "
+  rows="$(ps_of "$1")" && row="$(grep "^$3 " <<<"${rows}")" && [[ "${row}" =~ ${running} ]] || return 1
+  started="${BASH_REMATCH[1]}"
+  pid="$(/usr/bin/perl "${tools_pl}" json "$1/mcp-repo-relay/$3/meta.json" hub_pid 2>/dev/null)"
+  [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+  echo "${started} ${pid}"
+}
+
+# answers <state home> <host> <key> <file>: the word of selftest for a hub that
+# was ready: does a request through it reach the fake upstream? The relay of this
+# script would start a hub when the one of the host has ended: that one says
+# nothing of the host.
 answers() {
-  local rows row="^$3 +\"[^\"]*\" +selftest-$2 +running "
-  rows="$(ps_of "$1")" && grep -qE "${row}" <<<"${rows}" || return 1
-  ask_relay "$1" "selftest-$2" "${work}/selftest.out" \
-    && [ "$(/usr/bin/perl "${tools_pl}" initialized "${work}/selftest.out" 2>/dev/null)" = ok ]
+  local before now
+  before="$(selftest_hub "$1" "$2" "$3")" \
+    && ask_relay "$1" "selftest-$2" "$4" \
+    && [ "$(/usr/bin/perl "${tools_pl}" initialized "$4" 2>/dev/null)" = ok ] \
+    && now="$(selftest_hub "$1" "$2" "$3")" || {
+    echo ready-only
+    return
+  }
+  if [ "${now}" = "${before}" ]; then echo works; else echo replaced; fi
 }
 
 # selftest <host>: did the check of the port's owner work in the hub of the
 # fake upstream (#34)? The worst word of all state homes:
 #   owner-check-fails  the hub says so
 #   not-ready          a hub was started, and never was ready
+#   replaced           ready, but another hub was there after the request of this
+#                      script: not measured
 #   ready-only         ready, but no request was seen to succeed: not measured
 #   works              ready, and a request of this script got its answer
 #   not-started        there is no hub: not measured
 selftest() {
-  local key home log word found=" "
+  local key home log word found=" " i=0
   key="$(sed -n "s/^$1 //p" <<<"${keys_selftest}")"
   for home in "${homes[@]}"; do
+    i=$((i + 1))
     log="${home}/mcp-repo-relay/${key}/hub.log"
     [ -f "${log}" ] || continue
     word=not-ready
     if grep -q 'msg="hub is ready"' "${log}"; then
-      word=ready-only
-      ! answers "${home}" "$1" "${key}" || word=works
+      word="$(answers "${home}" "$1" "${key}" "${work}/selftest-$1.${i}.out")"
     fi
     # After the request: it can be what fails.
     if grep -q -e "the owner check of the upstream's port does not work on this system" -e upstream_not_verified "${log}"; then
@@ -678,7 +779,7 @@ selftest() {
     fi
     found="${found}${word} "
   done
-  for word in owner-check-fails not-ready ready-only works; do
+  for word in owner-check-fails not-ready replaced ready-only works; do
     case "${found}" in *" ${word} "*) echo "${word}" && return ;; esac
   done
   echo not-started
@@ -726,9 +827,15 @@ after() {
   note selftest "$1 $(selftest "$1") $(front "$1" "selftest-$1")"
   [ "${answer}" = yes ] || problem "$1-answer" "noted: $2 did not answer all three"
   [ "${asked}" = yes ] || problem "$1-request" "the hub got no request while $2 was asked"
-  case "${how}" in "starts=0 "*) problem "$1-start" "$2 did not start the relay" ;; esac
-  ! refused "$1" || problem "$1-refused" "a relay was not started: from $2, it would not use what you approved, or not in the clone"
+  [ "${how}" != "${no_start}" ] || problem "$1-start" "$2 did not start the relay"
+  look_notes "$1"
+  case "${notes}" in
+    refused) problem "$1-refused" "a relay was not started: from $2, it would not use what you approved, or not in the clone" ;;
+    unreadable) problem "$1-notes" "it cannot be told how $2 started the relay" ;;
+  esac
 }
+# What front says when there is no note.
+no_start="starts=0 alike=yes"
 
 cursor_host() {
   local where="paste (the folder is in the clipboard)"
@@ -742,6 +849,7 @@ cursor_host() {
   note version "cursor $(version_of "$(cursor_version)")"
   [ "${interrupted}" = 0 ] || return 1
   to_clipboard "${work}/repo" || where="type this folder (it could NOT be copied)"
+  [ "${interrupted}" = 0 ] || return 1
   echo >&2
   echo "1. Open Cursor from the Dock. In an editor window: File > Open Folder, press Cmd-Shift-G and" >&2
   echo "   ${where}:" >&2
@@ -753,7 +861,9 @@ cursor_host() {
   wait_ready || return 1
   say "the hub is ready; looking at its tools"
   check_tools || return 1
+  cursor_notes || return 1
   before Cursor || return 1
+  [ "${interrupted}" = 0 ] || return 1
   say "you may give it to the chat of Cursor now. Allow only the tools of github-op-integrated"
   after cursor Cursor || return 1
   say "quit Cursor completely (Cmd-Q) now"
@@ -786,7 +896,7 @@ terminal_host() {
     wait_closed "${limit_close}" "waiting until ${title} has ended its relays" \
       || { stop host-open "${title} still runs its relays" || return 1; }
     [ "${interrupted}" = 0 ] || return 1
-    case "$(front "${host}" github)" in "starts=0 "*) ;; *) break ;; esac
+    [ "$(front "${host}" github)" = "${no_start}" ] || break
     ask '^[yn]$' "${title} did not start the server. Open it once more? [y/n]" || return 1
     [ "${line}" = y ] || break
   done
@@ -814,29 +924,43 @@ remove_work() {
 }
 
 # stop_hubs: the hubs of the five servers of the clone. stop takes no key: it
-# is told the root (the clone, looked at before) and the name of each server.
+# is told the root (the clone) and the name of each server. In another folder, it
+# could reach the hubs of another repository: the clone is looked at before each
+# one. Returns 2 when it is another one: nothing more is stopped.
 stop_hubs() {
   local home server failed=0
   for home in "${homes[@]}"; do
     for server in ${servers}; do
+      same_work || return 2
       relay_in "${home}" stop "${server}" --root "${work}/repo" >/dev/null 2>&1 || failed=1
     done
   done
   return "${failed}"
 }
 
+# quiet_rows <the five keys>: is there nothing to tell of them in what ps shows
+# (stdin)? ps shows no row of a key whose hub ended well. A row "stopped" with
+# lines below it (indented) tells of a record that could not be read, or the
+# like: what is left is then not known.
+quiet_rows() {
+  awk -v keys="$1" '
+    BEGIN { bad = 0; n = split(keys, k, " "); for (i = 1; i <= n; i++) ours[k[i]] = 1 }
+    /^ / { if (mine) bad = 1; next }
+    { mine = ($1 in ours); if (mine && $0 !~ /^[0-9a-f]+ +([?]|"[^"]*") +[^ ]+ +stopped( |$)/) bad = 1 }
+    END { exit bad }
+  '
+}
+
 # all_stopped: no key of the clone has a hub, or something that a hub left.
 # stop can end with 0 and still tell of an upstream that may be left.
 all_stopped() {
-  local home rows key quiet end=$((SECONDS + limit_gone))
+  local home rows keys quiet end=$((SECONDS + limit_gone))
+  keys="${key_github} $(cut -d ' ' -f 2 <<<"${keys_selftest}" | tr '\n' ' ')"
+  [[ "${keys}" =~ ^([0-9a-f]{16}\ ){5}\ *$ ]] || return 1
   while :; do
     quiet=1
     for home in "${homes[@]}"; do
-      rows="$(ps_of "${home}")" || quiet=0
-      for key in ${key_github} $(cut -d ' ' -f 2 <<<"${keys_selftest}"); do
-        # A row of the key in any other state than stopped.
-        ! grep "^${key} " <<<"${rows}" | grep -qvE "^${key} +(\\?|\"[^\"]*\") +[^ ]+ +stopped " || quiet=0
-      done
+      rows="$(ps_of "${home}")" && quiet_rows "${keys}" <<<"${rows}" || quiet=0
     done
     [ "${quiet}" = 0 ] || return 0
     [ "${SECONDS}" -lt "${end}" ] || return 1
@@ -869,22 +993,25 @@ clean_up() {
       cleanup=host-open
       return 1
     fi
-    # In another folder, stop could reach the hubs of another repository.
-    if ! same_work; then
-      cleanup=folder-changed
-      return 1
-    fi
     one_home
     see_containers || seen=0
-    if ! stop_hubs; then
-      cleanup=hub-not-stopped
-      return 1
-    fi
+    stop_hubs
+    case $? in
+      0) ;;
+      2)
+        cleanup=folder-changed
+        return 1
+        ;;
+      *)
+        cleanup=hub-not-stopped
+        return 1
+        ;;
+    esac
     if ! all_stopped; then
       cleanup=hub-left-or-unknown
       return 1
     fi
-    if ! none_left || [ "${seen}" = 0 ]; then
+    if ! none_left || [ "${seen}" = 0 ] || [ "${containers_blind}" = 1 ]; then
       cleanup=container-left-or-unknown
       return 1
     fi
@@ -901,17 +1028,18 @@ clean_up() {
 }
 
 # write_summary <text>: writes the text to a new file in the folder of the
-# result, never through a link, and reads it back.
+# result (the one that this run made), never through a link, and reads it back.
 write_summary() {
   local file="${result_dir}/summary.txt"
-  [ -d "${result_dir}" ] && [ ! -L "${result_dir}" ] || return 1
+  [ -d "${result_dir}" ] && [ ! -L "${result_dir}" ] \
+    && [ -n "${result_id}" ] && [ "$(/usr/bin/stat -f '%d:%i' "${result_dir}")" = "${result_id}" ] || return 1
   printf '%s\n' "$1" | /usr/bin/perl "${e2e_dir}/s3-config.pl" new "${file}" 2>/dev/null || return 1
   [ -f "${file}" ] && [ ! -L "${file}" ] && [ "$(cat "${file}" 2>/dev/null)" = "$1" ]
 }
 
 # finish <0 when it went to the end>: cleans up, writes the summary, and ends.
 finish() {
-  local status="$1" id text whole=1 name="${work##*/}"
+  local status="$1" id text whole=1 name="${work##*/}" now
   # From here on, a signal changes nothing (also for what is started here).
   trap '' INT TERM HUP
   [ "${status}" = 0 ] || status=1
@@ -920,7 +1048,10 @@ finish() {
     clean_up || say "the cleanup is not complete (${cleanup}): ~/${name} is kept"
   fi
   if [ -n "${slapex_before}" ]; then
-    if [ "$(slapex_state 2>/dev/null)" = "${slapex_before}" ]; then
+    if ! now="$(slapex_state 2>/dev/null)"; then
+      note slapex unknown
+      problem slapex "slapex could not be read again: it cannot be told whether it is as it was at the start"
+    elif [ "${now}" = "${slapex_before}" ]; then
       note slapex same
     else
       note slapex changed
@@ -962,7 +1093,8 @@ steps() {
   work_mark="$(/usr/bin/openssl rand -hex 16)" && [ -n "${work_mark}" ] || { stop folder "no random name could be made" || return 1; }
   work="$(mktemp -d "${home_dir}/mrr-s3.XXXXXX")" || { work="" && stop folder "the work folder could not be made" || return 1; }
   work_id="$(/usr/bin/stat -f '%d:%i' "${work}")"
-  (umask 077 && printf '%s\n' "${work_mark}" >"${work}/mark" && mkdir "${work}/bin" "${work}/front" \
+  (umask 077 && set -C && printf '%s\n' "${work_mark}" >"${work}/mark" && mkdir "${work}/bin" "${work}/front" \
+    && printf '%s\n' "${homes[@]}" ${homes_spelled[@]+"${homes_spelled[@]}"} >"${work}/homes" \
     && cp "${relay_built}" "${work}/bin/mcp-repo-relay" && cp "${upstream_built}" "${work}/bin/hub.test" \
     && cp "${harness_built}" "${work}/bin/harness.test" \
     && printf '%s\n' "${repo_root}/internal/e2e/harness" >"${work}/harness-folder" \
@@ -1039,10 +1171,13 @@ main() {
   # A host may not pass XDG_STATE_HOME on: then its hub is in the usual place.
   home="$(real_path "${home_dir}/.local/state")" || fail "the folder of the hubs could not be told"
   homes=("${home}")
+  homes_spelled=("${HOME}/.local/state")
   case "${XDG_STATE_HOME:-}" in
+    *$'\n'* | */../* | */..) fail "XDG_STATE_HOME has a form that this script does not take; use a new terminal without it" ;;
     /*)
       home="$(real_path "${XDG_STATE_HOME}")" || fail "XDG_STATE_HOME could not be read; use a new terminal without it"
       homes=("${home}" "${homes[0]}")
+      homes_spelled=("${homes_spelled[0]}" "${XDG_STATE_HOME}")
       one_home
       ;;
   esac
@@ -1054,6 +1189,7 @@ main() {
   result_dir="${results_root}/s3-${started}"
   (umask 077 && mkdir -p "${results_root}" && mkdir "${result_dir}") 2>/dev/null \
     || fail "the folder of the result could not be made"
+  result_id="$(/usr/bin/stat -f '%d:%i' "${result_dir}")" || fail "the folder of the result could not be looked at"
   note started "${started}"
   steps
   finish $?

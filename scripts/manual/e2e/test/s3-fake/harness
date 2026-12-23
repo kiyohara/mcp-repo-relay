@@ -15,4 +15,6 @@ case "$PWD" in */internal/e2e/harness) ;; *) exit 1 ;; esac
 PATH=$PATH:$scene/bin
 echo "e2e-resolved: op $(command -v op)"
 echo "e2e-resolved: docker $(command -v docker)"
+[ ! -e "$scene/knob/resolve-three" ] || echo "e2e-resolved: docker /elsewhere/docker"
+[ ! -e "$scene/knob/resolve-cut" ] || echo "the rest of a path"
 echo PASS

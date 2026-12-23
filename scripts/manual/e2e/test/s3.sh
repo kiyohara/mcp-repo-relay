@@ -128,7 +128,10 @@ run_s3() {
       build() { [ ! -e "${DIR}/knob/build-fails" ]; }
       cursor_runs() { [ -e "${DIR}/knob/cursor-runs" ] && rm "${DIR}/knob/cursor-runs"; }
       cursor_version() { if [ -e "${DIR}/knob/odd-version-cursor" ]; then echo 9.8.SECRETMARK; else echo 9.8.7; fi; }
-      to_clipboard() { [ ! -e "${DIR}/knob/copy-fails" ] && printf "%s\n" "$1" >>"${DIR}/clips"; }
+      to_clipboard() {
+        [ ! -e "${DIR}/knob/interrupted-copy" ] || kill -TERM $$
+        [ ! -e "${DIR}/knob/copy-fails" ] && printf "%s\n" "$1" >>"${DIR}/clips"
+      }
       main "$@"
     ' s3-test "${args[@]}" <"${dir}/in" >"${dir}/out" 2>"${dir}/err" 9>&- &
   pid=$!
@@ -171,7 +174,8 @@ run_s3() {
   hasnot "the reference is not in the summary" "${summary}" SECRETMARK
   hasnot "no path in the summary" "${summary}" /
   hasnot "nothing on stdout of the reference" "${dir}/out" SECRETMARK
-  [ -e "${dir}/knob/changes-slapex-claude" ] || check "slapex is as before" "$(slapex_sum)" "${before}"
+  check "only MCP on the stdout of the servers" "$(ls "${dir}/stdout-bad" 2>/dev/null)" ""
+  [ -e "${dir}/knob/changes-slapex-claude" ] || [ -e "${dir}/knob/breaks-slapex-claude" ] || check "slapex is as before" "$(slapex_sum)" "${before}"
 }
 # ends <status> <last line>
 ends() {
@@ -180,6 +184,8 @@ ends() {
   check "one last line" "$(grep -cE '^e2e-s3: (DONE|STOPPED)' "${dir}/err")" 1
 }
 field() { awk -F '\t' -v k="$1" '$1 == k { printf "%s;", $2 }' "${summary}"; }
+# why: of every host line, where the relay was started, and the word of it
+why() { field host | tr ';' '\n' | grep -oE '^c.* answer|cwd=[a-z]+|start=.*' | tr '\n' ';'; }
 folders() { find "${dir}/home" -maxdepth 1 -name 'mrr-s3.*' | wc -l | tr -d ' '; }
 count() { wc -l <"$1" | tr -d ' '; }
 # gone: nothing of the run is left, and the hub was asked to stop
@@ -271,7 +277,7 @@ real() {
   has "the hub of the fake upstream is ready" "${dir}/out" "selftest: works"
   has "how the host started it" "${dir}/out" "front: starts=1 alike=yes cwd=root docker=approved op=approved git=found xdg_state_home=unset start=relay"
   has "the op and docker of the harness are the approved ones" "${dir}/out" "front github: starts=1 alike=yes cwd=root docker=approved op=approved git=found xdg_state_home=unset start=relay"
-  has "another op is refused" "${dir}/out" "front other: starts=1 alike=yes cwd=root docker=approved op=other git=found xdg_state_home=unset start=other-op"
+  has "another op is refused" "${dir}/out" "front other: starts=1 alike=yes cwd=root docker=approved op=other git=found xdg_state_home=unset start=other-op refused=other-op"
   has "ps shows it in the form that s3.sh reads" "${dir}/out" "ps: 1"
   has "stop and the removal" "${dir}/out" "clean_up: 0 done"
   check "the folder is gone" "$(folders)" 0
@@ -448,13 +454,31 @@ if new_scene no-pid no-pid; then
   check stopped "$(field stopped)$(field hubs)" "cannot-tell;unknown;"
 fi
 
+# One hub runs, and another one starts in the other state home.
+if new_scene second-hub-starts second-hub-starts; then
+  extra_env="XDG_STATE_HOME=${dir}/home/other-state"
+  mkdir "${dir}/home/other-state"
+  run_s3 "${cursor_part[@]}" "${claude}" "${yes3}"
+  extra_env=""
+  ends 1 "$(stopped_line 1)"
+  gone
+  check hubs "$(field stopped)$(field hubs)" "hub-busy;busy;"
+fi
+# ps ends with 2, and no row tells why.
+if new_scene ps-not-whole ps-not-whole; then
+  run_s3 "${confirm}" "${open_cursor}" "cannot be told which hubs=>!quit"
+  ends 3 "$(stopped_line 3)"
+  kept hub-left-or-unknown
+  check stopped "$(field stopped)$(field hubs)" "cannot-tell;unknown;"
+fi
+
 # The host would make the relay use another op: no relay, no op.
 if new_scene other-op other-op-cursor; then
   other_op
   run_s3 "${confirm}" "${open_cursor}" "the relay was not started=>!quit"
   ends 1 "$(stopped_line 1)"
   gone
-  check "is noted" "$(field stopped)$(field host)" "refused;cursor starts=1 alike=yes cwd=root docker=none op=other git=found xdg_state_home=unset start=other-op;"
+  check "is noted" "$(field stopped)$(field host)" "refused;cursor starts=1 alike=yes cwd=root docker=none op=other git=found xdg_state_home=unset start=other-op refused=other-op;"
   check "no op ran" "$(count "${dir}/op-calls")" 0
   has "the host is told in one fixed line" "${dir}/cursor-err" "s3-front: the relay was not started (other-op)"
 fi
@@ -464,14 +488,66 @@ if new_scene host-refused docker-host-claude cwd-codex; then
   ends 2 "$(stopped_line 2)"
   gone
   check "what is not as expected" "$(field not_as_expected)" "claude-answer claude-request claude-refused codex-answer codex-request codex-refused;"
-  check "why" "$(field host | tr ';' '\n' | grep -oE '^c.* answer|cwd=[a-z]+|start=.*' | tr '\n' ';')" "cursor answer;cwd=root;start=relay;claude answer;cwd=root;start=other-daemon;codex answer;cwd=other;start=not-in-the-clone;cursor-agent answer;cwd=root;start=relay;"
+  check "why" "$(why)" "cursor answer;cwd=root;start=relay;claude answer;cwd=root;start=other-daemon refused=other-daemon;codex answer;cwd=other;start=not-in-the-clone refused=not-in-the-clone;cursor-agent answer;cwd=root;start=relay;"
   check "the hub was not asked for more" "$(count "${dir}/op-calls")" 1
 fi
-if new_scene resolve-fails resolve-fails; then
-  run_s3
+# A state home that s3.sh does not look at, by XDG_STATE_HOME and by HOME.
+if new_scene other-state-home third-state-claude other-home-codex; then
+  run_s3 "${cursor_part[@]}" "${claude}" "answer all three=>n" "${codex}" "answer all three=>n" "${agent}" "${yes3}" "${one}"
+  ends 2 "$(stopped_line 2)"
+  gone
+  check "what is not as expected" "$(field not_as_expected)" "claude-answer claude-request claude-refused codex-answer codex-request codex-refused;"
+  check "why" "$(why)" "cursor answer;cwd=root;start=relay;claude answer;cwd=root;start=other-state-home refused=other-state-home;codex answer;cwd=root;start=other-state-home refused=other-state-home;cursor-agent answer;cwd=root;start=relay;"
+  check "the selftests too" "$(field selftest | tr ';' '\n' | cut -d ' ' -f 1-2 | tr '\n' ';')" "cursor works;claude not-started;codex not-started;cursor-agent works;"
+  check "no hub elsewhere" "$(find "${dir}/home/third-state" "${dir}/home/other-home" 2>/dev/null)" ""
+fi
+# In a repository in the clone; and with a line break in PATH.
+if new_scene nested nested-claude path-newline-codex; then
+  run_s3 "${cursor_part[@]}" "${claude}" "answer all three=>n" "${codex}" "answer all three=>n" "${agent}" "${yes3}" "${one}"
+  ends 2 "$(stopped_line 2)"
+  gone
+  check "why" "$(why)" "cursor answer;cwd=root;start=relay;claude answer;cwd=below;start=not-in-the-clone refused=not-in-the-clone;codex answer;cwd=root;start=cannot-tell refused=cannot-tell;cursor-agent answer;cwd=root;start=relay;"
+fi
+# Only the selftest of Cursor is refused: no question.
+if new_scene selftest-refused selftest-elsewhere-cursor; then
+  run_s3 "${confirm}" "${open_cursor}" "the relay was not started=>!quit"
   ends 1 "$(stopped_line 1)"
   gone
-  check stopped "$(field stopped)" "resolve;"
+  check stopped "$(field stopped)$(field selftest | grep -o 'refused=.*')" "refused;refused=not-in-the-clone;"
+  hasnot "no question" "${dir}/clips" "Use only"
+fi
+# A note that is not whole; and a refusal after a good start.
+if new_scene notes-odd cuts-note-codex starts-elsewhere-claude; then
+  run_s3 "${all[@]}"
+  ends 2 "$(stopped_line 2)"
+  gone
+  check "what is not as expected" "$(field not_as_expected)" "claude-refused codex-notes;"
+  check "the refusal is kept" "$(field host | tr ';' '\n' | grep '^claude' | grep -oE 'starts=.* alike=[a-z]+|start=.*' | tr '\n' ';')" "starts=2 alike=no;start=relay refused=not-in-the-clone;"
+  check "the note is not taken for a start" "$(field selftest | tr ';' '\n' | grep '^codex')" "codex works starts=0 alike=yes unreadable=yes"
+fi
+for how in fails three cut; do
+  if new_scene "resolve-${how}" "resolve-${how}"; then
+    run_s3
+    ends 1 "$(stopped_line 1)"
+    gone
+    check stopped "$(field stopped)" "resolve;"
+  fi
+done
+
+# s3-front.sh by itself: only the servers of the configuration.
+if new_scene front-arguments; then
+  front_work="${dir}/home/mrr-s3.AAAAAA"
+  mkdir -p "${front_work}/bin" "${front_work}/front" "${front_work}/repo"
+  cp "${repo_root}/scripts/manual/e2e/s3-front.sh" "${fakes}/relay" "${front_work}/bin/"
+  mv "${front_work}/bin/relay" "${front_work}/bin/mcp-repo-relay"
+  : >"${front_work}/approved"
+  echo "${dir}/home/.local/state" >"${front_work}/homes"
+  for how in "cursor stop" "cursor selftest-claude" "stop github" "cursor github --root" "cursor" ""; do
+    # shellcheck disable=SC2086
+    (cd "${front_work}/repo" && env -i PATH=/usr/bin:/bin HOME="${dir}/home" "${front_work}/bin/s3-front.sh" ${how}) </dev/null >"${dir}/out" 2>"${dir}/err"
+    check "the arguments <${how}>" "$?$(cat "${dir}/out" "${dir}/err")" "1s3-front: not started by the configuration of s3.sh"
+  done
+  check "no note, no relay" "$(find "${front_work}/front" -type f)$(cat "${dir}/calls")" ""
 fi
 
 # Nothing can be copied; the hosts end with other statuses; a version that is
@@ -522,6 +598,20 @@ if new_scene docker-silent docker-silent-cursor; then
   kept container-left-or-unknown
   check "is noted" "$(field not_as_expected)$(field container)$(field containers_seen)" "container-look;0;"
 fi
+# Docker says who it is, and fails; and it could not be asked while the first hub
+# started and ended.
+if new_scene docker-info-fails info-ends-badly-cursor-agent; then
+  run_s3 "${all[@]}"
+  ends 3 "$(stopped_line 3)"
+  kept container-left-or-unknown
+fi
+if new_scene docker-silent-once docker-silent-once-cursor; then
+  echo no >"${dir}/op-denies"
+  run_s3 "${confirm}" "${open_cursor}" "ended before it was ready=>!again" "${yes3}" "${quit}" "${claude}" "${yes3}" "${codex}" "${yes3}" "${agent}" "${yes3}" "How many 1Password=>2"
+  ends 3 "$(stopped_line 3)"
+  kept container-left-or-unknown
+  check "is noted" "$(field not_as_expected)$(field container_looks_missed)$(field containers_seen)" "container-look dialogs;1;1;"
+fi
 if new_scene container-hidden container-hidden; then
   run_s3 "${all[@]}"
   ends 3 "$(stopped_line 3)"
@@ -535,6 +625,24 @@ if new_scene selftest-left selftest-left; then
   kept hub-left-or-unknown
 fi
 
+# A hub is stopped, and ps tells that a record could not be read.
+if new_scene stopped-warned stopped-warned; then
+  run_s3 "${all[@]}"
+  ends 3 "$(stopped_line 3)"
+  kept hub-left-or-unknown
+fi
+
+# The hub of the selftest is another one after the request of s3.sh; and a link
+# is where its answers go.
+if new_scene selftest-replaced selftest-replaced links-answers-codex; then
+  echo mine >"${dir}/victim"
+  run_s3 "${all[@]}"
+  ends 0 "${done_line}"
+  gone
+  check "is not works" "$(field selftest | tr ';' '\n' | cut -d ' ' -f 1-2 | tr '\n' ';')" "cursor works;claude replaced;codex ready-only;cursor-agent works;"
+  check "nothing is written through the link" "$(cat "${dir}/victim")" mine
+fi
+
 # The folder, or the clone in it, is another one than this run made: nothing is
 # stopped (it could be another repository's), and nothing is removed.
 for how in changes-mark swaps-clone; do
@@ -545,6 +653,13 @@ for how in changes-mark swaps-clone; do
     check "nothing is stopped" "$(grep -c stop "${dir}/calls")" 0
   fi
 done
+# It changes after the first stop: the other four are not stopped.
+if new_scene folder-changes-between-stops stop-changes-mark; then
+  run_s3 "${all[@]}"
+  ends 3 "$(stopped_line 3)"
+  kept folder-changed
+  check "the rest still runs" "$(find "${dir}/home/.local/state/mcp-repo-relay" -name running | wc -l | tr -d ' ')" 4
+fi
 
 if new_scene cursor-stays-open; then
   run_s3 "${confirm}" "${open_cursor}" "${yes3}"
@@ -560,6 +675,20 @@ if new_scene slapex-changes changes-slapex-claude; then
   check slapex "$(field slapex)$(field not_as_expected)" "changed;slapex;"
 fi
 
+# slapex without a change, and git status cannot be told at the end.
+if new_scene slapex-unreadable breaks-slapex-claude; then
+  rm "${dir}/slapex/untracked"
+  run_s3 "${all[@]}"
+  ends 2 "$(stopped_line 2)"
+  gone
+  check slapex "$(field slapex)$(field not_as_expected)" "unknown;slapex;"
+fi
+
+if new_scene summary-elsewhere swaps-results-claude; then
+  run_s3 "${all[@]}"
+  ends 2 "$(lost_line 2)"
+  check "nothing is written" "$(find "${dir}/results" -type f)" ""
+fi
 if new_scene summary-lost loses-summary-claude; then
   run_s3 "${all[@]}"
   ends 2 "$(lost_line 2)"
@@ -584,6 +713,12 @@ if new_scene interrupted-at-a-question; then
   gone
 fi
 
+if new_scene interrupted-copy interrupted-copy; then
+  run_s3 "${confirm}"
+  ends 130 "$(stopped_line 130)"
+  gone
+  hasnot "Cursor is not to be opened" "${dir}/err" "Open Cursor from the Dock"
+fi
 if new_scene interrupted-before-the-question; then
   run_s3 "${confirm}" "${open_cursor}" "looking at its tools=>!term" "cleaning up=>!quit"
   ends 130 "$(stopped_line 130)"
@@ -680,11 +815,11 @@ if new_scene parts; then
       real_path "${path}" | sed "s#^${DIR}#DIR#"
     done
     keys_selftest="codex 0123456789abcdef"
-    answers() { return 0; }
+    answers() { echo works; }
     homes=("${DIR}/a" "${DIR}/b"); selftest codex
     homes=("${DIR}/b" "${DIR}/a"); selftest codex
     homes=("${DIR}/b"); selftest codex
-    answers() { return 1; }; selftest codex
+    answers() { echo ready-only; }; selftest codex
     homes=("${DIR}/none"); selftest codex
   ' >"${dir}/out" 2>&1
   check "versions, paths, and the worst word of selftest" "$(tr '\n' '|' <"${dir}/out")" "2.1.5;0.30.0;2026.11.05;1.2;unknown;unknown;unknown;unknown;unknown;unknown;unknown;|3.4.5|DIR/a/x/y|DIR/a|/none/x|owner-check-fails|owner-check-fails|works|ready-only|not-started|"
