@@ -394,8 +394,15 @@ func TestDoctorChecks(t *testing.T) {
 		f.env = f.docker.Env(f.git.Env(baseEnv(f.home)))
 		f.git.RequireFirstInPath(t, pathOf(f.env))
 		out, errOut, code := f.run(t, "")
-		if code != ExitError || out != "" || !strings.HasPrefix(errOut, "mcp-repo-relay: doctor: the repository root could not be found") {
+		if code != ExitError || out != "" || errOut != "mcp-repo-relay: doctor: the repository root could not be found with git rev-parse --show-toplevel; run inside a git repository\n" {
 			t.Errorf("doctor = %d, %q, stderr %q", code, out, errOut)
+		}
+
+		// No git in PATH (an empty folder only).
+		f.env = withOnlyPath(f.env, t.TempDir())
+		out, errOut, code = f.run(t, "")
+		if code != ExitError || out != "" || errOut != "mcp-repo-relay: doctor: git is not in PATH; install git or fix PATH\n" {
+			t.Errorf("doctor without git = %d, %q, stderr %q", code, out, errOut)
 		}
 	})
 }
