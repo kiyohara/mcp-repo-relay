@@ -44,6 +44,19 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+### 中断したときの状態（2026-12-23。ユーザーの指示「開発環境のメンテナンスのため作業を一時停止して。再開できるようになったらまた連絡する」）
+
+**再開の連絡があるまで、何も始めない**（ワーカーの起動、テスト、Docker、merge）。再開したら、下の順で。
+
+- **main:** `ee236a6` の後、この記録のコミット。clean、origin と同じ。PR #93〜#100 は merge 済み。main の CI は成功（最後に確かめたのは、PR #100 の merge commit `589f98c`）。
+- **open の PR は 2 つ:**
+  - **PR #102（`m4-hub-pwd`。draft。先頭 `f25bf51`）: #48 の不具合の直し。確かめは済み。merge を、ユーザーに聞いたが、答えの前に中断になった。** 再開したら、最初に、merge を聞き直す。merge の後: main から `scripts/build-darwin.sh` と `scripts/test-darwin.sh ./internal/hub -- -test.run '^$'` → `scripts/manual/keys/run.zsh`（14 件とも pass の見込み）→ 手順書 #47／#48 の結果を足す。
+  - **PR #101（`m4-s3-host`。draft。push 済みの先頭 `53c8b82`）: Codex の 1 回目の指摘 13 件（`.git/orch-notes/M4-S3-host-codex-1.md`）と、文書の追加（D110 ほか）の直しの途中で、作者（`aa460758d54c832aa`）に、止まるよう伝えた。** 途中の変更は、worktree `.claude/worktrees/agent-aa460758d54c832aa` に、コミットせずに残す（**消さない**）。再開したら: 同じ作者を再開（SendMessage）→ 直しが届く → 差分とテスト → Codex の、閉じたかの確かめ 1 回 → merge を聞く。
+- **残してある worktree（消さない）:** `agent-aa460758d54c832aa`（PR #101。途中の変更あり）、`agent-a7bf2c46fe40c2e0b`（PR #102。clean）、`agent-ade3f563b948d00eb`（PR #100 の作者。`other-user/run.zsh` の本番の後に、直しを頼むかもしれない。clean）。古い 2 つ（`agent-a06ae2f334eb18575`、`agent-a7716843ab9ebb7a2`）は、前からあるもの。
+- **動いているもの（中断のときに確かめた）:** 自分たちのプロセスなし（relay、hub、テスト、Codex の broker）。`mcp-repo-relay-srv-` のコンテナ 0。
+- **ユーザーの checkout に残してあるもの（消さない）:** `bin/e2e-records/`（11 件）、`bin/manual-results/`、`~/mrr-ref.*`（参照のファイル。中身は読まない）。
+- **再開の後の順:** (1) `scripts/dev-doctor.sh`（メンテナンスの後なので。Docker、`dev` の image、Go と golangci-lint の版、github-mcp-server の image）と、main の状態。(2) PR #102 の merge を聞く。(3) PR #101 の作者を再開。(4) PR #101 の merge の後、ユーザーに S3 を頼む（`docs/runbooks/s3.md`。約 30 分【推測】。その前に、オーケストレーターが、main の最新、ビルド、参照のファイル、E2E リポジトリの open 0 を確かめる）。任意の `other-user/run.zsh` は、別の日でよい（先に、オーケストレーターがビルド）。(5) その後: 結果を文書に足す PR、P6、P7、振り返りのレポート（artifact）の更新、M4 の完了を聞く。
+
 **いまここ（2026-12-22 の終わり）: 立ち会いの回の進め方を、ユーザーの指摘で作り直している。**
 
 - **ユーザーの指摘（2026-12-22）:** 「立ち会いテストが非常に重厚で、まとまった時間を確保したり、手順を間違えずに進めるのが困難。自動化できるところや、あなたに任せられるところを洗い出して、なるべく私が手動でやるべきことが少なくなるよう工夫を。手順書も、やるべきことに絞った簡素なものを個別に用意してほしい（遠大なドキュメントのこのセクションだけ読んで進めて、というのは認知負荷が大きすぎる）」。
