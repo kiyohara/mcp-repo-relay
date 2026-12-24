@@ -500,8 +500,17 @@ func TestInitMistakes(t *testing.T) {
 	f.env = f.git.Env(baseEnv(t.TempDir()))
 	f.git.RequireFirstInPath(t, pathOf(f.env))
 	out, errOut, code = f.run(t, "github")
-	if code != ExitError || out != "" || !strings.HasPrefix(errOut, "mcp-repo-relay: init: the repository root could not be found") {
+	if code != ExitError || out != "" || errOut != "mcp-repo-relay: init: the repository root could not be found with git rev-parse --show-toplevel; run inside a git repository\n" {
 		t.Errorf("init without a repo = %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	requireSameTree(t, before, snapshot(t, f.root))
+	f.requireRevParseOnly(t, 1)
+
+	// No git in PATH (an empty folder only).
+	f.env = withOnlyPath(f.env, t.TempDir())
+	out, errOut, code = f.run(t, "github")
+	if code != ExitError || out != "" || errOut != "mcp-repo-relay: init: git is not in PATH; install git or fix PATH\n" {
+		t.Errorf("init without git = %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	requireSameTree(t, before, snapshot(t, f.root))
 	f.requireRevParseOnly(t, 1)

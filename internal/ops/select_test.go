@@ -7,7 +7,66 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakegit"
 )
+
+// TestRootProblem: every reason of FindRoot, with the advice for a command
+// that has --root and for one that has not (init, doctor): the second never
+// names --root, which those commands refuse.
+func TestRootProblem(t *testing.T) {
+	root := repoRoot(t)
+	g := fakegit.New(t)
+	g.SetExit(128, "")
+	withGit := g.Env(baseEnv(t.TempDir()))
+	g.RequireFirstInPath(t, pathOf(withGit))
+	expired, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		env  []string
+		dir  string
+		// The lines, without the prefix.
+		with, without string
+	}{
+		{
+			"no git", context.Background(), []string{"PATH=" + t.TempDir()}, root,
+			"git is not in PATH; use --root",
+			"git is not in PATH; install git or fix PATH",
+		},
+		{
+			"no working directory", context.Background(), withGit, "",
+			"cannot find the working directory to look for the repository root; use --root",
+			"cannot find the working directory to look for the repository root; run inside a git repository",
+		},
+		{
+			"git too slow", expired, withGit, root,
+			"git rev-parse --show-toplevel did not finish in time; use --root",
+			"git rev-parse --show-toplevel did not finish in time; run inside a git repository",
+		},
+		{
+			"no repo", context.Background(), withGit, root,
+			"the repository root could not be found with git rev-parse --show-toplevel; run inside a git repository or use --root",
+			"the repository root could not be found with git rev-parse --show-toplevel; run inside a git repository",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var o output
+			got, problem := FindRoot(tt.ctx, o.options(tt.env, tt.dir), "")
+			if got != "" || problem == nil {
+				t.Fatalf("FindRoot = %q, %v; want a problem", got, problem)
+			}
+			if line := problem.withRootFlag(); line != tt.with {
+				t.Errorf("with --root: %q, want %q", line, tt.with)
+			}
+			if line := problem.withoutRootFlag(); line != tt.without {
+				t.Errorf("without --root: %q, want %q", line, tt.without)
+			}
+		})
+	}
+}
 
 // TestSelect: the targets of a selection (§7.1): the directories of the keys
 // of the current definitions, and those whose meta.json has the root (and the
@@ -133,6 +192,17 @@ func TestSelect(t *testing.T) {
 		}
 		_, problem = Select(context.Background(), o.options([]string{"XDG_STATE_HOME=" + home}, root), Selection{})
 		if problem != "git is not in PATH; use --root" {
+			t.Errorf("problem = %q", problem)
+		}
+	})
+	t.Run("no repo", func(t *testing.T) {
+		g := fakegit.New(t)
+		g.SetExit(128, "")
+		env := g.Env(baseEnv(home))
+		g.RequireFirstInPath(t, pathOf(env))
+		var o output
+		_, problem := Select(context.Background(), o.options(env, root), Selection{})
+		if problem != "the repository root could not be found with git rev-parse --show-toplevel; run inside a git repository or use --root" {
 			t.Errorf("problem = %q", problem)
 		}
 	})

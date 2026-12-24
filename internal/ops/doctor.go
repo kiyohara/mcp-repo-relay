@@ -67,8 +67,8 @@ func Doctor(ctx context.Context, o Options, r DoctorRequest) (code int) {
 		}
 	}()
 	root, problem := FindRoot(ctx, o, "")
-	if problem != "" {
-		errLine(o.Stderr, "doctor: %s", problem)
+	if problem != nil {
+		errLine(o.Stderr, "doctor: %s", problem.withoutRootFlag())
 		return ExitError
 	}
 	// The state home before any check: one that cannot be used is a mistake

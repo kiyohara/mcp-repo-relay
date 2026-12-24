@@ -1272,13 +1272,14 @@ func TestProxyRelayErrors(t *testing.T) {
 	if calls := c.callList(); len(calls) != 1 {
 		t.Fatalf("connect calls = %v", calls)
 	}
+	// The line about the notification is written after the main loop went on
+	// (§6.6), so the answer to sync may come before it. The bug lines are
+	// written before the errors that were read above.
+	b.stderr.waitFor(t, `the hub could not pass on the notification "notifications/x" (shutting_down)`)
 	stderr := b.stderr.String()
 	requireNoToken(t, "stderr", stderr)
 	if n := strings.Count(stderr, "this is a bug of mcp-repo-relay"); n != 4 {
 		t.Errorf("%d bug lines on stderr, want 4:\n%s", n, stderr)
-	}
-	if !strings.Contains(stderr, `the hub could not pass on the notification "notifications/x" (shutting_down)`) {
-		t.Errorf("stderr: %s", stderr)
 	}
 	if strings.Contains(stderr, "some_new_code") {
 		t.Errorf("stderr repeats an unknown code: %s", stderr)
