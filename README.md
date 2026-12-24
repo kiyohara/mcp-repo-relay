@@ -13,7 +13,7 @@
 ## はじめて読む方へ
 
 - **これは何か:** MCP host（Claude Code、Codex、Cursor など）と MCP server の間に入る、ローカルの中継ツール。リポジトリごとに MCP server を1つ常駐させ、同じリポジトリの複数のセッションで共有する。token などの secret は、server の起動のときに 1Password から解決し、ファイルやコマンドラインには書かない。
-- **使うのに要るもの:** macOS と `git`。MCP server を動かす Docker か、HTTP で話せる MCP server の実行ファイル。secret を 1Password に置くなら、1Password CLI（`op`）。
+- **使うのに要るもの:** macOS と `git`。Intel の Mac では、実行して確かめていない（D131）。MCP server を動かす Docker か、HTTP で話せる MCP server の実行ファイル。secret を 1Password に置くなら、1Password CLI（`op`）。
 - **いまは配布の前:** `brew install` では、まだ入らない（M5）。試すには、Docker のある Mac で `scripts/build-darwin.sh` を実行し、できた `bin/mcp-repo-relay` を PATH に置く（§5.1、§14.2）。
 - **読む順:** 概要は §3、設定は §5、コマンドは §8、設計の判断とその理由は §10。GitHub で使うなら、`mcp-repo-relay init github` が設定の雛形を書き出す（§8）。
 - この README は、実装を担当するセッションへの仕様書と申し送りも兼ねている。M0〜M5 は §12 のマイルストーン、D で始まる番号は §10 の判断、# で始まる番号は手順書（[docs/manual-test.md](docs/manual-test.md)）の項目を指す。
@@ -572,7 +572,7 @@ mcp-repo-relay version
 - ヘッダ注入と env 注入。
 - relay は GET の SSE を張らず、途中で切れた SSE の再開もしない（v1）。POST の応答の外で server が送る通知と要求は host に届かない。
 - `ps` / `stop` / `logs` / `doctor` / `init github`。
-- macOS（arm64 / amd64）と Linux。
+- macOS（arm64 / amd64）と Linux。amd64（Intel）の Mac では、実行して確かめていない（ビルドと静的な検査だけ。D131）。
 - GitHub プリセット（slapex の allowlist と方針を移植）。
 
 ### v2 以降の候補
@@ -722,6 +722,11 @@ mcp-repo-relay version
 | D126 | README は、英語の短い `README.md` を新しく書き、いまの日本語の全文は、中身を変えずに `README.ja.md` に移す（2026-12-24。ユーザーの決定。移すのは、後の PR） | はじめて見る人が、すぐ使い方に届く。いまの README は、仕様書と判断の記録を兼ねていて長い。引き換え: 文書とコードの `README §N` の参照は、`README.ja.md` の節を指すことになる。採らなかった案: 日本語のまま冒頭に英語の案内を足す、変えない |
 | D127 | GitHub の設定: description と topics を付ける。`main` に、削除の禁止と force-push の禁止だけの ruleset を入れる。PR の必須と check の必須は入れない（2026-12-24。ユーザーの決定。同じ日に設定した） | 取り返しのつかない操作だけを止める。必須を入れると、`progress.md` を `main` に直接 push する進め方（`CLAUDE.md`）が通らなくなる |
 | D128 | release は、`v*` の tag の push だけで動く GitHub Actions の workflow が、GoReleaser で行う。先に `go test ./...` と、tap に書く credential の確かめを走らせ、落ちたら公開しない。action は commit の SHA で、GoReleaser は1つの版で固定する。設定を変える PR では、別の workflow が、secret を使わず、公開しない snapshot で確かめる。公開した版は、失敗しても同じ番号で作り直さず、次の番号にする。形の一覧は、設計メモ [docs/design/m5-release.md](docs/design/m5-release.md) の §1（2026-12-24） | GoReleaser を、ホストにも `dev` の image にも入れずに済む（D13、D15 のまま）。tap の credential が使われるのは GitHub Release の公開の後なので、期限切れに先に気づく必要がある。同じ番号の中身が変わると、checksum と、先に入れた人の手元のものが食い違う。引き換え: 固定した版は、手で上げる |
+| D129 | tap に書く credential は、slapex の release のために作ってある token を流用する。新しい token は作らない。ユーザー本人が、手元の値を、このリポジトリの Actions の secret `HOMEBREW_TAP_TOKEN` に登録する。値は、エージェントに見せない（2026-12-24。ユーザーの決定） | 新しく作る手間がない。引き換え: GitHub は登録した値を見せないので、値が手元にあることが前提（なければ作り直し、slapex の secret も入れ替える）。2つのリポジトリの release が1つの token を使うので、入れ替えるときは両方で行う。期限と権限は、その token のもので、エージェントは知らない。採らなかった案: tap だけに書ける期限 1 年の token を新しく作る、同じものを期限なしで作る、deploy key |
+| D130 | M5 の完了条件の「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする（2026-12-24。ユーザーの決定） | 立ち会いが1回で済む。引き換え: M5 の完了は、移行の最初の1つを待つ。採らなかった案: M4 の S3 と同じ、slapex の使い捨ての複製で確かめる（スクリプトの変更と、立ち会いが1回増える） |
+| D131 | Intel の Mac（darwin/amd64）向けのバイナリは、実行して確かめずに配る。README に、そう書く。GitHub の Intel の Mac で走らせる job は足さない（2026-12-24。ユーザーの決定） | ビルドと静的な検査（D61）は通っている。引き換え: Intel の Mac でだけ出る不具合は、使った人が見つけるまで分からない。採らなかった案: 検査の workflow に Intel の Mac の job を足す、Intel の Mac 向けを配らない |
+| D132 | GitHub の immutable releases を有効にする（2026-12-24。ユーザーの決定。同じ日に設定し、読み直して確かめた） | 公開した release のファイルと tag を、GitHub が固定する。release を消しても、同じ tag の名前は使えない。D128 の「同じ番号で作り直さない」が、手順だけの決まりでなくなる。release の証明（release attestation）も自動で付く。引き換え: 公開した版のファイルは直せない（本文は直せる）。採らなかった案: `v*` の tag の移動と削除を禁止する ruleset（release のファイルは差し替えられる）、入れない |
+| D133 | release の workflow の守りを足す（D128 の続き）。公開の前に、次のどれかに当たれば止まる: tag を付け直した push、tag の commit が `main` にない、その tag の release が公開済み（公開済みかどうかが分からないときも）、`THIRD_PARTY_LICENSES` にない module がバイナリに入る。GoReleaser には、起動した tag を渡す。GoReleaser は、action を使わずに取り、スクリプトに書いた SHA-256 と合わなければ実行しない。確かめは `scripts/release/` に置く（2026-12-24。レビューの指摘から） | 同じ commit に tag が複数あると、GoReleaser は、起動したのと別の tag を選びうる。`v*` の tag は、どの commit にも付けられる。GoReleaser の action は、checksum の一覧を取れないとき、警告だけで、確かめていないバイナリを実行する。引き換え: GoReleaser の版を上げるとき、SHA-256 も直す。守れないもの: workflow を書き換えられる人（tag の commit の workflow が動くため）。tag の作成を縛る ruleset と、承認つきの environment は、手作業が増えるので入れない（§12 の後の候補） |
 
 D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2 の PR で入れる。M2 の PR で入った（2026-12-07）: D55〜D61 は PR #42、#46、#48、D62 は #49、#52、D63 は #44、#52、D64 は #64、D65 は #44、#62、D66 は #60、D67 は #49、D68 は #49、#52、D69〜D71 は #60、D72 は #44、#52、D73 は #62、D75 は #54。D54 は進め方の判断で、D14 の確認（2026-12-06）の後に、`server/discover` を扱う PR（#60）を進めた。
 
@@ -914,17 +919,18 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
   - GitHub の設定を整える（ユーザーの確認が要る）: リポジトリの description と topics、`main` の保護、`progress.md` だけの push でも CI が走る点。→ `progress.md` だけの push では、CI を走らせないことにした（2026-12-24。D122）。description と topics、`main` の保護も済んだ（2026-12-24。D127）。
   - CI に macOS のランナーを足すかを、もう一度考える（§11-10、D16）。→ 足した（2026-12-24。D122）。
 - 設計メモ: [docs/design/m5-release.md](docs/design/m5-release.md)（配布の形、release の手順、失敗したときの扱い、完了条件の確かめ方）。最初の版は `v0.1.0`（D125）。
-- GoReleaser（`.goreleaser.yaml`。darwin / linux、amd64 / arm64）と、GitHub Actions の release の workflow（D128）。配るバイナリに入る第三者のもののライセンスは、`THIRD_PARTY_LICENSES`。
-- `kiyohara/homebrew-tap` への cask の公開（D124）。
+- GoReleaser（`.goreleaser.yaml`。darwin / linux、amd64 / arm64）と、GitHub Actions の release の workflow（D128、D133）。配るバイナリに入る第三者のもののライセンスは、`THIRD_PARTY_LICENSES`。公開した版は、GitHub の immutable releases で固定する（D132）。Intel の Mac 向けは、実行して確かめずに配る（D131）。
+- `kiyohara/homebrew-tap` への cask の公開（D124）。書くための token は、slapex のものを流用する（D129）。
 - 英語の短い README と、日本語の全文の `README.ja.md` への移動（D126）、CHANGELOG。LICENSE は、M4 の終わりに置いた（D111）。
 - **完了条件:** `brew install kiyohara/tap/mcp-repo-relay` で導入でき、slapex の設定から動く。
+  - 完了条件の読み方（2026-12-24。D130）: 「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする。M5 の完了は、移行のこの最初の1つを待つ。
 
 ### 後の候補（時期は決めていない）
 
 M4 までに出た候補のうち、M5 の条件にしないもの（2026-12-24）。機能の候補は §9 の「v2 以降の候補」。
 
 - **docker 方式の port の窓を閉じる手**（§7、D105、D123）。
-- **配布:** Apple の署名と公証（D124）。Homebrew を使わない人のための install script。release の出どころの証明（attestation）。
+- **配布:** Apple の署名と公証（D124）。Homebrew を使わない人のための install script。どの workflow がビルドしたかの証明（build provenance。release の証明は、immutable releases が自動で付ける。D132）。`v*` の tag を作れる人を縛る ruleset と、release の job に承認を求める environment（D133）。
 - **`doctor` の upstream の起動試験**（D79、D116）。M5 の前後か v2 に、あらためて決める。
 - **secret の解決と表示:** 参照が2つ以上のときの承認の回数を確かめ、要れば `op inject` に切り替える（D23）。雛形の placeholder を書き換えずに使ったときの扱い（D121）。relay が写す行から、`op` の最後の行（`detail`）を落とす案（D39、D113）。
 - **op のモックの文言:** 本物の `op` 2.42.0 の誤りの文言と、ちょうどは同じでない（§14.3）。hub は文言で分岐しない。直すには、参照を伏せて本物の文言を控える手だてと、ユーザーの承認の操作が要る。モックに、子の終わりを見る口を足すかも、要るテストが出たときに考える。
@@ -935,7 +941,7 @@ M4 までに出た候補のうち、M5 の条件にしないもの（2026-12-24�
 
 ## 13. 既存リポジトリからの移行
 
-M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める。
+M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める。ただし、slapex の最初の host 1つは、M5 の完了条件を兼ねる（§12 の M5。D130）。配布の後、M5 を閉じる前に行う。
 
 1. `mcp-repo-relay init github` で `.config/mcp-repo-relay/github.toml.example` を生成し、既存の `.config/github-op-integrated.conf`（または `github.env`）の `op://` reference を移す。
 2. `.mcp.json`、`.codex/config.toml`、`.cursor/mcp.json` の command を `mcp-repo-relay` + `["github"]` に差し替える。server 名を `github-op-integrated` のまま維持するかどうかは、guideline の記述と合わせて決める。
