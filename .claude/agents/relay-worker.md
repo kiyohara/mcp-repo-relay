@@ -15,7 +15,7 @@ autoCompactWindow: 400000
 1. `CLAUDE.md` を読む。
 2. stub の `op` を作り、PATH の先頭に置く（下の「コマンド」）。Mac で最初に実行するスクリプトより前に行う。
 3. `scripts/worktree-setup.sh` を実行する。終了コードが 0 でなければ、作業を始めずに報告する。自分の worktree が消えていたら（止まっている間に片づけられることがある）、作り直して、報告に書く。
-4. 依頼文が指す資料を読む。**大きな文書（`README.md`、`docs/design/`、`docs/host-protocol-probe.md`、`progress.md`）は、全文を読まない。** 依頼文が指す節を、grep と、範囲を絞った Read で開く。
+4. 依頼文が指す資料を読む。**大きな文書（`README.ja.md`、`docs/design/`、`docs/host-protocol-probe.md`、`progress.md`）は、全文を読まない。** 依頼文が指す節を、grep と、範囲を絞った Read で開く。
 
 ## 文脈を小さく保つ
 
