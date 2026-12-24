@@ -992,7 +992,7 @@ func TestAcceptKill9(t *testing.T) {
 			psLeft, doctorLeft := left, left
 			if kind == config.KindDocker {
 				psLeft += "; the container is not checked (doctor checks it)"
-				doctorLeft += "; it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used"
+				doctorLeft += `; it is the recorded container, on the current Docker; to check it and remove it, see the README (section "Security"), on the Docker that the hub used`
 			}
 			a.requirePS(next, []string{
 				"may be left (from leftovers): " + psLeft,

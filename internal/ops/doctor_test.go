@@ -167,7 +167,7 @@ func TestDoctorContainers(t *testing.T) {
 	if code != ExitOK || errOut != "" {
 		t.Fatalf("doctor = %d, stderr %q:\n%s", code, errOut, out)
 	}
-	requireLine(t, out, "warn", `(from leftovers)`, `"`+seen+`"`, "it is the recorded container, on the current Docker", "see the README")
+	requireLine(t, out, "warn", `(from leftovers)`, `"`+seen+`"`, "it is the recorded container, on the current Docker", `see the README (section "Security")`)
 	requireLine(t, out, "warn", `(from leftovers)`, `"`+unseen+`"`, "the current Docker daemon does not show the container")
 	requireLine(t, out, "warn", `the container "`+other+`" is not in the records`)
 	if got := lines(out, "mcp-repo-relay-gh-0000000d"); len(got) != 0 {

@@ -4,7 +4,7 @@ Share one MCP server per repository across agent sessions, with its secrets reso
 
 MCP hosts such as Claude Code, Codex and Cursor usually start their own copy of a stdio MCP server in every session. If the server needs a token from 1Password, each session asks for approval again. With mcp-repo-relay, the sessions in one repository use the same running server, and 1Password asks when that server starts, not for each session. Another repository gets its own server, and can have its own token.
 
-> **Status:** not released yet. The first version will be `v0.1.0`. See [what has been tested](#what-has-been-tested).
+> **Status:** early. The first version is `v0.1.0`, and the format of the settings may change before `v1.0.0`. See [what has been tested](#what-has-been-tested).
 
 ## How it works
 
@@ -23,7 +23,7 @@ After 30 minutes without requests (the default), the hub stops the upstream and 
 
 ## Install
 
-With Homebrew, once `v0.1.0` is released (until then, there is no cask to install):
+With Homebrew (the cask is published with the first release, `v0.1.0`):
 
 ```sh
 brew install --cask kiyohara/tap/mcp-repo-relay
@@ -119,7 +119,7 @@ startup_timeout_sec = 150
 - **Error output can show `op://` references.** When `op` fails, the relay's error output and `hub.log` can contain the reference, which names your vault and item. It is not the secret itself, but check before you share the output.
 - **Programs that run as your user can reach the hub**, and use the MCP server through it.
 - **Review changes to the server definition.** It decides which image or command runs on your machine.
-- **A hub that is killed (`kill -9`) leaves its container running.** If `doctor` names a container and says `it is the recorded container`, remove that one with `docker rm -f <name>`.
+- **A hub that is killed (`kill -9`) leaves its container running.** To check, run `doctor` with the Docker that the hub used (the same `DOCKER_HOST` or context). If it names a container and says `it is the recorded container`, remove that one there with `docker rm -f <name>`.
 
 ## Updating
 
@@ -141,6 +141,6 @@ After `brew upgrade`, run `mcp-repo-relay stop --all`, and restart the server in
 
 ## More
 
-- [README.ja.md](README.ja.md) (in Japanese) is the full specification, with the design decisions and the reasons for them. Where a command says "README section N", it means that file.
+- [README.ja.md](README.ja.md) (in Japanese) is the full specification, with the design decisions and the reasons for them. Where the documents or the code say "README §N", they mean that file. The messages of the commands name the sections of this one.
 - [CHANGELOG.md](CHANGELOG.md) lists the changes in each version.
 - The license is [MIT](LICENSE). The licenses of the software in the released binaries are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

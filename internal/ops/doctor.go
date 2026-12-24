@@ -30,10 +30,10 @@ const (
 // ownerSupport is upstream.CheckOwnerSupport; the tests replace it.
 var ownerSupport = upstream.CheckOwnerSupport
 
-// readmeLeftUpstream points to where the README tells how to check and remove
-// a container that a hub left (memo §5.4, §16: a row of README §7, written
-// by P8). doctor never writes the command itself.
-const readmeLeftUpstream = "to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used"
+// readmeLeftUpstream points to where README.md, which users open, tells how to
+// check and remove a container that a hub left (memo §5.4; the details are in
+// README.ja.md §7). doctor never writes the command itself.
+const readmeLeftUpstream = `to check it and remove it, see the README (section "Security"), on the Docker that the hub used`
 
 // Doctor checks what the hubs of the repo need, and what they may have left,
 // without starting anything (docs/design/m3-lifecycle.md §7.5; U4): one line

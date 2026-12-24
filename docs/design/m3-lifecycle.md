@@ -739,7 +739,7 @@ func CompletePath(env []string, dirs []string) []string
   - 行の形は `ok   `、`warn `、`error` の5文字の後に空白と文。
   - 4 の代わりの置き場所は、`hub.sock` が収まらない state dir なら、まだない dir と使えない dir も含めて、どれもパスで `CheckFallbackSocket`（§3.1）で確かめる（オーケストレーターの決め）。使えなければ `error`。収まる dir は `fits` の1行だけ（state dir そのものが使えなければ、その誤りの行だけで、`fits` の行は出さない）。
   - Docker に問い合わせる key は、今の定義の kind か、記録（`meta.json`、`leftovers` の項目）のどれかの kind が docker のもの（state dir がない、upstream が none、記録にコンテナがない場合も）。`docker` が見つからなければ、その key に `the containers of the key cannot be asked for: docker is not in PATH`（`warn`）。
-  - 「記録のコンテナ」の行は `... it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used`。ほかは `the current Docker daemon does not show the container (another daemon may have it)`、`it cannot be told whether the container exists (...)`、`the container "<name>" is not in the records (...)`。
+  - 「記録のコンテナ」の行は `... it is the recorded container, on the current Docker; to check it and remove it, see the README (section "Security"), on the Docker that the hub used`（2026-12-24 に、英語の README の節の名前に変えた。前は `(section 7, the row on upstreams left behind)`）。ほかは `the current Docker daemon does not show the container (another daemon may have it)`、`it cannot be told whether the container exists (...)`、`the container "<name>" is not in the records (...)`。
   - state home は、確かめの前に置いて並べる。置けない、使えないときは stderr だけに出して 1（§7.6 の「state home が使えない」）。repo root が分からないときも 1。
   - exec の `command` が見つからない行は、値を出さない（`upstream.command was not found in PATH, or is not an executable file`）。
   - stdout か stderr に書けなければ 2（ただし、前提の誤りの 1 は、出力に失敗しても 1 のまま）。
