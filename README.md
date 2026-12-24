@@ -4,7 +4,7 @@
 
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する（server 定義の内容と state dir の置き場所も同じとき。§3.2）。リポジトリが違えば別の MCP server が起動する。
 
-> **Status: M4（GitHub プリセットと E2E）まで完了（2026-12-24）。次は M5（配布）で、未着手。**
+> **Status: M4（GitHub プリセットと E2E）まで完了（2026-12-24）。M5（配布）は進行中で、release の設定は入ったが、まだ release していない。**
 >
 > - **確かめたこと:** 自動テストは、Linux と macOS で通る。ローカルの Mac で、本物の Docker、1Password、GitHub API を通した E2E が、テスト専用のリポジトリに対して通った。4つの MCP host（Cursor、Claude Code、Codex、cursor-agent）からも、既存のリポジトリ（slapex）の使い捨ての複製の中で、テスト専用のリポジトリの PR、issue、CI を読めた。hub は1つを共有し、1Password の承認は最初の1回だけだった。結果は [docs/results/m4.md](docs/results/m4.md)。
 > - **確かめていないこと:** GUI から起動した host が狭い PATH を渡したときの、PATH の補完（自動テストだけ）。macOS の別のユーザーが upstream の port を狙う場面。サブフォルダや worktree から host を開いたとき。host が起動を何秒待つか（Codex はドキュメントの値だけ）。macOS で、本物の github-mcp-server を Docker なしで起動する形（Linux でだけ確かめた）。Linux の Docker Engine での port の扱い。
@@ -13,7 +13,7 @@
 ## はじめて読む方へ
 
 - **これは何か:** MCP host（Claude Code、Codex、Cursor など）と MCP server の間に入る、ローカルの中継ツール。リポジトリごとに MCP server を1つ常駐させ、同じリポジトリの複数のセッションで共有する。token などの secret は、server の起動のときに 1Password から解決し、ファイルやコマンドラインには書かない。
-- **使うのに要るもの:** macOS と `git`。MCP server を動かす Docker か、HTTP で話せる MCP server の実行ファイル。secret を 1Password に置くなら、1Password CLI（`op`）。
+- **使うのに要るもの:** macOS と `git`。Intel の Mac では、実行して確かめていない（D131）。MCP server を動かす Docker か、HTTP で話せる MCP server の実行ファイル。secret を 1Password に置くなら、1Password CLI（`op`）。
 - **いまは配布の前:** `brew install` では、まだ入らない（M5）。試すには、Docker のある Mac で `scripts/build-darwin.sh` を実行し、できた `bin/mcp-repo-relay` を PATH に置く（§5.1、§14.2）。
 - **読む順:** 概要は §3、設定は §5、コマンドは §8、設計の判断とその理由は §10。GitHub で使うなら、`mcp-repo-relay init github` が設定の雛形を書き出す（§8）。
 - この README は、実装を担当するセッションへの仕様書と申し送りも兼ねている。M0〜M5 は §12 のマイルストーン、D で始まる番号は §10 の判断、# で始まる番号は手順書（[docs/manual-test.md](docs/manual-test.md)）の項目を指す。
@@ -448,7 +448,7 @@ hub が kill -9 されたときは、lock は kernel が放し（upstream も cl
 | relay と hub の通信 | unix socket（0600、state dir も 0700）。同じユーザーの別プロセスには到達できてしまう（現状の stdio + `op run` 方式でも同じ前提） |
 | upstream の port | `127.0.0.1` のランダム port にだけ bind する。token をヘッダで注入する方式なら upstream 自身は secret を持たないので、port に直接来たリクエストは認証されない。upstream の終了を検知した後は、hub は転送しない（新しい接続を作らない）。空いた port を別のプロセスが取ると、注入したヘッダがそこへ届くため（検知するまでの間に届きうることは、次の行） |
 | exec 方式の port | hub が `127.0.0.1` の空き port を選び、`${port}` で upstream に渡す。upstream がその port で listen していない間に、ほかのプロセス（同じマシンの別のユーザーのものでもよい）がその port を取ると、下の確認がなければ、hub はそこへ、注入するヘッダ（token を含む）を付けて転送しうる。相手の応答は、そのままクライアントに返る。窓は2つある。**起動のとき:** hub は、upstream のプロセスが生きていて、ready の確認に 200 が返れば（`ready_path` が空なら、どの status でも）ready とする。bind の前の upstream も生きているので、先に port を取ったほかのプロセスが答えても ready になる。upstream が bind に失敗した後も、hub が終了を検知するまで（終わらなければ、ずっと）、要求は相手に届く。外の相手（`args` に `${port}` を書くと、port は引数に出て、ほかのユーザーからも見えうる）は、起動の遅い upstream ほど狙いやすい。起動の速い upstream（数 ms で listen するもの）でも、ms の単位の差で、ほとんど毎回届く条件がある。偶然の衝突（ほかのプロセスが、たまたま同じ port を先に取る）でも起きうる。**運転中と終了のとき:** upstream が port を手放してから（終わる、または listener を閉じる）、hub が終了を検知するまで。upstream が listener を閉じてすぐ終われば数 ms、upstream の出力の pipe をほかのプロセスが持っていれば最大約 500 ms。listener を閉じてから終わるまで待つ upstream（graceful shutdown など）では、その間ずっと続き、上限はない。hub 自身が止めるとき（signal など）は、転送を止めてから upstream を止めるので、この窓はない。**この2つの窓を、listener の持ち主の確認で閉じる（D53、D55）。** hub は、ready のときに、upstream の子の process group から `127.0.0.1:<port>` で listen している listener を探し、upstream への接続を新しく張るたびに、張る前と張った後に、同じ listener のままかを確かめる（Linux は `/proc`、macOS は公開の libproc）。要求を書くのは、張った後の確認を通った接続だけ。keep-alive で使い回す接続は、張ったときに確かめた相手なので、確かめ直さない。ready のときに断ったら、hub は起動の失敗で終わる（終了コード 2）。運転中に断ったら、以後の転送を断り（その要求と、それ以後の要求に 502 `upstream_not_verified`）、upstream を止め、hub も終わる（終了コード 3。D56）。upstream の子は、子だけの session で起動する（D58）。**守る相手:** 別のユーザーと、upstream の子孫でない同じユーザーのプロセス（hub の session の外のものも、hub の session の中の `op` や、前景の hub と同じ端末のほかのプロセスも。D58）。**守りの外:** upstream の子孫（子の group に戻れる）。同じユーザーのほかの手と root は、この確認の範囲の外（D58）。upstream に課す規則は §5.2（D59）。**確認が働かない環境**（MCP host の sandbox など）では、exec の hub は起動しない: hub は secret の解決の前に、自分の listener で確認の仕組みを試し、働かなければ終了コード 1 で終わる（D57）。**macOS の制約:** ready のときに見つけた持ち主のプロセスが listener を閉じるか終わり、group のほかのプロセス（listener を継いだ worker）だけが同じ listener を持ち続ける形の upstream は、運転中に断られる（理由は `changed`。止まる側で、漏れではない）。D28、D52 の受け入れは、この確認が入るまでのもの |
-| docker 方式の port | port は Docker が選び、hub は `docker port` で知る。上の2つの窓を、Docker Desktop（macOS）で測った（2026-12-22。値と読み方は [docs/results/m4.md](docs/results/m4.md) の §2.2。Linux の Docker Engine は未確認）。**起動のとき: 窓はない。** Docker は、公開した host の port を、コンテナの中の server が listen する前から持ち続け、ほかのプロセスは bind できない。**運転中と終了のとき: 窓が残る。** コンテナが終わるとき、host の port は、`docker run` の終わりが見えるより前に空いた（15 回の全部。差は 19.5〜44.5 ms。終わりを受け取る遅れを含むので、窓の長さそのものではない）。hub は `docker run` の終了で upstream の終わりに気づき、転送をやめて終わる（D26）。それまでの間に、同じマシンのほかのプロセスがその port を取り、要求が届くと、hub は、注入したヘッダ（token を含む）つきの要求を、そこへ送りうる。**docker 方式には、この窓を閉じる手はない**（持ち主の確認（D53）は exec だけ。閉じる手の設計は、M5 の前の候補。D105）。コンテナの中の server だけが listener を閉じ、コンテナが生きている場面では、port が空くのを、1 ms おきの試しでは捉えなかった。**どちらの方式も、特に勧めない:** exec 方式は、持ち主の確認で、別のユーザーと、upstream の子孫でない同じユーザーのプロセスに対して、port の窓を閉じる（同じユーザーのほかの手と root は、この確認の範囲の外。D58）が、upstream のバイナリがホストに要る。GitHub のプリセットは docker のまま（D13）（2026-12-23。ユーザーの決定。D105） |
+| docker 方式の port | port は Docker が選び、hub は `docker port` で知る。上の2つの窓を、Docker Desktop（macOS）で測った（2026-12-22。値と読み方は [docs/results/m4.md](docs/results/m4.md) の §2.2。Linux の Docker Engine は未確認）。**起動のとき: 窓はない。** Docker は、公開した host の port を、コンテナの中の server が listen する前から持ち続け、ほかのプロセスは bind できない。**運転中と終了のとき: 窓が残る。** コンテナが終わるとき、host の port は、`docker run` の終わりが見えるより前に空いた（15 回の全部。差は 19.5〜44.5 ms。終わりを受け取る遅れを含むので、窓の長さそのものではない）。hub は `docker run` の終了で upstream の終わりに気づき、転送をやめて終わる（D26）。それまでの間に、同じマシンのほかのプロセスがその port を取り、要求が届くと、hub は、注入したヘッダ（token を含む）つきの要求を、そこへ送りうる。**docker 方式には、この窓を閉じる手はない**（持ち主の確認（D53）は exec だけ。閉じずに配布し、閉じる手は配布の後の候補に残す。D105、D123）。コンテナの中の server だけが listener を閉じ、コンテナが生きている場面では、port が空くのを、1 ms おきの試しでは捉えなかった。**どちらの方式も、特に勧めない:** exec 方式は、持ち主の確認で、別のユーザーと、upstream の子孫でない同じユーザーのプロセスに対して、port の窓を閉じる（同じユーザーのほかの手と root は、この確認の範囲の外。D58）が、upstream のバイナリがホストに要る。GitHub のプリセットは docker のまま（D13）（2026-12-23。ユーザーの決定。D105） |
 | hub が受けるリクエスト | hub は、socket で受けるパスを `/mcp`、`/_relay/health`、`/_relay/stop`（M3。D77）に限り、転送先のパスを config の `path` に固定する。`/_relay/stop` は upstream に渡さず、ヘッダを注入しない。key の合う `/_relay/stop` の POST に、hub は 202 を返し、終わりがまだ決まっていなければ止まり始める（すでに終わりが決まっていれば、つまり、前の停止の受け付け、止まる途中、確認の失敗、upstream の終了の後なら、202 を返すだけ。§4.2）。そのため、socket に届く同じユーザーのプロセスなら誰でも hub を止められる（kill できる範囲と同じ。呼び手を狭める口や、別の credential は作らない）。クライアントのヘッダは、`Content-Type`、`Accept`、`Last-Event-ID`、`Mcp-` で始まるものだけを通す（D21）。github-mcp-server は URL のパスでも toolset を選べ、`X-MCP-Tools: issue_read` を付けていても、`/x/all` へのリクエストは 94 tool（`merge_pull_request` を含む）を返した（PR #6 のレビューでの実測）。任意のパスを通すと、`[inject.headers]` での絞り込みが外れる |
 | docker への環境変数 | docker では、`[inject.env]` の変数を `-e NAME`（名前だけ）で渡し、値は `docker run` のプロセスの環境に入れる。値はコマンドライン引数に出ない。ただし、`[inject.env]` に入れた secret はコンテナの環境変数になり、`docker inspect` で見える（同じマシンで Docker を操作できるユーザーから）。これは、上の「secret の保持場所」の「upstream の env（必要な upstream を除く）」の「必要な upstream」に当たる場合である |
 | socket の親フォルダ | hub は、socket の親フォルダが、自分の所有で、ほかのユーザーから見えない（mode の group と other が 0）ことを求め、そうでなければエラーで止まる（D33）。bind の直後の socket は umask どおりの mode で、0600 にするまでの間、ほかのユーザーから接続できうるため。親より上のフォルダは見ないので、socket のパスは自分のフォルダの下に置く |
@@ -572,7 +572,7 @@ mcp-repo-relay version
 - ヘッダ注入と env 注入。
 - relay は GET の SSE を張らず、途中で切れた SSE の再開もしない（v1）。POST の応答の外で server が送る通知と要求は host に届かない。
 - `ps` / `stop` / `logs` / `doctor` / `init github`。
-- macOS（arm64 / amd64）と Linux。
+- macOS（arm64 / amd64）と Linux。amd64（Intel）の Mac では、実行して確かめていない（ビルドと静的な検査だけ。D131）。
 - GitHub プリセット（slapex の allowlist と方針を移植）。
 
 ### v2 以降の候補
@@ -716,6 +716,17 @@ mcp-repo-relay version
 | D120 | PAT の権限は、403 を失敗にせずに記録して続け、足りない権限を足して、その組だけを走らせ直す形で確かめる。足した権限で通った組は合格とし、権限を推奨に入れる。権限では直せない 403、依存で飛ばした行、部分の確かめ（手順書の #31）は、完了に数えず、そのまま書く。親つきの issue の作成、コメントの reaction、reviewers つきの PR の作成、artifact の取り出しと失敗した job の log は、通さない（「確かめていない経路」。§14.4）（2026-12-10。ユーザーの決定。設計メモの J7、J12） | 1回の立ち会いで、tool とメソッドの表が埋まる。通さない経路は、どれも、メソッドの中の任意の引数か経路で、メソッドそのものは呼ぶ。採らなかった案: 403 を失敗にして全体を走らせ直す、権限の違う PAT を2つ用意する |
 | D121 | そのほか、M4 の設計で決めたこと（2026-12-10。ユーザーの決定。設計メモの J9、J11、J13）。(1) github-mcp-server の v2.3.x の patch が出ても、security の修正でなければ、v2.3.0 のままにする。(2) `init` は、host の設定を生成しない（§9 の v2 のまま）。(3) E2E の回収の記録は、run の印、作った番号、閉じたかどうかに加えて、各段の時刻と、hub とコンテナの後始末の結果（固定の分類）まで残す。雛形の placeholder を書き換えずに使ったときの扱い（設計メモの J11 の (b)）は、本物の `op` の振る舞いを見る確かめ（手順書の #10a）を行わなかったので（D100）、未決のまま | (1) E2E の結果は v2.3.0 のもので、上げるのは別の作業にする。(2) host ごとの設定の形と、既存の設定への書き足し方が、host の版で変わりうる。(3) E2E が作ったものが残っていないかを、後から確かめる手がかりにする |
 | D122 | CI（`.github/workflows/ci.yml`）に、macOS の標準のランナー（`macos-latest`。arm64）で `go test ./...` を走らせる job を1つ足す。race は付けない。必須の check にはしない。あわせて、`progress.md` だけの main への push では、CI を走らせない（`push` の `paths-ignore`。`pull_request` には付けない）（2026-12-24。ユーザーの決定） | 2026-12-05 に足さないと決めた理由は、課金だった（§11-10、D16）。その後、リポジトリを公開し、GitHub の文書では、公開のリポジトリの標準のランナーは無料なので、前提が変わった。macOS だけのコード（libproc など）が、PR のたびに、手元の Mac と違う環境でも走る。macOS の race は、手元の `scripts/test-darwin.sh --race` のまま。`progress.md` は引き継ぎのノートで、main への直接の push が多く、コードに関わらない。引き換え: main の先頭が `progress.md` だけの commit のときは、その commit に CI の結果がない。採らなかった案: 足さずに手元の `scripts/test-darwin.sh` だけに頼る、macOS でも race を付ける（時間がかかる）、有料の larger runner、`pull_request` にも `paths-ignore` を付ける |
+| D123 | docker 方式の port の窓（§7 の「docker 方式の port」）は、閉じずに配布する。危険は README に書く（英語の README にも書く。D126）。閉じる手は、配布の後の候補に残す（2026-12-24。ユーザーの決定。D105、D113 の (1) の続き） | 当たるのは、コンテナが hub の指示でなく終わった瞬間に、同じ Mac のほかのプロセスが port を取り、そこに新しい接続の要求が重なったときだけ。1人で使う Mac では重なりにくい。引き換え: 共用の Mac では、別のユーザーに token が渡りうる危険が残る。採らなかった案: 配布の前に閉じる（コードと Docker での確かめ直しが増え、できるかも先に調べる必要がある） |
+| D124 | Homebrew では cask で配る（`kiyohara/homebrew-tap`）。バイナリに Apple の署名と公証がないので、cask が、入れた後に quarantine の属性を外す（slapex と同じ）。Apple の署名と公証は、いまは入れない（2026-12-24。ユーザーの決定） | GoReleaser は formula を作る機能を非推奨にし、cask を案内している。quarantine が付いたままの未署名のバイナリは、macOS に止められる。引き換え: GoReleaser の文書は、属性を外す手を「macOS の守りの迂回で、将来の macOS で使えなくなりうる」と注意している。Apple の署名には年会費がかかる。採らなかった案: formula（自前の仕組みが要る） |
+| D125 | 最初の版は `v0.1.0`。既存のリポジトリを移行して（§13）数日使い、設定の形が固まってから `v1.0.0` にする（2026-12-24。ユーザーの決定） | 移行で設定の形を変えたくなっても、`v2` を要しない。採らなかった案: `v1.0.0` から始める |
+| D126 | README は、英語の短い `README.md` を新しく書き、いまの日本語の全文は、中身を変えずに `README.ja.md` に移す（2026-12-24。ユーザーの決定。移すのは、後の PR） | はじめて見る人が、すぐ使い方に届く。いまの README は、仕様書と判断の記録を兼ねていて長い。引き換え: 文書とコードの `README §N` の参照は、`README.ja.md` の節を指すことになる。採らなかった案: 日本語のまま冒頭に英語の案内を足す、変えない |
+| D127 | GitHub の設定: description と topics を付ける。`main` に、削除の禁止と force-push の禁止だけの ruleset を入れる。PR の必須と check の必須は入れない（2026-12-24。ユーザーの決定。同じ日に設定した） | 取り返しのつかない操作だけを止める。必須を入れると、`progress.md` を `main` に直接 push する進め方（`CLAUDE.md`）が通らなくなる |
+| D128 | release は、`v*` の tag の push だけで動く GitHub Actions の workflow が、GoReleaser で行う。先に `go test ./...` と、tap に書く credential の確かめを走らせ、落ちたら公開しない。action は commit の SHA で、GoReleaser は1つの版で固定する。設定を変える PR では、別の workflow が、secret を使わず、公開しない snapshot で確かめる。公開した版は、失敗しても同じ番号で作り直さず、次の番号にする。形の一覧は、設計メモ [docs/design/m5-release.md](docs/design/m5-release.md) の §1（2026-12-24） | GoReleaser を、ホストにも `dev` の image にも入れずに済む（D13、D15 のまま）。tap の credential が使われるのは GitHub Release の公開の後なので、期限切れに先に気づく必要がある。同じ番号の中身が変わると、checksum と、先に入れた人の手元のものが食い違う。引き換え: 固定した版は、手で上げる |
+| D129 | tap に書く credential は、slapex の release のために作ってある token を流用する。新しい token は作らない。ユーザー本人が、手元の値を、このリポジトリの Actions の secret `HOMEBREW_TAP_TOKEN` に登録する。値は、エージェントに見せない（2026-12-24。ユーザーの決定） | 新しく作る手間がない。引き換え: GitHub は登録した値を見せないので、値が手元にあることが前提（なければ作り直し、slapex の secret も入れ替える）。2つのリポジトリの release が1つの token を使うので、入れ替えるときは両方で行う。期限と権限は、その token のもので、エージェントは知らない。採らなかった案: tap だけに書ける期限 1 年の token を新しく作る、同じものを期限なしで作る、deploy key |
+| D130 | M5 の完了条件の「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする（2026-12-24。ユーザーの決定） | 立ち会いが1回で済む。引き換え: M5 の完了は、移行の最初の1つを待つ。採らなかった案: M4 の S3 と同じ、slapex の使い捨ての複製で確かめる（スクリプトの変更と、立ち会いが1回増える） |
+| D131 | Intel の Mac（darwin/amd64）向けのバイナリは、実行して確かめずに配る。README に、そう書く。GitHub の Intel の Mac で走らせる job は足さない（2026-12-24。ユーザーの決定） | ビルドと静的な検査（D61）は通っている。引き換え: Intel の Mac でだけ出る不具合は、使った人が見つけるまで分からない。採らなかった案: 検査の workflow に Intel の Mac の job を足す、Intel の Mac 向けを配らない |
+| D132 | GitHub の immutable releases を有効にする（2026-12-24。ユーザーの決定。同じ日に設定し、読み直して確かめた） | 公開した release のファイルと tag を、GitHub が固定する。release を消しても、同じ tag の名前は使えない。D128 の「同じ番号で作り直さない」が、手順だけの決まりでなくなる。release の証明（release attestation）も自動で付く。引き換え: 公開した版のファイルは直せない（本文は直せる）。採らなかった案: `v*` の tag の移動と削除を禁止する ruleset（release のファイルは差し替えられる）、入れない |
+| D133 | release の workflow の守りを足す（D128 の続き）。公開の前に、次のどれかに当たれば止まる: tag を付け直した push、GitHub の上の tag が、起動の後に動いたか消えた（GoReleaser の直前にも見る）、tag の commit が `main` にない、その tag の release が公開済み（公開済みかどうかが分からないときも）、`THIRD_PARTY_LICENSES` にない module がバイナリに入る。GoReleaser には、起動した tag を渡す。GoReleaser は、action を使わずに取り、スクリプトに書いた SHA-256 と合わなければ実行しない。確かめは `scripts/release/` に置く（2026-12-24。レビューの指摘から） | 同じ commit に tag が複数あると、GoReleaser は、起動したのと別の tag を選びうる。`v*` の tag は、どの commit にも付けられる。GoReleaser の action は、checksum の一覧を取れないとき、警告だけで、確かめていないバイナリを実行する。引き換え: GoReleaser の版を上げるとき、SHA-256 も直す。守れないもの: workflow を書き換えられる人（tag の commit の workflow が動くため）。tag の作成を縛る ruleset と、承認つきの environment は、手作業が増えるので入れない（§12 の後の候補） |
 
 D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2 の PR で入れる。M2 の PR で入った（2026-12-07）: D55〜D61 は PR #42、#46、#48、D62 は #49、#52、D63 は #44、#52、D64 は #64、D65 は #44、#62、D66 は #60、D67 は #49、D68 は #49、#52、D69〜D71 は #60、D72 は #44、#52、D73 は #62、D75 は #54。D54 は進め方の判断で、D14 の確認（2026-12-06）の後に、`server/discover` を扱う PR（#60）を進めた。
 
@@ -902,20 +913,24 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
 ### M5: 配布
 
 - **配布の前に**（M4 から送ったもの。2026-12-24）:
-  - 候補（未決）: docker 方式の port の窓（運転中と終了のとき）を閉じる手の設計。配布の前に、入れるかを決める（D105、D113）。
+  - docker 方式の port の窓（運転中と終了のとき）を閉じる手を、配布の前に入れるかを決める（D105、D113）。→ 閉じずに配布する（2026-12-24。D123）。閉じる手は、下の「後の候補」。
   - まれに失敗する自動テスト2つを直す: `TestProxyRelayErrors`（`internal/relay`。relay の終わりを待たずに stderr を読む）と、`TestRelayLostHub`（`internal/cli`。`address already in use` が1回出た。原因は、まだ確かめていない）。→ 直した（2026-12-24。テストの側だけ）。`TestProxyRelayErrors` は、通知の失敗を告げる stderr の行を、relay が次の要求へ進んだ後に書くことが原因だった（relay にわざと遅れを入れて再現した）。`TestRelayLostHub` の原因は、確定していない（失敗したときの `hub.log` が残っていない）。見込みは、hub が exec の upstream のために選んだ空き port を、upstream が bind する前に、並列のほかのテストが取ること【推測】。`hub.log` に upstream の bind の失敗があったときだけ、テストを最初からやり直す（3 回まで。`internal/cli/relay_test.go` の `retryTakenPort`）。hub の起動し直しの形は、変えていない。
   - `--root` のない `init` と `doctor` が、repo root を決められないときに `use --root` と案内する文言を直す（`internal/ops/ops.go` の `FindRoot`）。→ 直した（2026-12-24）。git のリポジトリの中で実行することを案内し、`git` が PATH にないときは、git を入れるか PATH を直すことを案内する。
-  - GitHub の設定を整える（ユーザーの確認が要る）: リポジトリの description と topics、`main` の保護、`progress.md` だけの push でも CI が走る点。→ `progress.md` だけの push では、CI を走らせないことにした（2026-12-24。D122）。
+  - GitHub の設定を整える（ユーザーの確認が要る）: リポジトリの description と topics、`main` の保護、`progress.md` だけの push でも CI が走る点。→ `progress.md` だけの push では、CI を走らせないことにした（2026-12-24。D122）。description と topics、`main` の保護も済んだ（2026-12-24。D127）。
   - CI に macOS のランナーを足すかを、もう一度考える（§11-10、D16）。→ 足した（2026-12-24。D122）。
-- GoReleaser（slapex の `.goreleaser.yaml` を参考に darwin / linux、amd64 / arm64）と GitHub Actions の release workflow。
-- `kiyohara/homebrew-tap` への formula（または cask）公開。
-- README の英語化（または `README.ja.md` への分離）、CHANGELOG。LICENSE は、M4 の終わりに置いた（D111）。
+- 設計メモ: [docs/design/m5-release.md](docs/design/m5-release.md)（配布の形、release の手順、失敗したときの扱い、完了条件の確かめ方）。最初の版は `v0.1.0`（D125）。
+- GoReleaser（`.goreleaser.yaml`。darwin / linux、amd64 / arm64）と、GitHub Actions の release の workflow（D128、D133）。配るバイナリに入る第三者のもののライセンスは、`THIRD_PARTY_LICENSES`。公開した版は、GitHub の immutable releases で固定する（D132）。Intel の Mac 向けは、実行して確かめずに配る（D131）。
+- `kiyohara/homebrew-tap` への cask の公開（D124。安定版の tag だけ）。書くための token は、slapex のものを流用する（D129）。
+- 英語の短い README と、日本語の全文の `README.ja.md` への移動（D126）、CHANGELOG。LICENSE は、M4 の終わりに置いた（D111）。
 - **完了条件:** `brew install kiyohara/tap/mcp-repo-relay` で導入でき、slapex の設定から動く。
+  - 完了条件の読み方（2026-12-24。D130）: 「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする。M5 の完了は、移行のこの最初の1つを待つ。
 
 ### 後の候補（時期は決めていない）
 
 M4 までに出た候補のうち、M5 の条件にしないもの（2026-12-24）。機能の候補は §9 の「v2 以降の候補」。
 
+- **docker 方式の port の窓を閉じる手**（§7、D105、D123）。
+- **配布:** Apple の署名と公証（D124）。Homebrew を使わない人のための install script。どの workflow がビルドしたかの証明（build provenance。release の証明は、immutable releases が自動で付ける。D132）。`v*` の tag を作れる人を縛る ruleset と、release の job に承認を求める environment（D133）。
 - **`doctor` の upstream の起動試験**（D79、D116）。M5 の前後か v2 に、あらためて決める。
 - **secret の解決と表示:** 参照が2つ以上のときの承認の回数を確かめ、要れば `op inject` に切り替える（D23）。雛形の placeholder を書き換えずに使ったときの扱い（D121）。relay が写す行から、`op` の最後の行（`detail`）を落とす案（D39、D113）。
 - **op のモックの文言:** 本物の `op` 2.42.0 の誤りの文言と、ちょうどは同じでない（§14.3）。hub は文言で分岐しない。直すには、参照を伏せて本物の文言を控える手だてと、ユーザーの承認の操作が要る。モックに、子の終わりを見る口を足すかも、要るテストが出たときに考える。
@@ -926,7 +941,7 @@ M4 までに出た候補のうち、M5 の条件にしないもの（2026-12-24�
 
 ## 13. 既存リポジトリからの移行
 
-M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める。
+M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める。ただし、slapex の最初の host 1つは、M5 の完了条件を兼ねる（§12 の M5。D130）。配布の後、M5 を閉じる前に行う。
 
 1. `mcp-repo-relay init github` で `.config/mcp-repo-relay/github.toml.example` を生成し、既存の `.config/github-op-integrated.conf`（または `github.env`）の `op://` reference を移す。
 2. `.mcp.json`、`.codex/config.toml`、`.cursor/mcp.json` の command を `mcp-repo-relay` + `["github"]` に差し替える。server 名を `github-op-integrated` のまま維持するかどうかは、guideline の記述と合わせて決める。

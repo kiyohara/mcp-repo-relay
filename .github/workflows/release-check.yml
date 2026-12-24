@@ -1,0 +1,44 @@
+# Tries the release configuration in a pull request that changes it: it builds
+# a snapshot and checks the result. Nothing is published. It uses no secret that
+# is registered in the repository, and its GITHUB_TOKEN can only read.
+name: Release check
+
+on:
+  pull_request:
+    paths:
+      - .goreleaser.yaml
+      - .github/workflows/release.yml
+      - .github/workflows/release-check.yml
+      - scripts/release/**
+      - LICENSE
+      - THIRD_PARTY_LICENSES
+      - go.mod
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Keep the pinned commits the same as in release.yml.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: scripts/release/check-licenses.sh
+      - run: scripts/release/install-goreleaser.sh
+      - run: goreleaser check
+      - run: goreleaser release --snapshot --clean
+      - run: scripts/release/check-dist.sh

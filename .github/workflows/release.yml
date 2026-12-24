@@ -1,0 +1,82 @@
+# Publishes a release: the GitHub release of this repository and the cask in
+# kiyohara/homebrew-tap (docs/design/m5-release.md). It runs only when a v* tag
+# is pushed. Do not add another trigger: the job holds a write token and the
+# credential of the tap.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+# One release at a time. Without `queue: max`, a third tag would cancel the
+# release that is waiting.
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  release:
+    # GitHub also sends a push event when a tag is deleted.
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    # The actions are pinned to a commit. Change them together with
+    # release-check.yml, which tries them in a pull request. The version of
+    # GoReleaser is in scripts/release/install-goreleaser.sh.
+    steps:
+      - name: The tag must be new, not moved
+        if: ${{ !github.event.created }}
+        run: |
+          echo "::error::This push moved an existing tag. Release the next version instead."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # These checks stop mistakes. They do not stop someone who can write to
+      # this repository, because the tag selects the workflow that runs.
+      - name: The tag is on main and not published yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release/check-tag.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      # GoReleaser uses this credential only after the GitHub release is public.
+      # A missing or expired one stops the job here, before anything is public.
+      # This does not show that the credential can write to the tap.
+      - name: Check the credential of the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The secret HOMEBREW_TAP_TOKEN is empty or not registered."
+            exit 1
+          fi
+          gh api --silent repos/kiyohara/homebrew-tap
+          echo "GitHub accepts the credential. Whether it can write to the tap is not checked."
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./...
+      - run: scripts/release/check-licenses.sh
+      - run: scripts/release/install-goreleaser.sh
+      # Again, because the tag may have moved during the steps above. A change
+      # after this, while GoReleaser runs, is not noticed.
+      - name: The tag is still the same and not published yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release/check-tag.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      # GORELEASER_CURRENT_TAG: when the commit has several tags, GoReleaser
+      # would otherwise choose one itself.
+      - run: goreleaser release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
