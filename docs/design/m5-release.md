@@ -29,7 +29,7 @@ M5（README §12）の、release の形と手順。2026-12-24 に書いた。決
 2. GitHub の上の tag が、いまも checkout した commit を指していること、その commit が `main` にあること、その tag の release が公開済みでないこと（`scripts/release/check-tag.sh`）。分からないとき（git か API の誤り）も止める。
 3. tap の credential が登録されていて、GitHub がそれを受け付けること。**分かるのは、token が生きていることだけ。tap に書けるかは、書くまで分からない。**
 4. `go test ./...`。
-5. 配るバイナリに入る module が、`THIRD_PARTY_LICENSES` に全部あること（`scripts/release/check-licenses.sh`。一覧が空なら失敗）。コードの変更だけで変わりうるので、release の設定を変える PR の検査だけに頼らない。同じ照合を、CI（`ci.yml`）の `test` の job でも行い、release の前に気づけるようにした（2026-12-24）。
+5. 配るバイナリに入る module が、`THIRD_PARTY_LICENSES` に全部あること（`scripts/release/check-licenses.sh`。一覧が空なら失敗）。コードの変更だけで変わりうるので、release の設定を変える PR の検査だけに頼らない。同じ照合を、CI（`ci.yml`）の `test` の job と `scripts/dev.sh check` でも行い、release の前に気づけるようにした（2026-12-24）。
 6. GoReleaser の SHA-256。
 7. 2 をもう一度。テストに数分かかり、その間に tag が動かされたり消されたりしうるため。
 8. GoReleaser には、起動した tag を `GORELEASER_CURRENT_TAG` で渡す。渡さないと、同じ commit に tag が複数あるとき、GoReleaser が自分で1つを選ぶ。
