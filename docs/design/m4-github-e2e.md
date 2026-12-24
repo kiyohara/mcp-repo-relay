@@ -254,7 +254,7 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 ### 2.4 テスト（(A)）
 
 - `preset.Example("github")` を `config` で読むと、placeholder のまま通る（形の検査だけ。`op` は動かさない）。
-- `X-MCP-Tools` の値が、README §5.2 の 16 tool と、並びまで同じ（README を `../../README.md` から読んで、code block の行と照らす。文書とずれたら落ちる）。`X-MCP-Toolsets` がない。
+- `X-MCP-Tools` の値が、README §5.2 の 16 tool と、並びまで同じ（README を `../../README.ja.md` から読んで、code block の行と照らす。文書とずれたら落ちる）。`X-MCP-Toolsets` がない。
 - `Init`: 新しく書く、同じ中身なら 0、違う中身なら 1 で何も変えない、最終の名前が symlink なら（指す先の中身が同じでも）1、置き場所のフォルダが symlink なら 1、知らないプリセットは 1 と一覧、repo root がないと 1。書いた後に一時の名前のファイルが残らない。link の直前に、同じ名前のファイル（同じ中身と違う中身）を置く口（テスト用の差し込み）で、0 と 1 になり、置いた側のファイルが変わらない。書き込みの失敗の口で 2 になり、最終の名前にファイルがない。案内の文は固定の文で、`git` は `rev-parse` のほかに呼ばれない（呼べば fakegit が 64 で終わるので、偽の `git` を変えずに、結果の違いとして見える）。`git` は偽の `git`（`fakegit`。CLAUDE.md の決まり）。
 - `preset.Names()` のすべてが `state.ValidName` を通り、`state.Reserved` に入らない（§2.1）。
 - 書いた `.toml.example` は relay から server として読まれない（`<name>.toml` だけを読む。`doctor` の「server 名でない `.toml`」にも当たらない拡張子）ことを、`doctor` のテストで1つ確かめる。

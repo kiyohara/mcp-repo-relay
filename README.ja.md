@@ -1,5 +1,7 @@
 # mcp-repo-relay
 
+（英語の短い入口は [README.md](README.md)。文書、コード、コマンドの出力にある「README §N」と「README section N」は、このファイルの節を指す。）
+
 **リポジトリ単位で MCP server を常駐・共有し、secret を 1Password から一度だけ解決して注入する中継ツール。**
 
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する（server 定義の内容と state dir の置き場所も同じとき。§3.2）。リポジトリが違えば別の MCP server が起動する。
@@ -921,7 +923,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
 - 設計メモ: [docs/design/m5-release.md](docs/design/m5-release.md)（配布の形、release の手順、失敗したときの扱い、完了条件の確かめ方）。最初の版は `v0.1.0`（D125）。
 - GoReleaser（`.goreleaser.yaml`。darwin / linux、amd64 / arm64）と、GitHub Actions の release の workflow（D128、D133）。配るバイナリに入る第三者のもののライセンスは、`THIRD_PARTY_LICENSES`。公開した版は、GitHub の immutable releases で固定する（D132）。Intel の Mac 向けは、実行して確かめずに配る（D131）。
 - `kiyohara/homebrew-tap` への cask の公開（D124。安定版の tag だけ）。書くための token は、slapex のものを流用する（D129）。
-- 英語の短い README と、日本語の全文の `README.ja.md` への移動（D126）、CHANGELOG。LICENSE は、M4 の終わりに置いた（D111）。
+- 英語の短い README と、日本語の全文の `README.ja.md` への移動（D126）、CHANGELOG。LICENSE は、M4 の終わりに置いた（D111）。→ 済んだ（2026-12-24）: 英語の `README.md`、この `README.ja.md`、`CHANGELOG.md`（`v0.1.0` の節）。`THIRD_PARTY_LICENSES` の照合を、CI の `test` の job にも足した。
 - **完了条件:** `brew install kiyohara/tap/mcp-repo-relay` で導入でき、slapex の設定から動く。
   - 完了条件の読み方（2026-12-24。D130）: 「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする。M5 の完了は、移行のこの最初の1つを待つ。
 
