@@ -14,9 +14,10 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// readmePath is the README, from the folder of this package (the working
-// directory of go test and of scripts/test-darwin.sh).
-const readmePath = "../../README.md"
+// readmePath is the README with the numbered sections (README.md is a short
+// introduction), from the folder of this package (the working directory of go
+// test and of scripts/test-darwin.sh).
+const readmePath = "../../README.ja.md"
 
 // readmeGitHubExample returns the code block of the example of github.toml in
 // README §5.2: the first block of TOML after the heading of §5.2.
@@ -87,7 +88,7 @@ func TestGitHubExample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the template is not a valid definition:\n%v", err)
 	}
-	want, err := config.Parse(readmeGitHubExample(t), "README.md")
+	want, err := config.Parse(readmeGitHubExample(t), "README.ja.md")
 	if err != nil {
 		t.Fatalf("the example of README section 5.2 is not a valid definition:\n%v", err)
 	}

@@ -448,9 +448,9 @@ func (w *initRun) removeTemp(d *os.Root, temp string, linked bool) bool {
 func (w *initRun) tell(first string) bool {
 	rel := relPath(w.preset + ".toml")
 	text := first + "next steps:\n" +
-		fmt.Sprintf("  1. copy it to %q, and there replace the op:// placeholder with the reference to your token (README section 5.2)\n", w.path(w.preset+".toml")) +
+		fmt.Sprintf("  1. copy it to %q, and there replace the op:// placeholder with the reference to your token (see the README, section \"Set up GitHub\")\n", w.path(w.preset+".toml")) +
 		fmt.Sprintf("  2. add %s to .gitignore (to see whether it is ignored already, run git check-ignore -v %s in the root of the repository)\n", rel, rel) +
-		"  3. for the settings of the MCP host, see the README (section 5.1)\n"
+		"  3. for the settings of the MCP host, see the README (section \"Set up the MCP host\")\n"
 	n, err := io.WriteString(w.o.Stdout, text)
 	return err == nil && n == len(text)
 }

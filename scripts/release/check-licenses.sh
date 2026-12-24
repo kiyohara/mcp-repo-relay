@@ -2,9 +2,10 @@
 # Check that THIRD_PARTY_LICENSES names every module that is linked into the
 # released binaries, with its version (docs/design/m5-release.md §1).
 #
-# release-check.yml runs this in pull requests that change the release
-# configuration. release.yml runs it again before publishing, because any
-# change of the code can start to import another module of go.mod.
+# Any change of the code can start to import another module of go.mod, so
+# ci.yml and `scripts/dev.sh check` run this for every change. release-check.yml
+# runs it in pull requests that change the release configuration, and
+# release.yml runs it again before publishing.
 
 set -euo pipefail
 

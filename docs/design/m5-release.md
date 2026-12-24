@@ -15,7 +15,7 @@ M5（README §12）の、release の形と手順。2026-12-24 に書いた。決
 | checksum | `mcp-repo-relay_<版>_checksums.txt`（SHA-256） |
 | 第三者のもの | 配るバイナリに入るのは、`github.com/BurntSushi/toml`（MIT）と、Go の runtime と標準ライブラリ（BSD）。MCP の Go SDK は入らない（テストと `tools/` だけ） |
 | Homebrew | cask（D124）。macOS だけ。入れた後に、quarantine の属性を外す。更新するのは安定版の tag だけ（`.goreleaser.yaml` の `skip_upload: auto`） |
-| release の本文 | `CHANGELOG.md` へのリンクだけ。GoReleaser の自動の一覧は、`progress.md` の commit で埋まるので使わない。`CHANGELOG.md` は後の PR で作り、最初の tag はその後に打つ |
+| release の本文 | `CHANGELOG.md` へのリンクだけ。GoReleaser の自動の一覧は、`progress.md` の commit で埋まるので使わない。`CHANGELOG.md` は、最初の tag の前に作った（2026-12-24。版ごとに1つの節。見出しは `## v0.1.0` の形で、日付は書かない） |
 | 公開した版の固定 | GitHub の immutable releases を有効にした（D132）。公開した release のファイルと tag は変えられない。release を消しても、同じ tag の名前は使えない。本文は直せる。release の証明（release attestation）が自動で付く |
 | 起動 | workflow の起動の条件は、`v*` の tag の push だけ（`.github/workflows/release.yml`）。GitHub は、tag を作ったときだけでなく、消したときと、付け直した（移した）ときも、push の event を送る。それを分けるのは、job と step の守り: 消したときは job を動かさず、付け直したときは最初の step で失敗にする |
 | 権限と secret | `contents: write` と、tap に書く credential 1つ（Actions の secret。名前は `HOMEBREW_TAP_TOKEN`。§3） |
@@ -29,7 +29,7 @@ M5（README §12）の、release の形と手順。2026-12-24 に書いた。決
 2. GitHub の上の tag が、いまも checkout した commit を指していること、その commit が `main` にあること、その tag の release が公開済みでないこと（`scripts/release/check-tag.sh`）。分からないとき（git か API の誤り）も止める。
 3. tap の credential が登録されていて、GitHub がそれを受け付けること。**分かるのは、token が生きていることだけ。tap に書けるかは、書くまで分からない。**
 4. `go test ./...`。
-5. 配るバイナリに入る module が、`THIRD_PARTY_LICENSES` に全部あること（`scripts/release/check-licenses.sh`。一覧が空なら失敗）。コードの変更だけで変わりうるので、PR の検査だけに頼らない。
+5. 配るバイナリに入る module が、`THIRD_PARTY_LICENSES` に全部あること（`scripts/release/check-licenses.sh`。一覧が空なら失敗）。コードの変更だけで変わりうるので、release の設定を変える PR の検査だけに頼らない。同じ照合を、CI（`ci.yml`）の `test` の job と `scripts/dev.sh check` でも行い、release の前に気づけるようにした（2026-12-24）。
 6. GoReleaser の SHA-256。
 7. 2 をもう一度。テストに数分かかり、その間に tag が動かされたり消されたりしうるため。
 8. GoReleaser には、起動した tag を `GORELEASER_CURRENT_TAG` で渡す。渡さないと、同じ commit に tag が複数あるとき、GoReleaser が自分で1つを選ぶ。
@@ -81,7 +81,7 @@ slapex の release のために作ってある token を流用する。新しい
 
 ## 5. 更新のときの注意（`brew upgrade`）
 
-- **動いたままの hub は、古い版のまま。** relay は hub の版を比べないので、更新の後も、古い hub が idle で終わるまで使われる。README に「更新の後は `mcp-repo-relay stop`」と書く（後の PR）。
+- **動いたままの hub は、古い版のまま。** relay は hub の版を比べないので、更新の後も、古い hub が idle で終わるまで使われる。README に「更新の後は `mcp-repo-relay stop`」と書いた（2026-12-24。英語の `README.md` の Updating）。
 - **動いたままの relay は、次に hub を起動するとき、新しい版を起動する見込み。** relay は、自分のパス（`os.Executable`）で hub を起動する。macOS では、これは起動に使った link のパスを返す（この Mac で試した）。Homebrew の link は、更新で新しい版を指し直す【推測】。古い relay と新しい hub の組は、試していない。
 - どちらも、`v0.1.1` を出すときに確かめる。
 

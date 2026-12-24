@@ -185,6 +185,23 @@ func TestRootOpenFollowsLinks(t *testing.T) {
 	}
 }
 
+// TestReadmeSections: README.md has the sections that the messages of init and
+// doctor name (the messages are pinned in TestInitWrites and in the tests of
+// doctor). The path is from the folder of this package, the working directory
+// of go test and of scripts/test-darwin.sh.
+func TestReadmeSections(t *testing.T) {
+	data, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := strings.Split(string(data), "\n")
+	for _, section := range []string{"Set up GitHub", "Set up the MCP host", "Security"} {
+		if !slices.Contains(have, "## "+section) {
+			t.Errorf("README.md has no section %q, which a message names", section)
+		}
+	}
+}
+
 // TestInitWrites: init writes the template into the folders it creates, and
 // tells the next steps (the .gitignore line is fixed text: git runs for the
 // repo root only); a second run finds the same file and changes nothing.
@@ -198,9 +215,9 @@ func TestInitWrites(t *testing.T) {
 	rel := filepath.Join(".config", "mcp-repo-relay", "github.toml")
 	want := `wrote "` + f.final() + `"` + "\n" +
 		"next steps:\n" +
-		`  1. copy it to "` + filepath.Join(f.folder(), "github.toml") + `", and there replace the op:// placeholder with the reference to your token (README section 5.2)` + "\n" +
+		`  1. copy it to "` + filepath.Join(f.folder(), "github.toml") + `", and there replace the op:// placeholder with the reference to your token (see the README, section "Set up GitHub")` + "\n" +
 		"  2. add " + rel + " to .gitignore (to see whether it is ignored already, run git check-ignore -v " + rel + " in the root of the repository)\n" +
-		"  3. for the settings of the MCP host, see the README (section 5.1)\n"
+		`  3. for the settings of the MCP host, see the README (section "Set up the MCP host")` + "\n"
 	if out != want {
 		t.Errorf("stdout = %q, want %q", out, want)
 	}

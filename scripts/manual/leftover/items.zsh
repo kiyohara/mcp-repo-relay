@@ -122,7 +122,7 @@ steps57() {
   cmd doctor srv
   o=$(matching "$SO" "warn *hub of key $KEY *${(b)left}*")
   ck exit-0 [ "$RC" = 0 ]; ck told [ -n "$o" ]; ck name has "$o" "docker container \"$name1\""
-  ck recorded has "$o" "it is the recorded container, on the current Docker; to check it and remove it, see the README (section 7, the row on upstreams left behind), on the Docker that the hub used"
+  ck recorded has "$o" "it is the recorded container, on the current Docker; to check it and remove it, see the README (section \"Security\"), on the Docker that the hub used"
   ck no-removal-command hasnot "$SO" "docker rm"; ck no-leftovers-yet [ ! -e "$(sdir "$KEY")/leftovers" ]
   ckrow 57 doctor-after-kill "exit=$RC" || return
 
