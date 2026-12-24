@@ -7,7 +7,7 @@
 ## 仕様と目的
 
 - 開発の現在の状態、未決事項、次の手順は `progress.md` にある（オーケストレーター用の引き継ぎノート）。ワーカーとして作業する場合も、依頼文で指示された節は必ず読むこと。**`progress.md` を変更するのはオーケストレーターだけ。** ワーカーは、直すべき点を見つけたら報告に書く。
-- README.md が仕様書。作業前に、担当範囲に関係する節（特に §3, §4, §10, §11, §12 の該当マイルストーン, §14, §15）を読むこと。
+- README.ja.md が仕様書（README.md は、はじめて見る人のための英語の短い入口）。このファイル、文書、コードの「README §N」は、README.ja.md の節を指す。作業前に、担当範囲に関係する節（特に §3, §4, §10, §11, §12 の該当マイルストーン, §14, §15）を読むこと。利用者に見える動作を変えたら、README.md と CHANGELOG.md も直す。
 - 設計判断を変える必要が出たら、README §10 に変更内容と理由を追記する。大きな方針変更（例: D6 の「secret は hub が保持してヘッダで注入する」を崩す）は、実装を進める前に報告してユーザーの判断を仰ぐこと。
 
 ## 役割
@@ -30,6 +30,7 @@
 - **設計の方針を変える判断。** README §10 の既存の判断を覆すもの、マイルストーンの順番や範囲の変更、選択肢があってユーザーの好みが関わるもの。
 - **本物の `op` を呼ぶ操作**と、**E2E リポジトリへの write**。本物の `op` には例外がない。バージョンを表示するだけの `op --version` も、それを実行する `scripts/dev-doctor.sh --e2e` も、確認が要る（README §10 の D18）。
 - 外部に影響する操作と、取り消せない操作: release や tag、リポジトリの公開、Homebrew tap への push、GitHub の設定変更、PAT や secret に関わる操作、課金が増えるもの。
+- **release:** 手順は `docs/design/m5-release.md` の §2。tag は、版と commit を示してユーザーの確認を得てから、エージェントが署名つきで作って push する。1 つずつ行い、前の release の workflow が終わってから次に進む。tag を付け直さない。公開した版は直さず、次の番号にする。Actions の secret の登録は、ユーザー本人だけが行う（値を見ない、聞かない）。
 - このリポジトリと E2E リポジトリ以外への変更（slapex などは参照のみ）。
 - ホストの Mac へのツールのインストールや設定変更。
 - ユーザーに別のローカルセッションを起動してもらうとき（依頼文と起動の手順を添える）。
@@ -121,9 +122,9 @@ Go と golangci-lint は `dev` コンテナの中にだけある。ホストで 
   - race detector: `scripts/dev.sh env CGO_ENABLED=1 go test -race ./...`（Linux の `-race` は cgo を要するので、このコマンドの中でだけ有効にする。全体の `CGO_ENABLED=0` は変えない。子プロセスを起動するテストの時間の余裕は README §10 の D42）
   - vet: `scripts/dev.sh go vet ./...`
   - lint: `scripts/dev.sh golangci-lint run`（設定は `.golangci.yml`。v2 系）
-- **push の前に `scripts/dev.sh check` を通す**（build、vet、test、race detector つきの test、lint。vet と lint は darwin 向けにも回す（`GOOS=darwin` の arm64 と amd64 の vet、arm64 の lint。実行はしない）。CI の Linux の job と同じ内容）。
+- **push の前に `scripts/dev.sh check` を通す**（build、vet、ライセンスの照合（配るバイナリに入る module が `THIRD_PARTY_LICENSES` に全部あること）、test、race detector つきの test、lint。vet と lint は darwin 向けにも回す（`GOOS=darwin` の arm64 と amd64 の vet、arm64 の lint。実行はしない）。CI の Linux の job と同じ内容）。
 - macOS 向けのバイナリ: `scripts/build-darwin.sh` で `bin/mcp-repo-relay` を作り、`bin/mcp-repo-relay version` などで動作を確かめる（`bin/` は `.gitignore` 済み）。
 - macOS でのテスト: `scripts/test-darwin.sh [--race] [パッケージ...] [-- -test.v など]`。socket、lock、プロセスの起動、`$TMPDIR`、パスに関わる変更をしたときは、必ず実行する。プロセスを扱う変更（socket、lock、子プロセスの起動と停止、signal）の PR と、マイルストーンの区切りでは、`--race`（ハイフン2つ）を付けた実行も行う（race detector つきのテスト用バイナリ。opt-in。時間は README §14.2）。`--` より前に書けるのは `--race` とパッケージだけで、ほかの `-` で始まる引数はエラーになる。テスト用バイナリへのフラグは、`--` の後ろに `-test.` を付けて書く。
 - Go の版は `go.mod` の `toolchain`、golangci-lint の版は `ci.yml` で決まり、`tools/dev/Dockerfile` はそれに合わせてある。版を上げるときは、Go なら `go.mod` と `tools/dev/Dockerfile`、golangci-lint なら `ci.yml` と `tools/dev/Dockerfile` を揃え、`docker compose build dev` で image を作り直し、`scripts/dev-doctor.sh` で確かめる。版を上げると、合意済みでない Docker image の pull（と、golangci-lint なら CI の workflow の変更）を伴うので、先にユーザーの確認を得る。
-- CI は、Linux（build、vet、test、race detector つきの test、lint）と、macOS（`macos-latest`。arm64。`go test ./...` だけ。README §10 の D122）で走る。darwin のコードの vet と lint は、Linux の CI と `check` で通す。macOS の job は、必須の check ではなく、手元の `scripts/test-darwin.sh` の代わりにはしない。race detector は、Linux（`dev` コンテナの `check` と CI）では毎回、macOS では `scripts/test-darwin.sh --race` のときだけ走る。`progress.md` だけの main への push では、CI は走らない。
+- CI は、Linux（build、vet、ライセンスの照合、test、race detector つきの test、lint）と、macOS（`macos-latest`。arm64。`go test ./...` だけ。README §10 の D122）で走る。darwin のコードの vet と lint は、Linux の CI と `check` で通す。macOS の job は、必須の check ではなく、手元の `scripts/test-darwin.sh` の代わりにはしない。race detector は、Linux（`dev` コンテナの `check` と CI）では毎回、macOS では `scripts/test-darwin.sh --race` のときだけ走る。`progress.md` だけの main への push では、CI は走らない。
 - レイアウト: `cmd/mcp-repo-relay`（エントリポイント）、`internal/cli`（サブコマンドの振り分け）、`internal/version`、`internal/{config,procenv,state,secret,upstream,hub,relay,ops}`（M1 以降で実装）、`internal/testutil/{opmock,fakeupstream,fakedocker,fakegit,raceexit}`（テスト用の代役と、race のもとでの子の扱いの helper。使い方は `docs/test-doubles.md`）、`tools/dev`（開発用の image）、`tools/mcp-host-probe`（host のプロトコル確認用の記録 server。手順は `docs/host-protocol-probe.md`）、`scripts/`（開発用のスクリプト）、`scripts/manual/`（ユーザーが手で行う確認のスクリプト）。
