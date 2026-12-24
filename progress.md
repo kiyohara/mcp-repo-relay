@@ -75,7 +75,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
       - **5 点の直しが届いた（2026-12-24。PR #106 の先頭 `7210369`。commit 1 つ、署名あり。6 ファイル、+51／-17。CI 成功: `test`、`test-macos`、`lint`、`Release check` = run 51475856661。PR の全体は 10 ファイル、+645／-10）。** `check-tag.sh` が、GitHub の上の tag の commit（`git ls-remote`。注釈つきなら peel したもの）を HEAD と照らし、`release.yml` は、これを checkout の直後と GoReleaser の直前の 2 回走らせる。`check-dist.sh` の SHA-256 は先に代入。メモ（cask の更新は安定版だけ、fork の PR に渡るもの、残るすきまと「走っている間は tag を動かさない」）、README の Status（M5 は進行中）。
       - **オーケストレーターの確かめ:** workflow とスクリプトの差分を全部読んだ（Codex の 3 回目は出していない。差分は 51 行で、指摘のとおりの直し）。公開に差し支える文字列なし。**merge を、CI の workflow の追加（`release.yml`、`release-check.yml`）を明示して、ユーザーに聞く。**
       - **ユーザーの決定（2026-12-24。AskUserQuestion）: 「merge する」。PR #106 を merge した（merge commit `41964ca`。先頭 `7210369` に固定）。** main との違いは `progress.md` だけ、merge が変えたのは PR の 10 ファイルで、差分は PR と同じ。リモートのブランチ、作者の worktree とブランチは消した。**これで、main に `release.yml`（`v*` の tag の push で公開）がある。tag は、ユーザーの承認なしに、打たない。**
-      - **P3 を、新しいワーカーに頼んだ（2026-12-24。依頼文は下）。**
+      - **P3 を、新しいワーカー（`a1f4825b64a9cc640`）に頼んだ（2026-12-24。依頼文は下）。**
       - **P3 の依頼文を用意した（`.git/orch-notes/briefs/M5-P3-readme-changelog.md`。頼んだ）:** `git mv README.md README.ja.md`、英語の `README.md`（120〜150 行）、`CHANGELOG.md`、`preset_test.go` の `readmePath`、リンクの後始末、`ci.yml` にライセンスの照合の 1 段（オーケストレーターの決め。CI の workflow の変更）、`CLAUDE.md` の文面の案（README の指す先と、release の箇条）。
       - **最初の tag の前の案（ユーザーに、tag を聞くときに出す）:** `release.yml` は、最初の tag まで動かせない。先に `v0.1.0-rc1` を打つと、prerelease として公開され（cask は更新されない）、workflow の全体を、安定版の番号を使わずに試せる。immutable なので、rc1 の release は残る。
       - 作者の案: `CLAUDE.md` の「必ずユーザーに確認すること」に、release の箇条を足す（文面は、P3 の `CLAUDE.md` の 1 行と合わせて、ユーザーに聞く）。**最初の tag は、P3（`CHANGELOG.md`）の merge の後**（release の本文が `CHANGELOG.md` へのリンクなので）。
