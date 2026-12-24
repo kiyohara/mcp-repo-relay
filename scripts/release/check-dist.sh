@@ -62,16 +62,19 @@ ruby -c "${cask}"
 sum() {
   sha256sum "dist/${name}_${version}_$1.tar.gz" | awk '{ print $1 }'
 }
+# Not inside the text below: a failure there would not stop the script.
+sum_arm64="$(sum darwin_arm64)"
+sum_amd64="$(sum darwin_amd64)"
 url="https://github.com/kiyohara/${name}/releases/download/${tag}/${name}_${version}"
 cat >"${work}/expected" <<EOF
   version "${version}"
   on_macos do
     on_arm do
-      sha256 "$(sum darwin_arm64)"
+      sha256 "${sum_arm64}"
       url "${url}_darwin_arm64.tar.gz"
     end
     on_intel do
-      sha256 "$(sum darwin_amd64)"
+      sha256 "${sum_amd64}"
       url "${url}_darwin_amd64.tar.gz"
     end
   end

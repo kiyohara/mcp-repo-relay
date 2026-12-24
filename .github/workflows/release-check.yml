@@ -1,5 +1,6 @@
 # Tries the release configuration in a pull request that changes it: it builds
-# a snapshot and checks the result. Nothing is published, and no secret is used.
+# a snapshot and checks the result. Nothing is published. It uses no secret that
+# is registered in the repository, and its GITHUB_TOKEN can only read.
 name: Release check
 
 on:

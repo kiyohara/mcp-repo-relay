@@ -2,7 +2,7 @@
 
 M5（README §12）の、release の形と手順。2026-12-24 に書いた。決定は README §10 の D123〜D133。
 
-**ひとことで:** `v*` の tag を push すると、GitHub Actions の中の GoReleaser が、GitHub Release を作り、`kiyohara/homebrew-tap` の cask を更新する。
+**ひとことで:** `v*` の tag を push すると、GitHub Actions の中の GoReleaser が、GitHub Release を作る。安定版の tag（`v0.1.0` など）なら、続けて `kiyohara/homebrew-tap` の cask を更新する。prerelease の tag（`v0.1.0-rc1` など）では、cask を更新しない。
 
 ## 1. 配布の形
 
@@ -14,10 +14,10 @@ M5（README §12）の、release の形と手順。2026-12-24 に書いた。決
 | archive | `mcp-repo-relay_<版>_<os>_<arch>.tar.gz`。中身は、バイナリ、`LICENSE`、`THIRD_PARTY_LICENSES` の3つ。README は大きいので入れない |
 | checksum | `mcp-repo-relay_<版>_checksums.txt`（SHA-256） |
 | 第三者のもの | 配るバイナリに入るのは、`github.com/BurntSushi/toml`（MIT）と、Go の runtime と標準ライブラリ（BSD）。MCP の Go SDK は入らない（テストと `tools/` だけ） |
-| Homebrew | cask（D124）。macOS だけ。入れた後に、quarantine の属性を外す |
+| Homebrew | cask（D124）。macOS だけ。入れた後に、quarantine の属性を外す。更新するのは安定版の tag だけ（`.goreleaser.yaml` の `skip_upload: auto`） |
 | release の本文 | `CHANGELOG.md` へのリンクだけ。GoReleaser の自動の一覧は、`progress.md` の commit で埋まるので使わない。`CHANGELOG.md` は後の PR で作り、最初の tag はその後に打つ |
 | 公開した版の固定 | GitHub の immutable releases を有効にした（D132）。公開した release のファイルと tag は変えられない。release を消しても、同じ tag の名前は使えない。本文は直せる。release の証明（release attestation）が自動で付く |
-| 起動 | `v*` の tag を新しく作る push だけ（`.github/workflows/release.yml`） |
+| 起動 | workflow の起動の条件は、`v*` の tag の push だけ（`.github/workflows/release.yml`）。GitHub は、tag を作ったときだけでなく、消したときと、付け直した（移した）ときも、push の event を送る。それを分けるのは、job と step の守り: 消したときは job を動かさず、付け直したときは最初の step で失敗にする |
 | 権限と secret | `contents: write` と、tap に書く credential 1つ（Actions の secret。名前は `HOMEBREW_TAP_TOKEN`。§3） |
 | 公開の前の守り | 下の「公開の前に確かめること」。どれかが落ちれば、何も公開しない |
 | 設定の検査 | `.goreleaser.yaml`、2つの workflow、`scripts/release/`、`go.mod`、ライセンスのファイルを変える PR で、`goreleaser check` と、公開しない `release --snapshot` を走らせ、できたものを、期待する値と比べる（`.github/workflows/release-check.yml`、`scripts/release/check-dist.sh`） |
@@ -25,24 +25,27 @@ M5（README §12）の、release の形と手順。2026-12-24 に書いた。決
 
 **公開の前に確かめること（`release.yml` の順）:**
 
-1. この push が tag を新しく作ったこと。GitHub は tag を消したときも push の event を送るので、そのときは job を動かさない。付け直した（移した）ときは、失敗で止める。
-2. tag の commit が `main` にあること、その tag の release が公開済みでないこと（`scripts/release/check-tag.sh`）。公開済みかどうかが分からないとき（API の誤り）も止める。
+1. この push が tag を新しく作ったこと（上の「起動」）。
+2. GitHub の上の tag が、いまも checkout した commit を指していること、その commit が `main` にあること、その tag の release が公開済みでないこと（`scripts/release/check-tag.sh`）。分からないとき（git か API の誤り）も止める。
 3. tap の credential が登録されていて、GitHub がそれを受け付けること。**分かるのは、token が生きていることだけ。tap に書けるかは、書くまで分からない。**
 4. `go test ./...`。
 5. 配るバイナリに入る module が、`THIRD_PARTY_LICENSES` に全部あること（`scripts/release/check-licenses.sh`。一覧が空なら失敗）。コードの変更だけで変わりうるので、PR の検査だけに頼らない。
 6. GoReleaser の SHA-256。
-7. GoReleaser には、起動した tag を `GORELEASER_CURRENT_TAG` で渡す。渡さないと、同じ commit に tag が複数あるとき、GoReleaser が自分で1つを選ぶ。
+7. 2 をもう一度。テストに数分かかり、その間に tag が動かされたり消されたりしうるため。
+8. GoReleaser には、起動した tag を `GORELEASER_CURRENT_TAG` で渡す。渡さないと、同じ commit に tag が複数あるとき、GoReleaser が自分で1つを選ぶ。
 
 **secret に届く道:**
 
 - release の workflow は、tag の push でしか動かない。PR でも、手動でも動かない。fork からは、このリポジトリに tag を push できない。
-- 検査の workflow は PR で動くが、secret を使わず、権限は `contents: read`。GitHub は、fork の PR の workflow に secret を渡さない。
+- 検査の workflow は PR で動くが、登録した secret を使わず、権限は `contents: read`。fork の PR の workflow には、読み取りだけの `GITHUB_TOKEN` は渡るが、リポジトリに登録した secret（tap の credential を含む）は渡らない。
 - 残る道: このリポジトリに書ける人は、workflow を書き換えれば、登録した secret を読める（GitHub の文書）。いま書けるのは、ユーザーと、その権限で動くエージェントだけ。
-- **上の1〜7は、間違いを止めるもので、workflow を書き換えられる人には効かない。** 動くのは、tag の commit に入っている workflow とスクリプトなので、確かめごと消せる。これを止めるには、GitHub の設定（`v*` の tag を作れる人を縛る ruleset、承認つきの environment）が要る。手作業が増えるので入れず、後の候補にする（README §12）。
+- **上の1〜8は、間違いを止めるもので、workflow を書き換えられる人には効かない。** 動くのは、tag の commit に入っている workflow とスクリプトなので、確かめごと消せる。これを止めるには、GitHub の設定（`v*` の tag を作れる人を縛る ruleset、承認つきの environment）が要る。手作業が増えるので入れず、後の候補にする（README §12）。
 
 ## 2. release の手順
 
 **release は1つずつ。前の release の workflow が終わってから、次の tag を push する。** 待っている release が次の tag で取り消されないように、`queue: max` を設定してある。ただし、一度に4つ以上の tag を push すると、GitHub は event を作らず、workflow は動かない。
+
+**release の workflow が走っている間は、その tag を動かさない、消さない。** 最後の確かめ（§1 の7）から公開までの間（build と upload）に tag が変わっても、workflow は気づかない。公開のときに tag がなければ、GitHub は、同じ名前の tag を default branch の先頭に作る（REST API の `target_commitish` の既定）。
 
 | 順 | すること | だれが | 先に要るもの |
 |---|---|---|---|
@@ -119,7 +122,8 @@ README には、全部の名前（`kiyohara/tap/mcp-repo-relay`）で書く。Ho
 **動かして確かめた**
 
 - 検査の workflow（PR #106 の CI）: SHA-256 の照合を通った GoReleaser で、`goreleaser check` と snapshot が通ること。4つの archive の名前、中身、checksum、4つのバイナリの Go の版、GOOS、GOARCH、`CGO_ENABLED`、`-trimpath`、cask の版、URL、SHA-256、`binary` の行が、期待する値と同じこと。linux/amd64 のバイナリが、埋め込んだ版を出すこと。
-- `scripts/release/` のスクリプトが、止まるべきときに止まること。`dev` コンテナで、偽の `gh`、`curl`、`go` と、手で作った `dist/` を使って試した（コミットしていない）: `main` にない commit、公開済み、API の誤り、違う SHA-256（中のバイナリは実行されない）、空の module の一覧、欠けた archive、違う GOARCH、cask の違う SHA-256 など。`check-tag.sh` は、この Mac の本物の `gh` でも、404、公開済み（GoReleaser の release）、つながらない API の3つを試した。
+- `scripts/release/` のスクリプトが、止まるべきときに止まること。`dev` コンテナで、偽の `gh`、`curl`、`go` と、手で作った `dist/` を使って試した（コミットしていない）: `main` にない commit、公開済み、API の誤り、違う SHA-256（中のバイナリは実行されない）、空の module の一覧、欠けた archive、違う GOARCH、cask の違う SHA-256 など。checkout の後に tag が動かされた、消された、リモートに届かない場面は、コンテナの中の bare リポジトリを GitHub の代わりにして試した。`check-tag.sh` の公開済みの確かめは、この Mac の本物の `gh` でも、404、公開済み（GoReleaser の release）、つながらない API の3つを試した。
+- 公開のリポジトリの tag を、credential なしの `git ls-remote` で読めること（注釈つきの tag は、commit を指す `^{}` の行も出る）。
 - この Mac（arm64）で、release と同じ flag のバイナリが `version` を出すこと。同じ `-s -w` で作った `internal/upstream` のテストが通ること。
 - `xattr -dr` は、属性がないファイルでも 0 で終わること（`run` が失敗すると、install が止まるため）。
 

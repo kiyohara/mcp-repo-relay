@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Refuse to release a tag that is not on main or that is already published
-# (docs/design/m5-release.md §1). release.yml runs this right after the checkout.
+# Refuse to release a tag that is not on main, that was moved or deleted on
+# GitHub, or that is already published (docs/design/m5-release.md §1).
+# release.yml runs this right after the checkout, and again just before
+# GoReleaser, because the tests take minutes.
 #
 #   scripts/release/check-tag.sh v0.1.0 kiyohara/mcp-repo-relay
 #
@@ -26,6 +28,24 @@ echo "origin/main: ${main}"
 
 if [ "${commit}" != "${head}" ]; then
   fail "the checked-out commit is not the commit of ${tag}"
+fi
+
+# The tag on GitHub now, not the one that was fetched. An annotated tag has a
+# second line, "^{}", with its commit. The repository is public, so this needs
+# no credential.
+remote="$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}")" ||
+  fail "could not read ${tag} from GitHub"
+remote_commit="$(awk -v ref="refs/tags/${tag}" '
+  $2 == ref { object = $1 }
+  $2 == ref "^{}" { peeled = $1 }
+  END { print (peeled != "" ? peeled : object) }
+' <<<"${remote}")"
+echo "${tag} on GitHub: ${remote_commit:-none}"
+if [ -z "${remote_commit}" ]; then
+  fail "${tag} was deleted on GitHub"
+fi
+if [ "${remote_commit}" != "${head}" ]; then
+  fail "${tag} was moved to another commit on GitHub"
 fi
 
 # 1 means "not an ancestor". Anything else is an error of git.

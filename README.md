@@ -4,7 +4,7 @@
 
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する（server 定義の内容と state dir の置き場所も同じとき。§3.2）。リポジトリが違えば別の MCP server が起動する。
 
-> **Status: M4（GitHub プリセットと E2E）まで完了（2026-12-24）。次は M5（配布）で、未着手。**
+> **Status: M4（GitHub プリセットと E2E）まで完了（2026-12-24）。M5（配布）は進行中で、release の設定は入ったが、まだ release していない。**
 >
 > - **確かめたこと:** 自動テストは、Linux と macOS で通る。ローカルの Mac で、本物の Docker、1Password、GitHub API を通した E2E が、テスト専用のリポジトリに対して通った。4つの MCP host（Cursor、Claude Code、Codex、cursor-agent）からも、既存のリポジトリ（slapex）の使い捨ての複製の中で、テスト専用のリポジトリの PR、issue、CI を読めた。hub は1つを共有し、1Password の承認は最初の1回だけだった。結果は [docs/results/m4.md](docs/results/m4.md)。
 > - **確かめていないこと:** GUI から起動した host が狭い PATH を渡したときの、PATH の補完（自動テストだけ）。macOS の別のユーザーが upstream の port を狙う場面。サブフォルダや worktree から host を開いたとき。host が起動を何秒待つか（Codex はドキュメントの値だけ）。macOS で、本物の github-mcp-server を Docker なしで起動する形（Linux でだけ確かめた）。Linux の Docker Engine での port の扱い。
@@ -726,7 +726,7 @@ mcp-repo-relay version
 | D130 | M5 の完了条件の「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする（2026-12-24。ユーザーの決定） | 立ち会いが1回で済む。引き換え: M5 の完了は、移行の最初の1つを待つ。採らなかった案: M4 の S3 と同じ、slapex の使い捨ての複製で確かめる（スクリプトの変更と、立ち会いが1回増える） |
 | D131 | Intel の Mac（darwin/amd64）向けのバイナリは、実行して確かめずに配る。README に、そう書く。GitHub の Intel の Mac で走らせる job は足さない（2026-12-24。ユーザーの決定） | ビルドと静的な検査（D61）は通っている。引き換え: Intel の Mac でだけ出る不具合は、使った人が見つけるまで分からない。採らなかった案: 検査の workflow に Intel の Mac の job を足す、Intel の Mac 向けを配らない |
 | D132 | GitHub の immutable releases を有効にする（2026-12-24。ユーザーの決定。同じ日に設定し、読み直して確かめた） | 公開した release のファイルと tag を、GitHub が固定する。release を消しても、同じ tag の名前は使えない。D128 の「同じ番号で作り直さない」が、手順だけの決まりでなくなる。release の証明（release attestation）も自動で付く。引き換え: 公開した版のファイルは直せない（本文は直せる）。採らなかった案: `v*` の tag の移動と削除を禁止する ruleset（release のファイルは差し替えられる）、入れない |
-| D133 | release の workflow の守りを足す（D128 の続き）。公開の前に、次のどれかに当たれば止まる: tag を付け直した push、tag の commit が `main` にない、その tag の release が公開済み（公開済みかどうかが分からないときも）、`THIRD_PARTY_LICENSES` にない module がバイナリに入る。GoReleaser には、起動した tag を渡す。GoReleaser は、action を使わずに取り、スクリプトに書いた SHA-256 と合わなければ実行しない。確かめは `scripts/release/` に置く（2026-12-24。レビューの指摘から） | 同じ commit に tag が複数あると、GoReleaser は、起動したのと別の tag を選びうる。`v*` の tag は、どの commit にも付けられる。GoReleaser の action は、checksum の一覧を取れないとき、警告だけで、確かめていないバイナリを実行する。引き換え: GoReleaser の版を上げるとき、SHA-256 も直す。守れないもの: workflow を書き換えられる人（tag の commit の workflow が動くため）。tag の作成を縛る ruleset と、承認つきの environment は、手作業が増えるので入れない（§12 の後の候補） |
+| D133 | release の workflow の守りを足す（D128 の続き）。公開の前に、次のどれかに当たれば止まる: tag を付け直した push、GitHub の上の tag が、起動の後に動いたか消えた（GoReleaser の直前にも見る）、tag の commit が `main` にない、その tag の release が公開済み（公開済みかどうかが分からないときも）、`THIRD_PARTY_LICENSES` にない module がバイナリに入る。GoReleaser には、起動した tag を渡す。GoReleaser は、action を使わずに取り、スクリプトに書いた SHA-256 と合わなければ実行しない。確かめは `scripts/release/` に置く（2026-12-24。レビューの指摘から） | 同じ commit に tag が複数あると、GoReleaser は、起動したのと別の tag を選びうる。`v*` の tag は、どの commit にも付けられる。GoReleaser の action は、checksum の一覧を取れないとき、警告だけで、確かめていないバイナリを実行する。引き換え: GoReleaser の版を上げるとき、SHA-256 も直す。守れないもの: workflow を書き換えられる人（tag の commit の workflow が動くため）。tag の作成を縛る ruleset と、承認つきの environment は、手作業が増えるので入れない（§12 の後の候補） |
 
 D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2 の PR で入れる。M2 の PR で入った（2026-12-07）: D55〜D61 は PR #42、#46、#48、D62 は #49、#52、D63 は #44、#52、D64 は #64、D65 は #44、#62、D66 は #60、D67 は #49、D68 は #49、#52、D69〜D71 は #60、D72 は #44、#52、D73 は #62、D75 は #54。D54 は進め方の判断で、D14 の確認（2026-12-06）の後に、`server/discover` を扱う PR（#60）を進めた。
 
@@ -920,7 +920,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
   - CI に macOS のランナーを足すかを、もう一度考える（§11-10、D16）。→ 足した（2026-12-24。D122）。
 - 設計メモ: [docs/design/m5-release.md](docs/design/m5-release.md)（配布の形、release の手順、失敗したときの扱い、完了条件の確かめ方）。最初の版は `v0.1.0`（D125）。
 - GoReleaser（`.goreleaser.yaml`。darwin / linux、amd64 / arm64）と、GitHub Actions の release の workflow（D128、D133）。配るバイナリに入る第三者のもののライセンスは、`THIRD_PARTY_LICENSES`。公開した版は、GitHub の immutable releases で固定する（D132）。Intel の Mac 向けは、実行して確かめずに配る（D131）。
-- `kiyohara/homebrew-tap` への cask の公開（D124）。書くための token は、slapex のものを流用する（D129）。
+- `kiyohara/homebrew-tap` への cask の公開（D124。安定版の tag だけ）。書くための token は、slapex のものを流用する（D129）。
 - 英語の短い README と、日本語の全文の `README.ja.md` への移動（D126）、CHANGELOG。LICENSE は、M4 の終わりに置いた（D111）。
 - **完了条件:** `brew install kiyohara/tap/mcp-repo-relay` で導入でき、slapex の設定から動く。
   - 完了条件の読み方（2026-12-24。D130）: 「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする。M5 の完了は、移行のこの最初の1つを待つ。

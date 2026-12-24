@@ -67,6 +67,12 @@ jobs:
       - run: go test ./...
       - run: scripts/release/check-licenses.sh
       - run: scripts/release/install-goreleaser.sh
+      # Again, because the tag may have moved during the steps above. A change
+      # after this, while GoReleaser runs, is not noticed.
+      - name: The tag is still the same and not published yet
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release/check-tag.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
       # GORELEASER_CURRENT_TAG: when the commit has several tags, GoReleaser
       # would otherwise choose one itself.
       - run: goreleaser release --clean
