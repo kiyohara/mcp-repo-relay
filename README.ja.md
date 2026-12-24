@@ -6,17 +6,17 @@
 
 同じリポジトリを対象にした複数の agent セッション（Claude Code / Codex / Cursor）は、起動済みの MCP server を共有する（server 定義の内容と state dir の置き場所も同じとき。§3.2）。リポジトリが違えば別の MCP server が起動する。
 
-> **Status: M4（GitHub プリセットと E2E）まで完了（2026-12-24）。M5（配布）は進行中で、release の設定は入ったが、まだ release していない。**
+> **Status: M4（GitHub プリセットと E2E）まで完了（2026-12-24）。M5（配布）は進行中: 最初の版 `v0.1.0` を release し、Homebrew で導入できた（2026-12-24）。M5 の完了は、slapex の移行の最初の host 1つを待つ（D130）。**
 >
-> - **確かめたこと:** 自動テストは、Linux と macOS で通る。ローカルの Mac で、本物の Docker、1Password、GitHub API を通した E2E が、テスト専用のリポジトリに対して通った。4つの MCP host（Cursor、Claude Code、Codex、cursor-agent）からも、既存のリポジトリ（slapex）の使い捨ての複製の中で、テスト専用のリポジトリの PR、issue、CI を読めた。hub は1つを共有し、1Password の承認は最初の1回だけだった。結果は [docs/results/m4.md](docs/results/m4.md)。
-> - **確かめていないこと:** GUI から起動した host が狭い PATH を渡したときの、PATH の補完（自動テストだけ）。macOS の別のユーザーが upstream の port を狙う場面。サブフォルダや worktree から host を開いたとき。host が起動を何秒待つか（Codex はドキュメントの値だけ）。macOS で、本物の github-mcp-server を Docker なしで起動する形（Linux でだけ確かめた）。Linux の Docker Engine での port の扱い。
+> - **確かめたこと:** 自動テストは、Linux と macOS で通る。ローカルの Mac で、本物の Docker、1Password、GitHub API を通した E2E が、テスト専用のリポジトリに対して通った。4つの MCP host（Cursor、Claude Code、Codex、cursor-agent）からも、既存のリポジトリ（slapex）の使い捨ての複製の中で、テスト専用のリポジトリの PR、issue、CI を読めた。hub は1つを共有し、1Password の承認は最初の1回だけだった。結果は [docs/results/m4.md](docs/results/m4.md)。`v0.1.0` は、Apple silicon の Mac 1台に Homebrew で入り、`mcp-repo-relay version` が動いた。結果は [docs/results/m5.md](docs/results/m5.md)。
+> - **確かめていないこと:** Homebrew で入れたバイナリで、hub と upstream を動かすこと。`brew upgrade`。GUI から起動した host が狭い PATH を渡したときの、PATH の補完（自動テストだけ）。macOS の別のユーザーが upstream の port を狙う場面。サブフォルダや worktree から host を開いたとき。host が起動を何秒待つか（Codex はドキュメントの値だけ）。macOS で、本物の github-mcp-server を Docker なしで起動する形（Linux でだけ確かめた）。Linux の Docker Engine での port の扱い。
 > - **ふだんの利用のデータを見て決めること:** ログの量と回転、idle で終わるまでの時間の既定、起動し直しの上限。既存のリポジトリを移行した最初の数日に見る（§13）。
 
 ## はじめて読む方へ
 
 - **これは何か:** MCP host（Claude Code、Codex、Cursor など）と MCP server の間に入る、ローカルの中継ツール。リポジトリごとに MCP server を1つ常駐させ、同じリポジトリの複数のセッションで共有する。token などの secret は、server の起動のときに 1Password から解決し、ファイルやコマンドラインには書かない。
 - **使うのに要るもの:** macOS と `git`。Intel の Mac では、実行して確かめていない（D131）。MCP server を動かす Docker か、HTTP で話せる MCP server の実行ファイル。secret を 1Password に置くなら、1Password CLI（`op`）。
-- **いまは配布の前:** `brew install` では、まだ入らない（M5）。試すには、Docker のある Mac で `scripts/build-darwin.sh` を実行し、できた `bin/mcp-repo-relay` を PATH に置く（§5.1、§14.2）。
+- **入れ方:** `brew install --cask kiyohara/tap/mcp-repo-relay`（`v0.1.0` から）。ソースから作るなら、Docker のある Mac で `scripts/build-darwin.sh` を実行し、できた `bin/mcp-repo-relay` を PATH に置く（§5.1、§14.2）。
 - **読む順:** 概要は §3、設定は §5、コマンドは §8、設計の判断とその理由は §10。GitHub で使うなら、`mcp-repo-relay init github` が設定の雛形を書き出す（§8）。
 - この README は、実装を担当するセッションへの仕様書と申し送りも兼ねている。M0〜M5 は §12 のマイルストーン、D で始まる番号は §10 の判断、# で始まる番号は手順書（[docs/manual-test.md](docs/manual-test.md)）の項目を指す。
 - 実装中に判断が変わった場合は、この README と「設計判断の記録」節を更新すること。開発はユーザーの Mac 上で行い、Go は Docker コンテナの中で動かす（§14.2）。作業ルールは [CLAUDE.md](CLAUDE.md)。ライセンスは MIT（§17）。
@@ -229,7 +229,7 @@ args = ["github"]
 ```
 
 - Cursor の `type: "stdio"` は、Cursor のドキュメントが stdio の server に必須としているので、書いておく（2026-12-06 の host の確認では、Cursor（IDE）3.33.23 と cursor-agent 2026.12.04-3564be9 は、`type` がなくても起動した。手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の §6）。
-- 絶対パスを書かない。`mcp-repo-relay` は PATH から解決する（`brew install` での導入は、M5 の配布の後。いまは、`scripts/build-darwin.sh` が作る `bin/mcp-repo-relay` を、host の PATH から見つかる場所に置く必要がある）。
+- 絶対パスを書かない。`mcp-repo-relay` は PATH から解決する（Homebrew で入れると、Homebrew の bin に link される。ソースから作ったときは、`scripts/build-darwin.sh` が作る `bin/mcp-repo-relay` を、host の PATH から見つかる場所に置く必要がある）。
 - GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（asahimaru の改善を取り込む。M3 で入った。PR #73。自動テストで確かめた。本物の GUI の host で補完が効くところは、まだ測っていない。M4 で試した Cursor は、`docker` と `op` の見つかる PATH を渡したので、補完が要らなかった。D112）。**補うフォルダは PATH の末尾に足す。** すでに PATH にあるものを優先し、既存の要素より前には置かない（D20）。
   - 足す順番は `/opt/homebrew/bin`、`/usr/local/bin`。すでに PATH にあるフォルダは足さない（重複させない。綴りが完全に同じものを同じとみなす）。PATH がない環境で、足すフォルダもないときは、PATH はないまま。
   - 補うのは、cli の入口（relay、hub、運用コマンド）で1回だけ組み立てる環境の PATH。その環境で `op`、`docker`、`git`、`exec` 方式の upstream を探し、子に渡す。自分のプロセスの環境（`os.Setenv`）は書き換えず、利用者のシェルや host の環境も変えない。relay が補った環境を hub に渡すので、relay が起動した hub の補完は何も足さない。hub は、足したときだけ、ログに `added directories at the end of PATH` の1行を出す（欄は `added`）。relay は行を出さない（D92）。
@@ -921,11 +921,12 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
   - GitHub の設定を整える（ユーザーの確認が要る）: リポジトリの description と topics、`main` の保護、`progress.md` だけの push でも CI が走る点。→ `progress.md` だけの push では、CI を走らせないことにした（2026-12-24。D122）。description と topics、`main` の保護も済んだ（2026-12-24。D127）。
   - CI に macOS のランナーを足すかを、もう一度考える（§11-10、D16）。→ 足した（2026-12-24。D122）。
 - 設計メモ: [docs/design/m5-release.md](docs/design/m5-release.md)（配布の形、release の手順、失敗したときの扱い、完了条件の確かめ方）。最初の版は `v0.1.0`（D125）。
-- GoReleaser（`.goreleaser.yaml`。darwin / linux、amd64 / arm64）と、GitHub Actions の release の workflow（D128、D133）。配るバイナリに入る第三者のもののライセンスは、`THIRD_PARTY_LICENSES`。公開した版は、GitHub の immutable releases で固定する（D132）。Intel の Mac 向けは、実行して確かめずに配る（D131）。
-- `kiyohara/homebrew-tap` への cask の公開（D124。安定版の tag だけ）。書くための token は、slapex のものを流用する（D129）。
+- GoReleaser（`.goreleaser.yaml`。darwin / linux、amd64 / arm64）と、GitHub Actions の release の workflow（D128、D133）。配るバイナリに入る第三者のもののライセンスは、`THIRD_PARTY_LICENSES`。公開した版は、GitHub の immutable releases で固定する（D132）。Intel の Mac 向けは、実行して確かめずに配る（D131）。→ 済んだ（2026-12-24）: `v0.1.0-rc1`（prerelease）と `v0.1.0` を公開した。どちらも immutable（[docs/results/m5.md](docs/results/m5.md) の §2、§3）。
+- `kiyohara/homebrew-tap` への cask の公開（D124。安定版の tag だけ）。書くための token は、slapex のものを流用する（D129）。→ 済んだ（2026-12-24）: 流用した token で、`v0.1.0` の cask が書かれた。`v0.1.0-rc1` では、tap は変わらなかった（結果の文書の §3）。
 - 英語の短い README と、日本語の全文の `README.ja.md` への移動（D126）、CHANGELOG。LICENSE は、M4 の終わりに置いた（D111）。→ 済んだ（2026-12-24）: 英語の `README.md`、この `README.ja.md`、`CHANGELOG.md`（`v0.1.0` の節）。`THIRD_PARTY_LICENSES` の照合を、CI の `test` の job と `scripts/dev.sh check` にも足した。`init` と `doctor` の案内は、英語の README の節の名前にした。
 - **完了条件:** `brew install kiyohara/tap/mcp-repo-relay` で導入でき、slapex の設定から動く。
   - 完了条件の読み方（2026-12-24。D130）: 「slapex の設定から動く」は、slapex を実際に移行するとき（§13）の、最初の host 1つで tool が答えれば、満たしたとする。M5 の完了は、移行のこの最初の1つを待つ。
+  - いまの状態（2026-12-24）: 前半の導入は、`brew install --cask kiyohara/tap/mcp-repo-relay` で確かめた（Apple silicon の Mac 1台。結果の文書の §4）。上の文面どおりの、`--cask` を付けない形は、試していない。後半は、まだ。
 
 ### 後の候補（時期は決めていない）
 

@@ -103,6 +103,13 @@ slapex の release のために作ってある token を流用する。新しい
 3. slapex を移行するときの、最初の host 1つで tool が答えること（README §13。D130）。M5 の完了は、これを待つ。
 4. 結果を `docs/results/` に残す。
 
+**注（2026-12-24。`v0.1.0` の release の後）:** 結果は [results/m5.md](../results/m5.md)。
+
+- 1 は済んだ。実行したのは、エージェントでなく、ユーザー本人。macOS に止められずに `mcp-repo-relay v0.1.0` が出た。Homebrew は、入れる前に、この cask を信頼するかを `[y/n]` で聞いた。
+- 2 は、試していない。
+- 3 は、まだ。M5 の完了は、これを待つ。
+- 4 は済んだ。
+
 README には、全部の名前（`kiyohara/tap/mcp-repo-relay`）で書く。Homebrew は、公式でない tap に明示の信頼を求め、全部の名前で入れると、その1つだけが信頼されるため。
 
 ## 8. 確かめたものと、確かめていないもの
@@ -135,3 +142,14 @@ README には、全部の名前（`kiyohara/tap/mcp-repo-relay`）で書く。Ho
 - cask での install、quarantine が外れること、`brew upgrade` の動き（slapex は、同じ step で動いている。ただし、生のバイナリで配っている）。
 - 古い Homebrew での install（cask の `zap :not_required` は 7.0.11 から）。
 - Intel の Mac と、Linux の arm64 での実行（Intel の Mac は、確かめずに配ると決めた。D131）。
+
+**注（2026-12-24。最初の release の後）: 上の一覧のうち、確かめたもの。** 詳しくは [results/m5.md](../results/m5.md)。
+
+- release の workflow の全体。`v0.1.0-rc1` と `v0.1.0` の2回とも、最後まで成功した。
+- 流用した token で、tap に書けた（`v0.1.0` の cask）。prerelease の `v0.1.0-rc1` では、tap は変わらなかった。
+- immutable releases のもとで、2回とも公開まで通り、immutable になった。`v0.1.0` は、release の証明も `gh release verify` で通った。
+- 同じ commit に tag が2つあっても、起動した tag の版で出た（`GORELEASER_CURRENT_TAG`）。
+- cask での install（Apple silicon の Mac 1台、Homebrew 7.0.22）。入れた後のバイナリとフォルダに、quarantine の属性はない。
+- tap の信頼の出方。全部の名前で入れると、Homebrew は、この cask を信頼するかを `[y/n]` で聞く。
+
+**まだ確かめていないもの:** tag の削除と付け直しでの、job と step の守り（GitHub Actions の中で）。期限の切れた token。quarantine を外す段がなければ止められていたこと（外す前の状態は見ていない）。`brew upgrade`。古い Homebrew。Intel の Mac。公開した Linux のバイナリの実行。
