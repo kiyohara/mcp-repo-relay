@@ -34,6 +34,10 @@ jobs:
       # macOS.
       - run: GOOS=darwin GOARCH=arm64 go vet ./...
       - run: GOOS=darwin GOARCH=amd64 go vet ./...
+      # Any change of the code can link another module into the released
+      # binaries. Without this, a module that THIRD_PARTY_LICENSES does not
+      # name would stop the release only after its tag is pushed.
+      - run: scripts/release/check-licenses.sh
       - run: go test ./...
       # The race detector needs cgo on Linux. cgo is enabled for this step
       # only; the build, vet and plain test steps above stay cgo-free, like
