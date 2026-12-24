@@ -23,13 +23,13 @@ After 30 minutes without requests (the default), the hub stops the upstream and 
 
 ## Install
 
-With Homebrew (the cask is published with the first release, `v0.1.0`):
+With Homebrew:
 
 ```sh
 brew install --cask kiyohara/tap/mcp-repo-relay
 ```
 
-Use the full name: Homebrew asks you to trust a tap that is not its own, and the full name trusts this one cask only. The binary is not signed or notarized by Apple, so the cask removes the quarantine attribute that would make macOS block it.
+Use the full name. The cask is not in one of Homebrew's own taps, so Homebrew says `Homebrew will trust and load this cask.` and asks you to confirm. With the full name, you trust this one cask only, not the whole tap. The binary is not signed or notarized by Apple, so the cask removes the quarantine attribute that would make macOS block it.
 
 To build from source on a Mac, you need Docker, but not Go:
 
@@ -128,9 +128,11 @@ After `brew upgrade`, run `mcp-repo-relay stop --all`, and restart the server in
 ## What has been tested
 
 - The automated tests pass on Linux and on macOS (Apple silicon).
-- On one Apple silicon Mac, with the real Docker Desktop, 1Password and GitHub API, each of the 16 tools of the GitHub preset worked against a test repository, apart from the two operations that the template names. Claude Code, Codex, Cursor and `cursor-agent`, opened one after another, read pull requests, issues and CI results through one hub, with one approval. See the [results](docs/results/m4.md) (in Japanese).
+- On one Apple silicon Mac, with the real Docker Desktop, 1Password and GitHub API, each of the 16 tools of the GitHub preset worked against a test repository, apart from the two operations that the template names. Claude Code, Codex, Cursor and `cursor-agent`, opened one after another, read pull requests, issues and CI results through one hub, with one approval. This was a build from source, before the first release. See the [results](docs/results/m4.md) (in Japanese).
+- `v0.1.0` was installed with Homebrew on one Apple silicon Mac, and `mcp-repo-relay version` ran there. See the [results](docs/results/m5.md) (in Japanese).
 - Not tested yet:
-  - installing and upgrading with Homebrew
+  - the binary from Homebrew with an MCP host and a real server
+  - upgrading with Homebrew
   - Intel Macs
   - on Linux: Docker, 1Password, the GitHub API and the MCP hosts
   - github-mcp-server as a local command on macOS (on Linux, it started and listed its tools)
