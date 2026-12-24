@@ -8,6 +8,7 @@ on:
       - .goreleaser.yaml
       - .github/workflows/release.yml
       - .github/workflows/release-check.yml
+      - scripts/release/**
       - LICENSE
       - THIRD_PARTY_LICENSES
       - go.mod
@@ -26,7 +27,7 @@ jobs:
   snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Keep the pinned versions the same as in release.yml.
+    # Keep the pinned commits the same as in release.yml.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,59 +36,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Every module in the binaries is in THIRD_PARTY_LICENSES
-        shell: bash
-        run: |
-          for os in darwin linux; do
-            for arch in amd64 arm64; do
-              GOOS=$os GOARCH=$arch go list -deps \
-                -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}' \
-                ./cmd/mcp-repo-relay
-            done
-          done | sort -u | tee "$RUNNER_TEMP/modules"
-          while read -r module; do
-            grep -qxF "$module" THIRD_PARTY_LICENSES || {
-              echo "::error::THIRD_PARTY_LICENSES has no line: $module"
-              exit 1
-            }
-          done < "$RUNNER_TEMP/modules"
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          version: v2.20.7
-          args: check
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          version: v2.20.7
-          args: release --snapshot --clean
-      - name: Archives and checksums
-        shell: bash
-        working-directory: dist
-        run: |
-          cat ./*_checksums.txt
-          sha256sum --check --strict ./*_checksums.txt
-          count=0
-          for archive in ./*.tar.gz; do
-            echo "== $archive"
-            tar -tzvf "$archive"
-            diff <(printf '%s\n' LICENSE THIRD_PARTY_LICENSES mcp-repo-relay) \
-              <(tar -tzf "$archive" | LC_ALL=C sort)
-            count=$((count + 1))
-          done
-          test "$count" -eq 4
-      - name: Version and build settings of the binaries
-        shell: bash
-        working-directory: dist
-        run: |
-          for archive in ./*.tar.gz; do
-            out="$RUNNER_TEMP/$(basename "$archive" .tar.gz)"
-            mkdir "$out"
-            tar -xzf "$archive" -C "$out"
-            go version -m "$out/mcp-repo-relay"
-          done
-          got="$("$RUNNER_TEMP"/*_linux_amd64/mcp-repo-relay version)"
-          echo "$got"
-          test "$got" = "mcp-repo-relay v$(jq -r .version metadata.json)"
-      - name: Cask
-        run: |
-          cat dist/homebrew/Casks/mcp-repo-relay.rb
-          ruby -c dist/homebrew/Casks/mcp-repo-relay.rb
+      - run: scripts/release/check-licenses.sh
+      - run: scripts/release/install-goreleaser.sh
+      - run: goreleaser check
+      - run: goreleaser release --snapshot --clean
+      - run: scripts/release/check-dist.sh
