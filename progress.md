@@ -36,6 +36,13 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 3. 承認なら、M5 の完了の文書の PR（仕様の Status と §12、`docs/dev/results/m5.md`、`README.md` と `README.ja.md` の「まだ確かめていないこと」の該当の行）。merge は、ユーザーの確認。
 4. 振り返りのレポート（Claude Docs。`https://claude.ai/artifact/QCXM36ocEp3kovQtfDhxLF`）を、`v0.1.0` と文書の整備の後の状態に直す。
 
+### 人間向けの文書の、Codex のレビューへの対応（2026-12-25 に開始）
+
+- ユーザーが、人間向けの文書（README の 2 つ、`SECURITY.md`、`docs/` の直下、図）を、Codex の新しいセッションにレビューさせた。結論は REVISE FIRST、指摘は 30 件（must-fix 17、should-fix 11、nit 2）。多くは「実装より強い保証」「例外の書き落とし」。全文は `.git/orch-notes/DOCS-codex-1.md`。プロンプトは、オーケストレーターが案を出した（範囲 = 人間向けだけ、コードと照らす、決定済みのことは報告しない、出力の形を固定）。
+- ユーザーの指示: 「進める」（30 件をコードで確かめて、直しの PR へ）。
+- **進行中:** ワーカー R1（`docs-review-fixes`。依頼文 `DOCS-R1-codex-fixes.md`）。段 1 = 30 件の確かめと仕分け（`.orch-out/codex-1-triage.md`）で止まる。直しの方針 = 細部を足さず、言い切りを、実装が保証する範囲まで弱める。触るのは、人間向けの文書と図だけ。
+- **この後:** 仕分けを確かめて合図 → 直しの PR → merge は、ユーザーの確認 → Codex の 2 回目（範囲は「must-fix が閉じたか」と「直しで入った新しい誤り」だけ。プロンプトを用意して、ユーザーに渡す）。
+
 ### その後
 
 - slapex の移行の段 4 の観測（D108: `hub.log` の大きさ、idle の 30 分、起動し直しの上限）を受けて、ログの回し方、`idle_timeout` の既定、上限を決める。
