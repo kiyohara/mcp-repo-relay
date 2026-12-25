@@ -163,6 +163,36 @@ func TestRules(t *testing.T) {
 	}
 }
 
+// TestLinksIntoDev uses the real rules, so it also shows which documents they
+// cover.
+func TestLinksIntoDev(t *testing.T) {
+	res, err := check(os.DirFS("testdata/people"), rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range res.problems {
+		got = append(got, p.path+": "+lineOf(t, "testdata/people/"+p.path, p.line)+" => "+p.message)
+	}
+	want := []string{
+		`CHANGELOG.md: [a record](docs/dev/README.md) => link "docs/dev/README.md" into docs/dev in a document for people`,
+		`README.ja.md: [a record](docs/dev/README.md) => link "docs/dev/README.md" into docs/dev in a document for people`,
+		`README.md: - [a file](docs/dev/README.md) => link "docs/dev/README.md" into docs/dev in a document for people`,
+		`README.md: - [an anchor](docs/dev/README.md#records) => link "docs/dev/README.md#records" into docs/dev in a document for people`,
+		`README.md: - [the folder](docs/dev) => link "docs/dev" into docs/dev in a document for people`,
+		`README.md: - [the folder with a slash](docs/dev/) => link "docs/dev/" into docs/dev in a document for people`,
+		`README.md: - [from the root](/docs/dev/README.md) => link "/docs/dev/README.md" into docs/dev in a document for people`,
+		`README.md: - [another way](docs/../docs/dev/README.md) => link "docs/../docs/dev/README.md" into docs/dev in a document for people`,
+		`README.md: - <a href="docs/dev/README.md">HTML</a> => link "docs/dev/README.md" into docs/dev in a document for people`,
+		`README.md: [dev]: docs/dev/README.md => link "docs/dev/README.md" into docs/dev in a document for people`,
+		`SECURITY.md: [a record](docs/dev/README.md) => link "docs/dev/README.md" into docs/dev in a document for people`,
+		`docs/dev-tools.md: [a record](dev/README.md) => link "dev/README.md" into docs/dev in a document for people`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestRunFails(t *testing.T) {
 	readme := &fstest.MapFile{Data: []byte("# Title\n")}
 	for _, tt := range []struct {
@@ -177,6 +207,8 @@ func TestRunFails(t *testing.T) {
 		{"no documents", nil, fstest.MapFS{"go.mod": {}}, nil, "found no Markdown documents"},
 		{"pattern without a document", nil, fstest.MapFS{"go.mod": {}, "README.md": readme},
 			[]rule{{files: []string{"README.md", "docs/*.md"}}}, `pattern "docs/*.md" matches no document`},
+		{"exception without a document", nil, fstest.MapFS{"go.mod": {}, "README.md": readme},
+			[]rule{{files: []string{"README.md"}, except: []string{"docs/README.md"}}}, `pattern "docs/README.md" matches no document`},
 		{"bad pattern", nil, fstest.MapFS{"go.mod": {}, "README.md": readme},
 			[]rule{{files: []string{"[a"}}}, `pattern "[a"`},
 	} {

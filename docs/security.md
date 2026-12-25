@@ -101,7 +101,7 @@ hub は、Mac の中だけで開いた port（`127.0.0.1`）を通して、コ�
 
 ふつう、token は、要求のヘッダで渡します。このとき、upstream の環境変数に token はありません。
 
-環境変数でしか token を受け取れない server のために、`[inject.env]` があります。使うと、次のことが変わります。
+環境変数でしか token を受け取れない server のために、[`[inject.env]`](configuration.md#injectenv) があります。使うと、次のことが変わります。
 
 - Docker を操作できる人は、`docker inspect` で token を見られます。
 - upstream が、自分で token を持ちます。upstream の port に直接届いた要求にも、その token で答えることがあります。
@@ -112,11 +112,11 @@ hub は、Mac の中だけで開いた port（`127.0.0.1`）を通して、コ�
 
 hub が強制終了（`kill -9`）されると、upstream が残ることがあります。`[inject.env]` を使っていれば、残った upstream は token も持っています。
 
-mcp-repo-relay は、残ったものを自動では消しません。`mcp-repo-relay doctor` で確かめ、自分で片づけてください。手順は、[README](../README.md#security)（英語）にあります。
+mcp-repo-relay は、残ったものを自動では消しません。`mcp-repo-relay doctor` で確かめ、自分で片づけてください。手順は、[困ったときのページ](troubleshooting.md#upstream-のコンテナが残った)にあります。
 
 ### token がメモリに残る時間
 
-hub は、動いている間、token をメモリに持ち続けます。要求がない時間が 30 分（既定）続くと終わりますが、応答の途中の要求がある間は終わりません。30 分は、token を持つ時間の上限ではありません。
+hub は、動いている間、token をメモリに持ち続けます。要求がない時間が [30 分（既定）](configuration.md#時間の設定)続くと終わりますが、応答の途中の要求がある間は終わりません。30 分は、token を持つ時間の上限ではありません。
 
 すぐに捨てたいときは、`mcp-repo-relay stop` を使います。開いたままのセッションから次の要求が来ると、新しい hub が起動し、token を読み直します。
 
@@ -159,7 +159,7 @@ hub は、MCP host の側から、この絞り込みのヘッダを上書きさ�
 
 ## 配布しているバイナリ
 
-- **Apple の署名と公証はありません。** Homebrew で入れると、cask が、quarantine の属性（macOS が、ダウンロードしたものに付ける印）を外します。外さないと、macOS が実行を止めるためです。これは、macOS の守りを 1 つ避けることになります。避けたくなければ、[README](../README.md#install) の手順で、ソースからビルドしてください。
+- **Apple の署名と公証はありません。** Homebrew で入れると、cask が、quarantine の属性（macOS が、ダウンロードしたものに付ける印）を外します。外さないと、macOS が実行を止めるためです。これは、macOS の守りを 1 つ避けることになります。避けたくなければ、[README](../README.ja.md#インストール) の手順で、ソースからビルドしてください。
 - **公開した版は、後から差し替えられません。** GitHub の immutable releases を有効にしています。直すときは、新しい番号の版を出します。
 - **SHA-256 の一覧があります。** [release のページ](https://github.com/kiyohara/mcp-repo-relay/releases)の `checksums.txt` で終わるファイルです。
 - **GitHub の release の証明が付いています。** GitHub CLI で確かめられます。
@@ -180,4 +180,10 @@ SHA-256 と release の証明で分かるのは、公開したときのファイ
 - Homebrew で入れたバイナリで、本物の MCP server を動かすこと。
 - Intel の Mac での実行。
 
-ほかに確かめたことと、確かめていないことは、[README](../README.md#what-has-been-tested)（英語）にあります。
+ほかに確かめたことと、確かめていないことは、[README](../README.ja.md#確かめたこと) にあります。
+
+## 弱点を見つけたとき
+
+公開の issue には書かず、GitHub の「Report a vulnerability」（リポジトリの Security のタブ）から、非公開で知らせてください。
+
+書いてほしいことは、[SECURITY.md](../SECURITY.md)（英語）にあります。本物の token と `op://` の参照は、貼らないでください。

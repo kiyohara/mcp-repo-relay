@@ -18,7 +18,7 @@ mcp-repo-relay logs github
 
 relay のメッセージは、MCP host の側の、MCP server のログに出ます。見方は host によって違います。どの行も `mcp-repo-relay: ` で始まります。
 
-**ログを人に見せる前に:** ログには `op://` の参照が出ることがあります。token の値ではありませんが、保管庫と項目の名前が分かります。
+**ログを人に見せる前に:** ログには [`op://` の参照が出ることがあります](security.md#op-が失敗したときの表示)。token の値ではありませんが、vault と item の名前が分かります。
 
 ### 症状の一覧
 
@@ -99,7 +99,7 @@ hub は、image を自動では取ってきません。承認を求める前に�
 
 Codex が server を待つのは、既定で 10 秒です。承認している間に過ぎてしまいます。
 
-**すること:** `.codex/config.toml` の `startup_timeout_sec` を 150 にします。書き方は README の [Set up the MCP host](../README.md#set-up-the-mcp-host) にあります。
+**すること:** `.codex/config.toml` の `startup_timeout_sec` を 150 にします。書き方は README の [MCP host を設定する](../README.ja.md#mcp-host-を設定する) にあります。
 
 Codex があきらめても、hub は起動を続けます。90 秒以内に承認してから、server を起動し直せば、その hub につながります。ほかの host が先にあきらめたときも同じです。
 
@@ -189,7 +189,7 @@ hub が短い間に何度も終わっています。承認が出続けないよ�
 
 ### upstream のコンテナが残った
 
-hub が `kill -9` などで強制終了されると、コンテナが残ります。`ps` や `doctor` に `may be left` と出ます。自動では消しません。
+hub が `kill -9` などで強制終了されると、[コンテナが残ります](security.md#強制終了の後に残るコンテナ)。`ps` や `doctor` に `may be left` と出ます。自動では消しません。
 
 **すること:**
 
@@ -211,7 +211,9 @@ token の権限が足りないか、fine-grained の token ではできない操
 
 ## それでも分からないとき
 
-[issue](https://github.com/kiyohara/mcp-repo-relay/issues) を立ててください。次のことがあると、調べやすくなります。
+弱点（脆弱性）を見つけたときは、公開の issue に書かず、[SECURITY.md](../SECURITY.md)（英語）の方法で、非公開で知らせてください。
+
+それ以外は、[issue](https://github.com/kiyohara/mcp-repo-relay/issues) を立ててください。次のことがあると、調べやすくなります。
 
 - 何をしたら、どうなったか。表示されたメッセージ
 - `mcp-repo-relay version` と `mcp-repo-relay doctor` の出力

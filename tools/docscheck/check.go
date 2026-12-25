@@ -74,7 +74,7 @@ func check(root fs.FS, rules []rule) (*result, error) {
 		}
 	}
 	for _, r := range rules {
-		for _, pattern := range r.files {
+		for _, pattern := range slices.Concat(r.files, r.except) {
 			if !slices.ContainsFunc(documents, func(name string) bool {
 				ok, _ := matchPattern(pattern, name) // a bad pattern failed above
 				return ok

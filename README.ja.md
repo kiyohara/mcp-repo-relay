@@ -8,6 +8,10 @@ Claude Code、Codex、Cursor などの MCP host は、ふつう、セッショ�
 
 ## しくみ
 
+![2 つのリポジトリの構成。リポジトリごとに hub と upstream が 1 つずつあり、セッションごとに relay がある。リポジトリ A の 2 つのセッションは、1 つの hub を共有する](docs/images/overview.svg)
+
+*黒い線は MCP のメッセージ、青い線は token の通り道。*
+
 - **relay** は、MCP host がセッションごとに起動するものです。host からは、ふつうの stdio の MCP server に見えます。
 - **hub** は、裏で動き続けるプロセスです。リポジトリと server の定義の組ごとに 1 つあり、最初の relay が起動します。hub は、secret を読み、upstream を起動し、設定したヘッダ（`Authorization` など）を要求のたびに付けます。
 - **upstream** は、本物の MCP server です。Docker のコンテナか、ローカルのコマンドです。MCP を Streamable HTTP で話せる必要があります。stdio でしか話せない server は使えません。
@@ -121,6 +125,8 @@ startup_timeout_sec = 150
 - **server の定義の変更は、よく見てください。** どの image やコマンドが自分のマシンで動くかを、この定義が決めます。
 - **hub を強制終了（`kill -9`）すると、コンテナが動いたまま残ります。** 確かめるには、その hub が使った Docker（同じ `DOCKER_HOST` か context）で `doctor` を実行します。`doctor` がコンテナの名前を挙げて `it is the recorded container` と言ったら、同じ Docker で `docker rm -f <name>` を実行し、そのコンテナを消します。
 
+弱点を見つけたら、公開の issue には書かず、非公開で知らせてください。方法は [SECURITY.md](SECURITY.md)（英語）にあります。
+
 ## 更新
 
 `brew upgrade` の後に `mcp-repo-relay stop --all` を実行し、MCP host で server を起動し直してください。すでに動いている hub は、終わるまで古い版のままです。
@@ -128,8 +134,8 @@ startup_timeout_sec = 150
 ## 確かめたこと
 
 - 自動テストは、Linux と macOS（Apple silicon）で通っています。
-- Apple silicon の Mac 1 台で、本物の Docker Desktop、1Password、GitHub API を使って確かめました。GitHub のプリセットの 16 個の tool は、雛形に書いてある 2 つの操作を除いて、どれもテスト用のリポジトリに対して動きました。Claude Code、Codex、Cursor、`cursor-agent` を順に開き、1 つの hub を通して、1 回の承認で、PR、issue、CI の結果を読めました。これは最初の release の前に、ソースからビルドしたものです。[結果の記録](docs/dev/results/m4.md)があります。
-- `v0.1.0` を、Apple silicon の Mac 1 台に Homebrew で入れ、`mcp-repo-relay version` が動きました。[結果の記録](docs/dev/results/m5.md)があります。
+- Apple silicon の Mac 1 台で、本物の Docker Desktop、1Password、GitHub API を使って確かめました。GitHub のプリセットの 16 個の tool は、雛形に書いてある 2 つの操作を除いて、どれもテスト用のリポジトリに対して動きました。Claude Code、Codex、Cursor、`cursor-agent` を順に開き、1 つの hub を通して、1 回の承認で、PR、issue、CI の結果を読めました。これは最初の release の前に、ソースからビルドしたものです。
+- `v0.1.0` を、Apple silicon の Mac 1 台に Homebrew で入れ、`mcp-repo-relay version` が動きました。
 - まだ確かめていないこと:
   - Homebrew で入れたバイナリを、MCP host と本物の server で使うこと
   - Homebrew での更新
