@@ -433,7 +433,7 @@ func (p *parser) html(n int, s string) {
 	p.tags(n, s, spans)
 	for _, m := range htmlHeading.FindAllSubmatch(visible, -1) {
 		content := html.UnescapeString(anyTag.ReplaceAllString(string(m[1]), ""))
-		p.doc.headings = append(p.doc.headings, heading{text: strings.ReplaceAll(content, "\n", " "), html: true})
+		p.doc.headings = append(p.doc.headings, heading{text: content, html: true})
 	}
 	p.doc.texts = append(p.doc.texts, text{n, string(visible)})
 }

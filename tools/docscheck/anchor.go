@@ -10,14 +10,12 @@ import (
 
 // GitHub names the anchor of a heading after its rendered text: lower case,
 // only word characters, "-" and spaces kept, and each space turned into "-".
-// A heading with the same name as earlier ones gets "-1", "-2" and so on.
+// A name that an earlier heading has gets "-1", "-2" and so on, until it is new.
 //
-// GitHub does not document this in full. The rule here is the one of the table
-// of contents filter that GitHub published (github.com/gjtorikian/html-pipeline,
-// PUNCTUATION_REGEXP = /[^\p{Word}\- ]/u), and it was compared with the
-// anchors in the HTML that GitHub renders; see testdata/github/headings.md.
+// The rule was taken from, and compared with, the anchors in the HTML that
+// GitHub renders; see testdata/github/headings.md.
 
-// wordTables is \p{Word} of Ruby's regular expressions.
+// wordTables are the word characters.
 var wordTables = []*unicode.RangeTable{
 	unicode.Letter, unicode.Mark, unicode.Nd, unicode.Nl, unicode.Pc, unicode.Other_Alphabetic,
 }
@@ -36,19 +34,23 @@ func slug(text string) string {
 
 // headingAnchors returns the names of the headings, in order.
 func (d *document) headingAnchors() []string {
-	seen := map[string]int{}
+	last := map[string]int{} // the names in use, with the last number each one gave
 	var names []string
 	for _, h := range d.headings {
 		text := h.text
 		if !h.html {
 			text = plainText(text, d.definitions)
 		}
-		name := slug(strings.TrimSpace(text))
-		n := seen[name]
-		seen[name]++
-		if n > 0 {
-			name += "-" + strconv.Itoa(n)
+		base := slug(strings.TrimSpace(text))
+		name := base
+		for {
+			if _, used := last[name]; !used {
+				break
+			}
+			last[base]++
+			name = base + "-" + strconv.Itoa(last[base])
 		}
+		last[name] = 0
 		names = append(names, name)
 	}
 	return names
@@ -116,9 +118,11 @@ func plainText(s string, definitions map[string]bool) string {
 		case drop[i]:
 		case literal[i]:
 			flush()
-			out.WriteByte(s[i])
-		case s[i] == '\n':
-			run.WriteByte(' ')
+			if s[i] == '\n' { // a line break in a code span is a space
+				out.WriteByte(' ')
+			} else {
+				out.WriteByte(s[i])
+			}
 		default:
 			run.WriteByte(s[i])
 		}

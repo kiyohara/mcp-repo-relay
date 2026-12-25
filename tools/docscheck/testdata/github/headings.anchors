@@ -3,7 +3,7 @@ foo_bar-a_b-em-bold-strong-gone
 51-値の-op-と-name-1行2つ目--終わり
 same
 same-1
-same-1
+same-1-1
 same-2
 link-and--and-ref-and-nosuch
 àé-ⅳ--x-ⓐ-がガ-ａｂ
@@ -15,7 +15,7 @@ snake_case-and-two-words-and-日本_語_の
 closed
 
 -1
-setext-with-two-lines
+setext-withtwo-lines
 setext-two
 in-an-item
 in-a-quote
@@ -24,4 +24,10 @@ deep
 html-heading
 in-details
 with-a-name
+pre-1
+pre
+pre-2
+pre-3
+htmlin-two-lines
+setext-with-code
 last

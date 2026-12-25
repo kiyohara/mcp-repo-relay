@@ -106,4 +106,19 @@ text goes on
 
 [here]: headings.md
 
+## Pre-1
+
+## Pre
+
+## Pre
+
+## Pre
+
+<h3>HTML
+in two lines</h3>
+
+Setext `with
+code`
+---
+
 ## Last
