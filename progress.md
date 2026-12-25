@@ -51,7 +51,8 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 - **ユーザーの決定（2026-12-25）:** 名前は、private の 2 つを全部から消し、slapex と、もう 1 つの public のリポジトリは、動機（背景）と移行の節からだけ消す（slapex は、S3 の記録、スクリプト、M5 の完了条件に残す）。日英の両方は、使い方（README）だけ。記録は、AI 向けの置き場に移して分割し、文は変えない。「README §N」は、呼び名を変えて一括で置き換える（節の番号はそのまま）。追加の提案 4 つを採用（リンクと決まりの自動確認を check と CI に、`progress.md` の縮小、「設計の要点と理由」の読み物、PR #4 の本文の直し）。
 - **計画と目標の構成:** `.git/orch-notes/DOCS-plan.md`。人間向け = `README.md`、`README.ja.md`（日本語の使い方に作り直す）、`docs/` の直下の数本（architecture、configuration、security、troubleshooting、design-notes）。AI と開発者向け = `docs/dev/`（仕様 = いまの `README.ja.md` の §1〜§17 を節ごとに、設計メモ、調査、結果、手順）。
 - **済んだこと:** PR #4 の本文から、private のリポジトリの名前を消した（GitHub 上の文章。2026-12-25）。この `progress.md` の §7 からも消した。
-- **進行中（2026-12-25）:** ワーカー 3 人。N = 名前の削除（`docs-remove-repo-names`）、C = 文書の検査の道具（`docs-check`。CI の workflow の変更を含む）、F = 図の見本（`docs-architecture`。段 1 で止まり、ユーザーがテイストを確かめる）。依頼文は `.git/orch-notes/briefs/DOCS-*.md`。
+- **PR #112（`docs-remove-repo-names`）を merge した（2026-12-25。merge commit `d5bab46`。先頭 `bebbd8b`。ユーザーの確認済み。main の CI = success、run 51726260854）。** 文書 5 ファイル、27 行。private の 2 つの名前と、branch の名前、commit の番号は、main の全ファイルで 0（grep）。仕様の §1.1 の表は A〜D、§13 の順は「第2世代の2つ → 第1世代の2つ」。slapex は、§1 と §13 のほかに残した（S3、M5 の完了条件、release、D の判断、§15 の参照先）。図の見本は、ユーザーが確かめた（テイストはこの方向。ラベルは英語で 1 組。色は青 1 つ。図は 5 枚）。
+- **進行中（2026-12-25）:** ワーカー 2 人（N は済み）。C = 文書の検査の道具（`docs-check`。CI の workflow の変更を含む）、F = 図の見本（`docs-architecture`。段 1 で止まり、ユーザーがテイストを確かめる）。依頼文は `.git/orch-notes/briefs/DOCS-*.md`。
 - **この後:** N と C の merge（ユーザーの確認）→ S = 仕様と記録を `docs/dev/` へ移して分割、呼び名の置き換え、`README.ja.md` を日本語の使い方に → H = 人間向けの残りの文書 → `CLAUDE.md` と `relay-worker.md` の文面（ユーザーの承認）、`progress.md` の縮小（過去の経緯は `docs/dev/history/` へ）。
 
 ### いまの状態（2026-12-24）: `v0.1.0` を release し、Homebrew で導入できた。M5 の完了は、slapex の #312 の段 1 を待っている
