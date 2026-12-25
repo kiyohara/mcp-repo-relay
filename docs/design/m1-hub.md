@@ -708,7 +708,7 @@ GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
 | 終了コードが 0 でない（拒否、時間切れ、参照なし、lock のどれも） | `Failed`（`ExitCode` と `Detail`） | `Resolve` | Secrets |
 | 終了コード 0 で、stdout が空か上限超え | `InvalidValue` | `Resolve` | Secrets |
 
-- `Detail` は stderr の最後の1行を、制御文字を空白に置き換えて 300 文字に切ったもの。表示専用。テストは `Kind` と `ExitCode == 1` を見て、`Detail` は `opmock.Msg*` を含むことだけを確かめる（モックの使い方の誤りは終了コード 64 なので、ここで見つかる）。bizdate のトラブルシュート表との突き合わせは、このリポジトリからは読めないので M4 に残す。
+- `Detail` は stderr の最後の1行を、制御文字を空白に置き換えて 300 文字に切ったもの。表示専用。テストは `Kind` と `ExitCode == 1` を見て、`Detail` は `opmock.Msg*` を含むことだけを確かめる（モックの使い方の誤りは終了コード 64 なので、ここで見つかる）。同じ wrapper を使う別のリポジトリのトラブルシュート表との突き合わせは、このリポジトリからは読めないので M4 に残す。
 - **`Detail` は `Error()` に入らない**（§9.2 の「子の出力をエラーの文言に入れない」のとおり。`Detail` は伏せられない）。そのため、**`hub.Run`（G）は、`errors.As` で `*secret.Error` を取り出し、`Kind == KindFailed` なら、error のレベルで1行出す**（属性は、secret の名前、終了コード、`Detail`。名前は G に任せる。`Ref` は別の属性にしない。§4.2）。そのあと `PhaseSecrets` で返す。この行は、下の `ctx` の確認の後に出す（止められた結果の失敗では出さない。PR #17）。CLI の既定のレベル（§7）で利用者に見える（PR #10）。**`Detail` に形の正しい `op://` の参照が出うることは受け入れる**（D39。オーケストレーターの判断、2026-11-30。PR #17 のレビュー）: op のモックの not found の文言も、本物の `op` の文言（`docs/manual-test.md` の #7）も参照を引用する。参照は secret ではなく、`Error()` も同じ参照を出す。`Detail` を作るのは `OpProvider` の `KindFailed` だけで、`op` は `Check` を通った参照でしか起動しないので、`env:` の名前や値、貼り間違えた token が `Detail` に入る経路はない。`Detail` は `op` の出力で伏せられない（失敗したときには値が分からない）が、表示専用の値として、この1行にだけ出す（§9.2）。
 - **`Kind` は、`op` が終わった時点の結果で決まる。** `ctx` が終わる前に `op` が終わっていれば、`ctx` がその後に取り消されても `KindFailed` などになる。そのため、`hub.Run` は、`PhaseSecrets` に振る前に `Run` の `ctx`（`SecretTimeout` を付ける前のもの）を先に見て、終わっていれば取り消しとして扱う（表の「nil で戻る」。PR #10）。
 

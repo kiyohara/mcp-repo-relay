@@ -98,7 +98,7 @@ op のモック（[test-doubles.md](test-doubles.md) の §1）は、本物の `
 | 11 | 承認待ちの間に kill | `op read "$REF" >"$OC/out" 2>"$OC/err" &` を打ち、続けて `kidnote op`（自分が起動した子の PID、実行ファイル、開始の時刻を控える。`noted: ...` が出なければ、もう一度打つ。それでも出なければ、signal を送らない）。ダイアログが出ている間に `kidsig TERM`、続けて `wait "$KP"; echo "exit=$?"`。別の回で、`kidsig KILL` で同じことをする。**`kidsig` は、控えた子が、まだ同じ子で動いているときだけ送る。`not sent: ...` なら、signal を送らずに、出た行を書き留める**（`pkill op` などの、名前で選ぶ形を使わない。1Password のほかの `op` を止めうる） | モックはシグナルで終わる（終了コードではなく、シグナルによる終了）。本物では、ダイアログが残るか、次の `op read` に影響するかも記録する | 行わない（2026-12-22） |
 | 12 | 複数の参照を続けて読む | 別々の参照（`$REF` と `$REF2`）で `op read` を2回続けて実行する。同じシェルから: `op read "$REF" >/dev/null; op read "$REF2" >/dev/null`。次に、別々のプロセスから: `REF="$REF" sh -c 'op read "$REF" >/dev/null; echo "exit=$?"'` と `REF2="$REF2" sh -c 'op read "$REF2" >/dev/null; echo "exit=$?"'` | モックは何も想定していない。承認が何回求められるかを記録する。hub は `op read` を参照ごとに呼ぶ（README §10 の D23）。これは `op inject` に切り替える条件の確認で（README §5.3）、承認が複数回求められたら、`op inject` で一括して解決する形に切り替える | 行わない（2026-12-22） |
 
-5、6、9 は、先に bizdate の README のトラブルシュート表（README §11-4 と §15 が参照先に挙げている）と突き合わせる。
+5、6、9 は、先に、同じ wrapper を使う別のリポジトリの README のトラブルシュート表（README §11-4 と §15 が参照先に挙げている）と突き合わせる。
 
 ### モックでは再現できないこと（README §11-4）
 
