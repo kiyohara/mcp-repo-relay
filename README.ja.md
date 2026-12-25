@@ -57,20 +57,20 @@ GitHub の collaboration 操作（PR / issue / review comment / CI の read）�
 
 | repo | 世代 | 作成 | 最終更新 | CI read tool | config の置き場 |
 |---|---|---|---|---|---|
-| asahimaru | 1 | 2026-05-19（元祖） | 2026-06-03 | なし | `.agents/mcp/github-op-integrated/github.env` |
-| seeos | 1 | 2026-05-19（asahimaru からコピー） | 2026-06-03 | なし | 同上 |
-| slapex | 2 | 2026-06-02 | 2026-09-24 | あり | `.config/github-op-integrated.conf` |
-| bizdate | 2 | 2026-09-06（slapex からコピー） | 2026-09-13 | あり | 同上 |
+| A | 1 | 2026-05-19（元祖） | 2026-06-03 | なし | `.agents/mcp/github-op-integrated/github.env` |
+| B | 1 | 2026-05-19（A からコピー） | 2026-06-03 | なし | 同上 |
+| C | 2 | 2026-06-02 | 2026-09-24 | あり | `.config/github-op-integrated.conf` |
+| D | 2 | 2026-09-06（C からコピー） | 2026-09-13 | あり | 同上 |
 
-- wrapper script は、asahimaru と seeos、slapex と bizdate がそれぞれバイト単位で同一。
-- 最も新しく充実しているのは slapex。README に tool allowlist の方針、Docker image tag の固定、remote MCP との関係、cloud session の注記がある。
-- slapex にない個別の改善が2つある。
-  - **bizdate:** README のトラブルシュート表。1Password の承認 timeout の読み分けが詳しく、`Contents: write` を付与しない理由も書かれている。
-  - **asahimaru（未マージの `support-antigravity` branch）:** GUI host や非対話環境で `op` / `docker` が PATH から見つからない問題への対策として、wrapper で `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` を補う修正。
+- wrapper script は、A と B、C と D がそれぞれバイト単位で同一。
+- 最も新しく充実しているのは C。README に tool allowlist の方針、Docker image tag の固定、remote MCP との関係、cloud session の注記がある。
+- C にない個別の改善が2つある。
+  - **D:** README のトラブルシュート表。1Password の承認 timeout の読み分けが詳しく、`Contents: write` を付与しない理由も書かれている。
+  - **A（未マージの branch）:** GUI host や非対話環境で `op` / `docker` が PATH から見つからない問題への対策として、wrapper で `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"` を補う修正。
 
 ### 1.2 第2世代で入った「実装と config の分離」
 
-slapex の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決めている。
+C の decision log `0023-project-mcp-config.md`（2026-06-04）で次を決めている。
 
 - `.cursor/mcp.json`、repo root の `.mcp.json`、`.codex/config.toml` は、secret を含まない project MCP 設定として git 管理する。
 - secret reference（`op://...`）と allowlist は、project root の `.config/<server-name>.conf` に置く（gitignore）。template は `.conf.example` としてコミットする。
@@ -230,7 +230,7 @@ args = ["github"]
 
 - Cursor の `type: "stdio"` は、Cursor のドキュメントが stdio の server に必須としているので、書いておく（2026-12-06 の host の確認では、Cursor（IDE）3.33.23 と cursor-agent 2026.12.04-3564be9 は、`type` がなくても起動した。手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の §6）。
 - 絶対パスを書かない。`mcp-repo-relay` は PATH から解決する（Homebrew で入れると、Homebrew の bin に link される。ソースから作ったときは、`scripts/build-darwin.sh` が作る `bin/mcp-repo-relay` を、host の PATH から見つかる場所に置く必要がある）。
-- GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（asahimaru の改善を取り込む。M3 で入った。PR #73。自動テストで確かめた。本物の GUI の host で補完が効くところは、まだ測っていない。M4 で試した Cursor は、`docker` と `op` の見つかる PATH を渡したので、補完が要らなかった。D112）。**補うフォルダは PATH の末尾に足す。** すでに PATH にあるものを優先し、既存の要素より前には置かない（D20）。
+- GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（あるリポジトリで試した改善を取り込む。M3 で入った。PR #73。自動テストで確かめた。本物の GUI の host で補完が効くところは、まだ測っていない。M4 で試した Cursor は、`docker` と `op` の見つかる PATH を渡したので、補完が要らなかった。D112）。**補うフォルダは PATH の末尾に足す。** すでに PATH にあるものを優先し、既存の要素より前には置かない（D20）。
   - 足す順番は `/opt/homebrew/bin`、`/usr/local/bin`。すでに PATH にあるフォルダは足さない（重複させない。綴りが完全に同じものを同じとみなす）。PATH がない環境で、足すフォルダもないときは、PATH はないまま。
   - 補うのは、cli の入口（relay、hub、運用コマンド）で1回だけ組み立てる環境の PATH。その環境で `op`、`docker`、`git`、`exec` 方式の upstream を探し、子に渡す。自分のプロセスの環境（`os.Setenv`）は書き換えず、利用者のシェルや host の環境も変えない。relay が補った環境を hub に渡すので、relay が起動した hub の補完は何も足さない。hub は、足したときだけ、ログに `added directories at the end of PATH` の1行を出す（欄は `added`）。relay は行を出さない（D92）。
   - 補うフォルダは、`internal/cli` の unexported な変数 `completeDirs` で、テストが差し替える（§14.1）。op のモックを置かないテスト（`op` が見つからない場合の確認など）が、Mac で本物の `op` に届かないようにするため。
@@ -462,7 +462,7 @@ hub が kill -9 されたときは、lock は kernel が放し（upstream も cl
 | config のキーの名前 | キーの名前（`=` の左。`[secrets]`、`[inject.headers]`、`[inject.env]` の名前、未知のキー）は secret として扱わない。エラーやログに出る。docker では、`[inject.env]` の名前が `docker run -e NAME` のコマンドライン引数に出る。キーの名前に token を書かない |
 | config に直接書いた token | token は `[secrets]` の参照（`op://` か `env:`）で渡す。`[inject.headers]` や `[inject.env]` の値、`args` に token を直接書くのは誤った使い方。config の検証は、ほかの文字列と区別できないので通す。hub 自身は、token を書きうる値（`[inject.headers]` と `[inject.env]` の値、`args`。展開した後も）をログやエラーに出さない（`image`、`command`、`path` などは出る）が、upstream の子プロセスの出力を伏せる仕組みが知っているのは、解決した secret の値だけなので、upstream が直接書かれた token を出力すると、そのままログに残る |
 | config の改ざん | `.toml` は repo 内にある。upstream の `image` や `command` を書き換えられると任意コードが実行されるので、`.toml.example` の変更はレビュー対象とする（現状の wrapper と同じ前提） |
-| 権限の最小化 | GitHub 用プリセットでは fine-grained PAT（対象 repo を限定、Contents は Read まで（D103）、`Contents: write` と `Actions: write` は付与しない）を推奨する。この権限で通らない操作は §14.4。bizdate と slapex の README の記述を引き継ぐ |
+| 権限の最小化 | GitHub 用プリセットでは fine-grained PAT（対象 repo を限定、Contents は Read まで（D103）、`Contents: write` と `Actions: write` は付与しない）を推奨する。この権限で通らない操作は §14.4。slapex と、同じ wrapper を使う別のリポジトリの README の記述を引き継ぐ |
 
 ## 8. CLI 案
 
@@ -615,7 +615,7 @@ mcp-repo-relay version
 | D17 | gitignore 対象の local 設定（`.claude/settings.local.json` など）は、`.worktreeinclude` に列挙し、`scripts/worktree-setup.sh` で main worktree から worktree へコピーする | 作業ごとに git worktree を切るので、local 設定（追加フォルダ、ほかのリポジトリへの書き込み禁止）が worktree に引き継がれない。slapex の decision log 0051 と同じ方式で、コピーする対象を allowlist で明示する。raw secret を含むファイルは載せない |
 | D18 | 通常の `scripts/dev-doctor.sh` は本物の `op` を実行しない。PATH にあるかどうかだけを見る。`op` のバージョンの確認（`op --version`）は `--e2e` を付けたときだけ行い、`--e2e` の実行にはユーザーの確認が要る。「本物の `op` を呼ぶ操作は必ずユーザーに確認する」という規則に、例外は作らない（2026-11-27） | `op --version` は sign-in も承認ダイアログも伴わないが、例外を認めると規則の線引きが曖昧になる。doctor はセッションの開始時に毎回実行するものなので、確認なしで実行できる内容に留める。PR #3 のレビューで、規則と手順の食い違いとして指摘された |
 | D19 | E2E 用 PAT は 1Password だけに置き、E2E は本物の `op` で読む。raw の値を、環境変数、ファイル、コマンドライン引数に置かない。op のモックの fixture にも渡さない（2026-11-27）。ハーネスが本物の `op` をどう呼ぶかの細部は M4 で決める（§11-9）。注（2026-12-24）: 決まった（門は D114、参照の置き場所は D115） | op のモックの fixture はファイルか環境変数なので、PAT を渡すと raw の値を置くことになる。本物の `op` で読めば、E2E は本番と同じ経路（1Password → hub → upstream）を通る。値の置き場所を1つに絞ると、漏れる経路も減る |
-| D20 | relay と hub が PATH に補うフォルダ（`/opt/homebrew/bin`、`/usr/local/bin`）は、PATH の**末尾**に足す。既存の要素より前には置かない（§5.1）。足す順番は `/opt/homebrew/bin`、`/usr/local/bin` で、すでに PATH にあるフォルダは足さない。補うのは relay と hub 自身のプロセスの PATH で、利用者の環境は変えない。補うフォルダは、テストで差し替えられる形で実装する（実装の形は M3 で決める）。あわせて、テストは `op` を名前で実行する前に、解決先が op のモックであること（モックを置かないテストでは、解決先が何もないこと）を確かめる（§14.1）（2026-11-27） | 利用者の PATH を尊重する。利用者が PATH の前のほうに置いた `op` や `docker` を、補ったフォルダのものが押しのけない。もう1つは、テストの事故を防ぐため。開発機の Mac には本物の `op` が `/opt/homebrew/bin` にあり、先頭に補うと、PATH の先頭に置いた op のモックより先に本物が見つかって、承認ダイアログが開く。コンテナと CI には本物の `op` がないので、この誤りは Mac でしか表に出ない。asahimaru の修正は先頭に足していたが、目的（GUI 経由の狭い PATH で `op` と `docker` を見つける）は末尾でも満たせる。PR #4 のレビューで指摘された。末尾に足すだけでは守れない場合が1つある: op のモックを PATH に置かないテスト（`op` が見つからない場合の確認など）は、補ったフォルダの本物の `op` に届く。そのため、補うフォルダをテストで差し替えられる形にする。引き換えに、GUI 経由の狭い PATH では、`/usr/bin` にもあるコマンド（`git` など）は system のものが先に見つかり、ターミナルから起動したときと解決先が変わりうる（§5.1）（M3 で決まった実装の形は D92。§5.1、§14.1） |
+| D20 | relay と hub が PATH に補うフォルダ（`/opt/homebrew/bin`、`/usr/local/bin`）は、PATH の**末尾**に足す。既存の要素より前には置かない（§5.1）。足す順番は `/opt/homebrew/bin`、`/usr/local/bin` で、すでに PATH にあるフォルダは足さない。補うのは relay と hub 自身のプロセスの PATH で、利用者の環境は変えない。補うフォルダは、テストで差し替えられる形で実装する（実装の形は M3 で決める）。あわせて、テストは `op` を名前で実行する前に、解決先が op のモックであること（モックを置かないテストでは、解決先が何もないこと）を確かめる（§14.1）（2026-11-27） | 利用者の PATH を尊重する。利用者が PATH の前のほうに置いた `op` や `docker` を、補ったフォルダのものが押しのけない。もう1つは、テストの事故を防ぐため。開発機の Mac には本物の `op` が `/opt/homebrew/bin` にあり、先頭に補うと、PATH の先頭に置いた op のモックより先に本物が見つかって、承認ダイアログが開く。コンテナと CI には本物の `op` がないので、この誤りは Mac でしか表に出ない。あるリポジトリで試した修正は先頭に足していたが、目的（GUI 経由の狭い PATH で `op` と `docker` を見つける）は末尾でも満たせる。PR #4 のレビューで指摘された。末尾に足すだけでは守れない場合が1つある: op のモックを PATH に置かないテスト（`op` が見つからない場合の確認など）は、補ったフォルダの本物の `op` に届く。そのため、補うフォルダをテストで差し替えられる形にする。引き換えに、GUI 経由の狭い PATH では、`/usr/bin` にもあるコマンド（`git` など）は system のものが先に見つかり、ターミナルから起動したときと解決先が変わりうる（§5.1）（M3 で決まった実装の形は D92。§5.1、§14.1） |
 | D21 | hub は、socket で受けるパスを `/mcp` と `/_relay/health` に限り、転送先のパスを config の `path` に固定する。クライアントのヘッダは、`Content-Type`、`Accept`、`Last-Event-ID`、`Mcp-` で始まるものだけを通す。「中継は中身を解釈しない」（§15）は、JSON-RPC の本文についての原則として残す（2026-11-27） | github-mcp-server は、URL のパスでも toolset を選べる。`X-MCP-Tools: issue_read` を付けていても、`/x/all` は 94 tool（`merge_pull_request` を含む）を返した（PR #6 のレビューでの実測）。任意のパスやヘッダを通すと、§5.2 の「絞り込みは `[inject.headers]` だけで行う」が成り立たない。ヘッダを許可したものだけにすると、upstream ごとの危ないヘッダを hub が知らずに済む。§5.2 の方針から導かれるので、既存の判断の変更ではない。採らなかった案: すべて通し、危ないものだけ落とす（実装の後の正確な範囲は D69 と §15）（M3 で `/_relay/stop` を足した。POST だけで、state dir と socket の結びついた hub だけが受け、本文の key が合えば signal と同じ手順で止まり始める。upstream に渡さず、ヘッダを注入しない。socket に届く同じユーザーのプロセスなら誰でも止められる。D77、§4.2。ヘッダの決まりは変えていない。補い: key が合えば 202 を返すが、止まり始めるのは、hub の終わりがまだ決まっていないときだけ。すでに止まる途中などのときは、202 だけを返す） |
 | D22 | M1 に、前景で動く最小の `hub` サブコマンド（`mcp-repo-relay hub --config <file> --socket <path> [--name <n>]`。§8）と、SIGINT と SIGTERM での停止を入れる。引数は内部用で、M2 で変わりうる（2026-11-27）。M2 で、relay が渡すフラグ（`--key`、`--lock-fd`、`--config-stdin`、`--config-sha256`）が入った（PR #49。§8） | 手で動かして確かめられ、M4 の準備にもなる。M3 の「シグナル処理」のうち、停止のきっかけをつなぐ部分だけを前に出す。採らなかった案: hub の組み立て（`hub.Run`）だけを作る |
 | D23 | secret は、`op read` を参照ごとに呼んで解決する。M4 の確認で、続けて読むと承認が複数回求められると分かったら、`op inject` で一括して解決する形に切り替える（§5.3）（2026-11-27）。注（2026-12-24）: M4 では、続けて読む確認を行わなかった（D100）。材料がないので、切り替えるかは未決のまま | 失敗した呼び出しが失敗した参照なので、`op` の文言を読まずに特定できる。stdout が値そのもので、出力から値を切り出す工夫が要らない。op のモックが対応済み。切り替えで変わるのは `op` provider の中とモックだけ（provider は参照をまとめて受ける）。GitHub のプリセットは secret が1つなので、どちらでも差が出ない。採らなかった案: 最初から `op inject` |
@@ -761,7 +761,7 @@ D54〜D73 は、M2 の設計（2026-12-05）で決めた判断で、実装は M2
 4. **`op` を非対話の detach プロセスから起動したときの挙動**
    - hub が `op` を呼ぶ形は、`op read` を参照ごとに呼ぶ形に決まった（D23。§5.3）。
    - TTY がない hub から `op read` を呼んだとき、1Password デスクトップアプリ連携の承認ダイアログが正しく出るか。本物の 1Password で確かめる（M4）。M2 で、relay が hub を切り離して（`setsid`。制御端末なし）起動するようになった（PR #52）ので、[docs/manual-test.md](docs/manual-test.md) の #13、#16 は、relay が起動した hub で確かめる。**確かめた（2026-12-23。#13）:** relay が切り離して起動した hub からの `op read` で、承認のダイアログが出て、承認すると先へ進んだ（[docs/results/m4.md](docs/results/m4.md) の §6.4）。#16（承認を待つ間の `op` の状態を `ps` で見る）は行っていない。
-   - 承認待ちの遅延、拒否、timeout、存在しない参照に対する hub のエラー処理は、op のモックで自動テストする（§14.3）。メッセージの読み分けは bizdate README のトラブルシュート表を参照。
+   - 承認待ちの遅延、拒否、timeout、存在しない参照に対する hub のエラー処理は、op のモックで自動テストする（§14.3）。メッセージの読み分けは、同じ wrapper を使う別のリポジトリの README のトラブルシュート表を参照。
 5. **idle の判定基準** — **方針は決まった（M0 の調査）。** M3 で入った（PR #75。D84、D94）
    - Streamable HTTP はリクエストごとの接続で、github-mcp-server は stateless（`Mcp-Session-Id` を発行しない）なので、接続数やセッション数では判定できない。最後にリクエストを受けた時刻と、応答中のリクエスト（開いている SSE ストリーム）の数で判定する（§6.3）。
 6. **socket パスの長さと配置**（§6.1）。M2 で決めた（D72。設計メモ [docs/design/m2-relay.md](docs/design/m2-relay.md) §4.4）。代わりの置き場所の名前は D75。M2 で入った（PR #44、#52、#54）。
@@ -944,17 +944,17 @@ M4 までに出た候補のうち、M5 の条件にしないもの（2026-12-24�
 
 ## 13. 既存リポジトリからの移行
 
-M4 と M5 の後、slapex → bizdate → asahimaru → seeos の順で進める。ただし、slapex の最初の host 1つは、M5 の完了条件を兼ねる（§12 の M5。D130）。配布の後、M5 を閉じる前に行う。
+M4 と M5 の後、第2世代の2つ → 第1世代の2つの順で進める。ただし、最初の1つの、最初の host 1つは、M5 の完了条件を兼ねる（§12 の M5。D130）。配布の後、M5 を閉じる前に行う。
 
 1. `mcp-repo-relay init github` で `.config/mcp-repo-relay/github.toml.example` を生成し、既存の `.config/github-op-integrated.conf`（または `github.env`）の `op://` reference を移す。
 2. `.mcp.json`、`.codex/config.toml`、`.cursor/mcp.json` の command を `mcp-repo-relay` + `["github"]` に差し替える。server 名を `github-op-integrated` のまま維持するかどうかは、guideline の記述と合わせて決める。
 3. `.agents/mcp/github-op-integrated/` を削除し、README の固有の記述（guideline へのリンクなど）は各リポジトリの `doc/guidelines/` 側へ移す。
 4. `agent-configuration-management.md` の「MCP server 共通資材管理」と、decision log（0023 の後継）を更新する。
-5. 第1世代（asahimaru、seeos）は CI read tool を持っていなかったので、allowlist の差分を確認してから移行する。
+5. 第1世代の2つは CI read tool を持っていなかったので、allowlist の差分を確認してから移行する。
 
-**slapex の移行のときに確かめること（M4 から送ったもの。2026-12-23）:**
+**最初の1つの移行のときに確かめること（M4 から送ったもの。2026-12-23）:**
 
-- slapex 自身のリポジトリに、slapex の PAT で、relay ごしに届くこと（PR、issue、CI の read と、ふだん使う write）。M4 で確かめるのは、E2E リポジトリと E2E 用の PAT での read まで（D106）。
+- 移行するリポジトリ自身に、そのリポジトリの PAT で、relay ごしに届くこと（PR、issue、CI の read と、ふだん使う write）。M4 で確かめるのは、E2E リポジトリと E2E 用の PAT での read まで（D106）。
 - 最初の数日の、ふだんの利用のデータ（D108）: `hub.log` の量（`doctor` の `hub.log is <size>`。[docs/manual-test.md](docs/manual-test.md) の #60）から、回転を入れるか、入れるならどの形かを決める（D78）。`idle_timeout` の既定（30 分）が使い方に合うか。起動し直しの上限（10 分に 3 回。D64。手順書の #51）が合うか。集めるときに、このために relay や `op` を動かさない。
 
 ## 14. 開発・配布
@@ -1068,7 +1068,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 - E2E の対象はテスト専用リポジトリ **`kiyohara/mcp-repo-relay-e2e`**（private。2026-11-27 作成）。本体とはコードを共有しない独立したリポジトリで、fork ではない（D11）。
 - PAT は fine-grained で、Repository access をこのリポジトリだけに絞る。権限は本番で推奨する組み合わせと同じにする。ローカルの E2E は PAT をそのまま GitHub に送るので、E2E が通ることが、推奨権限で足りることの確認になる（cloud では proxy が token を差し替えるため、これが成り立たなかった。§11-8）。
   - Metadata: Read（必須）、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read、Contents: Read
-  - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4 で確認し、本番の推奨権限と README に反映する。slapex や bizdate の README にある「Checks: read」の記述も同じ理由で不正確。→ 確かめた（2026-12-23。下の箇条）。
+  - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4 で確認し、本番の推奨権限と README に反映する。slapex や、同じ wrapper を使う別のリポジトリの README にある「Checks: read」の記述も同じ理由で不正確。→ 確かめた（2026-12-23。下の箇条）。
   - **この権限で通らない操作（2026-12-23 の E2E。[docs/results/m4.md](docs/results/m4.md) の §6.3）。** allowlist の 16 tool は、どれも通る。通らなかったのは、次の2つだけ:
     - `pull_request_read` の `get_check_runs`: 403（Checks を付与できないため）。CI の結果は、`get_status`（Commit statuses: Read）と、`actions_list`、`actions_get`、`get_job_logs`（Actions: Read）で読める。
     - `update_pull_request` で PR を **draft にする** 変更: GraphQL の権限の断り（Pull requests: Read and write があっても）。逆の向き（draft でなくする）は、確かめていない。
@@ -1108,8 +1108,8 @@ E2E の運用ルール:
 - **参考にするもの:**
   - slapex `.agents/mcp/github-op-integrated/`（README、wrapper、config-examples）と `.config/github-op-integrated.conf.example`。allowlist の方針、PAT の権限、`--no-masking` の理由。
   - slapex `doc/design/decision-log/0023-project-mcp-config.md`、`0051-worktree-local-config-provisioning.md`、`0053-cursor-mcp-config-path.md`。
-  - bizdate `.agents/mcp/github-op-integrated/README.md` のトラブルシュート表。
-  - asahimaru `support-antigravity` branch の commit `7c1f695`（PATH の補完）。
+  - 同じ wrapper を使う別のリポジトリの `.agents/mcp/github-op-integrated/README.md` のトラブルシュート表。
+  - あるリポジトリで試した改善（PATH の補完）。
   - slapex `.goreleaser.yaml` と `.github/workflows/release.yml`（配布基盤）。
 - **進め方:** マイルストーンごとに PR を作る。設計判断を変えた場合は §10 に追記する（変更理由も書く）。
 
