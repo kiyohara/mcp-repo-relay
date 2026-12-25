@@ -36,12 +36,12 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 3. 承認なら、M5 の完了の文書の PR（仕様の Status と §12、`docs/dev/results/m5.md`、`README.md` と `README.ja.md` の「まだ確かめていないこと」の該当の行）。merge は、ユーザーの確認。
 4. 振り返りのレポート（Claude Docs。`https://claude.ai/artifact/QCXM36ocEp3kovQtfDhxLF`）を、`v0.1.0` と文書の整備の後の状態に直す。
 
-### 人間向けの文書の、Codex のレビューへの対応（2026-12-25 に開始）
+### 人間向けの文書の、Codex のレビュー（2026-12-25）
 
-- ユーザーが、人間向けの文書（README の 2 つ、`SECURITY.md`、`docs/` の直下、図）を、Codex の新しいセッションにレビューさせた。結論は REVISE FIRST、指摘は 30 件（must-fix 17、should-fix 11、nit 2）。多くは「実装より強い保証」「例外の書き落とし」。全文は `.git/orch-notes/DOCS-codex-1.md`。プロンプトは、オーケストレーターが案を出した（範囲 = 人間向けだけ、コードと照らす、決定済みのことは報告しない、出力の形を固定）。
-- ユーザーの指示: 「進める」（30 件をコードで確かめて、直しの PR へ）。
-- **進行中:** ワーカー R1（`docs-review-fixes`。依頼文 `DOCS-R1-codex-fixes.md`）。段 1 = 30 件の確かめと仕分け（`.orch-out/codex-1-triage.md`）で止まる。直しの方針 = 細部を足さず、言い切りを、実装が保証する範囲まで弱める。触るのは、人間向けの文書と図だけ。
-- **この後:** 仕分けを確かめて合図 → 直しの PR → merge は、ユーザーの確認 → Codex の 2 回目（範囲は「must-fix が閉じたか」と「直しで入った新しい誤り」だけ。プロンプトを用意して、ユーザーに渡す）。
+- ユーザーが、人間向けの文書（README の 2 つ、`SECURITY.md`、`docs/` の直下、図）を、Codex の新しいセッションにレビューさせた（プロンプトは、オーケストレーターの案。範囲 = 人間向けだけ、コードと照らす、決定済みのことは報告しない、出力の形を固定）。1 回目: REVISE FIRST、30 件（must-fix 17、should-fix 11、nit 2）。多くは「実装より強い保証」「例外の書き落とし」。全文は `.git/orch-notes/DOCS-codex-1.md`、1 件ごとの確かめと仕分けは `.git/orch-notes/DOCS-codex-1-triage.md`。
+- **PR #121（`docs-review-fixes`）を merge した（2026-12-25。merge commit `52f665c`。先頭 `c6c890b`。ユーザーの確認済み。main の CI = success、run 51745683984）。** 人間向けの文書 7 ファイルだけ。成り立つ 24、一部だけ 5、成り立たない 1（#30 = 外部の依存の正式な名前は、決まりの対象外）。直しは、言い切りを実装の範囲まで弱めるか、1 文を足す形。SVG は変えていない。オーケストレーターの決め: 20〜45 ミリ秒は README から外して `docs/security.md` にだけ（何を測ったかを添える）、別のマシンの Docker は「確かめていない」と事実だけ（対応する範囲の宣言はしない）、設定の制約は 2 つだけ足す。
+- **この後:** Codex の 2 回目（ユーザーが流す。範囲は「1 回目の must-fix が閉じたか」と「直しで入った新しい誤り」だけ。1 回目の全文と、指摘ごとの扱いは、`bin/drafts/docs-review-round1.md`、`bin/drafts/docs-review-round1-handling.md` に置いた = gitignore の下）。結果が来たら、同じ進め方（1 件ずつコードで確かめる → 直しの PR）。作者の worktree は `agent-a28f7fc316e01aa6b`（続きが済むまで残す）。
+- **コードと仕様の側の気づき（今回は直していない。後の候補）:** (1) `DOCKER_HOST` や context で別のマシンの Docker を選んでも、hub は見分けずに `127.0.0.1` につなぐ。仕様 §4〜§7 に「同じ Mac の Docker」の前提が書かれていない。(2) `doctor` は、雛形の仮の値（`op://<VAULT>/<ITEM>/<FIELD>`）のままでも `ok` を出す。(3) `internal/preset/github.toml.example` のコメント「kept in the memory of the hub only」と、`CHANGELOG.md` の「after 30 minutes without requests」は、文書で弱めたのと同じ言い切り（プリセットの形では誤りではない。公開した版の記録は変えない）。
 
 ### その後
 
