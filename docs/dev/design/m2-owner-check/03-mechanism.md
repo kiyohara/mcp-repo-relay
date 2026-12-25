@@ -116,7 +116,7 @@ hub.Server の transport の DialContext:
 - **(R2) `SO_REUSEPORT` を立てない**（ready の後に立てることも含む）。
 - **(R3) hub が起動した process group の中で listen する**（子自身か、group を出ない子孫）。`setsid` や `setpgid` で group を出て daemon になる upstream は断られる。子は session leader なので（判断点 7 = (e)。§7.1）、子自身は `setsid` も `setpgid` もできない（`EPERM`。`setpgid` は【改訂の実測】、`setsid` は group leader が呼ぶと `EPERM`【読んだ: POSIX の記憶】）。子孫は group を出られ、出た後に listen すれば断られる。
 - 守らない upstream は、起動のとき（R1〜R3）か、運転中（R2 を後から破った場合）に断られる。どれも fail-loud で、漏れではない。
-- config の検証では確かめられない（hub は `args` を読まない。D49 と同じ理由）。規則は README §5.2 と、起動の失敗のエラーの固定の案内（§5.4）で知らせる。
+- config の検証では確かめられない（hub は `args` を読まない。D49 と同じ理由）。規則は 仕様 §5.2 と、起動の失敗のエラーの固定の案内（§5.4）で知らせる。
 
 ## 3.5 起動時の自己試験（A）
 

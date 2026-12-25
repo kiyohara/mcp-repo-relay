@@ -12,7 +12,7 @@
 | P4 | `m4-manual-steps` | `docs/manual-test.md`（#34 の host ごとの手順を含む）、`docs/test-doubles.md` §2.3（E2E の例外の1文）、`scripts/manual/` のうち `scripts/manual/e2e/` 以外の小さな補助（要るなら。K6 の host の確認のスクリプトの直し、K10 の helper の直し） | J1、J2、J4、J6、J8、J10、J11 の決定（§12 の頭の表）。P2b の `run.sh` のフラグの一覧。`CLAUDE.md` の例外の文（J1。オーケストレーターがユーザーの承認を得て入れる）が先に入っていること | (A)（文書） | §15 の変更が入る。S1〜S3 の手順が、前提、行うこと、承認すること、記録、戻し方の順で書かれている。`docs/test-doubles.md` と `CLAUDE.md` の決まりが食い違わない |
 | P5 | `m4-m3-candidates` | K3 のログの直し（`internal/hub` の該当の箇所）、K7 の注（`docs/design/m1-hub.md`）、K9 の未来形（m1、m2 のメモ） | オーケストレーターの §0.7 の決め | (A) | `check`、`test-darwin` が通る |
 | P6 | `m4-after-s1`（S1、S2 の結果しだいで 0〜数本） | `internal/secret`（D23 の切り替え、モックの fixture）、`internal/testutil/opmock`、`internal/testutil/fakedocker`、`docs/test-doubles.md` §6.5、placeholder の扱い（J11 の (b)） | S1、S2 の結果 | (A) | 直したものごとのテスト |
-| P7 | `m4-docs-wrapup` | README（§14 の変更）、`docs/manual-test.md` の実測の欄、雛形の PAT の注記（J7 の結果で変われば） | S1〜S3 の結果、J4 の決定（F3 と (h2)）。P6 と、P6 の後の確かめ直し（P6 が雛形や `op` の扱いを変えたら、その分の S1 の行をやり直した結果）の後 | (A)（文書） | README §12 の M4 の完了の記録（J4 の形で） |
+| P7 | `m4-docs-wrapup` | README（§14 の変更）、`docs/manual-test.md` の実測の欄、雛形の PAT の注記（J7 の結果で変われば） | S1〜S3 の結果、J4 の決定（F3 と (h2)）。P6 と、P6 の後の確かめ直し（P6 が雛形や `op` の扱いを変えたら、その分の S1 の行をやり直した結果）の後 | (A)（文書） | 仕様 §12 の M4 の完了の記録（J4 の形で） |
 
 ## 10.2 並びと並行
 

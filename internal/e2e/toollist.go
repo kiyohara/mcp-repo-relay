@@ -6,7 +6,7 @@ import (
 )
 
 // allowedTools are the 16 tools of the GitHub preset, in the order of
-// X-MCP-Tools (README §5.2). tools/list must show exactly these
+// X-MCP-Tools (spec §5.2). tools/list must show exactly these
 // (docs/design/m4-github-e2e.md §3.6).
 var allowedTools = []string{
 	"list_pull_requests",

@@ -27,8 +27,8 @@ hub に渡すコマンドは、`fakeupstream.Executable(t)` と `fakeupstream.Ch
 | `--listen-host`（必須） | loopback の IP アドレスだけを受け付ける。省略、`0.0.0.0`、ホスト名は終了コード 2 |
 | `--port` | 既定は 8082（本物と同じ）。0 なら空いている port を使い、stderr の `listening on <host>:<port>` の行に出す。この行は偽 upstream だけの仕組みなので、hub の実装をこれに合わせない（本物の起動ログは別の形） |
 | `-hold-lock DIR` | テストだけが付けるフラグ（本物にはない）。下の「upstream の生死の観測」。`DIR` は、ある絶対パスのフォルダ。相対パス、ないフォルダ、値のない形、空の値（`-hold-lock=`、`HoldLockArgs(host, port, "")`）は終了コード 2 |
-| そのほかのフラグ | 終了コード 2（hub が絞り込みのフラグを付けていないことを確かめるため。README §5.2） |
-| `FAKE_UPSTREAM_EXPECT_AUTHORIZATION` | `Options.ExpectedAuthorization` に当たる値。フラグではなく環境変数で渡す（README §7） |
+| そのほかのフラグ | 終了コード 2（hub が絞り込みのフラグを付けていないことを確かめるため。仕様 §5.2） |
+| `FAKE_UPSTREAM_EXPECT_AUTHORIZATION` | `Options.ExpectedAuthorization` に当たる値。フラグではなく環境変数で渡す（仕様 §7） |
 | `FAKE_UPSTREAM_MAX_LIFETIME` | この時間が過ぎると終了コード 3 で終わる（既定は `10m`、`0` で無効）。失敗したテストが残したプロセスが残り続けないようにするため |
 | SIGTERM、SIGINT | graceful に止まり、終了コード 0（本物と同じ） |
 | ログ | stderr だけ。リクエストごとにメソッドとパスを1行。ヘッダの値は出さない |
@@ -97,7 +97,7 @@ MCP の部分は、本物と同じ MCP Go SDK v1.8.0 の `StreamableHTTPHandler`
 
 **本物の image に送って確かめ直すときの決まり**
 
-例外（M4 の立ち会いの回。`docs/design/m4-github-e2e.md` の J1、J2。`CLAUDE.md` の「立ち会いの回の例外」）: 本物の github-mcp-server の image を、外向きの通信を止めずに動かしてよいのは、ユーザー本人が、自分の端末で、E2E のスクリプト（`scripts/manual/e2e/` の `run.sh`、`s1.sh`、`s3.sh`）か、手順書（`docs/manual-test.md`）の、そうすると明記した項目を実行するときだけで、送る token は E2E 用の PAT だけ（ダミーの token は送らない）。いま決まっている項目は、S1 の E2E、#29〜#31、#57、#58 と、S3 の #45、#59、§9（slapex の使い捨ての複製での試し）だけ（#45 と §9 へは、2026-12-23 に広げた。README §10 の D106）。S3 の分は、`s3.sh` の形でだけ行う。host に見せる定義は read だけにする（`"X-MCP-Readonly" = "true"`）。エージェント（オーケストレーターとワーカー）は、これらを実行しない。
+例外（M4 の立ち会いの回。`docs/design/m4-github-e2e.md` の J1、J2。`CLAUDE.md` の「立ち会いの回の例外」）: 本物の github-mcp-server の image を、外向きの通信を止めずに動かしてよいのは、ユーザー本人が、自分の端末で、E2E のスクリプト（`scripts/manual/e2e/` の `run.sh`、`s1.sh`、`s3.sh`）か、手順書（`docs/manual-test.md`）の、そうすると明記した項目を実行するときだけで、送る token は E2E 用の PAT だけ（ダミーの token は送らない）。いま決まっている項目は、S1 の E2E、#29〜#31、#57、#58 と、S3 の #45、#59、§9（slapex の使い捨ての複製での試し）だけ（#45 と §9 へは、2026-12-23 に広げた。仕様 §10 の D106）。S3 の分は、`s3.sh` の形でだけ行う。host に見せる定義は read だけにする（`"X-MCP-Readonly" = "true"`）。エージェント（オーケストレーターとワーカー）は、これらを実行しない。
 
 1. token は `github_pat_` で始まるダミーの値にする（§3）。この形なら、本物は scope を取りに行かない。
 2. そのうえで、コンテナの外向きの通信を止める。**本物を `--network none` で起動し、同じ network namespace に入れた別のコンテナ（sidecar）から送る。** PR #4 の再レビューが、この方法で止まることを確かめ、70 個のリクエストを送っている。この文書を書いたセッションでは、`--network none` の `golang:1.26.11` のコンテナで、下の3つの確かめが書いたとおりの結果になることだけを確かめた（本物の image は起動していない）。

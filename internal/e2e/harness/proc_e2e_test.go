@@ -33,7 +33,7 @@ import (
 // its state directory in the temporary folder of the run. The run lock of the
 // harness (RunLock, a flock) ends with the harness; the next run lists the
 // temporary folders that are left (LeftTempFolders), where that hub.lock
-// names the hub, and README §7 says how to stop it.
+// names the hub, and spec §7 says how to stop it.
 
 // relayProc is a relay that the harness started: its stdin, the client on
 // its stdout, and the end of its process.

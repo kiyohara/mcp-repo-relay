@@ -1,6 +1,6 @@
 # 8. テスト
 
-## 8.1 制約（CLAUDE.md、README §14.1）
+## 8.1 制約（CLAUDE.md、仕様 §14.1）
 
 - テスト中に `go` を呼ばない。別のプロセスは、テスト用バイナリの起動し直し（`internal/upstream/main_test.go` の子の役に足す）。`internal/testutil` は `_test.go` だけ。
 - **時間に頼らない:** 場面は、`execHooks` の `beforeDial`、`afterDial`（決定的な順番）、子の役の合図の行（`listening on`、`closed`）、ファイルの lock で作る。競争の形（G' の競争）は、回数と「届いた数が 0」を見るもので、時間で通るテストにしない（上限の時間は打ち切りにだけ使う）。

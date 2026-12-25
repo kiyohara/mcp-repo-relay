@@ -26,7 +26,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// Tests of the completion criterion of M3 (README §12;
+// Tests of the completion criterion of M3 (spec §12;
 // docs/design/m3-lifecycle.md §11.1, P9): "after idle_timeout the hub and its
 // upstream are gone; after a kill -9 of the hub the next request through the
 // relay recovers, the next hub tells the count of what may be left in

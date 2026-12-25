@@ -1,4 +1,4 @@
-# Development environment (README §14.2). Use it through scripts/dev.sh:
+# Development environment (spec §14.2). Use it through scripts/dev.sh:
 #
 #   scripts/dev.sh go test ./...
 #

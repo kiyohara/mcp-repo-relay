@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy gitignored local files into a linked git worktree (README §14.2).
+# Copy gitignored local files into a linked git worktree (spec §14.2).
 #
 #   scripts/worktree-setup.sh [--source <dir>] [--dest <dir>] [--force] [--dry-run]
 #

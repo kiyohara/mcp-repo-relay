@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the prerequisites of the local development environment (README §14.2).
+# Check the prerequisites of the local development environment (spec §14.2).
 #
 #   scripts/dev-doctor.sh          # development in the container
 #   scripts/dev-doctor.sh --e2e    # also require what the host-side E2E needs
@@ -19,7 +19,7 @@
 # The real `op` is never executed without --e2e: the default run only looks
 # for it in PATH. With --e2e the script runs `op --version` (no sign-in, no
 # approval dialog). Because that executes the real 1Password CLI, agents must
-# get the user's confirmation before running with --e2e (CLAUDE.md, README
+# get the user's confirmation before running with --e2e (CLAUDE.md, spec
 # §10 D18).
 #
 # Exit status: 0 if there is no failure (warnings are allowed), 1 otherwise.
@@ -27,7 +27,7 @@
 
 set -uo pipefail
 
-# github-mcp-server v2.3.0 (multi-arch index). README §10 D13.
+# github-mcp-server v2.3.0 (multi-arch index). spec §10 D13.
 GITHUB_MCP_SERVER_IMAGE="ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6"
 DEV_IMAGE="mcp-repo-relay-dev"
 

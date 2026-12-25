@@ -75,7 +75,7 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 | 結果 | 意味 |
 |---|---|
 | どの host も、どの設定でも、`initialize` を先に送る | D14 の当面の形（v1 は 2025-11-25 まで）のままでよい。host は `server/discover` を送らないので、relay が返す error は予防にとどまる。Claude Code は、§4.1 の B の回（`v2` と `auto`）でも `initialize` だったときに限り、こう言える |
-| `server/discover` を先に送る host があり、error の後に `initialize` に戻る | 当面の形で成立する。relay が返す error code は、**すべての host が戻った code** から選ぶ（第一候補は `-32601`）。README の D14 に、host ごとの結果と選んだ code を書く |
+| `server/discover` を先に送る host があり、error の後に `initialize` に戻る | 当面の形で成立する。relay が返す error code は、**すべての host が戻った code** から選ぶ（第一候補は `-32601`）。仕様の D14 に、host ごとの結果と選んだ code を書く |
 | `server/discover` を先に送り、どの code でも戻らない host がある | 当面の形では、その host で動かない。ユーザーの判断が要る: relay か hub でヘッダを作る（調査メモ §4.3 の案2。「中継は中身を解釈しない」原則を改める）、その host を v1 の対象から外す、host 側の設定で従来の方式に固定する（Claude Code の `MCP_PROTOCOL_NEGOTIATION=legacy`。§4.1 の C の回で、効くかが分かる） |
 | 新しい握手のメソッドが `server/discover` ではなかった | probe の変種は効かない。記録に残ったメソッド名を控え、probe にそのメソッドへの応答を足してから、測り直す |
 
@@ -83,4 +83,4 @@ host を起動するたびに、1行足す。Claude Code は、回（§4.1 の A
 
 - **relay が返す code は `-32601`（`Method not found`）にした（オーケストレーターの判断。2026-12-06）。** 理由: `-32601` は、`server/discover` を送る2つの host がどちらも同じプロセスで戻った code で、この表の第一候補。`-32022` では、Claude Code は戻ったが、Codex は stdin を閉じて server を起動し直してから `initialize` で始めるので、戻った code として扱わない。`-32603` でも2つとも戻ったが、第一候補の `-32601` を採った。
 - **2026-07-28 のヘッダは作らない（同）。** どの host も、`initialize` を 2025-11-25 か 2025-06-18 で送り、その版で握手した。
-- README の D14 に、host ごとの結果と選んだ code を書いた（2026-12-06）。
+- 仕様の D14 に、host ごとの結果と選んだ code を書いた（2026-12-06）。

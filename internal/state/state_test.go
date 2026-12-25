@@ -547,7 +547,7 @@ func TestErrorsDoNotQuoteOutsideText(t *testing.T) {
 
 func TestResolveRootDotDot(t *testing.T) {
 	// ".." after a symbolic link is the parent of the link's target, as for
-	// realpath(3) (README §6.1), not the directory that holds the link.
+	// realpath(3) (spec §6.1), not the directory that holds the link.
 	base := realTempDir(t)
 	mkdirMode(t, filepath.Join(base, "a"), 0o755)
 	mkdirMode(t, filepath.Join(base, "a", "b"), 0o755)

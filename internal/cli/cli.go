@@ -22,7 +22,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// Exit codes (README §8). The hub subcommand has its own codes for the ways a
+// Exit codes (spec §8). The hub subcommand has its own codes for the ways a
 // hub can end; see the Exit* constants in hub.go.
 const (
 	ExitOK    = 0
@@ -79,7 +79,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 }
 
-// initUsage is the usage of init (README §8; docs/design/m4-github-e2e.md
+// initUsage is the usage of init (spec §8; docs/design/m4-github-e2e.md
 // §2.1), with the names of the presets.
 func initUsage() string {
 	return `Usage:

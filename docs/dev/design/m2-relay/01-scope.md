@@ -2,7 +2,7 @@
 
 | 項目 | M2 でやること | 後に送るもの |
 |---|---|---|
-| relay の入口 | `mcp-repo-relay <name> [--root <dir>] [--config <file>]`。予約名（B3 = N1） | `--share-worktrees`（README §6.4。v2 の候補） |
+| relay の入口 | `mcp-repo-relay <name> [--root <dir>] [--config <file>]`。予約名（B3 = N1） | `--share-worktrees`（仕様 §6.4。v2 の候補） |
 | repo root、key、state dir | §4 の全部。socket の置き場所の決め方 | `hub.pid`、`meta.json`（M3 の `ps`） |
 | hub の起動と再利用 | lock の引き渡し（B1 = L1）、spawn（`Setsid` で切り離す、`hub.log`）、ready 待ち、stale な socket の片づけ、起動の失敗の扱い（B7 = F1。§5） | 残ったコンテナとプロセスの掃除（M3。key の label は M2 で付ける） |
 | 中継 | stdio ⇔ Streamable HTTP（§6）、hub の失敗の見せ方（§7） | GET の SSE、途中で切れた SSE の再開（§6.7。必要になったら） |

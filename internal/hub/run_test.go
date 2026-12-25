@@ -681,7 +681,7 @@ func callEcho(t testing.TB, session *mcp.ClientSession) fakeupstream.EchoResult 
 // TestRunTakenAfterReady: another listener takes the port Run picked and
 // answers the readiness check while the child is alive but not yet
 // listening (docs/design/m1-hub.md §5.1, §8). Before the owner check
-// (README §10 D53, docs/design/m2-owner-check.md), Run became ready with
+// (spec §10 D53, docs/design/m2-owner-check.md), Run became ready with
 // that listener as its upstream, and only the child's failed bind after
 // OnReady ended it. Now StartExec does not find the child's listener on the
 // port: Run ends before it is ready, with PhaseUpstream and StageOwner, and
@@ -759,7 +759,7 @@ func TestRunTakenAfterReady(t *testing.T) {
 	}
 }
 
-// ---- the completion criterion of M1 (README §12) ----
+// ---- the completion criterion of M1 (spec §12) ----
 
 func TestRunFlow(t *testing.T) {
 	// initialize → tools/list → tools/call through the hub to the fake

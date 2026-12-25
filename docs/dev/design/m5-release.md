@@ -1,6 +1,6 @@
 # M5（配布）の設計メモ
 
-M5（README §12）の、release の形と手順。2026-12-24 に書いた。決定は README §10 の D123〜D133。
+M5（仕様 §12）の、release の形と手順。2026-12-24 に書いた。決定は 仕様 §10 の D123〜D133。
 
 **ひとことで:** `v*` の tag を push すると、GitHub Actions の中の GoReleaser が、GitHub Release を作る。安定版の tag（`v0.1.0` など）なら、続けて `kiyohara/homebrew-tap` の cask を更新する。prerelease の tag（`v0.1.0-rc1` など）では、cask を更新しない。
 
@@ -39,7 +39,7 @@ M5（README §12）の、release の形と手順。2026-12-24 に書いた。決
 - release の workflow は、tag の push でしか動かない。PR でも、手動でも動かない。fork からは、このリポジトリに tag を push できない。
 - 検査の workflow は PR で動くが、登録した secret を使わず、権限は `contents: read`。fork の PR の workflow には、読み取りだけの `GITHUB_TOKEN` は渡るが、リポジトリに登録した secret（tap の credential を含む）は渡らない。
 - 残る道: このリポジトリに書ける人は、workflow を書き換えれば、登録した secret を読める（GitHub の文書）。いま書けるのは、ユーザーと、その権限で動くエージェントだけ。
-- **上の1〜8は、間違いを止めるもので、workflow を書き換えられる人には効かない。** 動くのは、tag の commit に入っている workflow とスクリプトなので、確かめごと消せる。これを止めるには、GitHub の設定（`v*` の tag を作れる人を縛る ruleset、承認つきの environment）が要る。手作業が増えるので入れず、後の候補にする（README §12）。
+- **上の1〜8は、間違いを止めるもので、workflow を書き換えられる人には効かない。** 動くのは、tag の commit に入っている workflow とスクリプトなので、確かめごと消せる。これを止めるには、GitHub の設定（`v*` の tag を作れる人を縛る ruleset、承認つきの environment）が要る。手作業が増えるので入れず、後の候補にする（仕様 §12）。
 
 ## 2. release の手順
 
@@ -87,7 +87,7 @@ slapex の release のために作ってある token を流用する。新しい
 
 ## 6. ユーザーが決めたこと（2026-12-24）
 
-採らなかった案と理由は、README §10。
+採らなかった案と理由は、仕様 §10。
 
 | 点 | 決定 |
 |---|---|
@@ -99,8 +99,8 @@ slapex の release のために作ってある token を流用する。新しい
 ## 7. 完了条件の確かめ方
 
 1. ユーザーの承認を得て、エージェントが、この Mac で `brew install --cask kiyohara/tap/mcp-repo-relay` と `mcp-repo-relay version` を実行する。macOS の警告なしに、版が出ること。
-2. README §12 の文面どおりの、`--cask` のない形でも入ること。
-3. slapex を移行するときの、最初の host 1つで tool が答えること（README §13。D130）。M5 の完了は、これを待つ。
+2. 仕様 §12 の文面どおりの、`--cask` のない形でも入ること。
+3. slapex を移行するときの、最初の host 1つで tool が答えること（仕様 §13。D130）。M5 の完了は、これを待つ。
 4. 結果を `docs/results/` に残す。
 
 **注（2026-12-24。`v0.1.0` の release の後）:** 結果は [results/m5.md](../results/m5.md)。

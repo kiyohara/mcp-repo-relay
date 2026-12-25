@@ -1,7 +1,7 @@
 // Command mcp-host-probe is a stdio MCP server that records how an MCP host
 // starts it and what the host sends to it.
 //
-// It exists to answer the open questions of README §10 (D14), §11-2 and M4
+// It exists to answer the open questions of spec §10 (D14), §11-2 and M4
 // before the relay is designed: which message a host sends first
 // ("initialize" or "server/discover"), which protocol version it announces,
 // how it reacts when "server/discover" is answered with a JSON-RPC error, and
@@ -98,7 +98,7 @@ type process struct {
 	// that only the end of stdin ends it.
 	signals <-chan os.Signal
 	// supplementDirs are the directories the relay and the hub will append to
-	// PATH (README §5.1, D20). They are only used to report where commands
+	// PATH (spec §5.1, D20). They are only used to report where commands
 	// would resolve; the probe never changes PATH and never runs anything.
 	supplementDirs []string
 	now            func() time.Time
@@ -107,7 +107,7 @@ type process struct {
 	after func(time.Duration) <-chan time.Time
 }
 
-// defaultSupplementDirs is the list of README §5.1, in that order.
+// defaultSupplementDirs is the list of spec §5.1, in that order.
 var defaultSupplementDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 
 func main() {

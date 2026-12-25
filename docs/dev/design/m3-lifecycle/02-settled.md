@@ -21,7 +21,7 @@
 
 ## 2.3 O-2 が成り立つ根拠
 
-- **起動の予算は変わらない**（hub 126/135 秒、relay 131/140 秒（exec/docker）。README §5.1 の Codex の 150 の案内も変わらない）。
+- **起動の予算は変わらない**（hub 126/135 秒、relay 131/140 秒（exec/docker）。仕様 §5.1 の Codex の 150 の案内も変わらない）。
   - `hub.StartBudget` は、secret 90 秒 + `op` の停止 5 秒 + `ready_timeout` + docker の image の確認 10 秒か exec の持ち主の確認 1 秒で、記録の読み書きの枠を持たない【読: `internal/hub/budget.go`】。relay の `startBudgetMargin` 5 秒は「hub のプロセスの起動、定義の読み、listen」の分【読: `internal/cli/relay.go` の定数のコメント】。
   - 記録の読み書きはローカルのファイルだけで、場所は `runHub` の `takeLockFD` の後で `hub.Run` の前、upstream の起動の直前と直後、停止の後【読: `internal/cli/hub.go`、`internal/hub/run.go` の手順 7〜9】。この時間が margin の 5 秒に収まるのは【推】で、`writeFileAtomic` の fsync には期限がない（§15.2）。
 - **残りは次の起動を妨げない**【読】: コンテナ名は起動ごとの乱数（`internal/hub/run_docker.go` の `containerName`）。docker の port は Docker が選ぶ（`internal/upstream/docker.go` の `-p 127.0.0.1::<port>`）。exec の port は `PickLoopbackPort` で空きを選ぶ。子の stdio は pipe。lock は close-on-exec（D62）。

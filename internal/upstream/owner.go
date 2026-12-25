@@ -6,7 +6,7 @@ import (
 	"syscall"
 )
 
-// The owner check (docs/design/m2-owner-check.md §3, README §10 D53): before
+// The owner check (docs/design/m2-owner-check.md §3, spec §10 D53): before
 // the hub forwards anything to an exec upstream, it asks the system whether
 // the listener on 127.0.0.1:<port> belongs to the process group of the child
 // it started. At ready it finds that listener (findListener) and remembers

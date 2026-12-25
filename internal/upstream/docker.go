@@ -468,7 +468,7 @@ func (u *dockerUpstream) Done() <-chan struct{} { return u.done }
 
 // Dial is a plain dial to the published port, limited by ctx and
 // dialTimeout. There is no owner check for docker: the host port is held by
-// the side of Docker, not by the process group of the CLI (README §10 D53;
+// the side of Docker, not by the process group of the CLI (spec §10 D53;
 // docs/design/m2-owner-check.md §5.5).
 func (u *dockerUpstream) Dial(ctx context.Context) (net.Conn, error) {
 	dialer := net.Dialer{Timeout: dialTimeout}

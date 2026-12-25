@@ -6,10 +6,10 @@
 mcp-repo-relay init <preset>
 ```
 
-- cwd の repo root（`doctor` と同じ `ops.FindRoot`。`--root` は付けない。README §8 の `doctor` と同じ）の `.config/mcp-repo-relay/<preset>.toml.example` を書く。いまのプリセットは `github` だけ。
-- **書くのは `.toml.example` だけ。** `<preset>.toml`（参照を書く本物の定義）、`.gitignore`、host の設定は書かない（README §8 の「`.gitignore` への追記を案内する」のとおり。host の設定は J11）。
-- 書いた後に、次の手順を stdout に出す: `.toml.example` を `<preset>.toml` に写して参照を書き換えること、`<preset>.toml` を `.gitignore` に足すこと、host の設定は README §5.1 を見ること（2026-12-24 に、英語の README の節の名前での案内に変えた）。
-- **`.gitignore` の知らせは、`git` を呼ばない固定の案内にする（第一の案）。** 「`.config/mcp-repo-relay/<preset>.toml` を `.gitignore` に足す（すでに無視されているかは `git check-ignore -v <path>` で確かめられる）」の固定の文を出す。README §8 の「`.gitignore` への追記を案内する」は、この形で満たす（README §8 の `init` の行は「案内する」で、確かめるとは書いていない【読んだ】）。`init` は repo root を見つけるための `git rev-parse` のほかに `git` を呼ばず、偽の `git`（`fakegit` は `rev-parse --show-toplevel` のほかは、必ず終了コード 64 で終わる【読んだ: `internal/testutil/fakegit/fakegit.go`】）を広げずに済む。
+- cwd の repo root（`doctor` と同じ `ops.FindRoot`。`--root` は付けない。仕様 §8 の `doctor` と同じ）の `.config/mcp-repo-relay/<preset>.toml.example` を書く。いまのプリセットは `github` だけ。
+- **書くのは `.toml.example` だけ。** `<preset>.toml`（参照を書く本物の定義）、`.gitignore`、host の設定は書かない（仕様 §8 の「`.gitignore` への追記を案内する」のとおり。host の設定は J11）。
+- 書いた後に、次の手順を stdout に出す: `.toml.example` を `<preset>.toml` に写して参照を書き換えること、`<preset>.toml` を `.gitignore` に足すこと、host の設定は 仕様 §5.1 を見ること（2026-12-24 に、英語の README の節の名前での案内に変えた）。
+- **`.gitignore` の知らせは、`git` を呼ばない固定の案内にする（第一の案）。** 「`.config/mcp-repo-relay/<preset>.toml` を `.gitignore` に足す（すでに無視されているかは `git check-ignore -v <path>` で確かめられる）」の固定の文を出す。仕様 §8 の「`.gitignore` への追記を案内する」は、この形で満たす（仕様 §8 の `init` の行は「案内する」で、確かめるとは書いていない【読んだ】）。`init` は repo root を見つけるための `git rev-parse` のほかに `git` を呼ばず、偽の `git`（`fakegit` は `rev-parse --show-toplevel` のほかは、必ず終了コード 64 で終わる【読んだ: `internal/testutil/fakegit/fakegit.go`】）を広げずに済む。
   - 採らなかった案（P1 の作者が、README を読んで固定の案内では足りないと考えた場合だけ）: `git check-ignore -q` を、実際の `.toml` のパス（`.toml.example` でなく）で呼び、「無視されている」（終了コード 0）、「無視されていない」（1）、「照会に失敗した」（128 など、それ以外）を分けて1行で出す。照会の失敗は `init` の失敗にしない（書いたものは正しい）。この案を採るなら、fakegit に `check-ignore` の応答を足す変更を P1 に入れる。
 - **終わりの条件（運用コマンドの決まり。0、1、2。`internal/ops/ops.go` の `ExitOK`、`ExitError`、`ExitIncomplete`。M3 の §7.6）:**
   - 0: 書いた。または、同じ中身の通常のファイルがすでにある（「already present」の1行。同時に2つの `init` が同じものを書いた場合も、後の方はこれになる）。
@@ -61,21 +61,21 @@ func Init(ctx context.Context, o Options, r InitRequest) (code int)
 - **§2.2 の「`os.Root` の中で `O_NOFOLLOW`」は、そのとおりには書けなかった。** `Root.OpenFile` は、`O_NOFOLLOW` を渡しても、root の中の symlink をたどる【実測: PR #88 のテスト `TestRootOpenFollowsLinks`。Linux の `dev` コンテナと macOS で同じ結果。パスで `O_NOFOLLOW` を付けて開くと `ELOOP` で断られる】。darwin の標準の `syscall` には、公開された `Openat` がない。`golang.org/x/sys` は、直接 import しない（`docs/design/m2-owner-check.md` の libproc の決めと同じ: 標準の `syscall` だけ。`go.mod` は変えていない）。実装の形: 親は、開いた親からの相対で `Lstat`、なければ作り、開き、`os.SameFile` で固定する。最終の名前は、固定したフォルダで `Lstat` し、通常のファイルのときだけ、**パスで `O_NOFOLLOW|O_NONBLOCK` を付けて開き**（`internal/state` の `OpenPrivate` と同じ形）、開いた fd が通常のファイルで、`Lstat` の結果と `SameFile` であることを確かめる。symlink は、指す先の中身が同じでも 1（契約は保っている）。
 - **終了コードの不変条件（§2.1 を、こう読み替える。オーケストレーターの決め）: 1 は、この実行が何も変えていないときだけ。** フォルダか、一時のファイルを1つでも作った後は、断るときも 2 で、作ったフォルダの名前を出す。だから、§2.1 の「置くとき（link が『すでにある』で失敗したとき）に、違う中身があれば 1」と、§2.4 の同じ場面は、**2** になる（一時のファイルを作った後のため。フォルダを先に作っておいた、書く前の検査での違う中身は、1 のまま）。親のフォルダの `Mkdir` の失敗は 2（書こうとして失敗した）。既にある親を、見られない、開けないときは、何も変えていなければ 1。断りの文は3種類に分かれる: 既にあるものがプリセットのファイルでない（消す案内を出すのは、これだけ）、見ている間に変わった、見られなかった（誤りの分類だけ）。
 - **0 を言う前の見直し:** 置いた後、出すパス（root から、名前でたどった最終の名前）が、置いたファイルと同じもの（`SameFile`）であることを見る。違えば 2。これは、気づくための確かめで、場所の保証ではない。
-- **守る範囲（オーケストレーターの決め）:** `init` が守る相手は、動かない状態（前からある symlink、FIFO、違う中身のファイル。リポジトリの中身は信頼しない）と、協力する同時の `init`。**同じユーザーの別のプロセスが、実行の最中に、フォルダやファイルを差し替えることには、備えない**（README §10 の D33 の線と同じ向き）。そのとき、`init` の書き込みは、**開いたフォルダからの相対**で行われる（`os.Root` が固定するのは、フォルダという物で、場所ではない。フォルダがリポジトリの外へ動かされれば、書き込みも一緒に動く）。上書きはしない。置けていないと気づけたら、0 を言わない。「リポジトリの外に書かない」と言い切るのは、実行の間、リポジトリが動かない場合。Linux では、消して作り直したフォルダが古い inode を引き継いで、`SameFile` の固定をすり抜けうる（同じ範囲の限り）。
+- **守る範囲（オーケストレーターの決め）:** `init` が守る相手は、動かない状態（前からある symlink、FIFO、違う中身のファイル。リポジトリの中身は信頼しない）と、協力する同時の `init`。**同じユーザーの別のプロセスが、実行の最中に、フォルダやファイルを差し替えることには、備えない**（仕様 §10 の D33 の線と同じ向き）。そのとき、`init` の書き込みは、**開いたフォルダからの相対**で行われる（`os.Root` が固定するのは、フォルダという物で、場所ではない。フォルダがリポジトリの外へ動かされれば、書き込みも一緒に動く）。上書きはしない。置けていないと気づけたら、0 を言わない。「リポジトリの外に書かない」と言い切るのは、実行の間、リポジトリが動かない場合。Linux では、消して作り直したフォルダが古い inode を引き継いで、`SameFile` の固定をすり抜けうる（同じ範囲の限り）。
 - **`.gitignore` の案内:** 固定の文で、`git` を呼ばない（第一の案のまま）。`git check-ignore` は、リポジトリの root で実行する、と書いてある（案内の文と、雛形の注釈）。知らないプリセットの誤りの文は、渡された引数を写さない固定の文。
 - **分かっている限り（運用コマンドの全部に共通。候補として §16 の注）:** 出力先の pipe が閉じていると、終了コード 2 でなく、SIGPIPE で終わりうる（ファイルは置かれている）。`ops.FindRoot` の誤りの文は `--root` を勧めるが、`init` と `doctor` に `--root` はない。
 
 ## 2.3 `github.toml.example` の中身
 
-- もとは README §5.2 の `github.toml` の例（digest、`args = ["http"]`、`port = 8082`、`ready_path`、`Authorization`、16 tool の `X-MCP-Tools`、注釈の `X-MCP-Readonly`）。`internal/config/testdata/valid/docker-github.toml` と同じ形。
-- 参照は README §5.2 と同じ placeholder（`op://<VAULT>/<ITEM>/<FIELD>`）にする。この形は `secret.OpProvider.Check` を通る（`validOpRef` は `op://` の後の部分が3つか4つで、どれも空でないことと、制御文字がないことしか見ない。引用符や `\` は断らない【読んだ: `internal/secret/op.go` の `validOpRef`】）。写したまま書き換えずに使うと、本物の `op` に placeholder が渡る。そのときに承認のダイアログが先に出るかは分からない【推測】。S1 で測り、扱いは J11 の (b)。
-- 注釈は英語（コードのコメントと同じ扱い）。slapex から移す注釈（§7.3）: 除外した tool の方針（`merge_pull_request`、ファイルの中身を branch に push する tool、`create_release`、`actions_run_trigger`、repository、branch protection、secrets、org の設定）。PAT の権限（README §14.4 の推奨。Checks は fine-grained PAT で選べないこと、Contents は Read までにすること（D103）、Actions: write を付けないこと）。read-only は `X-MCP-Readonly` のヘッダで行うこと（slapex の `GITHUB_READ_ONLY=1` は起動のときの上限で、ヘッダと混ぜると tool が黙って減る。README §11-1）。`X-MCP-Toolsets` を書かないこと。
+- もとは 仕様 §5.2 の `github.toml` の例（digest、`args = ["http"]`、`port = 8082`、`ready_path`、`Authorization`、16 tool の `X-MCP-Tools`、注釈の `X-MCP-Readonly`）。`internal/config/testdata/valid/docker-github.toml` と同じ形。
+- 参照は 仕様 §5.2 と同じ placeholder（`op://<VAULT>/<ITEM>/<FIELD>`）にする。この形は `secret.OpProvider.Check` を通る（`validOpRef` は `op://` の後の部分が3つか4つで、どれも空でないことと、制御文字がないことしか見ない。引用符や `\` は断らない【読んだ: `internal/secret/op.go` の `validOpRef`】）。写したまま書き換えずに使うと、本物の `op` に placeholder が渡る。そのときに承認のダイアログが先に出るかは分からない【推測】。S1 で測り、扱いは J11 の (b)。
+- 注釈は英語（コードのコメントと同じ扱い）。slapex から移す注釈（§7.3）: 除外した tool の方針（`merge_pull_request`、ファイルの中身を branch に push する tool、`create_release`、`actions_run_trigger`、repository、branch protection、secrets、org の設定）。PAT の権限（仕様 §14.4 の推奨。Checks は fine-grained PAT で選べないこと、Contents は Read までにすること（D103）、Actions: write を付けないこと）。read-only は `X-MCP-Readonly` のヘッダで行うこと（slapex の `GITHUB_READ_ONLY=1` は起動のときの上限で、ヘッダと混ぜると tool が黙って減る。仕様 §11-1）。`X-MCP-Toolsets` を書かないこと。
 - PAT の推奨の権限は、S1 の結果（J7）で変わりうる。変われば P7 で雛形と README を同時に直す。
 
 ## 2.4 テスト（(A)）
 
 - `preset.Example("github")` を `config` で読むと、placeholder のまま通る（形の検査だけ。`op` は動かさない）。
-- `X-MCP-Tools` の値が、README §5.2 の 16 tool と、並びまで同じ（README を `../../README.ja.md` から読んで、code block の行と照らす。文書とずれたら落ちる）。`X-MCP-Toolsets` がない。
+- `X-MCP-Tools` の値が、仕様 §5.2 の 16 tool と、並びまで同じ（README を `../../README.ja.md` から読んで、code block の行と照らす。文書とずれたら落ちる）。`X-MCP-Toolsets` がない。
 - `Init`: 新しく書く、同じ中身なら 0、違う中身なら 1 で何も変えない、最終の名前が symlink なら（指す先の中身が同じでも）1、置き場所のフォルダが symlink なら 1、知らないプリセットは 1 と一覧、repo root がないと 1。書いた後に一時の名前のファイルが残らない。link の直前に、同じ名前のファイル（同じ中身と違う中身）を置く口（テスト用の差し込み）で、0 と 1 になり、置いた側のファイルが変わらない。書き込みの失敗の口で 2 になり、最終の名前にファイルがない。案内の文は固定の文で、`git` は `rev-parse` のほかに呼ばれない（呼べば fakegit が 64 で終わるので、偽の `git` を変えずに、結果の違いとして見える）。`git` は偽の `git`（`fakegit`。CLAUDE.md の決まり）。
 - `preset.Names()` のすべてが `state.ValidName` を通り、`state.Reserved` に入らない（§2.1）。
 - 書いた `.toml.example` は relay から server として読まれない（`<name>.toml` だけを読む。`doctor` の「server 名でない `.toml`」にも当たらない拡張子）ことを、`doctor` のテストで1つ確かめる。

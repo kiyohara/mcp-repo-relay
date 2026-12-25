@@ -1,5 +1,5 @@
 # Allowlist of gitignored local files that scripts/worktree-setup.sh copies
-# from the main worktree into a linked git worktree (README §14.2).
+# from the main worktree into a linked git worktree (spec §14.2).
 #
 # One path per line, relative to the repository root. Lines starting with '#'
 # and empty lines are ignored. Entries that start with '/' or contain a '..'

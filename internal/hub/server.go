@@ -26,7 +26,7 @@ import (
 
 // The paths the hub answers. Every other path is 404: the upstream may
 // select tools by URL path, so forwarding arbitrary paths would bypass the
-// injected tool allowlist (README §10 D21). The relay uses the first two
+// injected tool allowlist (spec §10 D21). The relay uses the first two
 // (docs/design/m2-relay.md §3.4).
 const (
 	// MCPPath is forwarded to the upstream.
@@ -108,7 +108,7 @@ const (
 	defaultAccept = "application/json, text/event-stream"
 
 	// MaxRequestBody is the largest request body that the hub accepts
-	// (README §10 D51). The hub reads a body whole before it forwards it, so
+	// (spec §10 D51). The hub reads a body whole before it forwards it, so
 	// this bounds what one request can make it hold in memory. It is a guard
 	// against a broken client, not the upstream's limit: a body below it
 	// reaches the upstream, which may refuse it itself.
@@ -198,7 +198,7 @@ type ServerOptions struct {
 	// refuse every later /mcp request on entry with the same 502, until
 	// UpstreamDone is closed (then 503 upstream_exited, as before): a request
 	// that would reuse a kept-alive connection does not dial, and the
-	// failed check stops all forwarding (README §10 D55, D56).
+	// failed check stops all forwarding (spec §10 D55, D56).
 	Dial func(ctx context.Context) (net.Conn, error)
 }
 
@@ -250,7 +250,7 @@ type HealthUpstream struct {
 // one reader: when they did, a response that the upstream started before it
 // had read the body could be cut off, a client and an upstream that each
 // write everything before they read could block each other, and the upstream
-// could get a request whose body ends half way (README §10 D51).
+// could get a request whose body ends half way (spec §10 D51).
 //
 // What the Server writes itself (its log, its error responses) contains
 // nothing that the upstream can choose: no error text of net/http, only fixed
@@ -634,7 +634,7 @@ func (s *Server) unclaimIdle() {
 
 // notVerified records that the owner check of the upstream's port failed:
 // from now on /mcp is refused on entry, and the connections kept alive are
-// closed, so that no request reuses one (README §10 D55).
+// closed, so that no request reuses one (spec §10 D55).
 func (s *Server) notVerified() {
 	s.mu.Lock()
 	if !s.failed {
@@ -946,7 +946,7 @@ func gotConn(ctx context.Context) bool {
 // returns false if it could not, after it has answered the request itself.
 // Nothing is sent to the upstream before the body is complete.
 //
-// The body is not interpreted (README §15): it is one message of the client
+// The body is not interpreted (spec §15): it is one message of the client
 // (an MCP POST body is one complete JSON-RPC message or batch), and it goes
 // to the upstream as the same bytes.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
@@ -971,7 +971,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	// No GetBody, although the body could now be read again: the
-	// transport is not to send a request with a body a second time (README
+	// transport is not to send a request with a body a second time (spec
 	// §10 D51). (It still may resend one without a body, as before.)
 	r.GetBody = nil
 	return r, true
@@ -1198,7 +1198,7 @@ func (s *Server) hubPath(path string) string {
 
 // logRequest writes one debug line per request: method, path on the hub,
 // status, duration and the X-Relay-Error code. Never header values, the query
-// or the body (README §7). The method and the path are fixed words, never the
+// or the body (spec §7). The method and the path are fixed words, never the
 // sender's bytes: the method is methodWord's (any token is a method that
 // net/http takes; docs/design/m3-lifecycle.md §6.1, §10.2), and the path is
 // the one that handle routed by (hubPath; docs/design/m4-github-e2e.md §0.7,

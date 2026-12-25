@@ -245,7 +245,7 @@ func CompletePath(env []string, dirs []string) []string
 
 ## 3.5 `internal/cli` と `internal/ops`
 
-- 引数（README §8 の形）: `ps`（引数なし。repo を決めず、`git` を実行しない）、`stop [<name>] [--root <dir>] [--all]`、`logs <name> [--root <dir>] [-f]`（`--raw` が増える。〔Y8 = (b)〕）、`doctor [<name>]`。`stop --all` は `<name>` とも `--root` とも組まない（組めば使い方の誤り）。`stop --all` も `git` を実行しない。repo を決めるもの（`stop`、`stop <name>`、`logs`、`doctor`）は `--root` か `git rev-parse`。`<name>` は `state.ValidName` を通るものだけ（予約名は D65 のとおり完全一致で断る）。
+- 引数（仕様 §8 の形）: `ps`（引数なし。repo を決めず、`git` を実行しない）、`stop [<name>] [--root <dir>] [--all]`、`logs <name> [--root <dir>] [-f]`（`--raw` が増える。〔Y8 = (b)〕）、`doctor [<name>]`。`stop --all` は `<name>` とも `--root` とも組まない（組めば使い方の誤り）。`stop --all` も `git` を実行しない。repo を決めるもの（`stop`、`stop <name>`、`logs`、`doctor`）は `--root` か `git rev-parse`。`<name>` は `state.ValidName` を通るものだけ（予約名は D65 のとおり完全一致で断る）。
 - hub の内部用のフラグに、任意の `--state-dir <dir>` を足す（§5.2）。
 - `internal/ops`: `PS`、`Stop`、`Logs`、`Doctor`。終了コードは §7.6。
 - `completeDirs`（unexported。既定は `/opt/homebrew/bin`、`/usr/local/bin`。§8.3）。

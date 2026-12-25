@@ -202,7 +202,7 @@ const (
 	CodeUpstreamNotVerified = "upstream_not_verified"
 )
 
-// StartBudget は、hub を起動してから ready になる（か、失敗して戻り始める）までの最悪の時間（README §6.2 の式）:
+// StartBudget は、hub を起動してから ready になる（か、失敗して戻り始める）までの最悪の時間（仕様 §6.2 の式）:
 // docker なら image の確認の上限（10s）+ secret の解決の上限（90s）+ op を止めて戻るまで（2×KillGrace + 1s）+ cfg の ready_timeout。
 // exec なら image の確認がなく、持ち主の確認が足す時間 upstream.OwnerCheckBudget（1s。もう1本のメモの O1 が公開する）を足す。
 // 起動のときの確認の失敗で hub の中で起動し直すことはない（もう1本の判断点 1 = (a)）ので、ready_timeout は1回分。
@@ -219,7 +219,7 @@ func SocketPathLimit() int
 - 書き方は例（`const ( a, b = ... )` の並びは整えてよい）。名前と値は契約。
 - `run_docker.go` の `containerLabels` に、`Key` が空でなければ `mcp-repo-relay.key=<Key>` を足す。
 
-`internal/cli` の `hub` サブコマンドに足すフラグ（内部用。README §8 の「M2 で変わりうる」の範囲）:
+`internal/cli` の `hub` サブコマンドに足すフラグ（内部用。仕様 §8 の「M2 で変わりうる」の範囲）:
 
 | フラグ | 意味 |
 |---|---|
@@ -233,8 +233,8 @@ func SocketPathLimit() int
 
 ## 3.5 server 名と CLI の形（B3 = N1）
 
-- 決定（B3 = N1）: サブコマンドの名前を予約名にする。CLI の形は README §8 のまま（`mcp-repo-relay <name>`）。`state.Reserved` の名前は server 名にできない（`mcp-repo-relay stop` は `stop` サブコマンドになる）。
+- 決定（B3 = N1）: サブコマンドの名前を予約名にする。CLI の形は 仕様 §8 のまま（`mcp-repo-relay <name>`）。`state.Reserved` の名前は server 名にできない（`mcp-repo-relay stop` は `stop` サブコマンドになる）。
 - (A)（このメモが決めた細部）: 予約名には、いまのサブコマンド（`ps`、`stop`、`logs`、`doctor`、`init`、`hub`、`version`、`help`）に加えて、将来の候補（`run`、`relay`、`status`）を先に入れておく（後からサブコマンドを足しても、既存の名前を壊しにくい）。`-` で始まる名前は形の検査で断る。
-- 予約名の `.toml` を置いても、relay からは使えない。M4 の `init` が予約名を作らないこと、M3 の `doctor` が `.config/mcp-repo-relay/` の予約名を警告すること、README §5.2 と §8 に予約名を書くことを申し送る。
+- 予約名の `.toml` を置いても、relay からは使えない。M4 の `init` が予約名を作らないこと、M3 の `doctor` が `.config/mcp-repo-relay/` の予約名を警告すること、仕様 §5.2 と §8 に予約名を書くことを申し送る。
   - **注（2026-12-10。M4 の P5）:** `doctor` の分は M3 で入った（PR #79。`docs/design/m3-lifecycle.md` §0.4 の M2-21、§7.5）。README の分は Q6（PR #67。D65）で入った。
 - 採らなかった案（N2、N3）は §14.4。

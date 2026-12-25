@@ -13,7 +13,7 @@ import (
 // that bounds that step in its own package; nothing is copied.
 
 // StartBudget is the longest time from the start of a hub with cfg until it
-// is ready, or has failed and begins to return (README §6.2):
+// is ready, or has failed and begins to return (spec §6.2):
 //
 //   - docker: the check of the image (upstream.DockerCommandTimeout, 10s)
 //   - exec: the owner check of the upstream's port, its self-test and the
@@ -41,7 +41,7 @@ func StartBudget(cfg *config.Config) time.Duration {
 }
 
 // StopBudget is the longest time from the moment a hub with an upstream of
-// kind begins to stop until it has ended (README §10 D37): the drain of the
+// kind begins to stop until it has ended (spec §10 D37): the drain of the
 // requests in flight (5s, and 1s more for the handlers that it canceled),
 // the stop of the upstream (upstream.DefaultStopGrace +
 // upstream.CleanupMargin for exec, + upstream.DockerCleanupMargin for

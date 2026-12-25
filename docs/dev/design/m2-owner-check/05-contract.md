@@ -158,7 +158,7 @@ var ErrUpstreamNotVerified = errors.New("the upstream's listener could not be ve
 
 ## 5.4 `X-Relay-Error` の code、ログ、エラーの文言（D34）
 
-- **code:** `upstream_not_verified`（502）。確認が断った要求に返す。本文の `message` は `the hub could not verify that the upstream's port is held by the upstream`。latch の後の要求も、`UpstreamDone` が閉じるまでは同じ code（閉じた後は、いまの `upstream_exited`）。relay は知らない code を hub の失敗として扱う（README §12 の M2）ので、relay の側に知識は要らない。
+- **code:** `upstream_not_verified`（502）。確認が断った要求に返す。本文の `message` は `the hub could not verify that the upstream's port is held by the upstream`。latch の後の要求も、`UpstreamDone` が閉じるまでは同じ code（閉じた後は、いまの `upstream_exited`）。relay は知らない code を hub の失敗として扱う（仕様 §12 の M2）ので、relay の側に知識は要らない。
 - **`upstream_not_verified` の要求は、誰にも届いていない（設計の上の保証。relay のメモ §11.2 の 2 への答え）:**
   - その要求の dial が断られたので、`http.Transport` は要求を1バイトも書いていない（`DialContext` が返した接続にだけ書く。TLS はない。§3.1）。断り方は3つで、どれも書かない: ② で断れば dial しない。④ で断れば、張った接続に何も書かずに閉じる（相手には、接続が張られて閉じたことだけが見える）。latch の後は dial しない（§3.1 の ①）。
   - 本文のある POST は、transport が送り直さない（hub は `GetBody` を立てない。D51。`net/http` の `shouldRetryRequest` は、書き始めた後の本文つきの要求も、`GetBody` のない本文つきの要求も送り直さない【改訂の読んだ: go1.26.11 の `transport.go` の `shouldRetryRequest` と `request.go` の `isReplayable`】）。そのため、POST と DELETE の `upstream_not_verified` は、upstream にも port の相手にも、その要求のバイト列が届いていない。
@@ -175,5 +175,5 @@ var ErrUpstreamNotVerified = errors.New("the upstream's listener could not be ve
 ## 5.5 docker 方式（この確認をしない。(A)）
 
 - この確認は exec だけに入れる。`dockerUpstream.Dial` は素の dial（M1 の transport の dial と同じ）で、`StartDocker` は Find をしない。自己試験も、exec のときだけ（docker の hub は、前景でも relay からでも、いまと同じ）。子を `Setsid` で起動するのも exec の子だけ（docker の CLI は `Setpgid` のまま。§7.1）。
-- 理由: host の port を持つのは、子の group ではなく Docker の側のプロセスの見込みで、確認はそのままでは当たらない（D53）。D53 は docker の窓への手を決めていないので、このメモも決めない。M4 で本物の Docker を確かめた後に、別に決める。M4 で確かめることは README §12 の M4 のまま。
+- 理由: host の port を持つのは、子の group ではなく Docker の側のプロセスの見込みで、確認はそのままでは当たらない（D53）。D53 は docker の窓への手を決めていないので、このメモも決めない。M4 で本物の Docker を確かめた後に、別に決める。M4 で確かめることは 仕様 §12 の M4 のまま。
 - コードの上の分かれ目は、`upstream` の `Upstream.Dial` の実装（exec と docker）と、`hub.Run` の `prepare` の kind の分岐の2か所。`hub.Server` は kind を知らない（`Dial` を呼ぶだけ）。

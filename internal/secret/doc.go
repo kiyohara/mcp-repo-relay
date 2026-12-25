@@ -1,5 +1,5 @@
 // Package secret resolves secret references and keeps the resolved values out
-// of logs and error messages (README §5.3, §7; docs/design/m1-hub.md §4).
+// of logs and error messages (spec §5.3, §7; docs/design/m1-hub.md §4).
 //
 // A reference is either op://<vault>/<item>[/<section>]/<field>, read with the
 // 1Password CLI by [OpProvider], or env:<NAME>, read from a given environment

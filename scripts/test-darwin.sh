@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the Go tests natively on macOS without Go on the host (README §14.1).
+# Run the Go tests natively on macOS without Go on the host (spec §14.1).
 #
 #   scripts/test-darwin.sh                                  # all packages
 #   scripts/test-darwin.sh ./internal/cli                   # some packages
@@ -18,7 +18,7 @@
 # file locks, detaching processes, $TMPDIR). Tests therefore must not call
 # `go` at run time; see "テストの書き方の制約" in CLAUDE.md.
 #
-# --race (opt-in; README §14.2): builds the test binaries with the race
+# --race (opt-in; spec §14.2): builds the test binaries with the race
 # detector and runs them. It may come anywhere before `--`, before or after
 # the packages; after `--` it would go to the test binaries. Before `--`,
 # any other argument that starts with `-` is an error (exit status 1, before
@@ -27,7 +27,7 @@
 # word, and a run meant with the race detector would pass without it. Every
 # argument that does not start with `-` is a package pattern. The race detector on darwin needs no cgo, so CGO_ENABLED stays 0
 # and the binaries still depend on system libraries only. GORACE is not set
-# here (the children of the tests: README §10 D42). Without --race, nothing
+# here (the children of the tests: spec §10 D42). Without --race, nothing
 # changes: the same binaries in bin/darwin-test/ and the same output. With
 # it, the summary says "race", and each failed package is named with its exit
 # status. A race while the tests run fails the test (or the run, when it is

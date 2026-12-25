@@ -1,11 +1,11 @@
 # 3. port の窓についての Docker の前提を、本物の Docker で確かめる（M4）
 
-README §7 の「docker 方式の port」の行と D52 は、次の前提に立っている。どちらも本物の Docker では確かめていない（README §12 の M4）。→ Docker Desktop で確かめた（2026-12-22。下の表と [results/m4.md](results/m4.md) の §2.2。決定は README §10 の D105）。
+仕様 §7 の「docker 方式の port」の行と D52 は、次の前提に立っている。どちらも本物の Docker では確かめていない（仕様 §12 の M4）。→ Docker Desktop で確かめた（2026-12-22。下の表と [results/m4.md](results/m4.md) の §2.2。決定は 仕様 §10 の D105）。
 
 - **起動のとき:** Docker が、公開した host の port を、`docker port` が返した時点から持ち続ける。だから exec のような起動の窓はない。
 - **運転中と終了のとき:** hub は `docker run` の CLI の終了で、upstream の終わりに気づく。host の port が、それより前に空くなら、exec と同じ形の窓がある（PR #32 のコメントの「別の窓」の確認）。
 
-あわせて、host の port を持つのがどのプロセスかを記録する。README §10 の D53 の確認（listener が、hub が起動した upstream の process group のものか）は、docker ではそのままでは当たらない見込みで、その材料にする（調査メモ [investigation/m1-port-window.md](investigation/m1-port-window.md) の §9 の判断点 7）。
+あわせて、host の port を持つのがどのプロセスかを記録する。仕様 §10 の D53 の確認（listener が、hub が起動した upstream の process group のものか）は、docker ではそのままでは当たらない見込みで、その材料にする（調査メモ [investigation/m1-port-window.md](investigation/m1-port-window.md) の §9 の判断点 7）。
 
 手順は、まだ実行していない下書き。M4 で実行する人が、確かめながら直す。**実行するのはユーザーだけで、S2 で行う（§7.3。J1 の 1c の (i)、J2。ワーカーは実行しない）。** 【本物のコンテナ】（`golang:1.26.11` だけ。token も github-mcp-server の image も使わない）。
 
@@ -13,7 +13,7 @@ README §7 の「docker 方式の port」の行と D52 は、次の前提に立�
 
 **この決まりは、#32 と #33 の port の窓の手順だけのもの。** この節に置いた、ほかの2つには当てはまらない: S1 で見る、本物の github-mcp-server のコンテナの port の持ち主（#33 の後の箇条。E2E の run の中）と、「#38 の手順（S2）」（本物の image と hub を、外向きを止めた namespace の中で動かす）。それぞれの決まりは、その場所にある。
 
-- **使う image は `golang:1.26.11` だけ**（合意済み。CLAUDE.md、README §5.2）。`--pull never` を付ける。下の小さな HTTP server（標準ライブラリだけ）を、最初に一度だけ `go build` で作り、各回はそれをコンテナの PID 1 として起動する（`go run` だと、コンテナを作るたびにコンパイルし直し、PID 1 が `go` になって止まり方も変わる）。
+- **使う image は `golang:1.26.11` だけ**（合意済み。CLAUDE.md、仕様 §5.2）。`--pull never` を付ける。下の小さな HTTP server（標準ライブラリだけ）を、最初に一度だけ `go build` で作り、各回はそれをコンテナの PID 1 として起動する（`go run` だと、コンテナを作るたびにコンパイルし直し、PID 1 が `go` になって止まり方も変わる）。
 - **github-mcp-server の image は使わない。token も送らない。** この節の項目は `-p`（port の公開）が要る。外向きの通信を止める方法（[test-doubles.md](test-doubles.md) の §2.3 の `--network none` と、`--internal` の network）では `-p` が効かないので、§2.3 の止め方と両立しない。代わりに、何も外へ送らない server だけを動かす。build のときは、`go` が module や toolchain を取りに行かないよう、`GOPROXY=off` と `GOTOOLCHAIN=local` を渡す（module のない1ファイルで、標準ライブラリだけなので、取りに行くものはない）。コンテナの外向きの通信そのものは止まっていない。外向きを止める決まり（§2.3）は、本物の image に何かを送るときのもので、この節は本物の image も token も使わないため、その対象に当たらない、と考えている。**この手順のまま進める（J1 の 1c の (i)。2026-12-10 のユーザーの決定）。**
 - 本物の `op` と、E2E リポジトリ（`mcp-repo-relay-e2e`）には触れない。hub も使わない（Docker の挙動だけを見る）。
 - コンテナの名前には、この回だけの乱数を付け、操作も片づけも、作ったときに `--cidfile` が書いた ID で行う（決まりは §2 の「止める、消す相手は、…」と同じ。`.cid` のない失敗は、片づけが未解決）。終わったら、下の `portrm` で消し、作業用のフォルダも消す（#33 の後の「片づけ」）。
@@ -134,7 +134,7 @@ server が答えるようになったかは `curl -s "http://127.0.0.1:$P/"`（`
 5. 逆の向き: 端末 C で `hold_port` を実行し、出た port を `P2` とする。端末 B で `samed && timed docker run --rm --pull never --cidfile "$WORK/port2.cid" --name "mrr-port2-$PN" -p 127.0.0.1:"$P2":8080 golang:1.26.11 true` を実行し、終了コードと stderr を記録する（ここでは、失敗そのものを見る）。
 6. `portrm port` と `portrm port2` で消し、どちらも `gone: ...` を見る（端末 A の CLI は、それで終わる）。`port2` が `UNRESOLVED`（`.cid` がない）なら、作られなかったとは決めずに、`$WORK` を残し、知らせる（#32 の結果は、そのまま記録してよい）。
 
-想定（確かめていない。PR #32 のコメントの §3）: 2 と 3 は、どちらの形も `Address already in use`（Docker が port を持っている）。5 は `docker run` が失敗する（終了コード 125 の見込み）。持ち主は Docker Desktop の側のプロセス（`com.docker.backend` など）で、`docker run` の CLI とは別の process group の見込み。**`SO_REUSEADDR` だけの形で 2 の bind が通ったら、起動の窓がありうる。** その結果も材料にして、token を注入する upstream に exec 方式と docker 方式のどちらを勧めるかを決める（README §7 の「docker 方式の port」の行。D74）。**`rp` の形だけが通ったら、Docker の側の listener が `SO_REUSEPORT` を立てていて、同じ uid の相手が隣に並べる見込み**（4 の USER が自分なら、同じユーザーの相手への守りにならない。D53 は「hub の session の外の同じユーザー」も守る相手に入れている）。Linux で持ち主が root なら、uid が違うので並べない見込み（調査メモ §5.1.2）。
+想定（確かめていない。PR #32 のコメントの §3）: 2 と 3 は、どちらの形も `Address already in use`（Docker が port を持っている）。5 は `docker run` が失敗する（終了コード 125 の見込み）。持ち主は Docker Desktop の側のプロセス（`com.docker.backend` など）で、`docker run` の CLI とは別の process group の見込み。**`SO_REUSEADDR` だけの形で 2 の bind が通ったら、起動の窓がありうる。** その結果も材料にして、token を注入する upstream に exec 方式と docker 方式のどちらを勧めるかを決める（仕様 §7 の「docker 方式の port」の行。D74）。**`rp` の形だけが通ったら、Docker の側の listener が `SO_REUSEPORT` を立てていて、同じ uid の相手が隣に並べる見込み**（4 の USER が自分なら、同じユーザーの相手への守りにならない。D53 は「hub の session の外の同じユーザー」も守る相手に入れている）。Linux で持ち主が root なら、uid が違うので並べない見込み（調査メモ §5.1.2）。
 
 | 見ること | Docker Desktop（macOS） | Linux の Docker Engine（`userland-proxy` の既定） | Linux の Docker Engine（`userland-proxy: false`） |
 |---|---|---|---|
@@ -172,14 +172,14 @@ Docker Desktop の列は、2026-12-22 の実測（合格。[results/m4.md](resul
 | d. server だけが閉じる（`bound` − kill の `sent`。`curl` の結果） | この間隔では捉えなかった（119.3、114.8、117.2、121.0、113.4。閉じた後の接続は EOF） | | |
 | 窓があった場合: その間に `127.0.0.1:<P>` へ来た接続を、host の相手が受けられたか（`bind_poll` を listen する形に変えて測る。手順は、窓が見つかったときに足す） | 測っていない（手順もまだない） | | |
 
-Docker Desktop の列は、2026-12-22 の実測（[results/m4.md](results/m4.md) の §2.2）。スクリプトの判定は、どれも「合格」だが、これは2つの時刻が測れたという意味だけ。結果を受けた決定は、README §10 の D105（勧めは中立のまま。docker の窓を閉じる手は、いまは入れない）。
+Docker Desktop の列は、2026-12-22 の実測（[results/m4.md](results/m4.md) の §2.2）。スクリプトの判定は、どれも「合格」だが、これは2つの時刻が測れたという意味だけ。結果を受けた決定は、仕様 §10 の D105（勧めは中立のまま。docker の窓を閉じる手は、いまは入れない）。
 
 - **片づけ（#32 と #33 の後）:** `ls "$WORK"` に `.cid` のファイルが残っていれば、その名前で `portrm`。続けて、未解決の作成が1つもないときだけ、`nothingleft "$WORK" "$WI" "$PN" && rm -rf "${WORK:?}"`。`nothing left` のほかの行が出たら、フォルダを残し、触らずに知らせる。
-- **Linux の列は、測らない（J8 の決定 (iii)。2026-12-10）。** #32 と #33 の Linux の2つの列は空のまま残し、README §7 に「Linux は未確認」と書く（P7）。決める前に並べた案（Linux の VM、手動で起動する GitHub Actions の workflow）は、経緯として設計メモの J8 に残っている。
+- **Linux の列は、測らない（J8 の決定 (iii)。2026-12-10）。** #32 と #33 の Linux の2つの列は空のまま残し、仕様 §7 に「Linux は未確認」と書く（P7）。決める前に並べた案（Linux の VM、手動で起動する GitHub Actions の workflow）は、経緯として設計メモの J8 に残っている。
 - Linux では `lsof` の代わりに `ss -ltnp` が使える（Linux の列を、後で測る場合のため）。
 - **読み方は狭く取る（設計メモ §4.2）。** #33 の `bound` − `end` が正なのは、「1 ms おきの bind の試しが、`end` より前に通らなかった」という結果で、窓がないことの証明ではない（1 ms より短い窓は見逃しうる）。実測の欄には、場面ごとに「捉えた（差 ms。`end` の遅れを含む）」か「この間隔では捉えなかった」と書き、「窓はない」とは書かない。#33 の d は、`end` でなく kill の `sent` と比べる。#32 は、2（起動の前）、3（答えるようになった後）、`rp` の形、5（逆の向き）の、どれか1つでも bind が通れば、その場面の窓がありうる。「docker は exec と同じか、それより狭い」は、この結果だけからは決まらない（exec の窓は D52 の読みで、同じ測り方で測っていない）。勧め（exec か docker か。D74）は、結果を見てユーザーが決める。
 - **本物の github-mcp-server のコンテナの port の持ち主（S1 で1つだけ見る。設計メモ §4.2）。** S1 の E2E の追加の段 `--pause-for-port`（§7.2 の 5、§8.3 の 3。追加の段は、§8.3 の 3 の条件がそろったときだけ走る）で、端末に出たコンテナの名前を使い、2つ目の端末で `docker port <コンテナ> 8082/tcp` を実行し、出た port を `<p>` として `lsof -nP -iTCP:<p> -sTCP:LISTEN` を実行する。COMMAND、PID と、USER の種類（`self`、`root`、`other`。ユーザー名は書かない）を、#32 の 4 の行の Docker Desktop の列に「github-mcp-server の image（S1）」と添えて書く。`lsof` が何も出さなければ、そのことを書く（#35 の材料）。【本物のコンテナ】【外向きを止めない】（E2E の run の中）
-- 結果で窓が見つかったら、README §7 の「docker 方式の port」の行と D52 を直し、docker の窓への手を決める（D53 は、docker の窓への手を決めていない）。→ 決めた（2026-12-23。README §10 の D105）: README §7 の行を直した。手は、いまは入れない。設計は、M5 の前の候補。
+- 結果で窓が見つかったら、仕様 §7 の「docker 方式の port」の行と D52 を直し、docker の窓への手を決める（D53 は、docker の窓への手を決めていない）。→ 決めた（2026-12-23。仕様 §10 の D105）: 仕様 §7 の行を直した。手は、いまは入れない。設計は、M5 の前の候補。
 
 ## 調査メモ §10 の未確認のことのうち、M4 で確かめるもの
 
@@ -187,22 +187,22 @@ Docker Desktop の列は、2026-12-22 の実測（[results/m4.md](results/m4.md)
 
 | # | 確かめること | 手順 | 実測 |
 |---|---|---|---|
-| 34 | hub が MCP host の sandbox の中で動くとき（host が relay を起動し、relay が hub を起動する形）に、`/proc`（Linux）と `proc_info`（macOS）を読めるか。読めなければ、exec の upstream は起動できない（fail-loud） | **`scripts/manual/e2e/s3.sh` で行う**（2026-12-23。README §10 の D106。host ごとに `selftest-<host>` の server を足し、`hub.log` の行をスクリプトが読み、その hub に、自分の relay で要求を1つ送る）。結果の `selftest <host>` の語: `works` = hub が ready になり、要求に答えが返った。`ready-only` = ready になったが、要求の成功は見ていない（**未測定**）。`replaced` = 要求の後に、別の hub に替わっていた（host の hub の結果ではない。**未測定**）。`not-started` = hub が起動していない（**未測定**）。`not-ready` = hub が ready にならなかった。`owner-check-fails` = 自己試験か、持ち主の確認が失敗した。元の文: **S3 で、下の「#34 の手順（S3。host ごと）」で行う**（2026-12-16 に埋めた。host が relay を起動し、relay が hub を起動する形でしか、host の sandbox の中の hub にならない）。**目的:** exec の hub が、その host から使えるかを知る（README §10 の D57）。**見るもの:** exec の server 定義で、host から relay ごしに hub を起動したときの hub の終了コードと、`hub.log` の行。自己試験が失敗したときは、hub は secret の解決の前に終了コード 1 で終わり（`op` の承認は出ない）、エラーに `the owner check of the upstream's port does not work on this system (<固定の語>); an exec upstream cannot be used here` が出る（`<固定の語>` は `own listener not found`、`SO_REUSEPORT not detected`、`a free port was accepted`、`not supported on this system` のどれか。設計メモ [design/m2-owner-check.md](design/m2-owner-check.md) の §5.3、§5.4）。**通ったと言える条件:** その host から起動した hub が ready になり（`hub is ready` の行）、exec の upstream への要求が通る（`upstream_not_verified` も、上の文も出ない）。通らなければ、その host では exec を使えないことを、host の名前と版、固定の語と一緒に記録する | 合格（macOS 27.3.1、arm64、2026-12-23。結果 §10.1）: Cursor（IDE）3.35.19、Claude Code 2.1.337、Codex 0.174.0、cursor-agent 2.0.13 の 4 つとも `works`。host が sandbox を使っていたかは記録にない。Linux の host からは、確かめていない |
-| 35 | macOS で、他人のソケットが見えないのは、OS の制限か、Claude Code のセッションの sandbox か（A1c の可否。調査メモ §5.1.7） | ふつうの Terminal.app と、Claude Code のセッションのシェルの両方で、`netstat -an -p tcp` と `lsof -nP -iTCP -sTCP:LISTEN` を実行し、出る行の数を比べる（行の中身は記録しない）。#32 の 4 で `lsof` が Docker Desktop のプロセスを出せたかも、材料になる | 行わない（2026-12-23。README §10 の D109） |
+| 34 | hub が MCP host の sandbox の中で動くとき（host が relay を起動し、relay が hub を起動する形）に、`/proc`（Linux）と `proc_info`（macOS）を読めるか。読めなければ、exec の upstream は起動できない（fail-loud） | **`scripts/manual/e2e/s3.sh` で行う**（2026-12-23。仕様 §10 の D106。host ごとに `selftest-<host>` の server を足し、`hub.log` の行をスクリプトが読み、その hub に、自分の relay で要求を1つ送る）。結果の `selftest <host>` の語: `works` = hub が ready になり、要求に答えが返った。`ready-only` = ready になったが、要求の成功は見ていない（**未測定**）。`replaced` = 要求の後に、別の hub に替わっていた（host の hub の結果ではない。**未測定**）。`not-started` = hub が起動していない（**未測定**）。`not-ready` = hub が ready にならなかった。`owner-check-fails` = 自己試験か、持ち主の確認が失敗した。元の文: **S3 で、下の「#34 の手順（S3。host ごと）」で行う**（2026-12-16 に埋めた。host が relay を起動し、relay が hub を起動する形でしか、host の sandbox の中の hub にならない）。**目的:** exec の hub が、その host から使えるかを知る（仕様 §10 の D57）。**見るもの:** exec の server 定義で、host から relay ごしに hub を起動したときの hub の終了コードと、`hub.log` の行。自己試験が失敗したときは、hub は secret の解決の前に終了コード 1 で終わり（`op` の承認は出ない）、エラーに `the owner check of the upstream's port does not work on this system (<固定の語>); an exec upstream cannot be used here` が出る（`<固定の語>` は `own listener not found`、`SO_REUSEPORT not detected`、`a free port was accepted`、`not supported on this system` のどれか。設計メモ [design/m2-owner-check.md](design/m2-owner-check.md) の §5.3、§5.4）。**通ったと言える条件:** その host から起動した hub が ready になり（`hub is ready` の行）、exec の upstream への要求が通る（`upstream_not_verified` も、上の文も出ない）。通らなければ、その host では exec を使えないことを、host の名前と版、固定の語と一緒に記録する | 合格（macOS 27.3.1、arm64、2026-12-23。結果 §10.1）: Cursor（IDE）3.35.19、Claude Code 2.1.337、Codex 0.174.0、cursor-agent 2.0.13 の 4 つとも `works`。host が sandbox を使っていたかは記録にない。Linux の host からは、確かめていない |
+| 35 | macOS で、他人のソケットが見えないのは、OS の制限か、Claude Code のセッションの sandbox か（A1c の可否。調査メモ §5.1.7） | ふつうの Terminal.app と、Claude Code のセッションのシェルの両方で、`netstat -an -p tcp` と `lsof -nP -iTCP -sTCP:LISTEN` を実行し、出る行の数を比べる（行の中身は記録しない）。#32 の 4 で `lsof` が Docker Desktop のプロセスを出せたかも、材料になる | 行わない（2026-12-23。仕様 §10 の D109） |
 | 36 | macOS の amd64（Intel）と、ほかの版での `struct socket_fdinfo` の offset と、libproc の呼び出し | **先送り（M4 では行わない。2026-12-22 の決め）。** 手順をまだ書いていない（製品の確認とその自己試験を、その Mac で動かす形になる）。実測の欄には「先送り」と書く。PoC の libproc は arm64 だけ（[investigation/m1-port-window-poc/](investigation/m1-port-window-poc/) の README） | |
-| 37 | macOS の別のユーザーのプロセスが、upstream の `127.0.0.1:<port>` の隣に bind できるか、確認がそれを断れるか | §4 の #42〜#44。`scripts/manual/other-user/run.zsh` で行う（`sudo -u nobody` を相手役にする。アカウントは作らない。2026-12-23。README §10 の D107） | |
-| 38 | 本物の github-mcp-server を exec で起動したときに、D53 の確認が通るか（`--listen-host 127.0.0.1` が要る見込み） | **S2 で、下の「#38 の手順（S2）」で行う**（J6 の決定 E1。2026-12-10。image の中で、外向きを止めて。確かめられるのは Linux の確認だけで、macOS の上の本物の exec は未確認のまま残る）。元の文（決める前のもの）: **README §10 の D13 で、github-mcp-server のバイナリはホストに入れないと決めているので、ホストの exec では確かめられない。** 確かめるかどうか、どう確かめるかは、M4 でユーザーが決める。選択肢の1つ（PR #35 のレビュー役の案。試していない）: github-mcp-server の image の中で、linux 向けにクロスビルドした hub（静的なバイナリ）を `-v` で渡して起動し、exec で `github-mcp-server http --listen-host 127.0.0.1 --port ${port}` を起動させる。`-p` が要らないので、`--network none` で外向きを止められる（[test-doubles.md](test-doubles.md) の §2.3 の形）。ホストにバイナリを入れないので D13 とぶつからないが、確かめられるのは Linux の確認だけで、macOS の確認は残る。image の中のバイナリのパスと、image の中で hub を動かせるか（distroless かどうか）は確かめていない | 合格（2026-12-22。結果 §2.3）: hub が ready になり、確認が通り、tool は `X-MCP-Tools` と同じ 16 個。外へ出ようとした跡はない。Linux の側だけ（macOS の上の exec は未確認） |
+| 37 | macOS の別のユーザーのプロセスが、upstream の `127.0.0.1:<port>` の隣に bind できるか、確認がそれを断れるか | §4 の #42〜#44。`scripts/manual/other-user/run.zsh` で行う（`sudo -u nobody` を相手役にする。アカウントは作らない。2026-12-23。仕様 §10 の D107） | |
+| 38 | 本物の github-mcp-server を exec で起動したときに、D53 の確認が通るか（`--listen-host 127.0.0.1` が要る見込み） | **S2 で、下の「#38 の手順（S2）」で行う**（J6 の決定 E1。2026-12-10。image の中で、外向きを止めて。確かめられるのは Linux の確認だけで、macOS の上の本物の exec は未確認のまま残る）。元の文（決める前のもの）: **仕様 §10 の D13 で、github-mcp-server のバイナリはホストに入れないと決めているので、ホストの exec では確かめられない。** 確かめるかどうか、どう確かめるかは、M4 でユーザーが決める。選択肢の1つ（PR #35 のレビュー役の案。試していない）: github-mcp-server の image の中で、linux 向けにクロスビルドした hub（静的なバイナリ）を `-v` で渡して起動し、exec で `github-mcp-server http --listen-host 127.0.0.1 --port ${port}` を起動させる。`-p` が要らないので、`--network none` で外向きを止められる（[test-doubles.md](test-doubles.md) の §2.3 の形）。ホストにバイナリを入れないので D13 とぶつからないが、確かめられるのは Linux の確認だけで、macOS の確認は残る。image の中のバイナリのパスと、image の中で hub を動かせるか（distroless かどうか）は確かめていない | 合格（2026-12-22。結果 §2.3）: hub が ready になり、確認が通り、tool は `X-MCP-Tools` と同じ 16 個。外へ出ようとした跡はない。Linux の側だけ（macOS の上の exec は未確認） |
 | 39 | upstream を unix socket で待たせる手（A5）を docker で使うときの、socket の bind mount が Docker Desktop の host から繋がるか | A5 を採ると決めた場合だけ。手順は、そのときに書く。**A5 は採っていない（2026-12-16 の時点）。M4 では行わない**（設計メモ §0.8） | |
 
 ## #34 の手順（S3。host ごと。2026-12-16 に足した）
 
-**注（2026-12-23。README §10 の D106）: `scripts/manual/e2e/s3.sh` に替えた（[runbooks/s3.md](runbooks/s3.md)）。下は経緯として残す。このままでは実行しない。**
+**注（2026-12-23。仕様 §10 の D106）: `scripts/manual/e2e/s3.sh` に替えた（[runbooks/s3.md](runbooks/s3.md)）。下は経緯として残す。このままでは実行しない。**
 
 **誰も実行していない下書き。** 行う人（ユーザー）が、確かめながら直す。【MCP host】。本物の `op`、github-mcp-server の image、E2E リポジトリは使わない（exec の定義は偽 upstream で、token はダミーの値を直接書く。§4、§6 と同じ。設計メモ §7.1）。`<固定の語>` のほかの診断の行は、渡さない。
 
 - **前提:** §6 の「準備」の最初の2行（`scripts/build-darwin.sh` と `scripts/test-darwin.sh ./internal/hub -- -test.run '^$'`）で、`bin/mcp-repo-relay` と `bin/darwin-test/internal/hub.test` がある。host の起動のしかたと、trust と承認の聞かれ方は、[host-protocol-probe.md](host-protocol-probe.md) の §4.1〜§4.4（host ごと）。どの端末でも、最初に `setopt INTERACTIVE_COMMENTS` を打つ（§6 の「zsh について」）。
 - **見るもの:** host から relay ごしに起動した hub が、持ち主の確認の自己試験を通って ready になり、upstream への要求が通るか（表の #34 の行の「通ったと言える条件」）。
-- **host は、ターミナルの環境（`XDG_STATE_HOME` など）を渡さないことがある**（README §5.1 の「環境」。Codex と cursor-agent）。そのとき hub の記録は、ふだんの state home（`$HOME/.local/state/mcp-repo-relay`）に出る。だから、`logs` と `stop` は、下の `both` で、**この端末の state home と、ふだんの state home の両方**を見る（端末で `XDG_STATE_HOME` を設定していなければ、同じ所を2回見る）。片方だけを見て「止まった」「ない」と言わない。§6 の `hubcheck` と `cleanup` は、この節では使わない（state home が、作業用のフォルダの下とは限らない）。
+- **host は、ターミナルの環境（`XDG_STATE_HOME` など）を渡さないことがある**（仕様 §5.1 の「環境」。Codex と cursor-agent）。そのとき hub の記録は、ふだんの state home（`$HOME/.local/state/mcp-repo-relay`）に出る。だから、`logs` と `stop` は、下の `both` で、**この端末の state home と、ふだんの state home の両方**を見る（端末で `XDG_STATE_HOME` を設定していなければ、同じ所を2回見る）。片方だけを見て「止まった」「ない」と言わない。§6 の `hubcheck` と `cleanup` は、この節では使わない（state home が、作業用のフォルダの下とは限らない）。
 - **host ごとに、新しい root（使い捨ての repo）を作る。** hub の key は root で決まるので、前の host の hub、log、state を、次の host の結果と取り違えない。
 
 1. リポジトリのフォルダで、道具の関数を貼る（S3 の #45、#46、#59 でも使う。別の端末では、`B=` と `P=` に、出た値を入れてから貼る）。

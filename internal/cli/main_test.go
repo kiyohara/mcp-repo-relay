@@ -26,7 +26,7 @@ import (
 )
 
 // The test binary runs itself again in other roles, because tests must not
-// call `go` at run time (README §14.1):
+// call `go` at run time (spec §14.1):
 //
 //   - hub: the hub that a relay starts. The relay runs [os.Executable(),
 //     "hub", ...] as in production, which is this test binary here, so the

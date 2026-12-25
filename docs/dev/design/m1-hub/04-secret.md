@@ -15,7 +15,7 @@
   - SIGKILL の前に、group への signal 0 で残りを確かめる（ESRCH なら送らない）。group に member がいる間は id が使い回されないので、別のプロセスに届きうるのは、確かめてから送るまでの間と、group の外のものが pipe を持って `Wait` が戻らない間に group が先に空になった場合だけ（U3。§11.2）。
   - `op` 本体が SIGTERM ですぐ終わっても、TERM を無視して pipe を持たない子は、`op` が終わった時点で SIGKILL を受ける（猶予の残りはない。オーケストレーターの判断、2026-11-30。レビューの案 A）。**成功の経路（`ctx` が終わる前に `op` が終わった）では、group に何も送らない**（本物の `op` が補助のプロセスを残す作りかを確かめていない。M4。§11.2）。
   - `cmd.WaitDelay` は `KillGrace` + 1s（据え置き。オーケストレーターの判断、2026-11-30。縮める案は M4 で本物の `op` の所要を見てから）。group の外で出力を持つものがいるときだけ、これに当たる。
-  - **期限切れから `Resolve` が戻るまでの最悪は、約 2×`KillGrace` + 1s**（既定で +5s。PR #10）。M2 の relay が hub の ready（health）を待つ時間は、docker の `image inspect`（最大 10s。§5）+ `SecretTimeout` + 2×`KillGrace` + 1s + `ready_timeout` より長くする（README §6.2 の例の 120 秒では余裕がない。§10.2）。起動に失敗した hub が終わるまで待つなら、後始末の上限（exec は `StopGrace` + 10s、docker は `StopGrace` + 30s。D37）も足す。
+  - **期限切れから `Resolve` が戻るまでの最悪は、約 2×`KillGrace` + 1s**（既定で +5s。PR #10）。M2 の relay が hub の ready（health）を待つ時間は、docker の `image inspect`（最大 10s。§5）+ `SecretTimeout` + 2×`KillGrace` + 1s + `ready_timeout` より長くする（仕様 §6.2 の例の 120 秒では余裕がない。§10.2）。起動に失敗した hub が終わるまで待つなら、後始末の上限（exec は `StopGrace` + 10s、docker は `StopGrace` + 30s。D37）も足す。
 
 ## 4.1 順番と、失敗の分類
 
@@ -42,7 +42,7 @@
 
 ## 4.2 secret を出さないための作りと、受け持ち
 
-**hub 自身が書くもの（ログ、エラー、hub が返す応答）に出す値の範囲**（このメモの中の正本。オーケストレーターの判断、2026-11-30。PR #16 のレビューの案 A）。§2.4、§3.1、§7、§9.2 と、README §7 に写す文面（§10.2）は、この定義に従う。
+**hub 自身が書くもの（ログ、エラー、hub が返す応答）に出す値の範囲**（このメモの中の正本。オーケストレーターの判断、2026-11-30。PR #16 のレビューの案 A）。§2.4、§3.1、§7、§9.2 と、仕様 §7 に写す文面（§10.2）は、この定義に従う。
 
 - **出さない**（token を書きうる、または含みうる値）: `[inject.headers]` と `[inject.env]` の値（原文も、展開した後も）、`args` の各要素（原文も、展開した後も）、解決した secret、`env:` の参照の名前、upstream が決められるバイト列（D34）。形の誤った参照も出さない（貼り間違えた token でありうる。下の表）。
 - **出してよい**: `image`、`command`（解決したパス）、`path`、`ready_path`、port、timeout の値、コンテナの名前、キーの名前（U5）、形の正しい `op://` の参照（secret のエラーと `Detail`。§4.1）、件数。`image` や `command` に token を書く使い方は想定しない。
@@ -59,7 +59,7 @@
 | **upstream が決められるバイト列（応答の中身、upstream が送ったヘッダ、それを引用する Go のエラーの文言 `err.Error()`）を、hub 自身が書くもの（ログ、エラー、hub の応答）に出さない。`Redactor` には頼らない**（D34。§6.3） | `hub`（Server、`hub.Run`）、CLI |
 | 展開後のヘッダの値を `config.CheckHeaderValue` に通す。だめなら `PhaseSecrets`（切り詰めない） | `hub.Run` |
 | 引数に secret を出さない（`args` での `${secrets.X}` を断る、docker は `-e NAME`） | `config`、`upstream` |
-| **`Redactor` に渡すのは、解決した secret（`Resolver.Resolve` の値）だけ。** 展開した後の注入ヘッダの値や環境変数の値は入れない（U6。ユーザーの決定、2026-11-30。PR #9 のレビューと D の PR の本文は G に「入れる」よう申し送ったが、採らない。`X-MCP-Tools` の tool 名なども伏せられて、ログが読みにくくなるため）。config に直接書いた token は伏せられないので、誤った使い方として README §7 に書く | `hub.Run` |
+| **`Redactor` に渡すのは、解決した secret（`Resolver.Resolve` の値）だけ。** 展開した後の注入ヘッダの値や環境変数の値は入れない（U6。ユーザーの決定、2026-11-30。PR #9 のレビューと D の PR の本文は G に「入れる」よう申し送ったが、採らない。`X-MCP-Tools` の tool 名なども伏せられて、ログが読みにくくなるため）。config に直接書いた token は伏せられないので、誤った使い方として 仕様 §7 に書く | `hub.Run` |
 
 **漏れのテスト**（ログの全文と、エラーの文字列の全文に、ダミーの token のどの部分列（8 文字以上）も現れないこと）は、成功の経路だけでなく、失敗の経路にも置く。
 

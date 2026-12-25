@@ -42,7 +42,7 @@ const (
 )
 
 // hubWait bounds the wait for a hub process to end. A hub stops within about
-// 28s (README §8); under the race detector every process that exits with 0
+// 28s (spec §8); under the race detector every process that exits with 0
 // takes about a second more (D42).
 const hubWait = 60 * time.Second
 
@@ -124,7 +124,7 @@ func TestExitCode(t *testing.T) {
 		{"upstream", phaseErr(hub.PhaseUpstream, cause), ExitStartFailed},
 		{"listen", phaseErr(hub.PhaseListen, cause), ExitStartFailed},
 		{"runtime", phaseErr(hub.PhaseRuntime, exited), ExitUpstreamExited},
-		// The owner check failed while the hub served (README §10 D56).
+		// The owner check failed while the hub served (spec §10 D56).
 		{"runtime not verified", phaseErr(hub.PhaseRuntime, &upstream.OwnerError{Reason: upstream.OwnerChanged, Port: 1}), ExitUpstreamExited},
 		{"cleanup", phaseErr(hub.PhaseCleanup, errors.Join(exited, cause)), ExitCleanupFailed},
 		{"config joined", phaseErr(hub.PhaseConfig, errors.Join(cause, errors.New("other"))), ExitError},
@@ -705,7 +705,7 @@ func (p *hubProcess) wait() int {
 }
 
 // requireClean checks what an ended hub process wrote: nothing on stdout
-// (README §15), and no piece of the token on stderr.
+// (spec §15), and no piece of the token on stderr.
 func (p *hubProcess) requireClean() {
 	p.t.Helper()
 	if out := p.stdout.String(); out != "" {

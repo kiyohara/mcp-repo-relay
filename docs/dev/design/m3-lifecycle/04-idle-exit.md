@@ -2,7 +2,7 @@
 
 ## 4.1 前提
 
-- README §6.3 と N1: 応答中のリクエストがなく、最後のリクエストから `idle_timeout` を超えたら、upstream を止めてから終わる。`Mcp-Session-Id` は数えない。本文を受け取っている途中も応答中に数える（D51）。
+- 仕様 §6.3 と N1: 応答中のリクエストがなく、最後のリクエストから `idle_timeout` を超えたら、upstream を止めてから終わる。`Mcp-Session-Id` は数えない。本文を受け取っている途中も応答中に数える（D51）。
 - **応答中に数えるもの**【読: `internal/hub/server.go` の `forward`】: 入口の確認を通った `/mcp` の POST、GET、DELETE の、確認の後から handler が戻るまで（本文の受け取りと、SSE を含む応答の全部）。数えないのは、health、`/_relay/stop`、入口で断った要求。
 - relay は GET の SSE を張らないが、session を持つ upstream では終わりに `DELETE` を送る【読: `m2-relay.md` §6.7】。同じ socket に来るほかのクライアントの GET も数える。
 - `Drain` は、`draining` を立てて応答中の要求を待ち（`drainTimeout`、5 秒）、残った要求を取り消して接続に読み書きの締め切り（`drainGrace`、1 秒）を付け、その後、handler が戻るのを**期限なしで**待つ【読: `server.go` の `Drain` の最後の `waitFlights(nil, waiting)`】。
@@ -52,7 +52,7 @@
 
 ## 4.7 本文の読みの期限 〔Y2 = (a)〕
 
-- 決め (a): 付けない。本文の途中で止まったクライアントがいると、hub は idle で終わらない。relay は本文をメモリから一度に書き切るので、当たらない【読: `m2-relay.md` §6.3】。開いた SSE も hub を生かすので、`idle_timeout` は、どのみち token の寿命の絶対の上限ではない。README §7 にそう書く（§16）。
+- 決め (a): 付けない。本文の途中で止まったクライアントがいると、hub は idle で終わらない。relay は本文をメモリから一度に書き切るので、当たらない【読: `m2-relay.md` §6.3】。開いた SSE も hub を生かすので、`idle_timeout` は、どのみち token の寿命の絶対の上限ではない。仕様 §7 にそう書く（§16）。
 
 ## 4.8 relay から見た idle の後
 
@@ -61,4 +61,4 @@
   - **起動を断る:** 自分が起動する番になったときだけ口が聞かれ、session を持つ relay は終了コード 3。
   - **session を失う:** session を持つ relay が新しい hub を使い回すと、upstream の印のない 404 で終わる。github-mcp-server は stateless なので当たらない。
 - **起動し直しは数える（O-3 の I3。D64 のまま）:** relay は、最初の起動のほかは、理由を分けずに数える【読: `respawnGate`】。10 分の窓に3回あれば、4回目を断る。起動し直しが全部 idle により、時計がふつうに進み、`respawns` の行がどれも読めて過去の時刻なら、`idle_timeout` が 10 分 / 3（約 3 分 20 秒）より短いときだけ当たる。窓の中にほかの理由の起動し直しがあるとき、`respawns` に未来の時刻か読めない行があるとき（どちらも窓の中に数える【読: `internal/state/respawns.go` の `RespawnsWithin`】）、壁時計が前に飛んで idle が早まったとき（§4.3）は、それより長い `idle_timeout` でも当たりうる。
-- `idle_timeout` に下限は置かない（README §5.2 の「正の値」のまま）。README §5.2 に「数分より短い値は勧めない」と書く（§16）。テストは短い値を書く。
+- `idle_timeout` に下限は置かない（仕様 §5.2 の「正の値」のまま）。仕様 §5.2 に「数分より短い値は勧めない」と書く（§16）。テストは短い値を書く。

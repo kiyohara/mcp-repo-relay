@@ -1,13 +1,13 @@
 # 6. 偽の `docker` コマンド
 
-`kind = "docker"` の upstream を、実物の Docker なしで検証するための代役。仕様の出どころは設計メモ [m1-hub.md](design/m1-hub.md) の §5.3 と、[m3-lifecycle.md](design/m3-lifecycle.md) の §11.4。hub と、M3 の `doctor` が使う6つのコマンド（`run`、`port`、`stop`、`rm -f`、`image inspect`、`ps`）だけに対応する。実物の Docker は、ホストの E2E だけで検証する（README §14.1）。
+`kind = "docker"` の upstream を、実物の Docker なしで検証するための代役。仕様の出どころは設計メモ [m1-hub.md](design/m1-hub.md) の §5.3 と、[m3-lifecycle.md](design/m3-lifecycle.md) の §11.4。hub と、M3 の `doctor` が使う6つのコマンド（`run`、`port`、`stop`、`rm -f`、`image inspect`、`ps`）だけに対応する。実物の Docker は、ホストの E2E だけで検証する（仕様 §14.1）。
 
 - **`docker run` の CLI と、コンテナは、別のプロセス**（M3 から。T30）。CLI は、テスト用バイナリを `fake-docker-container` の役で、自分のものとは別の process group に起動し、それをコンテナとする。コンテナが、`127.0.0.1` の空いている port で偽 upstream（`fakeupstream.NewHandler`）を動かし、自分のことを状態のフォルダに書く。ほかのコマンドは、そこからコンテナを見つける。CLI は、コンテナを見張り、その終わり方で終わるだけ。**CLI の返事（§6.4、T31）の後は、CLI（やその process group）を SIGKILL しても、コンテナは動き続ける。** 本物で同じことを確かめてあるのは、CLI そのものを SIGKILL した場合だけ（T30）。返事の前に CLI が終わったコンテナは、自分で消える（T31）。返事の後のコンテナを終わらせるのは、`docker stop`、`docker rm -f`、`New` の後始末、寿命の上限、コンテナ自身の失敗の再現（`crash_after` など）だけ。
 - **終了コード 64 と、`docker mock:` で始まる stderr は、偽物の使い方の誤り**（hub が組み立ててはいけない引数、未対応のコマンド、`FAKE_DOCKER_*` の不正な値）。それ以外の終了コードは、本物の `docker` に合わせてある。
 
 ## 6.1 使い方
 
-偽物は、固定の bash の shim（`testdata/bin/docker`）と、Go の実装からなる。別のバイナリは作らない。shim が、**テスト用バイナリ自身を `fake-docker` の役で起動し直す**（偽 upstream の §2.2 と同じ流儀）。そのため、偽の `docker` を使うテストの package は、`TestMain` で hook を呼ぶ。shim は、起動し直す前に `GORACE=atexit_sleep_ms=0` を設定する（すでに設定されていれば、空でも残す。race つきのテスト用バイナリが、docker のコマンドのたびに約 1 秒眠らないように。README §10 の D42）。
+偽物は、固定の bash の shim（`testdata/bin/docker`）と、Go の実装からなる。別のバイナリは作らない。shim が、**テスト用バイナリ自身を `fake-docker` の役で起動し直す**（偽 upstream の §2.2 と同じ流儀）。そのため、偽の `docker` を使うテストの package は、`TestMain` で hook を呼ぶ。shim は、起動し直す前に `GORACE=atexit_sleep_ms=0` を設定する（すでに設定されていれば、空でも残す。race つきのテスト用バイナリが、docker のコマンドのたびに約 1 秒眠らないように。仕様 §10 の D42）。
 
 ```go
 func TestMain(m *testing.M) {
@@ -165,7 +165,7 @@ helper の一覧（`_test.go` から使う）
 
 | # | 判断 | 理由 |
 |---|---|---|
-| T17 | 偽の `docker` は、固定の bash の shim（`exec "$FAKE_DOCKER_BIN" fake-docker "$@"`）と、テスト用バイナリの起動し直しにする。役の切り替えは第1引数（`fake-docker`） | `docker` という名前で PATH に置く必要があり、テストの実行中に `go build` はできない（README §14.1）。引数の検査を bash 3.2 で書くより Go のほうが確かで、偽 upstream を同じプロセスの中で動かせる。shim を固定のファイルにするのは、op のモックと同じ理由（T2）。shim は `exec` するので、`docker run` の pid は Go のプロセスの pid になり、シグナルがそのまま届く |
+| T17 | 偽の `docker` は、固定の bash の shim（`exec "$FAKE_DOCKER_BIN" fake-docker "$@"`）と、テスト用バイナリの起動し直しにする。役の切り替えは第1引数（`fake-docker`） | `docker` という名前で PATH に置く必要があり、テストの実行中に `go build` はできない（仕様 §14.1）。引数の検査を bash 3.2 で書くより Go のほうが確かで、偽 upstream を同じプロセスの中で動かせる。shim を固定のファイルにするのは、op のモックと同じ理由（T2）。shim は `exec` するので、`docker run` の pid は Go のプロセスの pid になり、シグナルがそのまま届く |
 | T18 | shim は、`FAKE_DOCKER_BIN` が絶対パスの実行ファイルでなければ、64 で断る。`New` は、`RunIfChild` が呼ばれていなければテストを失敗させる | 設定の抜けを、bash の「command not found」（127）や、テストの再帰（hook のないテスト用バイナリが、テストをもう一度走らせる）ではなく、偽物の使い方の誤りとして見せる（T4、T8 と同じ） |
 | T19 | `docker run` は、hub が組み立てる形と綴りだけを受け付け、ほかは 64 にする | hub の誤り（値を引数に出す `-e NAME=value`、`-d`、全インターフェイスへの公開、`--pull=never` の付け忘れ）を、Docker のない場所で見つけるため（T9 と同じ考え方）。本物が受け付ける別の綴りまで断るのは、設計メモ §5 の形からのずれを、テストで見せるため |
 | T20 | コンテナが動いているかどうかは、pid ではなく、状態のファイルの `flock` で見る。シグナルを送るのは、lock を持っている pid だけ。1 以下の pid には送らない | pid は、プロセスが終わった後で、関係のないプロセスに使い回される。開発機で、その相手を SIGKILL しないため。終わったが親に回収されていないプロセス（zombie）も pid を持つので、pid では「まだ動いている」に見える。lock は、プロセスがどう終わっても kernel が外す |

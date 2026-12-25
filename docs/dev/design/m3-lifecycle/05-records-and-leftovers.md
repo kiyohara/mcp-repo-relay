@@ -3,10 +3,10 @@
 ## 5.1 何が残るか
 
 - **ready の前に hub が kill -9 された:** 起動した relay は、lock の同じ open file description を、ready か失敗の記録まで持つ【読: `internal/relay/start.go` の `ready`、`failed`、`timedOut`（それぞれの最後に relay の fd を閉じる）】。relay は hub の終わりを見て、`start-failed` を書き（D63）、stale な socket を消してから lock を放す。
-- **ready の後に kill -9 された:** lock は kernel が放し、socket のファイルは残る（次の relay が stale として消す。README §6.2）。
+- **ready の後に kill -9 された:** lock は kernel が放し、socket のファイルは残る（次の relay が stale として消す。仕様 §6.2）。
 - **exec:** 子は `Setsid` で自分の session と group を持ち、hub が kill されても残る【読: `internal/upstream/exec.go`】。記録にあるのは頭の子の pid だけで、頭が終わった後の子孫は記録から分からない。
 - **docker:** `docker run` の CLI は自分の group にいる（`Setpgid`）【読: `docker.go`】。コンテナは CLI と別に動き、公開した port を持ったまま残る。CLI が生きている間は、コンテナを作る途中でありうる【推】。
-- **token:** ヘッダで注入する形では、upstream 自身は secret を持たない。`[inject.env]` で secret を渡した upstream は持つ（README §7）。どちらでも、残った upstream は port を持ち、来た要求に答えうる。
+- **token:** ヘッダで注入する形では、upstream 自身は secret を持たない。`[inject.env]` で secret を渡した upstream は持つ（仕様 §7）。どちらでも、残った upstream は port を持ち、来た要求に答えうる。
 - **前景の hub**（手で起動したもの）は記録を書かない（§5.2）。
 
 ## 5.2 `meta.json`
@@ -22,7 +22,7 @@
   3. `OnSpawn` を受けて: running と pid。
   4. none に戻す: (a) 起動が、`ErrLeftBehind` を包まない error を返した（何も起動しなかった場合と、起動して失敗し、その後始末が済んだ場合）。(b) `Stop` が nil を返した。`finish` が残りを判定するのと同じ条件。これがないと、ふつうの起動の失敗（2）のたびに「残っているかもしれない」が1件増える。
   - それ以外（kill -9、`ErrLeftBehind`、記録を書く前に終わった）では pending か running のまま残り、次の hub が持ち越す。
-- hub が終わっても、プログラムは `meta.json` を消さない（`stop <name>` と `logs <name>` が、config を直した後の古い hub を root と名前で選ぶのに使う。README §8 の「cwd の repo の全 hub」）。
+- hub が終わっても、プログラムは `meta.json` を消さない（`stop <name>` と `logs <name>` が、config を直した後の古い hub を root と名前で選ぶのに使う。仕様 §8 の「cwd の repo の全 hub」）。
 - **実装での決め（PR #77）:**
   - 結びつけの確かめ（この順。どれかに通らなければ、`mcp-repo-relay: hub: --state-dir: ...` の固定の1行を出して 1。記録を書かず、子を起動しない。その前に PATH の補完の INFO の行を書くことはある。記録と `/_relay/stop` の可否は、state dir、lock、key、socket の結びつきだけで決まり、前景か、親の pid か、では区別しない）: パスが絶対で clean で、最後の名前が `--key`。`state.Lookup(<パスの2つ上>, --key)` の `Path` がそのパス（1つ上のフォルダの名前は `mcp-repo-relay`。state home は環境からでなく、パスから求める）。`--lock-fd` の file と `<state-dir>/hub.lock` が同じ dev と inode。**`hub.lock` が、このユーザーの通常のファイル**（`ProbeLock` が受け入れるのと同じ範囲。§3.1。オーケストレーターの決め）。`hub.lock` がない、`Lstat` できないときも 1。`state.ResolveRoot(".")` の root から計算し直した key が `--key`。
   - **定義を parse できない hub は、結びつけだけを確かめ、記録を読み書きしない**（定義の誤りは `hub.Run` が出す。1）。
@@ -47,21 +47,21 @@
 - **`meta.json` の upstream を「残り」とする条件:** 記録を読む前と後の2回 `ProbeLock` を見て、2回とも空くか見えず、かつ読んだ記録の upstream が none でないとき（lock がない場合も詳しいことを出す）。2回の結果が違う、後で持たれていた → 「分からない（入れ替わりの途中かもしれない）」と出し、消し方を添えない。`leftovers` の項目は、前の hub が lock を放した後に持ち越されたものなので、この見直しは要らない。
 - **`ps`:** state dir の行の下に、`leftovers` の項目と、上の条件の `meta.json` の upstream を字下げして出す。exec の子と docker の CLI の pid は「ある（使い回された別のプロセスかもしれない）」「ない」「分からない」のどれか（§2.2 の確かめ方。ローカルの読みだけ）。コンテナは「確かめていない（`doctor` で確かめる）」。exec の pending は「pid の分からない upstream があるかもしれない」。
 - **`doctor`:** `ps` と同じものに加えて、docker の key ごとに1回だけ、いまの環境の daemon に `docker ps -a --filter label=mcp-repo-relay.key=<key>` を問い合わせる（上限は `upstream.DockerCommandTimeout`、10 秒。項目の数で延びない）。記録の名前が、名前と2つの label の合うコンテナとして出れば「記録のコンテナ（いまの Docker の上で）」。この名前は、その hub が使った Docker（`DOCKER_HOST`、context）の上でだけ意味がある。記録はどの Docker かを持たず、label も Docker を示さない【読: `internal/hub/run_docker.go`】。名前は起動ごとの乱数（4 バイト）を含む（D50）ので、同じ key と label を使う別の state home の hub のコンテナとは、名前が重ならない（D50 が受け入れた 2^-32 の重なりと、記録を写した場合を除く）。出なければ「いまの daemon には見えない（別の daemon にはありうる）」。問い合わせの失敗、切れた出力、形の合わない行は「分からない」。key の label を持ち、記録にない名前は「記録にない（別の state home の hub か、手で起動した hub のものでありうる）」。
-- **消し方の案内（行に添える。O の決め。§13.2）:** 引数や環境を出すもの（`docker inspect` の生の出力、`ps -o command`）は案内に使わない（token が出うる。README §7）。見分けられなければ、案内は「分からない」で終える。
+- **消し方の案内（行に添える。O の決め。§13.2）:** 引数や環境を出すもの（`docker inspect` の生の出力、`ps -o command`）は案内に使わない（token が出うる。仕様 §7）。見分けられなければ、案内は「分からない」で終える。
   - docker: プログラムの出力（`ps`、`doctor`、`stop`、hub の WARN）には `docker rm -f` を出さない（O の決め。§13.2）。`doctor` の「記録のコンテナ」にだけ、記録のコンテナ名と「確かめ方と消し方は README の該当の節」という案内を添える。確かめ方と `docker rm -f <name>` は、README と手順書に「その hub が使った Docker の上で」の条件つきで書く（§16）。「見えない」「分からない」「記録にない」には添えない。
   - exec: プログラムには、pid が同じプロセスかを見分けられないので「分からない（pid <pid> はある）」で終え、引数と環境を出さない見方（`ps -p <pid> -o lstart=,comm=`。開始時刻が記録の `started` の後で近いか、実行ファイルがその server のものか）だけを添える。pending と「ない」には何も添えない。
   - どれも、確かめるのは利用者で、プログラムは何もしない（U1）。
 - `doctor` も `ps` も、記録を書き換えない。
 - **実装での決め（PR #77、#79、#80）:**
   - 次の hub の WARN は、持ち越しと `meta.json` の書き込みの後に `leftovers` を読み直して出す。読み直せなければ 1（PR #77）。
-  - `ps` と `doctor` の行の文（PR #79）: exec の pid が「ある」ときは `exec: upstream pid <pid> exists (it may be another process that reused the pid); to tell whether it is the upstream, look at its start time and command name with: ps -p <pid> -o lstart=,comm=`。docker は `the container is not checked (doctor checks it)`（`ps`）。exec の pending は `exec: an upstream whose pid is unknown may be running`。`doctor` の「記録のコンテナ」は `it is the recorded container, on the current Docker` に、README の §7 の行を指す固定の案内を添える。
+  - `ps` と `doctor` の行の文（PR #79）: exec の pid が「ある」ときは `exec: upstream pid <pid> exists (it may be another process that reused the pid); to tell whether it is the upstream, look at its start time and command name with: ps -p <pid> -o lstart=,comm=`。docker は `the container is not checked (doctor checks it)`（`ps`）。exec の pending は `exec: an upstream whose pid is unknown may be running`。`doctor` の「記録のコンテナ」は `it is the recorded container, on the current Docker` に、仕様の §7 の行を指す固定の案内を添える。
   - lock が2回の見方の間に「ない」と「空き」の間で変わったとき、持たれていたものが空いたときも「分からない」。どちらも `ps` は 2。`leftovers` の項目は、そのときも出す（PR #79）。
   - `doctor` の `docker ps` の出力は 64 KiB まで。key の合わない行、切れた出力、重なった名前は、全体を「分からない」にする（PR #79）。
   - `stop` の終わりの読み（§7.3 の 5）: 2回の見方の間に lock が変わったか、見られなかったときは、`it cannot be told whether it is left (from meta.json; <why>): ...` の固定の行を出す（終了コードは 0 のまま）。新しい hub が別の pid で答えたことは、`ps` の `metaOther` と違って、それだけではこの行を出さない（出すのは、前後の lock の見え方が食い違ったか、見られなかったときだけ。そのときは、別の pid の答えがあっても出す）。同じ記録（hub の pid と `started`）を `leftovers` から出したときは、`meta.json` の分を省く（1回だけ出す。PR #80）。
 
 ## 5.5 完了条件と、記録されない場合
 
-- **完了条件の文面（README §12 の M3。U1）:** 「idle の後に hub と upstream が消える。hub を kill -9 しても次の relay が復旧し、記録に手がかりのある残りは、次の hub が `hub.log` に数で、`ps` と `doctor` が中身と消し方の案内つきで知らせる（見分けられないものは「分からない」）。自動では消さない」。
+- **完了条件の文面（仕様 §12 の M3。U1）:** 「idle の後に hub と upstream が消える。hub を kill -9 しても次の relay が復旧し、記録に手がかりのある残りは、次の hub が `hub.log` に数で、`ps` と `doctor` が中身と消し方の案内つきで知らせる（見分けられないものは「分からない」）。自動では消さない」。
 - **記録されない場合（この一覧の残りは、知らせられない）:**
   - 前景の hub（手で起動したもの）。
   - `--state-dir` なしで起動した hub（M2 の relay が起動した hub、`--lock-fd` だけの起動）。

@@ -14,7 +14,7 @@
 //     process without a hub.
 //
 // Tests must not call `go` at run time and have to pass on a Mac without Go
-// (README §14.1), which is why the separate process is the test binary itself
+// (spec §14.1), which is why the separate process is the test binary itself
 // and not something built on demand.
 //
 // What is mimicked, and measured against the pinned v2.3.0 image on

@@ -7,7 +7,7 @@
 // exec.Cmd.Env. Every function takes it as an argument. Nothing in this
 // package reads the environment of its own process, changes the working
 // directory or runs a program, so a caller (and a test) can tell where a name
-// resolves before anything is executed (README §10, D20).
+// resolves before anything is executed (spec §10, D20).
 //
 // Entries of PATH that are empty or not absolute are never used: [LookPath]
 // skips them and [CleanPath] removes them. A shell treats such an entry as the

@@ -149,7 +149,7 @@ const extraErrorOther = "other"
 // relayReasons and hubCodes are the words that an answered-error may have
 // after it: the data.reason of the errors that the relay makes itself, and
 // the codes of the hub that it passes on in data.relay_error (internal/relay
-// errors.go and internal/hub server.go; README §10, D71). They are written out
+// errors.go and internal/hub server.go; spec §10, D71). They are written out
 // here so that a record holds constants of this package only; the tests of
 // the harness compare them with those of the relay.
 var (

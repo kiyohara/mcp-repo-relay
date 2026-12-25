@@ -3,7 +3,7 @@
 ## 4.1 config の検証
 
 - 変えない。hub は `args` を読まない（D49 と同じ）ので、`--listen-host` の値や `SO_REUSEPORT` を config では確かめられない。exec の `args` か `[inject.env]` の値のどこかに `${port}` があることは、いまも検証している（`internal/config/validate.go` の `msgExecNeedsPort`。前の版は「`args` に」と書いていた。PR #36 のレビューの細部 12）。
-- 規則（§3.4）は README §5.2 に書き、起動の失敗のエラーに固定の案内を足す（§5.4）。
+- 規則（§3.4）は 仕様 §5.2 に書き、起動の失敗のエラーに固定の案内を足す（§5.4）。
 
 ## 4.2 いろいろな upstream の形
 
@@ -19,5 +19,5 @@
 
 ## 4.3 github-mcp-server v2.3.0 を exec で使う場合
 
-- `args = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]`（README §5.2 の exec の例と同じ）。**`--listen-host 127.0.0.1` は必須**になる（省くと R1 で断られる）。いまの README は「`--listen-host` を省くと全インターフェイスに bind する」と書くだけなので、「必須」と書く（§10.4。O2）。
+- `args = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]`（仕様 §5.2 の exec の例と同じ）。**`--listen-host 127.0.0.1` は必須**になる（省くと R1 で断られる）。いまの README は「`--listen-host` を省くと全インターフェイスに bind する」と書くだけなので、「必須」と書く（§10.4。O2）。
 - 本物の binary で確かめるのは M4 か、それより前の写しの確認（C）。D13 で、binary はホストに入れない。

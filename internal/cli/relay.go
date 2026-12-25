@@ -81,7 +81,7 @@ var (
 
 // completeDirs are the directories that relay mode and the hub subcommand
 // add at the end of PATH, in this order, when PATH does not have them yet
-// (README §5.1, D20; docs/design/m3-lifecycle.md §8). Both build the
+// (spec §5.1, D20; docs/design/m3-lifecycle.md §8). Both build the
 // environment that they use and pass to their children once, at their entry,
 // with procenv.CompletePath; the environment of the process itself is not
 // changed. A host started from the GUI may have a narrow PATH without them.

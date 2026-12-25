@@ -1,6 +1,6 @@
 # 7. 偽の `git`
 
-relay が repo root を求める `git rev-parse --show-toplevel`（`state.RepoRoot`）を、本物の `git` なしで試すための代役。仕様の出どころは設計メモ [m2-relay.md](design/m2-relay.md) の §4.1。`internal/state` のテストと、M2 の cli のテスト（relay の入口）が使うので、package 専用にせず `internal/testutil` に置く。本物の `git` での確認（worktree、submodule、Command Line Tools のない Mac の `/usr/bin/git`）は、M4 の手動の確認に回す（設計メモ §16）。→ worktree と submodule は、本物の `git` で確かめた（2026-12-23。[results/m4.md](results/m4.md) の §9）。Command Line Tools のない Mac は、行わない（README §10 の D109）。
+relay が repo root を求める `git rev-parse --show-toplevel`（`state.RepoRoot`）を、本物の `git` なしで試すための代役。仕様の出どころは設計メモ [m2-relay.md](design/m2-relay.md) の §4.1。`internal/state` のテストと、M2 の cli のテスト（relay の入口）が使うので、package 専用にせず `internal/testutil` に置く。本物の `git` での確認（worktree、submodule、Command Line Tools のない Mac の `/usr/bin/git`）は、M4 の手動の確認に回す（設計メモ §16）。→ worktree と submodule は、本物の `git` で確かめた（2026-12-23。[results/m4.md](results/m4.md) の §9）。Command Line Tools のない Mac は、行わない（仕様 §10 の D109）。
 
 - **POSIX の sh のスクリプト**（`testdata/bin/git`）。開発用のコンテナでは dash、macOS では bash 3.2（sh として）で動く。op のモックと同じく、リポジトリの中のファイルをそのまま使う（`New` が cwd から上にたどって探す。cwd を変える前に呼ぶ）。mode 100755 でコミットしてある。
 - **受け付けるのは `rev-parse --show-toplevel` の2つの引数だけ。** ほかの引数（`-C`、`--git-dir`、引数の追加など）は、終了コード 64 と、`git mock:` で始まる stderr（偽物の使い方の誤り）。

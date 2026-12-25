@@ -21,7 +21,7 @@ import (
 )
 
 // The test binary runs itself again in other roles, because tests must not
-// call `go` at run time (README §14.1):
+// call `go` at run time (spec §14.1):
 //
 //   - fake-upstream: the fake upstream (docs/test-doubles.md §2.2).
 //   - fake-docker: the fake docker command (docs/test-doubles.md §6), which

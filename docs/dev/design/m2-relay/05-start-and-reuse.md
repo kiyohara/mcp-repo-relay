@@ -2,7 +2,7 @@
 
 ## 5.1 lock の持ち方（B1 = L1）
 
-README §4.3、§6.2 の形（L2。採らなかった案。§14.4）は、relay が lock を取り、hub を起動し、ready を待ち、lock を放す。決定（B1 = L1。2026-12-05）は、**lock を hub に引き渡し、hub が終わるまで持たせる**。lock は「起動の排他」だけでなく「この key の hub が生きている（起動中か、動いているか、止まる途中）」の印になる。
+仕様 §4.3、§6.2 の形（L2。採らなかった案。§14.4）は、relay が lock を取り、hub を起動し、ready を待ち、lock を放す。決定（B1 = L1。2026-12-05）は、**lock を hub に引き渡し、hub が終わるまで持たせる**。lock は「起動の排他」だけでなく「この key の hub が生きている（起動中か、動いているか、止まる途中）」の印になる。
 
 L1 の手順:
 
@@ -15,27 +15,27 @@ L1 の手順:
 L1 で得るもの:
 - relay が起動の途中で終わっても（host の起動の待ちの打ち切り。Codex は既定 10 秒（C3））、hub は lock を持ったまま起動を続ける。次の relay は lock が取れないので、もう1つ hub を起動せず、その hub の ready を待って使う。**承認ダイアログが二重に出ない**（L2 では二重に出うる。§14.4）。
 - stale の判定が、socket への接続の成否に頼らずに済む（lock が取れれば、socket は必ず stale。消してよい）。
-- M3 の `stop` と `ps` は、lock を `LOCK_NB` で試すだけで「生きているか」が分かる（終了コードに頼らない方法。README §12 の M2 の申し送り。S9）。
+- M3 の `stop` と `ps` は、lock を `LOCK_NB` で試すだけで「生きているか」が分かる（終了コードに頼らない方法。仕様 §12 の M2 の申し送り。S9）。
   - **注（2026-12-10。M4 の P5）:** M3 で入った。運用コマンドは、lock のファイルを作らずに試す（`state.ProbeLock`。PR #76）。`ps` と `doctor` は PR #79、`stop` は PR #80 で入った。`stop` が、`/_relay/stop` を受けた hub（202 の答えの pid）の終わりを確かめたとするのは、2つの場合: lock が空いたとき（D93、D96）と、health に別の pid が答え、202 の答えの pid がもうないとき（`internal/ops/stop.go` の `watchStop`）。
 
 **決まり: `hub.lock` は誰も消さない**（relay、hub、M3 の `stop`、掃除、`doctor`）。消すと、hub が fd 3 で古いファイルの lock を持っている間に、次の relay が同じパスに新しいファイルを開いて lock を取れてしまい、L1 の保証（承認が二重に出ない、取れたら stale）が崩れる（PR #37 のレビューの実測: Linux と macOS で、消した後に新しい relay が lock を取れた）。state dir ごと消すのは、lock が取れたとき（hub がいないとき）だけ。
 
 L1 の引き換え:
 - hub に `--lock-fd` の口が増え、close-on-exec を忘れると上の 4 の失敗（relay が待つ時間を使い切ってから、エラーで止まる。fail-loud だが、利用者は hub が死んでいるのに使えない）。テストで、upstream の役が fd 3 を持っていないことを確かめる（§12.3）。
-- README §4.3 の図と §6.2 の手順を書き換える（§15）。
+- 仕様 §4.3 の図と §6.2 の手順を書き換える（§15）。
 
 ## 5.2 config を hub に渡す口
 
 - relay は、hub を `hub --config <path> --config-stdin --config-sha256 <hex> --name <name> --key <key> --socket <path> --lock-fd 3` で起動し、hub の stdin（pipe）に、key の計算に使った内容をそのまま書いて閉じる（`exec.Cmd.Stdin` に `os.Pipe` の読む側を渡し、relay が書く側に上限つきで書く。§5.5 の config の書き込み。(A)。PR #52 の Codex のレビューで分かった（2026-12-06）。オーケストレーターの許可。前の版は `bytes.Reader`）。hub（cli）は EOF まで読み、sha256 を照らし合わせてから `RunOptions.ConfigData` に渡す（§3.4）。
-- 理由: README §12 の「内容を渡す口」のまま。hub が読む内容は、relay が key を計算した内容と、必ず同じになる（間に編集が入っても）。relay が書いている途中で死んでも、hub は digest が合わないので、途中までの config で起動しない。
+- 理由: 仕様 §12 の「内容を渡す口」のまま。hub が読む内容は、relay が key を計算した内容と、必ず同じになる（間に編集が入っても）。relay が書いている途中で死んでも、hub は digest が合わないので、途中までの config で起動しない。
 - 採らなかった案: hub がファイルを読み、digest だけを照らし合わせる。digest が違えば終了コード 1 にする。作りは小さいが、編集と起動が重なると起動が失敗する（利用者は host で server を起動し直す）。README の文言（内容を渡す）からも外れる。
-- 引き換え: README §6.2 の「stdio は `/dev/null` と log へ」の stdin が pipe になる（hub は config を読んだら stdin を使わない）。§15 に案。
-- 別の手（PR #37 のレビューの案。手段の選択で、どちらでも成り立つ）: config を `ExtraFiles` の別の fd（4）の pipe で渡し、stdin は `/dev/null` のまま（README §6.2 の文のまま）。引き換えは、hub の引数に fd の番号がもう1つ増えること。このメモは stdin を推す（hub の前景の使い方（`--config-stdin` を手で試す）でも同じ口になり、fd の番号を管理しなくてよい）。
+- 引き換え: 仕様 §6.2 の「stdio は `/dev/null` と log へ」の stdin が pipe になる（hub は config を読んだら stdin を使わない）。§15 に案。
+- 別の手（PR #37 のレビューの案。手段の選択で、どちらでも成り立つ）: config を `ExtraFiles` の別の fd（4）の pipe で渡し、stdin は `/dev/null` のまま（仕様 §6.2 の文のまま）。引き換えは、hub の引数に fd の番号がもう1つ増えること。このメモは stdin を推す（hub の前景の使い方（`--config-stdin` を手で試す）でも同じ口になり、fd の番号を管理しなくてよい）。
 
 ## 5.3 hub の起動（spawn）
 
-- コマンドは `HubCommand`（既定は `[os.Executable(), "hub"]`）に §5.2 の引数を足したもの。cwd は repo root（exec の upstream の cwd もここになる。M1 のメモ §2.1 の「M2 以降は repo root」）。環境は `Options.Env` そのまま（cli は `os.Environ()`。hub は M1 のとおり `CleanPath` に通す）。**注（2026-12-23）:** `PWD` だけは例外で、`Options.Root` に揃える（あれば置き換え、なければ足す。PR #102。README §10 の D110）。
-- `SysProcAttr{Setsid: true}`: hub は新しい session の leader になり、制御端末を持たない【実測: 子の sid と pgid が自分の pid になる。Linux と macOS】。**理由は切り離しだけ**（README §6.2 の「`setsid` で detach」）: host の端末や process group への signal は hub に届かない（D43 の SIGHUP は、端末からは来ない）。relay が終わっても hub は動き続ける。
+- コマンドは `HubCommand`（既定は `[os.Executable(), "hub"]`）に §5.2 の引数を足したもの。cwd は repo root（exec の upstream の cwd もここになる。M1 のメモ §2.1 の「M2 以降は repo root」）。環境は `Options.Env` そのまま（cli は `os.Environ()`。hub は M1 のとおり `CleanPath` に通す）。**注（2026-12-23）:** `PWD` だけは例外で、`Options.Root` に揃える（あれば置き換え、なければ足す。PR #102。仕様 §10 の D110）。
+- `SysProcAttr{Setsid: true}`: hub は新しい session の leader になり、制御端末を持たない【実測: 子の sid と pgid が自分の pid になる。Linux と macOS】。**理由は切り離しだけ**（仕様 §6.2 の「`setsid` で detach」）: host の端末や process group への signal は hub に届かない（D43 の SIGHUP は、端末からは来ない）。relay が終わっても hub は動き続ける。
   - 持ち主の確認（D53）の前提ではない。もう1本の判断点 7 が (e)（hub が upstream の子を `Setsid`（子だけの session）で起動する）に決まり、守りの境界は upstream の子の session になった。hub が session leader であることは、確認の前提でなくなった（もう1本の §1.2、§7。前提にする形（(a)〜(c)）に伴うものは、採らなかった案。§14.4）。
 - stdin は §5.2 の pipe、stdout と stderr は `hub.log`（`O_WRONLY|O_APPEND|O_CREATE`、0600）の `*os.File`。`*os.File` なので Go は pipe を作らずに fd を直接渡す。relay が終わっても、hub のログは失われず、読まれずに詰まることもない（M1 のメモ §8 の申し送り）。
 - relay の stdin と stdout（host との pipe）は hub に継がれない（Go は close-on-exec の立った fd を継がせない。立っていない fd には、下の1文のとおり起動の前に立てる。(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。relay が終われば、hub が生きていても host は relay の stdout の EOF を見る【実測: 切り離した子を残して親が終わると、host の役は約 200ms（親の寿命）で EOF を読んだ。Linux と macOS】。
@@ -55,7 +55,7 @@ L1 の引き換え:
 
 ## 5.5 待つ時間と、待ち方
 
-- 上限 `StartBudget` は `hub.StartBudget(cfg) + 5s`（cli が計算して渡す）。`hub.StartBudget` は README §6.2 の式（docker の `image inspect` 10 秒 + secret の解決 90 秒 + `op` を止めて戻るまで 5 秒 + `ready_timeout`。exec は `image inspect` がなく、持ち主の確認の `upstream.OwnerCheckBudget` 1 秒を足す（§11））。既定の `ready_timeout`（30 秒）で、**docker は 140 秒、exec は 131 秒**（もう1本の判断点 1 = (a) で、hub の中で起動し直さないので、`ready_timeout` は1回分）。余裕の 5 秒は、hub のプロセスの起動と、config の読み込みと、socket の listen の分。
+- 上限 `StartBudget` は `hub.StartBudget(cfg) + 5s`（cli が計算して渡す）。`hub.StartBudget` は 仕様 §6.2 の式（docker の `image inspect` 10 秒 + secret の解決 90 秒 + `op` を止めて戻るまで 5 秒 + `ready_timeout`。exec は `image inspect` がなく、持ち主の確認の `upstream.OwnerCheckBudget` 1 秒を足す（§11））。既定の `ready_timeout`（30 秒）で、**docker は 140 秒、exec は 131 秒**（もう1本の判断点 1 = (a) で、hub の中で起動し直さないので、`ready_timeout` は1回分）。余裕の 5 秒は、hub のプロセスの起動と、config の読み込みと、socket の listen の分。
 - 待ち方（ループ。100ms おき）:
 
 ```
@@ -82,7 +82,7 @@ loop:
 - **期限の起点（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** 自分の hub がない間の期限は t0 + StartBudget で、自分で起動したら「起動の時刻 + StartBudget」に置き直す（止まる途中の古い hub を待った後でも、自分の hub に StartBudget の全部を与えるため。§8 の待ちの見積もりと合う）。`start-failed` と比べる t0 は変えない。
 - **config の書き込み（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:** config は、hub を起動した直後に `ctx` を見ずに書き切ってから待つ（取り消しの直後に relay が終わると、途中で切れた config で hub が 1 で終わり、記録する者がいなくなるため）。上限（5 秒）を超えたか書き込みが失敗したら時間切れと同じ扱いにし、hub が先に終わって `EPIPE` になったら、hub の終了コードで §5.7 の扱いにする。
 - 時間切れ: 自分が起動した hub が生きていれば、SIGTERM を1回送り（hub は後始末をして止まる）、`hub.StopBudget(kind) + 2s` まで終了を待って、記録は `timeout`、Kind は KindStart で終わる（hub の終了コードは stderr に書くだけ。§5.7 の細部）（SIGKILL は送らない。S10）（(A)。実装にそろえた（2026-12-06）。オーケストレーターの許可。前の版は「終了コードを §5.7 のとおりに報告する」で、§5.7 の細部の「終わった場合も KindStart」と食い違って読めた。`internal/relay/start.go` の `timedOut`）。最悪は docker で約 190 秒。ほかの relay が起動した hub なら、signal を送らずに、KindStart で終わる（「別のセッションの hub が ready にならない。`hub.log` を見る」）。
-- 待ち始めに、stderr に1行: 自分が起動するときは `mcp-repo-relay: starting the hub for "<name>"; 1Password may ask for approval (waiting up to <N>s)`。ほかの hub を待つときは `... waiting for the hub for "<name>" that another session is starting`。README §6.2 の「1Password の承認待ち」に当たる（relay は、hub が secret の段にいるかを知らないので、「出うる」と書く）。
+- 待ち始めに、stderr に1行: 自分が起動するときは `mcp-repo-relay: starting the hub for "<name>"; 1Password may ask for approval (waiting up to <N>s)`。ほかの hub を待つときは `... waiting for the hub for "<name>" that another session is starting`。仕様 §6.2 の「1Password の承認待ち」に当たる（relay は、hub が secret の段にいるかを知らないので、「出うる」と書く）。
 - 待っている間も、stdin は読む（§6.2）。`server/discover` は hub を待たずに扱う（単独で `id` のあるものには、すぐ答える。batch と `id` のないものは §10.2 の決まりのとおり）。ほかのメッセージは、hub につながるまで待たせる（順番を保つ。§6.6）。待っている間に stdin が閉じるか signal が来たら、**hub は止めずに**、relay だけが終わる（hub は起動を続け、次の relay がそれを使う。これは config を全部 hub に引き渡せた場合。引き渡しの途中で relay のプロセスが終わった場合は §16 の Q5a の分かっている限り）。
 
 ## 5.6 stale な socket と、kill -9 の後
@@ -102,7 +102,7 @@ relay が知るのは、自分が起動した hub の終了コードだけ（ほ
 | hub の終了 | relay の扱い |
 |---|---|
 | 0 | 起こらないはず（ready の前の取り消し）。KindStart（終了コード 2） |
-| 1（config、前提、コマンドラインの誤り。何も起動していない） | **KindPrecondition（終了コード 1）**。README §8 の relay の 1（設定や前提のエラー）に合わせる（`op` がない、`env:` の変数がない、持ち主の確認の自己試験の失敗、など）。案内は「hub は起動しなかった（設定か前提の誤り）」 |
+| 1（config、前提、コマンドラインの誤り。何も起動していない） | **KindPrecondition（終了コード 1）**。仕様 §8 の relay の 1（設定や前提のエラー）に合わせる（`op` がない、`env:` の変数がない、持ち主の確認の自己試験の失敗、など）。案内は「hub は起動しなかった（設定か前提の誤り）」 |
 | 2、3、4、signal による終了、そのほか | KindStart（終了コード 2）。案内に「upstream かコンテナが残っているかもしれない（コンテナは `docker ps --filter label=mcp-repo-relay.key=<key>`）」を足す |
 | 待つ時間を超えた（§5.5） | KindStart（終了コード 2） |
 
@@ -130,7 +130,7 @@ F1 の手順:
 - 待っていた relay は、lock を取ったとき、`start-failed` の時刻が t0 以後なら、hub を起動せずに終わる（「別のセッションで起動した hub が失敗した。`hub.log` を見る」）。終了コードは、記録の終了コードが 1 なら 1、ほかは 2（§5.7 と同じ対応。§9.2）。t0 より前の記録なら、記録は古いので、起動し直す（利用者が直した後の、新しい relay）。
 - hub が ready になったら、起動した relay が `start-failed` を消す。
 - 時刻は同じマシンの時計（`start-failed` の1行に書いた `time.Now` と、待ち始めの `time.Now`）で比べる。ファイルの mtime では比べない。ファイルシステムが mtime を秒の精度でしか持たないと、待ち始めが `.400` 秒、記録が同じ秒の `.600` 秒のとき、mtime が `.000` 秒になり、失敗を見落とす。読めない記録と、形の違う記録はエラーで、待っていた relay は hub を起動し直さない（(A)。Q1 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
-- 理由: このツールの目的は承認ダイアログを減らすこと。起動の失敗の多くは、利用者の操作が要るもの（承認を断った、config の誤り、image がない、`op` がない）で、繰り返しても同じになる。fail-loud（README §15）の線にも合う。
+- 理由: このツールの目的は承認ダイアログを減らすこと。起動の失敗の多くは、利用者の操作が要るもの（承認を断った、config の誤り、image がない、`op` がない）で、繰り返しても同じになる。fail-loud（仕様 §15）の線にも合う。
 - B1 = L1 との組: hub を起動した relay は、結果が出るまで自分の fd を持つ（§5.1 の 3）ので、記録を書く者が決まる。
 - 抜け: hub を起動した relay が、hub より先に死ぬと（host が打ち切った）、その hub が失敗しても `start-failed` を書く者がいない。待っていた relay の1つが lock を取って、もう一度起動する（F1 でも承認は最大で2回）。hub 自身に書かせれば塞げるが、hub が relay の取り決めを知ることになるので、M2 では受け入れる（§16）。
 - **分かっている場合: 失敗の後に、新しい relay が起動に成功したとき（(A。レビューの後)。Codex の最後の確認の 2）。** 起動が失敗して lock が空いたとき、待っていた relay（t0 が失敗より前）より先に、新しい relay（host が server を起動し直したなど。t0 が失敗より後なので、`start-failed` は古い記録と読む）が lock を取ると、新しい relay は hub を起動する（承認が出る）。B1 = L1 で、新しい hub は終わるまで lock を持つので、待っていた relay は `TryLock` が取れず、`start-failed` を見ないまま、ループの先頭の health が「使える」になった時点で、その新しい hub につながる（§5.5。新しい relay が ready で `start-failed` を消すので、後から見ることもない）。

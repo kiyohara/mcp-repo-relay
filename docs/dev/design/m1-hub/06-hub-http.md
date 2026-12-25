@@ -34,7 +34,7 @@ unix socket で受ける。**`http.ServeMux` は使わず**、`r.URL.Path` の�
 - `FlushInterval: -1`。専用の `http.Transport`（`Proxy: nil`、`DisableCompression: true`、応答ヘッダの timeout なし、dial は 10s、idle の接続は 90s で最大 32。**keep-alive は使う**）。SSE は、最初の event が、2つ目を upstream が書く前にクライアントに届く【実測】。クライアントが切れると、upstream へのリクエストも取り消される【実測】。
 - `http.Server` は `ReadHeaderTimeout`（10s）だけを設定する。本文の上限は、`http.Server` ではなく、下の「本文は最後まで受け取ってから渡す」の 64 MiB（D51）。
 - **`http.Server` と `ReverseProxy` の `ErrorLog` は、文言を捨てて、固定の1行を `ServerOptions.Logger` に warn で出す writer にする**（メッセージは `net/http reported an error; details withheld`、属性は `source`（`proxy` か `server`）と、捨てた文言の長さ `bytes`）。既定の標準 `log`（stderr）には出さない。`ReverseProxy` の `ErrorLog` には、upstream の壊れた応答を引用した文言（`httputil: ReverseProxy read error during body copy: malformed MIME header: ...`）が来るため（D34。PR #9 のレビューが、注入した `Authorization` が出ることを再現した）。前の版の「`slog.NewLogLogger` で向ける」は採らない。
-- リクエストごとのログ（debug）: メソッド、hub 側のパス、ステータス、時間、`X-Relay-Error` の code（応答が途中で切れたら `aborted`）。**ヘッダの値、query、本文は出さない**（README §7）。パスはクライアントが決めるもので、404 になったパスも出る（upstream のバイト列ではないので D34 に当たらない）。`status` は「書こうとした値」で、送れたとは限らない。
+- リクエストごとのログ（debug）: メソッド、hub 側のパス、ステータス、時間、`X-Relay-Error` の code（応答が途中で切れたら `aborted`）。**ヘッダの値、query、本文は出さない**（仕様 §7）。パスはクライアントが決めるもので、404 になったパスも出る（upstream のバイト列ではないので D34 に当たらない）。`status` は「書こうとした値」で、送れたとは限らない。
   - **注（2026-12-10。M4 の P5）:** メソッドとパスは、送り手のバイト列を写さない固定の語になった（`docs/design/m4-github-e2e.md` §0.7 の K3）。メソッドは `net/http` の9つのメソッドの名前か `other`（M3 で `/_relay/stop` にだけ入っていた決まりを、全部のパスに広げた）。パスは、hub が受けるパスの名前（`/mcp`、`/_relay/health`、`/_relay/stop` を受ける hub の `/_relay/stop`）か `unknown`。hub は、この語で振り分けるので、受けるパスとログの語は同じ所から決まる。hub の振り分けで 404 になったパスは `unknown` と出る（`/mcp` を転送して upstream が返した 404 は `/mcp` と出る）。
 
 **本文は解釈しない。** JSON-RPC の解釈（D14 の `server/discover` を含む）は hub に入れない。`Mcp-` で始まるヘッダを通すので、M2 で「relay が 2026-07-28 のヘッダを作る」と決まっても、hub は変えずに済む。
@@ -42,7 +42,7 @@ unix socket で受ける。**`http.ServeMux` は使わず**、`r.URL.Path` の�
 **本文は最後まで受け取ってから渡す（D51。ユーザーの決定、2026-12-01。PR #27 の経緯）。** 前の版の「本文は読まない（流しながら渡す）」と「本文の上限は hub では設けない」は、この形に変えた。
 
 - `forward` は、入口の確認（§6.3 の順番）を通った後、flight に登録してから、本文を `io.ReadAll` で最後まで読む。それから、本文を `bytes.Reader`（空なら `http.NoBody`）にし、`ContentLength` をその長さにし、`TransferEncoding` を空にして、reverse proxy に渡す。upstream には `Content-Length` つきで届く（chunked で受けたものも）。本文がそろうまで、upstream には何も送らない（dial もしない）。GET、DELETE と、本文のない POST（`Content-Length: 0`。サーバーの `Body` が `http.NoBody`）は、何も読まずにそのまま渡す。
-- 中身は解釈しない（JSON として読まない）。README §15 の「バイト列またはメッセージ単位で素通しする」の、メッセージ単位。MCP の POST の本文が1つの完結したメッセージ（か batch）であることは、MCP の Go SDK（`github.com/modelcontextprotocol/go-sdk` v1.8.0、`mcp/streamable.go`）のソースで確かめた: server の `servePOST` は `io.ReadAll` で全部を読んでから解釈し、client は1つのメッセージを marshal して `bytes.NewReader` で送る（PR #27 の比較）。**MCP の仕様の原文は確かめていない**（流しながら送る本文を仕様が禁じているかは分からない）。github-mcp-server（v2.3.0）がこの SDK で本文を読むかも、確かめていない。
+- 中身は解釈しない（JSON として読まない）。仕様 §15 の「バイト列またはメッセージ単位で素通しする」の、メッセージ単位。MCP の POST の本文が1つの完結したメッセージ（か batch）であることは、MCP の Go SDK（`github.com/modelcontextprotocol/go-sdk` v1.8.0、`mcp/streamable.go`）のソースで確かめた: server の `servePOST` は `io.ReadAll` で全部を読んでから解釈し、client は1つのメッセージを marshal して `bytes.NewReader` で送る（PR #27 の比較）。**MCP の仕様の原文は確かめていない**（流しながら送る本文を仕様が禁じているかは分からない）。github-mcp-server（v2.3.0）がこの SDK で本文を読むかも、確かめていない。
 - **`GetBody` は設定しない。** transport は、`GetBody` があると、keep-alive の接続にリクエストを書く前に失敗したとき（1バイトも書けなかったとき）に、POST を新しい接続で送り直す（go1.26.11 の `transport.go` の `shouldRetryRequest`。書いた後の失敗では、`GetBody` があっても POST は送り直さない）。hub は、本文のあるリクエストを upstream に2回送らない、という前の形を保つ（`TestOutgoingBody` が見る）。本文のないリクエスト（長さ 0）は、1バイトも書けなかったときに、`GetBody` なしでも送り直されうる（前から。何も届いていないので害はない）。D51 で、空の chunked の POST も長さ 0 になったので、これに入るようになった。GET は前から、ほかの場合（`errServerClosedIdle` など）にも送り直されうる（PR #30 のレビュー）。
 - **上限は 64 MiB**（hub の定数 `maxRequestBody`）。壊れたクライアントが hub のメモリを使い切るのを防ぐ安全弁で、upstream の上限には合わせない（github-mcp-server は 5 MiB。5 MiB を超えて 64 MiB 以下の本文は、これまでどおり upstream に渡り、upstream の 413 がそのまま返る。`TestBodySize`）。超えたら hub が 413 `request_too_large` で断る（§6.3）。
   - `Content-Length` が上限を超えているリクエストは、入口の確認（`Content-Encoding` の次）で、読む前に断る。`Activity()` に数えない（415 と同じ）。
@@ -84,7 +84,7 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
   - hub は本文を最後まで受け取ってから upstream を呼ぶので、relay は、応答を待たずに本文を送り切る形にする（Go の `http.Transport` はそうなっている。本文を書いている途中でも応答を読める）。応答を待ってから本文の残りを送る作りにはしない（`Drain` まで止まる）。
   - 接続は予告なしに閉じられうる（413 の後の `Connection: close` は予告つき。`Drain` の締め切りや、hub の停止では予告がない）。
   - **64 MiB を超える本文の 413 は、クライアントに届かないことが多い**（PR #30 のレビューの実測。unix socket で、Linux と macOS で同じ傾向）。`Content-Length` つきの本文を Go の `http.Transport` で送ると、hub は入口で、本文を1バイトも読まずに 413 を返し、約 0.5 秒後に接続を閉じる（`closeWriteAndWait`）。Transport はその間も本文を書き続け、書き込みの `broken pipe` を 413 より先に受けて、それを返すことが多い（新しい接続ごとに 64 MiB + 1 バイトで 10 回中 8 回。上限を 1024 に下げた 8 MiB で 20 回中 12 回。keep-alive の接続では 10/10 で 413 が届いた。Transport の中で何が先に返るかは、結果からの推測）。chunked の本文では 413 が届いた（10/10、20/20）。生の socket のクライアントは、書き込みが失敗した後に 413 を読めた（20/20）。そのため、**relay は、本文（メモリにある完結したメッセージ）が 64 MiB を超えるかを、送る前に自分で確かめて断る。** あわせて、hub への本文の書き込みのエラーは、「hub が受け付けなかった（upstream には何も届いていない）」失敗として扱える（hub は本文がそろうまで upstream を呼ばないため）。
-    - **注（2026-12-10。M4 の P5）:** この項の「新しい接続ごと」の実測（PR #30 のレビュー）は、条件（keep-alive を切った形だったか）が確かめられていない（`docs/design/m2-relay.md` §15.2 の 413 の行、§17）。keep-alive のままの Go の `http.Transport` で測った調査（`docs/investigation/m1-hub-entry-refusals.md`）では、64 MiB + 1 バイトの 413 が 40 回中 40 回届き、keep-alive を切ると 20 回中 10〜11 回が書き込みのエラー（`EPIPE`）になった。M2 の relay は、hub への接続で keep-alive を切らず、応答を待たずに本文を送り切る（README §10 の D70。`docs/design/m2-relay.md` §6.3）。64 MiB を超える本文を送る前に relay が断る決まりは残り、理由は「hub は必ず断る（413）ので、送る意味がない」に替わった（README §4.2 の 413 の箇条、§12 の M2。relay の分は PR #60、README の文は PR #67）。前の実測の文は、条件が確かめられていないものとして残す。
+    - **注（2026-12-10。M4 の P5）:** この項の「新しい接続ごと」の実測（PR #30 のレビュー）は、条件（keep-alive を切った形だったか）が確かめられていない（`docs/design/m2-relay.md` §15.2 の 413 の行、§17）。keep-alive のままの Go の `http.Transport` で測った調査（`docs/investigation/m1-hub-entry-refusals.md`）では、64 MiB + 1 バイトの 413 が 40 回中 40 回届き、keep-alive を切ると 20 回中 10〜11 回が書き込みのエラー（`EPIPE`）になった。M2 の relay は、hub への接続で keep-alive を切らず、応答を待たずに本文を送り切る（仕様 §10 の D70。`docs/design/m2-relay.md` §6.3）。64 MiB を超える本文を送る前に relay が断る決まりは残り、理由は「hub は必ず断る（413）ので、送る意味がない」に替わった（仕様 §4.2 の 413 の箇条、§12 の M2。relay の分は PR #60、README の文は PR #67）。前の実測の文は、条件が確かめられていないものとして残す。
 
 応答の途中で upstream が切れたら、ストリームを閉じる（ヘッダは送信済み）。
 
@@ -152,13 +152,13 @@ hub が自分で返す応答には、`X-Relay-Error: <code>` と、JSON の本�
   - ログ（error）には、何が残っているかもしれないかを出す: docker はコンテナ名（`docker rm -f <name>` で消せる、と分かる形）、exec は pid。どちらも、`upstream` が返すエラーの文言に入っている（§2.4）ので、`Run` はそのエラーをログに出せば足りる。secret は含まれない。
   - 理由: fail-loud。コンテナが port を公開したまま残ったかもしれないのに、終了コード 0 で静かに終わると、利用者も M2 の relay も気づけない。
 - **`ctx` の取り消しを優先する。** `ctx.Done()` と `Done()` の両方が見えたら、取り消しとして扱う（停止の途中で upstream が先に終わっても、`PhaseRuntime` にしない）。
-- **upstream が終わっても、hub は起動し直さない**（J6）。次の relay が新しい hub を起動する（README §6.3）。
+- **upstream が終わっても、hub は起動し直さない**（J6）。次の relay が新しい hub を起動する（仕様 §6.3）。
 
 ## 6.4 `ListenUnix`
 
 - **検査は4つで、この順番**（D の実装。PR #9）: (1) 空のパス、`@` で始まるパス、NUL を含むパスは、非公開のエラー（`errSocketPathInvalid`）で断る（Linux では、`@` や NUL で始まる名前は abstract socket になり、ファイルも権限もない）。(2) 長さ。(3) 親フォルダ。(4) 既にあるか。親フォルダを「既にあるか」より先に見るのは、安全上の問題（親フォルダ）が、ほかの問題に隠れないようにするため。
 - パスが長すぎれば `ErrSocketPathTooLong`（上限は、Linux が 107 バイト【実測】、macOS が 103 バイト【第1波の実測。PR #9: 103 で bind でき、104 は断られる】。`runtime.GOOS` で分ける）。既にあれば（`Lstat` が成功すれば）`ErrSocketExists`。消さない（stale の掃除は M2）。
-- **親フォルダが、自分の所有で、mode の group と other のビットがすべて 0 でなければ `ErrSocketDirNotPrivate`。** `net.Listen("unix")` の直後の socket は umask どおりの mode（022 で 0755【実測】、002 で 0775【レビューの実測】）で、`Chmod(0600)` までの間、ほかのユーザーから接続できうる。親フォルダが自分だけのものなら、その間も届かない。README §7 は state dir を 0700 としているので、M2 の形と合う。umask を一時的に変える方法は取らない（並列のテストが作るファイルの mode を巻き込む）。
+- **親フォルダが、自分の所有で、mode の group と other のビットがすべて 0 でなければ `ErrSocketDirNotPrivate`。** `net.Listen("unix")` の直後の socket は umask どおりの mode（022 で 0755【実測】、002 で 0775【レビューの実測】）で、`Chmod(0600)` までの間、ほかのユーザーから接続できうる。親フォルダが自分だけのものなら、その間も届かない。仕様 §7 は state dir を 0700 としているので、M2 の形と合う。umask を一時的に変える方法は取らない（並列のテストが作るファイルの mode を巻き込む）。
 - 親フォルダがないときは、3つの sentinel ではなく、`os` のエラーを包んで返す（`errors.Is(err, fs.ErrNotExist)` が真）。
 - 親フォルダは `os.Stat` で見る（symlink はたどる）。**親より上のフォルダは見ない。** ほかの人が書けるフォルダに置いた symlink を親にすると、検査と bind の間に向き先を差し替えられうる【推測。PR #9 のレビューが読んだだけ】。パスを選ぶ側が、自分のフォルダの下を選ぶ（M2 の state dir はそう）。`CheckSocketPath` の doc comment に書いてある。
 - bind の直後の mode は、macOS でも umask どおり（022 で 0755）【第1波の実測。PR #9】。

@@ -63,7 +63,7 @@ const gitNotADirectory = "git rev-parse --show-toplevel printed a path that is n
 
 // ResolveRoot makes dir, the value of --root, absolute and resolves its
 // symbolic links (filepath.EvalSymlinks), so that the same folder always
-// gives the same key (README §6.1). As realpath(3) does, a ".." after a
+// gives the same key (spec §6.1). As realpath(3) does, a ".." after a
 // symbolic link goes to the parent of the link's target: dir is not cleaned
 // before the links are resolved. It fails when the result is not a
 // directory. It does not run git. A relative dir is taken relative to the
@@ -174,7 +174,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 // Key returns the key of a server: the first 16 hexadecimal digits of
 // sha256(root + "\x00" + name + "\x00" + config). root is the result of
 // [ResolveRoot] or [RepoRoot], and config is the content of the config file
-// as read, not as parsed (README §6.1).
+// as read, not as parsed (spec §6.1).
 func Key(root, name string, config []byte) string {
 	data := make([]byte, 0, len(root)+len(name)+len(config)+2)
 	data = append(data, root...)
@@ -267,7 +267,7 @@ type Dir struct {
 // with mode 0700 (and its missing parents with 0700 too). It then checks
 // that the directory belongs to the current user and that its mode has no
 // bits for the group or others, the rule of the hub for the directory of its
-// socket (README §10 D33); otherwise the error wraps [ErrNotPrivate]. It
+// socket (spec §10 D33); otherwise the error wraps [ErrNotPrivate]. It
 // does not chmod anything.
 //
 // The other checks keep another user from replacing the checked directory
@@ -493,7 +493,7 @@ func checkOwnedDir(path string, info fs.FileInfo, mask fs.FileMode) error {
 }
 
 // checkPrivateRealDir checks what the hub checks for the directory of its
-// socket (README §10 D33), with info from Lstat: info is a directory, not a
+// socket (spec §10 D33), with info from Lstat: info is a directory, not a
 // symbolic link (wherever it points), it belongs to the current user and
 // its mode has no bits for the group or others.
 func checkPrivateRealDir(path string, info fs.FileInfo) error {

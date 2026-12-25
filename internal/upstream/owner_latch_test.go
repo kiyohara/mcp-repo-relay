@@ -61,7 +61,7 @@ func TestOwnerCanceledFindFailed(t *testing.T) {
 // TestOwnerLatchDuringDial: another Dial latches while this one dials (here,
 // a hook between the dial and the check after it stands in for it). This
 // Dial's own checks pass, but it must not return the connection: after the
-// latch, no connection reaches the upstream (README §10 D55).
+// latch, no connection reaches the upstream (spec §10 D55).
 func TestOwnerLatchDuringDial(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

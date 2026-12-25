@@ -1,4 +1,4 @@
-# Development image for mcp-repo-relay (README §14.2).
+# Development image for mcp-repo-relay (spec §14.2).
 #
 # Go and golangci-lint are not installed on the host; everything runs in this
 # image through the `dev` service in compose.yaml.

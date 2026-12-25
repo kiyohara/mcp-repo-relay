@@ -171,7 +171,7 @@ type RowResult struct {
 	Outcome Outcome
 	// Reason is why a call was not made, and Failure why the answer of one
 	// that was made is an unexpected failure, or a refusal of GraphQL that no
-	// permission is known to fix (README §10, D102, D104).
+	// permission is known to fix (spec §10, D102, D104).
 	Reason  NotRunReason
 	Failure AnswerFailure
 	Status  int

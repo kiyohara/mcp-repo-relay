@@ -4,7 +4,7 @@
 
 **M4 の S3 では、Cursor（IDE と cursor-agent）は、既定を「未測定」とする（2026-12-22。[manual-test.md](manual-test.md) の §7.4、§9）。** ユーザーの Cursor の設定ファイル（`~/.cursor/mcp.json`）を変える手順は、ユーザーが選んだときだけ、S3 の前の PR で書く。
 
-**注（2026-12-23。README §10 の D106）:** 上の既定は、使わなかった。S3 を `scripts/manual/e2e/s3.sh` に替え、slapex の使い捨ての複製の中の設定で、Cursor（IDE と cursor-agent）も測った（`~/.cursor/mcp.json` は変えていない）。結果は [results/m4.md](results/m4.md) の §10。この文書の、host の確認の未測定の回は、行っていない（D109）。
+**注（2026-12-23。仕様 §10 の D106）:** 上の既定は、使わなかった。S3 を `scripts/manual/e2e/s3.sh` に替え、slapex の使い捨ての複製の中の設定で、Cursor（IDE と cursor-agent）も測った（`~/.cursor/mcp.json` は変えていない）。結果は [results/m4.md](results/m4.md) の §10。この文書の、host の確認の未測定の回は、行っていない（D109）。
 
 1. `CHECK` のフォルダで host を起動し、求められたら、フォルダの trust と、`probe` の承認（または有効化）を許可する。
 2. host の画面で、MCP server の状態を見る。**プロンプトは送らない。**
@@ -122,7 +122,7 @@ D の回では、4（`/mcp` を見る）の後、5（`/exit`）の前に、§4.7
 そのほか
 
 - **承認が済んだ後は、`claude mcp list` でも probe が起動されるはず**（ドキュメント: 承認済みの server には接続して health を確かめる。承認前は `⏸ Pending approval (run claude to approve)` と表示するだけで、接続しない）。対話セッションを開かずに握手を記録できるが、セッションのときと同じ握手になるかは分からないので、A〜D と D2 は対話セッションで測り、`claude mcp list` の結果は別の行として控える。**`CHECK`（とその下、`check-wt`）での `claude mcp list` と `claude mcp get` は、D2 の後に実行する**（server に接続して確かめてから終わらせるので、「7 日間省く」きっかけに当たりうる。§1.1 の「Claude Code の順番の決まり」）。probe は `CHECK` の `.mcp.json`（project の設定）にだけあるので、ほかのフォルダで実行したものは probe を読み込まない見込み。
-- **user 側の MCP server を読み込ませずに起動する方法**（§1.1）: `claude --strict-mcp-config --mcp-config "${CHECK:?}/.mcp.json"`。`.mcp.json` をプロジェクトの設定として読むのではなく、渡した server だけを読み込む、別の経路になる（README の D2 の「プロジェクト単位の登録」そのものの確認にはならない）。使った回は、§6.1 にそう書く。**この起動も、D2 の後に行う**（確認用の `.mcp.json` を渡すので、どのフォルダで実行しても probe を読み込む）。
+- **user 側の MCP server を読み込ませずに起動する方法**（§1.1）: `claude --strict-mcp-config --mcp-config "${CHECK:?}/.mcp.json"`。`.mcp.json` をプロジェクトの設定として読むのではなく、渡した server だけを読み込む、別の経路になる（仕様の D2 の「プロジェクト単位の登録」そのものの確認にはならない）。使った回は、§6.1 にそう書く。**この起動も、D2 の後に行う**（確認用の `.mcp.json` を渡すので、どのフォルダで実行しても probe を読み込む）。
 - ログ: `/mcp`、`claude mcp get probe`、`claude --debug=mcp`（`--debug-file <path>` で出力先を指定）。
 - stdio の server には `CLAUDE_PROJECT_DIR` が渡る（ドキュメント。probe は値を記録する）。cwd はドキュメントに書かれていない（2026-12-06 の確認では、`CHECK` で起動したとき、cwd も `CLAUDE_PROJECT_DIR` も `CHECK` だった）。`command` と `args` の相対パスは、`.mcp.json` の場所ではなく、起動したフォルダを基準に解決される（ドキュメント）。
 - `--safe-mode` は、MCP server を含む自分の設定をまとめて無効にするので、この確認には使えない（probe も読み込まれない）。
@@ -181,8 +181,8 @@ EOF
 - server の項目に `cwd`、`env`、`env_vars`（親の環境から引き継ぐ変数の名前）がある。`env_vars` があるので、**既定では親の環境をすべては渡さない可能性がある**（推測）。`env names` と `PATH` の行で分かる。
   - 分かった（2026-12-06）: 既定では、9 個の変数だけを渡した（§6.2 の 13）。`PATH` の先頭に Codex 自身のフォルダが足される。stdio は pipe。cwd は起動したフォルダ（`CHECK`）。
   - 分かった（同）: `server/discover` に `-32022` を返すと、stdin を閉じて server を起動し直し、`initialize` から始める（§6.2 の 5）。
-- `cwd` の項目があるので、cwd が repo root にならない場合の回避策の候補になる（README §11-2）。
-- `startup_timeout_sec` の既定は 10 秒。relay が 1Password の承認を待つ時間（README §6.2 の例は 120 秒）より短いので、M2 で扱いを決める（§10）。
+- `cwd` の項目があるので、cwd が repo root にならない場合の回避策の候補になる（仕様 §11-2）。
+- `startup_timeout_sec` の既定は 10 秒。relay が 1Password の承認を待つ時間（仕様 §6.2 の例は 120 秒）より短いので、M2 で扱いを決める（§10）。
 
 ## 4.3 Cursor（IDE）
 
@@ -241,7 +241,7 @@ EOF
 
 そのほか
 
-- `command`、`args`、`env` で `${workspaceFolder}`、`${env:NAME}`、`${userHome}` などが使える（ドキュメント）。cwd が repo root にならない場合は、`"args": ["github", "--root", "${workspaceFolder}"]` が回避策の候補になる（README §11-2）。
+- `command`、`args`、`env` で `${workspaceFolder}`、`${env:NAME}`、`${userHome}` などが使える（ドキュメント）。cwd が repo root にならない場合は、`"args": ["github", "--root", "${workspaceFolder}"]` が回避策の候補になる（仕様 §11-2）。
 - server のプロセスをいつ起動するか（ウィンドウを開いたときか、有効にしたときか）、cwd、PATH、プロトコルバージョンは、ドキュメントに書かれていない。
   - 分かった（2026-12-06。3.33.23）: フォルダを開いたときに起動した（段 2 の回では、各 server を2回。1回目は約 1 秒で stdin の EOF）。cwd は `CHECK`。PATH はターミナルとほぼ同じで、末尾に Cursor 自身のフォルダが足される。最初のメッセージは `initialize`（2025-11-25）で、`server/discover` は送らない（変種の回は要らなかった）。`type` のない `probe-notype` も起動された。運転中に終わった server は、300 秒後に自動で起動し直した（§6.2 の 17、18）。
 
@@ -279,7 +279,7 @@ EOF
 5. かたまりがない（`no such file` と出る）場合は、`mcp list` と `mcp list-tools` が server を起動しないということ（ドキュメントに明記がない）。対話の `agent` を同じフォルダで起動して、プロンプトを送らずに MCP の状態を見て終了し、もう一度要約を見る。
    - 分かった（2026-12-06。2026.12.04-3564be9）: この Mac のコマンド名は `cursor-agent`。`mcp list` は server を起動しなかった。`mcp list-tools <名前>` は、承認の前は「has not been approved」で失敗し（終了コード 1）、server を起動しなかった。対話の `cursor-agent` で trust を許可した後は、`probe` と `probe-notype` が、それぞれ2回起動された（1回目は約 3.5 秒で stdin の EOF）。最初のメッセージは `initialize`（2025-11-25）。
 
-## 4.5 サブフォルダと git worktree からの起動（cwd の確認。README §11-2）
+## 4.5 サブフォルダと git worktree からの起動（cwd の確認。仕様 §11-2）
 
 `CHECK` で起動した結果が出た host について、起動するフォルダを変えて、`cwd` と `repo root from cwd` の行を比べる。
 
@@ -352,6 +352,6 @@ Cursor（IDE）は、File > Open Folder で、`check-wt` のフォルダを開�
 
 見るのは次の点。
 
-- `lookup op` と `lookup docker` が `(none)` で、括弧の中（README §5.1 のフォルダを補った場合）にパスが出ていれば、「GUI 経由の PATH は狭いが、補えば見つかる」ことになる（D20 の前提の確認）。
+- `lookup op` と `lookup docker` が `(none)` で、括弧の中（仕様 §5.1 のフォルダを補った場合）にパスが出ていれば、「GUI 経由の PATH は狭いが、補えば見つかる」ことになる（D20 の前提の確認）。
 - `lookup git` が `/usr/bin/git` になるか（§5.1 の注意）。
 - 生のログの `start.env` の `__CFBundleIdentifier` で、どのアプリから起動されたかが分かる。

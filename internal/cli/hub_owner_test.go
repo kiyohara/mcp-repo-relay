@@ -31,7 +31,7 @@ const msgStoppedNotVerified = `level=ERROR msg="the upstream was stopped because
 
 // TestHubNotVerified: the check fails while the hub serves (the upstream
 // closes its listener and lives on): the request gets 502
-// upstream_not_verified, and the hub ends with exit code 3 (README §10 D56),
+// upstream_not_verified, and the hub ends with exit code 3 (spec §10 D56),
 // after its cleanup, with the fixed ERROR line and no piece of the token.
 func TestHubNotVerified(t *testing.T) {
 	t.Parallel()

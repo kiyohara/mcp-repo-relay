@@ -225,7 +225,7 @@ func summarizeRun(out *strings.Builder, run string, events []event, earlier []ru
 			found := start.Lookup[name]
 			text := orNone(found.Path)
 			if found.WithSupplement != found.Path {
-				text += fmt.Sprintf(" (with the README §5.1 directories appended: %s)", orNone(found.WithSupplement))
+				text += fmt.Sprintf(" (with the spec §5.1 directories appended: %s)", orNone(found.WithSupplement))
 			}
 			field("lookup "+name, "%s", text)
 		}

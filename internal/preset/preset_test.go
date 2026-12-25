@@ -20,7 +20,7 @@ import (
 const readmePath = "../../README.ja.md"
 
 // readmeGitHubExample returns the code block of the example of github.toml in
-// README §5.2: the first block of TOML after the heading of §5.2.
+// spec §5.2: the first block of TOML after the heading of §5.2.
 func readmeGitHubExample(t *testing.T) []byte {
 	t.Helper()
 	data, err := os.ReadFile(readmePath)
@@ -74,7 +74,7 @@ func header(c *config.Config, name string) (string, bool) {
 
 // TestGitHubExample: the template of the GitHub preset passes the checks of a
 // server definition as it is, with its placeholder (memo §2.4; nothing runs
-// op), and is the definition of the example of README §5.2: the same
+// op), and is the definition of the example of spec §5.2: the same
 // upstream, secrets, headers (the allowlist of 16 tools, in the same order)
 // and environment. A change to one of them that is not made to the other
 // fails here.
@@ -149,7 +149,7 @@ func TestGitHubExample(t *testing.T) {
 }
 
 // readmeToolsLine returns the value of the line "X-MCP-Tools" of the TOML
-// block of README §5.2, cut from the text of the line.
+// block of spec §5.2, cut from the text of the line.
 func readmeToolsLine(t *testing.T) string {
 	t.Helper()
 	for _, l := range strings.Split(string(readmeGitHubExample(t)), "\n") {

@@ -220,7 +220,7 @@ func (r *liveRun) run() {
 	}
 	defer release()
 	for _, p := range append(LeftTempFolders(userTmp), LeftTempFolders(shortTempBase)...) {
-		say("a temporary folder of an earlier run is still there: %s (once its hub and container are stopped, README §7, remove it with: rm -rf %s)", p, ShellQuote(p))
+		say("a temporary folder of an earlier run is still there: %s (once its hub and container are stopped, spec §7, remove it with: rm -rf %s)", p, ShellQuote(p))
 	}
 
 	template, ok := preset.Example(serverName)
@@ -237,7 +237,7 @@ func (r *liveRun) run() {
 	r.readVersions(digest)
 	if _, code, err := runCommand(r.dockerPath, []string{"image", "inspect", "--format", "{{.Id}}", image}, r.base, CommandTimeout); err != nil || code != 0 {
 		r.fail("docker image inspect of the image of the preset did not end with 0, with the Docker settings of your HOME (no DOCKER_* variable): " +
-			"the image is not there, or that Docker does not answer (its daemon, its context). The E2E pulls nothing: pull the image first (README §5.2), " +
+			"the image is not there, or that Docker does not answer (its daemon, its context). The E2E pulls nothing: pull the image first (spec §5.2), " +
 			"and check `docker context show` and `docker image inspect` in a shell without DOCKER_* variables")
 	}
 
@@ -746,7 +746,7 @@ func (r *liveRun) report(c CleanupChecks) {
 	switch {
 	case !c.Confirmed():
 		say("cleanup: not confirmed (%s). Left the temporary folders: %s", strings.Join(c.Failed(), ", "), folders)
-		say("  stop the hub and its container as README §7 says (left upstreams), then remove them with: %s", rm)
+		say("  stop the hub and its container as spec §7 says (left upstreams), then remove them with: %s", rm)
 	case c.Removed:
 		say("cleanup: the hub is stopped and the temporary folders are removed")
 	case !r.cfg.Plan.Keep:

@@ -376,7 +376,7 @@ func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
 		return nil, u.latch(reason, "after_dial")
 	}
 	// Another Dial may have latched in the meantime: from then on, no
-	// connection is handed out (README §10 D55).
+	// connection is handed out (spec §10 D55).
 	u.mu.Lock()
 	latched = u.latched
 	u.mu.Unlock()
@@ -394,7 +394,7 @@ var errStopping = errors.New("the upstream is being stopped")
 
 // latch records a failed check of Dial and returns the error of every later
 // Dial. The first failure also logs it and starts to stop the child: the
-// port can no longer be trusted, and the hub ends (README §10 D53). Under mu
+// port can no longer be trusted, and the hub ends (spec §10 D53). Under mu
 // it decides Err the way Stop does: the failure becomes Err only if done has
 // not closed and Stop has not been called.
 //

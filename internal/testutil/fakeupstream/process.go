@@ -32,7 +32,7 @@ const ChildArg = "fake-upstream"
 const (
 	// EnvExpectedAuthorization sets [Options.ExpectedAuthorization]. It is an
 	// environment variable and not a flag because secrets do not belong on a
-	// command line (README §7), even dummy ones.
+	// command line (spec §7), even dummy ones.
 	EnvExpectedAuthorization = "FAKE_UPSTREAM_EXPECT_AUTHORIZATION"
 	// EnvMaxLifetime is a Go duration after which the process exits with
 	// status 3, so that a process left behind by a failed test does not stay
@@ -98,9 +98,9 @@ func ChildArgs(host string, port int) []string {
 //
 // It is stricter than github-mcp-server in two ways, to catch mistakes of the
 // hub: --listen-host is required and must be a loopback address (the real
-// server listens on all interfaces without it, README §7), and every other
+// server listens on all interfaces without it, spec §7), and every other
 // flag except --port is rejected (the hub must not pass filtering flags,
-// README §5.2). The one exception is [HoldLockFlag], which only a test puts
+// spec §5.2). The one exception is [HoldLockFlag], which only a test puts
 // on the command line of an upstream (holdlock.go).
 func Main(args []string, stderr io.Writer) int {
 	logf := func(format string, a ...any) {
@@ -327,7 +327,7 @@ func (p *Process) Stop() (int, error) {
 
 // WaitReady polls GET /.well-known/oauth-protected-resource on baseURL until
 // it answers 200 without authentication. That is the readiness check for
-// github-mcp-server, which has no health endpoint (README §11-1).
+// github-mcp-server, which has no health endpoint (spec §11-1).
 func WaitReady(ctx context.Context, baseURL string) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	var lastErr error

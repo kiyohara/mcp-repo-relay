@@ -2,7 +2,7 @@ package e2e
 
 import "strconv"
 
-// The one repository that the E2E touches (README §14.4, CLAUDE.md, and
+// The one repository that the E2E touches (spec §14.4, CLAUDE.md, and
 // docs/design/m4-github-e2e.md §3.4). Every argument that names a repository,
 // in a write, a read, a search, a retry or a sweep, is built from these
 // constants and from nothing else: not from an argument, an environment

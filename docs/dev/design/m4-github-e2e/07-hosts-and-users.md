@@ -25,19 +25,19 @@
 
 **注（2026-12-23）:** 「slapex の worktree で」を「slapex の使い捨ての複製で」に改める（L1'。§12 の頭の、2つ目の注）。
 
-- README §13 は、移行を「M4 と M5 の後」とする。README §12 の M4 の完了条件は「slapex で既存の `github-op-integrated` を置き換え」を含む。この2つの食い違いが J4（F3 と (h2) に決まった。README は §12 の側を直す。§14）。
+- 仕様 §13 は、移行を「M4 と M5 の後」とする。仕様 §12 の M4 の完了条件は「slapex で既存の `github-op-integrated` を置き換え」を含む。この2つの食い違いが J4（F3 と (h2) に決まった。README は §12 の側を直す。§14）。
 - M5 の前は、Homebrew の配布がない。slapex の host の設定は、個人の環境に依る絶対パスを書かない決まり（slapex の README）で、relay を PATH に置く必要がある。PATH に置くのはホストへのインストールで、ユーザーの確認が要る（CLAUDE.md）。
-- J4 の決定（F3 と (h2)）の形: M4 では、slapex の worktree で、コミットしない host の設定（または host の user scope の設定）で試し、各 host から PR、issue、CI の read ができることを確かめる（host からは read だけ。(h2)。write の通り方は S1 の E2E で確かめる）。slapex へのコミットは、README §13 のとおり M5 の後。
-- slapex の host の設定から引き継ぐときの注意（§7.3 の写したもの）: Codex の `startup_timeout_sec` は 30 になっている。relay の待ちは docker で最大 140 秒（`StartBudget` + 5 秒）なので、README §5.1 のとおり 150 以上にする。`tool_timeout_sec = 60` は、`get_job_logs` の大きな log で足りるかを S3 で見る【推測】。server 名を `github-op-integrated` のままにするかは、README §13 の 2 のとおり、移行のときに決める。
+- J4 の決定（F3 と (h2)）の形: M4 では、slapex の worktree で、コミットしない host の設定（または host の user scope の設定）で試し、各 host から PR、issue、CI の read ができることを確かめる（host からは read だけ。(h2)。write の通り方は S1 の E2E で確かめる）。slapex へのコミットは、仕様 §13 のとおり M5 の後。
+- slapex の host の設定から引き継ぐときの注意（§7.3 の写したもの）: Codex の `startup_timeout_sec` は 30 になっている。relay の待ちは docker で最大 140 秒（`StartBudget` + 5 秒）なので、仕様 §5.1 のとおり 150 以上にする。`tool_timeout_sec = 60` は、`get_job_logs` の大きな log で足りるかを S3 で見る【推測】。server 名を `github-op-integrated` のままにするかは、仕様 §13 の 2 のとおり、移行のときに決める。
 
 ## 7.3 slapex から写したもの
 
 | 写したもの | 行き先 | 公開してよい理由 |
 |---|---|---|
-| 16 tool の名前と並び | すでに README §5.2 にある。雛形も同じ | github-mcp-server の公開の tool の名前 |
+| 16 tool の名前と並び | すでに 仕様 §5.2 にある。雛形も同じ | github-mcp-server の公開の tool の名前 |
 | 除外の方針（`merge_pull_request`、ファイルの中身を branch に push する tool、`create_release`、`actions_run_trigger`、repository、branch protection、secrets、org の設定） | 雛形の注釈（§2.3） | 方針だけで、固有の名前を含まない |
-| PAT の注記（Actions: Read、Commit statuses: Read、Contents: Read（D103）、Actions: write を付けない。slapex の「Checks: Read」は README §14.4 のとおり不正確なので、写さずに直す） | 雛形の注釈、README §14.4 | 権限の種類の名前だけ |
-| read-only を `GITHUB_READ_ONLY=1` で行う運用 | 写さない。ヘッダ（`X-MCP-Readonly`）で行う、と雛形に書く | 起動のときの上限とヘッダを混ぜない（README §11-1） |
+| PAT の注記（Actions: Read、Commit statuses: Read、Contents: Read（D103）、Actions: write を付けない。slapex の「Checks: Read」は 仕様 §14.4 のとおり不正確なので、写さずに直す） | 雛形の注釈、仕様 §14.4 | 権限の種類の名前だけ |
+| read-only を `GITHUB_READ_ONLY=1` で行う運用 | 写さない。ヘッダ（`X-MCP-Readonly`）で行う、と雛形に書く | 起動のときの上限とヘッダを混ぜない（仕様 §11-1） |
 | host の設定の形（Cursor と Claude Code は `type = stdio` と相対の `command`、Codex は server ごとの表に `startup_timeout_sec` と `tool_timeout_sec`） | §7.2 の注意、S3 の手順 | 設定のキーの名前だけ |
 
-- 写していないもの: 組織、リポジトリ、vault、item の名前、`op://` の参照の文字列、slapex の中のパスとガイドラインの文書の名前（README §13 に、すでに書かれているものを除く）。
+- 写していないもの: 組織、リポジトリ、vault、item の名前、`op://` の参照の文字列、slapex の中のパスとガイドラインの文書の名前（仕様 §13 に、すでに書かれているものを除く）。

@@ -292,7 +292,7 @@ func TestFDPassing(t *testing.T) {
 }
 
 // TestUnixSocket: an upstream on a unix socket in a 0700 directory. The
-// other listener here is the same user (the premise of README §7).
+// other listener here is the same user (the premise of spec §7).
 func TestUnixSocket(t *testing.T) {
 	dir, err := os.MkdirTemp("", "pu")
 	if err != nil {

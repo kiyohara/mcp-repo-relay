@@ -1,7 +1,7 @@
 // Package state finds the repository root, computes the key of a
 // (repository, server name, config) triple and manages the state directory
 // of that key: its lock, the path of the hub's socket and the records that
-// the relays keep there (README §6, docs/design/m2-relay.md §3.1, §4, §5, §8).
+// the relays keep there (spec §6, docs/design/m2-relay.md §3.1, §4, §5, §8).
 //
 // The state directory is <Home>/mcp-repo-relay/<key>/, with mode 0700. In M2
 // it holds:

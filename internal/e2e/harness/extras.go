@@ -141,7 +141,7 @@ func (d *Driver) waitIdle(ctx context.Context, w *waiter, h ExtraHooks) (e2e.Ext
 }
 
 // killUpstream is #50 (§3.7): the upstream container is killed (Kill), the
-// hub ends because its upstream did (README §10, D26), then relay A sends
+// hub ends because its upstream did (spec §10, D26), then relay A sends
 // tools/list, and the relay starts the hub again (D64; one more approval, so
 // the request has no deadline). It passes when tools/list is answered and a
 // new hub of the key runs (NewHub).

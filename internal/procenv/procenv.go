@@ -130,7 +130,7 @@ func CleanPath(env []string) (clean, removed []string) {
 }
 
 // CompleteDirs returns the directories that relay mode and the hub subcommand
-// add at the end of PATH with [CompletePath] (README §5.1, D20), in their
+// add at the end of PATH with [CompletePath] (spec §5.1, D20), in their
 // order. Each call returns a new slice. internal/cli takes its default from
 // here, and the E2E harness (internal/e2e) resolves op and docker with the
 // same list (docs/design/m4-github-e2e.md §3.2): a different list would make

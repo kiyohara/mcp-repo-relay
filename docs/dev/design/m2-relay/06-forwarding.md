@@ -2,7 +2,7 @@
 
 ## 6.1 本文を見る範囲（「解釈しない」の境目）
 
-README §15 の「中継は本文を解釈せず素通しする」を、relay では次の形にする。**relay は本文を書き換えず、作り直さない。hub に送るのは、host が書いた行のバイト列そのもの。** そのうえで、次のものだけを読む（decode するが、encode し直して送ることはしない）。
+仕様 §15 の「中継は本文を解釈せず素通しする」を、relay では次の形にする。**relay は本文を書き換えず、作り直さない。hub に送るのは、host が書いた行のバイト列そのもの。** そのうえで、次のものだけを読む（decode するが、encode し直して送ることはしない）。
 
 | 読むもの | どこから | 何に使う |
 |---|---|---|
@@ -15,7 +15,7 @@ README §15 の「中継は本文を解釈せず素通しする」を、relay �
 - `server/discover` を含む batch と、`id` のない `server/discover` の扱いは、§10.2（オーケストレーターの判断（2026-12-06）。§14.2 の「Q3 の前の決め 2、3」）。
 - **member の名前（読み。Q3 の実装で分かった（2026-12-07）。PR #60）:** 表の member（`id`、`method`、`result`、`error`、`protocolVersion`）は、名前が完全に一致するものだけを読む（大文字と小文字を同じとみなさない）。同じ名前が重なったら、最後のものを読む（`encoding/json` と JavaScript と同じ）。`result.protocolVersion` は文字列のときだけ版とみなす。ない、`null`、文字列でないときは、版を更新しない（前に記録した版があれば、それが残る。なければ `MCP-Protocol-Version` は付かない）。応答は、同じ答えの `Mcp-Session-Id` が §6.4 の P7 に当たらなければ渡す（当たれば、版がなくても断る）。
 - stdout に書くときは、`json.Compact` を通す（改行を除き、正しい JSON かを確かめる）。値は変わらない（空白だけが変わる）。理由は §6.5。
-- 根拠: M0 の調査メモ §4.1 の「relay が HTTP 側でやること」（自前の中継。README §11-3）と同じ範囲。`MCP-Protocol-Version` は MCP の仕様が求める（「the client MUST include the `MCP-Protocol-Version` header on all subsequent requests」【読んだ: 2025-11-25、Transports の Protocol Version Header】）。
+- 根拠: M0 の調査メモ §4.1 の「relay が HTTP 側でやること」（自前の中継。仕様 §11-3）と同じ範囲。`MCP-Protocol-Version` は MCP の仕様が求める（「the client MUST include the `MCP-Protocol-Version` header on all subsequent requests」【読んだ: 2025-11-25、Transports の Protocol Version Header】）。
 
 ## 6.2 stdin の読み方
 
@@ -42,7 +42,7 @@ README §15 の「中継は本文を解釈せず素通しする」を、relay �
 ## 6.4 `Mcp-Session-Id` とプロトコルの版
 
 - **記録の順番（決まり）:** session id と版は、`initialize` の応答を stdout に書く**前に**記録する。逆の順だと、host が応答を読んですぐ送った次の行が、ヘッダなしで hub に出うる。
-- `initialize`（method が `initialize` の要求）への HTTP の応答に `Mcp-Session-Id` があれば覚え、以後のすべての POST に付ける（「clients ... MUST include it in the `MCP-Session-Id` header on all of their subsequent HTTP requests」【読んだ: 2025-11-25、Transports の Session Management】）。github-mcp-server（v2.3.0）は発行しない（README §4.4）ので、付かない。
+- `initialize`（method が `initialize` の要求）への HTTP の応答に `Mcp-Session-Id` があれば覚え、以後のすべての POST に付ける（「clients ... MUST include it in the `MCP-Session-Id` header on all of their subsequent HTTP requests」【読んだ: 2025-11-25、Transports の Session Management】）。github-mcp-server（v2.3.0）は発行しない（仕様 §4.4）ので、付かない。
 - `initialize` の応答の `result.protocolVersion` を覚え、以後の要求に `MCP-Protocol-Version` を付ける。応答に版がなければ付けない（upstream は 2025-03-26 とみなす決まり【読んだ: 同、Protocol Version Header】）。ここの「版がない」は、版を一度も記録していないとき。版のない（欠けた、`null`、文字列でない）答えは、版を更新しないので、前に記録した版があれば、それを付け続ける（読み。Q3 の実装で分かった（2026-12-07）。PR #60。§6.1）。
 - **header に使えない値（オーケストレーターの判断（2026-12-07）。§14.2 の P7）:** `initialize` の 2xx の答えの `Mcp-Session-Id`（空の値を含む）か、文字列の `result.protocolVersion`（空を含む）が、header に使えない値（目に見える ASCII でない）なら、その答えは stdout に書かず、`initialize` の要求に §7.4 の `response_incomplete` を返す。session id の長さに上限は置かない（Q3 の実装で分かった（2026-12-07）。PR #60）。答えが batch の要素のときは、`initialize` の `id` に答える要素から版を読む（同）。
 - `Mcp-Session-Id` を付けて送った POST に、印のない 404 が返ったら、session は upstream で終わっている（判定は、その POST に session id を付けたかで決まる。付けずに送った POST の 404 は、後から session ができても、これに当たらない。印つきの `not_found` は §7.1 の `hub_error`。読み。Q3 の実装で分かった（2026-12-07）。PR #60）（「MUST respond to requests containing that session ID with HTTP 404」【読んだ: 同】）。仕様では client が新しい `initialize` を送るべきだが、relay は host の代わりに `initialize` を作れない（本文を作ることになる）。そこで relay は、その要求に error を返し（「MCP の session が失われた。host で server を起動し直す」）、ほかの待っている要求にも error を返して、KindLost（終了コード 3）で終わる。host は server が終わったことに気づく（「The server MAY initiate shutdown by closing its output stream to the client and exiting」【読んだ: 2025-11-25、Lifecycle の Shutdown】）。
@@ -84,7 +84,7 @@ stdout への書き込み:
 
 ## 6.7 GET、DELETE、stdin の終わり
 
-- **GET の SSE は張らない**（v1）。仕様では client が「MAY」で張る【読んだ: 同、Listening for Messages from the Server】。github-mcp-server は 405（README §11-1）。張らないので、POST の応答の外で server が送る通知と要求は、host に届かない。必要な upstream が出てきたら足す（§16）。
+- **GET の SSE は張らない**（v1）。仕様では client が「MAY」で張る【読んだ: 同、Listening for Messages from the Server】。github-mcp-server は 405（仕様 §11-1）。張らないので、POST の応答の外で server が送る通知と要求は、host に届かない。必要な upstream が出てきたら足す（§16）。
 - **途中で切れた SSE の再開はしない**（v1）。仕様は、server が event の id を送った後に接続を閉じ、client が GET と `Last-Event-ID` で再開する形を認めている（「the server MAY close the *connection* (without terminating the *SSE stream*) ... The client SHOULD then "poll" the SSE stream」【読んだ: 同、Sending Messages の 6】）。relay は、応答が届く前に SSE が終わったら、id の event を受けていたかによらず、その要求の失敗にする（§7.3）。id を受けていた場合は、stderr の診断に「再開の形は未対応」と出す（fail-loud。黙って待たない）。github-mcp-server は stateless で event の id を付けない【推測。event store を設定していないため】。
 - **stdin の EOF:** 読むのをやめる。待っている要求は 1 秒だけ待ち（手で動かすときに、最後の応答を見られるように）、残りは取り消す（接続を閉じる。hub は upstream への要求を取り消す）。session があれば `DELETE /mcp`（`Mcp-Session-Id` つき、期限 1 秒、結果は見ない。「Clients that no longer need a particular session ... SHOULD send an HTTP DELETE」【読んだ: 同】）。終了コード 0。stdin の読みのエラー（EOF 以外）も同じ扱い（stderr に1行）。
 - **stdin の終わりと `DELETE` の読み（Q3 の実装で分かった（2026-12-07）。PR #60）:** 読みの goroutine は、最後の行を渡した後に終わりを知らせ、中継はそれをすぐ受けて（行の「次に進む」を待つ間も。§6.6）、そこで 1 秒の待ちを始める（1 秒は、中継が終わりの知らせを受けた時点から数える。最後の応答が終わった時点からではない）。終わりの前に読んだ行は、その待ちの間に hub に送る。hub がまだいなければ、何も送らない（§5.5）。待ちは、送っているものが全部終わるか、1 秒が過ぎるまで。期限と待ち行列の処理が重なると、期限の後にもう1つ POST を始め、すぐに取り消すことがある（中継は、待ち行列から送ってから期限を見るため）。`DELETE` を試みるのは、stdin の終わりと signal（`ctx`）の後始末だけ。stdout が壊れて終わるとき（§6.5）と、error で終わるとき（§7.4 の error を返して終わる場合）は送らない。送る先は、最後に使った hub（確かめ直している間も）。`initialize` の 2xx の status が来た時点で、header に使える session id を、来た接続の hub とともに控える（控えるのは最後の1件だけ）。後始末のときに中継が session を持っていなければ（答えが §6.4 の P7 で断られた場合を含む）、最後に控えた id を、それを出した hub に `DELETE` で送る。`MCP-Protocol-Version` は、前に記録した版があればそれを付け、なければ付けない（控えた答えの版は記録していない）。控えが最後の1件だけなので、`initialize` が続けて断られると、`DELETE` で終えるのは最後の session だけ（PR #60 の本文の「Known limits」の「Two sessions refused in a row」）。どちらの `DELETE` も、結果は見ない。

@@ -926,7 +926,7 @@ func isRecordStage(err error) bool {
 }
 
 // upstreamDial is the Dial that Run gives the Server: Upstream.Dial, which
-// checks the owner of the port for exec (README §10 D55), with a failed check
+// checks the owner of the port for exec (spec §10 D55), with a failed check
 // wrapped in ErrUpstreamNotVerified (the Server does not import upstream).
 func upstreamDial(up upstream.Upstream) func(ctx context.Context) (net.Conn, error) {
 	return func(ctx context.Context) (net.Conn, error) {
@@ -1007,7 +1007,7 @@ func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
 				preconditions = append(preconditions, fmt.Errorf("upstream.command was not found in PATH or is not an executable file: %w", err))
 			}
 			p.cmdPath = path
-			// The self-test of the owner check (README §10 D57): before the
+			// The self-test of the owner check (spec §10 D57): before the
 			// secrets, so that op is not run (and approved) for a hub that
 			// cannot verify its upstream. prepare runs nothing, which the
 			// self-test needs (see upstream.CheckOwnerSupport).

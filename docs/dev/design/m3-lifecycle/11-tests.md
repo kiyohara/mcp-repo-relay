@@ -64,7 +64,7 @@
 1. **kill -9 の後に何が残るか:** exec: 一時の repo で hub を起動し、`ps` で `running` を見て、`meta.json` の hub と子の pid を控える。hub に `kill -9`。子が残ることを、子の役の観測のファイル（§11.1 と同じ形）で見る（開始時刻の比べは使わない）。もう一度要求を送り、新しい hub の `hub.log` の WARN、`ps`、`doctor` を見る。最後に、子の役の `stop` のファイルで子を止める（pid に signal を送らない）。docker: 本物の image を動かすので、外向きの通信の止め方が M4 で決まるまで行わない（`docs/manual-test.md` の M4 の前提のまま）。決まった後: kill の後、`docker ps --filter label=mcp-repo-relay.key=<key> --format '{{.Names}}'` でコンテナが残るかを見る（名前だけ。既定の `COMMAND` の欄は config の引数を出しうる）。`docker ps` は host の CLI のプロセスを見ないので、CLI は `ps` の行の pid の「ある / ない」で見る。`doctor` の「記録のコンテナ」の行の名前を、README の節の手順（その hub が使った Docker の上で `docker rm -f <name>`）で消す。
 2. **`stop` の時間（本物の Docker）:** 動いている hub に対する `stop` の、始めから結果の行までの時間を、利用者の側で測って記録する（合否の基準にしない）。58 秒（`StopBudget` + 10 秒）は POST を送る時からの期限で、コマンドの始めからの時間ではない。結果の行と終了コードを見る。起動の途中の hub を待つ時間（〔Y4 = (a)〕 で、既定で 140 秒まで。`ready_timeout` が上限なら 410 秒）は別に記録する。前提は 1 の docker と同じ（M4）。
 3. **眠りと idle（macOS。〔Y3 = (c)〕）:** `idle_timeout = "2m"` で hub を起動し、Mac を 10 分ほど眠らせる。起きた後、idle の行の時刻が、起きた時刻の直後（見張りの間隔、30 秒以内）であること。時刻を手で戻す確かめは、システムの設定の変更なので行わない。
-4. **GUI の host での PATH の補完:** M4（README §12 の M4）。host が起動した relay と hub で、補ったフォルダの `docker` が使われることを見る。`op://` を使う確かめは本物の `op` を呼ぶので、ユーザーの確認が要る（D18）。端末から実行した `doctor` は、host の環境を見ない。
+4. **GUI の host での PATH の補完:** M4（仕様 §12 の M4）。host が起動した relay と hub で、補ったフォルダの `docker` が使われることを見る。`op://` を使う確かめは本物の `op` を呼ぶので、ユーザーの確認が要る（D18）。端末から実行した `doctor` は、host の環境を見ない。
 5. **`hub.log` の量:** M4（U3）。本物の host で使った後の大きさを記録し、回転を決める材料にする。
 
 - **P8 で手順書に入れた形（2026-12-09。`docs/manual-test.md` の §6）:** exec の 1 と 3 は #53〜#56（偽 upstream。いま行える）、docker の 1、2、4、5 は #57〜#60（M4）。オーケストレーターの決め（§15.3）。

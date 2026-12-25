@@ -69,7 +69,7 @@ type startInfo struct {
 	Executable string   `json:"executable,omitempty"`
 	PPID       int      `json:"ppid"`
 	// Cwd is the working directory (os.Getwd). The relay derives the
-	// repository from it (README §4.2, §11-2).
+	// repository from it (spec §4.2, §11-2).
 	Cwd      string `json:"cwd"`
 	CwdError string `json:"cwd_error,omitempty"`
 	// RepoRootFromCwd is the nearest directory at or above Cwd that has a
@@ -140,7 +140,7 @@ type lookupInfo struct {
 	// when it is not found.
 	Path string `json:"path"`
 	// WithSupplement is where it resolves after appending the directories of
-	// README §5.1 (D20) that are not in PATH yet.
+	// spec §5.1 (D20) that are not in PATH yet.
 	WithSupplement string `json:"with_supplement"`
 }
 
@@ -377,7 +377,7 @@ func boundedValue(value string) string {
 }
 
 // lookupNames are the commands whose resolution is recorded: the relay
-// itself, and what the relay and the hub start (README §5.1).
+// itself, and what the relay and the hub start (spec §5.1).
 var lookupNames = []string{"mcp-repo-relay", "git", "op", "docker"}
 
 // recorder appends events to the log file. It is used from one goroutine.
@@ -554,7 +554,7 @@ func repoRootFrom(dir string) string {
 }
 
 // supplementPath appends the directories that are not in pathList yet, in the
-// given order (README §5.1, D20).
+// given order (spec §5.1, D20).
 func supplementPath(pathList string, dirs []string) string {
 	present := map[string]bool{}
 	for _, dir := range filepath.SplitList(pathList) {

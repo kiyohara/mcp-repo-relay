@@ -161,7 +161,7 @@ func (d *dockerEnv) requireLeftDocker(err error, name string) {
 
 var containerNamePattern = regexp.MustCompile(`^mcp-repo-relay-srv-[0-9a-f]{8}$`)
 
-// ---- the completion criterion of M1 (README §12), over docker ----
+// ---- the completion criterion of M1 (spec §12), over docker ----
 
 func TestDockerFlow(t *testing.T) {
 	// initialize → tools/list → tools/call through the hub to the fake

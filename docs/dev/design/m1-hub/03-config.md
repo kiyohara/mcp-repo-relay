@@ -38,8 +38,8 @@ A は、次の種類の壊れた入力（値は作り物。本物の token の�
 
 - 未知のキーと table はエラー。型は厳密に見る（`"X-MCP-Readonly" = true` はエラーで、`"true"` と書くよう案内する）。
 - `upstream.kind` が不明かないときは、kind に依る検査（必須のキー、他方の kind のキー、docker の `[inject.env]` の名前、exec の `${port}`）を飛ばし、値の形だけを見る（A の実装）。
-- **キーの名前は、secret として扱わない**（U5。ユーザーの決定、2026-11-30）。エラーの文言には、未知のキー、`[secrets]` の名前、検査に落ちた名前が出る（キーがないと、どこが誤りか分からない）。`=` の左に token を書いた場合も同じで、裸の token の形の名前は、ヘッダ名としても環境変数の名前としても検証を通る（`[inject.env]` の名前は、docker では `-e NAME` でコマンドライン引数に出る）。この挙動を受け入れ、README §7 に明記する（§10.2）。A のテスト（`TestTokenWrittenAsKeyName`）が、いまの挙動を固定している。
-- **値に raw の token を直接書くのは、誤った使い方**（U6。ユーザーの決定、2026-11-30）。`[inject.headers]`、`[inject.env]` の値と `args` に直接書いた token は検証を通る（`config` は、ほかの文字列と区別できない）。hub 自身の出力（ログ、エラー）には、これらの値（token を書きうる値。範囲は §4.2 の冒頭）を出さない（`image`、`command`、`path` などは出してよい）が、upstream の子の出力を伏せる `Redactor` は、解決した secret しか知らないので、直接書いた token は伏せない。伏せる対象は広げない。README §7 に明記する（§10.2）。
+- **キーの名前は、secret として扱わない**（U5。ユーザーの決定、2026-11-30）。エラーの文言には、未知のキー、`[secrets]` の名前、検査に落ちた名前が出る（キーがないと、どこが誤りか分からない）。`=` の左に token を書いた場合も同じで、裸の token の形の名前は、ヘッダ名としても環境変数の名前としても検証を通る（`[inject.env]` の名前は、docker では `-e NAME` でコマンドライン引数に出る）。この挙動を受け入れ、仕様 §7 に明記する（§10.2）。A のテスト（`TestTokenWrittenAsKeyName`）が、いまの挙動を固定している。
+- **値に raw の token を直接書くのは、誤った使い方**（U6。ユーザーの決定、2026-11-30）。`[inject.headers]`、`[inject.env]` の値と `args` に直接書いた token は検証を通る（`config` は、ほかの文字列と区別できない）。hub 自身の出力（ログ、エラー）には、これらの値（token を書きうる値。範囲は §4.2 の冒頭）を出さない（`image`、`command`、`path` などは出してよい）が、upstream の子の出力を伏せる `Redactor` は、解決した secret しか知らないので、直接書いた token は伏せない。伏せる対象は広げない。仕様 §7 に明記する（§10.2）。
 - **`image`、`command`、`args` の NUL は、config の検証で断る**（D35。オーケストレーターの判断、2026-11-30）。理由: NUL を含む引数は exec で必ず失敗する。起動のとき（secret の解決と承認ダイアログの後）ではなく、config を読んだときに、場所（キー）つきで知らせる（fail-loud。§4.1 の「承認ダイアログより前に、直せる誤りをすべて出す」）。`[inject.env]` の値の「NUL なし」と同じ形。A の最初の実装（PR #8）は通していた（PR #8 のレビューが確かめた）。**A の後追いの小さな PR `m1-config-followup`（PR #19）で実装済み**（§9.3 の A）。
 - **`path` と `ready_path` の `%` は、config の検証で断る**（D36。オーケストレーターの判断、2026-11-30。PR #19 で実装済み）。理由: `%` を書いた人が percent-encoding を意図したかどうか（`%2F` を `/` の escape として送るか、`%` という文字として `%252F` で送るか）を決めていない。hub の転送（D）は、`UpstreamPath` を書かれたとおりの文字列として `URL.Path` に入れ、`RawPath` を空にする（escape 前のパスとして扱う。`%` は送るときに `%25` になる）。決める前に通すと、意図と違うパスを黙って叩きうる。percent-encoding が要る upstream が出てきたら、そのとき意味を決めて緩める。GitHub のプリセットは `%` を使わない。G は、`path` と `ready_path` をそのまま渡すだけでよい（escape しない）。
   - 経緯: 決めた時点（第1波の main）では、`%` の読み方が2か所で食い違っていた。ready の確認（C）は、`http://127.0.0.1:<port>` の後ろに `ReadyPath` をつないで URL として parse し（`%` を escape として読む）、parse できない値（`/x%zz`）は `StageSpawn`、`/a%20b` は `/a%20b` のまま送っていた。`ready_path` がないときは `path` が ready の確認にも使われるので、`%` を含む `path` は、転送先と ready の確認先が別のパスになった。D41（PR #18）で、ready の確認の URL を `url.URL{Scheme, Host, Path}` で組み立てる形に変え、転送と同じ escape になったので、この食い違いは消えた。D36 は、上の理由（意味を決めていない）で残す（PR #20 のレビュー）。
@@ -51,7 +51,7 @@ A は、次の種類の壊れた入力（値は作り物。本物の token の�
 |---|---|---|
 | `inject.headers` の値 | 可 | 不可 |
 | `inject.env` の値 | 可 | 可 |
-| `upstream.args` | 不可（コマンドライン引数に secret を出さない。README §7） | 可 |
+| `upstream.args` | 不可（コマンドライン引数に secret を出さない。仕様 §7） | 可 |
 
 - `${port}` は「upstream が listen すべき port」。exec では hub が選んだ port、docker では `upstream.port` の値。exec で `args` にも `inject.env` にも `${port}` がなければエラー（upstream に port を伝える手段がない）。
 - エラーメッセージ（英語）: 問題をすべて並べる。形は `<file>: <key>: <message>`（構文エラーは `<file>:<line>: invalid TOML syntax`）。**値は出さない。** `[secrets]` の値が参照の形でないときも、値を出さずに「`op://` か `env:` の参照を書く」と案内する。
@@ -82,7 +82,7 @@ GITHUB_TOKEN = "op://<VAULT>/<ITEM>/<FIELD>"
 # args    = ["http", "--listen-host", "127.0.0.1", "--port", "${port}"]
 ```
 
-## 3.3 README §5.2 から変える点（J3）
+## 3.3 仕様 §5.2 から変える点（J3）
 
 | 変更 | 理由 |
 |---|---|

@@ -19,10 +19,10 @@ run 38624@2026-11-27T10:22:38.132243Z
   cwd:                   /Users/<user>/mcp-host-probe-check/check
   repo root from cwd:    /Users/<user>/mcp-host-probe-check/check
   PATH:                  /usr/bin:/bin
-  lookup docker:         (none) (with the README §5.1 directories appended: /usr/local/bin/docker)
+  lookup docker:         (none) (with the spec §5.1 directories appended: /usr/local/bin/docker)
   lookup git:            /usr/bin/git
   lookup mcp-repo-relay: (none)
-  lookup op:             (none) (with the README §5.1 directories appended: /opt/homebrew/bin/op)
+  lookup op:             (none) (with the spec §5.1 directories appended: /opt/homebrew/bin/op)
   stdio:                 stdin pipe, stdout pipe, stderr pipe
   env values:            HOME, PATH, TMPDIR
   env names:             HOME, PATH, TMPDIR, ...
@@ -48,7 +48,7 @@ run 38624@2026-11-27T10:22:38.132243Z
 | `during the delay` | `--initialize-delay` で待たせている間に届いたメッセージと、要求からの時刻（名前だけ。10 個まで）。`no message arrived` なら、何も届いていない | 20 |
 | `messages` | 届いたメッセージの順番 | 2 |
 | `cwd`、`repo root from cwd` | 起動時の cwd と、そこから上にたどって最初に `.git` があるフォルダ（`git rev-parse --show-toplevel` の近似。git は実行しない）。起動したプロジェクト（`check` または `check-wt` のフォルダ）と一致すれば、relay は cwd から repo root を求められる | 8〜10 |
-| `PATH`、`lookup ...` | host が渡した PATH と、その PATH で各コマンドが見つかる場所。括弧の中は、README §5.1 のフォルダを末尾に補った場合の解決先（PATH のままの解決先と違うときだけ出る） | 11、12 |
+| `PATH`、`lookup ...` | host が渡した PATH と、その PATH で各コマンドが見つかる場所。括弧の中は、仕様 §5.1 のフォルダを末尾に補った場合の解決先（PATH のままの解決先と違うときだけ出る） | 11、12 |
 | `stdio` | stdin、stdout、stderr の種類。stderr が `pipe` なら host が読んでいる、`file` ならログに落としている、など | 14 |
 | `env values`、`env names` | 値を記録した環境変数と、host が渡した環境変数の名前の全部。host 固有の変数（プロジェクトのフォルダを指すものなど）が見つかったら、設定ファイルの `args` に `"--record-env", "<名前>"` を足して起動し直すと、値も記録される（§2.3 の条件を通るものだけ） | 13 |
 | `env HOME`、`env TMPDIR`、`env XDG_STATE_HOME`、`env XDG_CONFIG_HOME`、`env XDG_RUNTIME_DIR`、`env CLAUDE_PROJECT_DIR` | その変数の値（PR #39 から）。`(not passed)` は、host が渡していない。出るのはこの6つだけ（`--record-env` で記録した値は出ない）。**ユーザー名を含むので、写すときは伏せる**（下の「環境の値を見る」） | 13、21 |

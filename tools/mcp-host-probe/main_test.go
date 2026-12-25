@@ -15,7 +15,7 @@ import (
 )
 
 // childArg is the first argument that makes the test binary act as the probe
-// instead of running tests. Tests cannot build the probe at run time (README
+// instead of running tests. Tests cannot build the probe at run time (spec
 // §14.1), so they start the test binary again in this role, the same way the
 // fake upstream does (docs/test-doubles.md §2.2).
 const childArg = "probe-child"

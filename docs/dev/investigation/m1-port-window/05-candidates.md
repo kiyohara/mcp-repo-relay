@@ -99,7 +99,7 @@ if err := check(); err != nil { conn.Close(); return nil, err } // 張った後
   - macOS: Linux と同じ結果（§5.1.6）。
 - レビュー役の結果: 両方の OS で、同じ session は3つの候補とも 10/10 で漏れた。別の session は `EPERM` で、10/10 断った【レビュー実測】。
 - 意味: A1a、A1b の信頼の境界は「process group」ではなく、**「hub の session」**。
-  - M2 で relay が hub を `setsid` で起動する（README §6.2）なら、session にいるのは hub の子孫（`op`、upstream とその子孫）だけになる【推測】。
+  - M2 で relay が hub を `setsid` で起動する（仕様 §6.2）なら、session にいるのは hub の子孫（`op`、upstream とその子孫）だけになる【推測】。
   - **前景で動かす hub（M1 の形、手動の確認、テスト）では、同じ端末の session のほかのプロセスが入れる。**
   - `setpgid` で入れるのは、同じ session のプロセスだけ（ふつうは同じユーザー）。POSIX の条件は session で、uid ではない【読んだ。POSIX の記述の記憶による】。別の session からの `EPERM` は実測した。別のユーザーからは試していない。
   - hub が session leader なら、残るのは hub の子孫（`op`、upstream とその子孫）だけ【推測】。これを守りの外としてよい理由（レビュー役の見立て。判断はユーザー）:
@@ -286,7 +286,7 @@ if err := check(); err != nil { conn.Close(); return nil, err } // 張った後
 **A5（unix socket）**
 - PoC【実測】: 子が 0700 のフォルダの中の unix socket で待ち、hub がそこへ繋ぐ。両方の OS で転送できた。
 - 別のユーザー（Linux。uid 65534 が uid 1000 の 0700 のフォルダへ）: 接続も、socket の作成も `permission denied`【実測】。macOS は未確認（アカウントを作れない）。ファイルの権限なので同じ見込み【推測】。
-- 同じユーザー: 子が socket を消した後に、同じパスに作り直せて、要求が届いた（3/3。両方の OS）【実測】。README §7 の unix socket の前提（同じユーザーは届く）と同じ線。
+- 同じユーザー: 子が socket を消した後に、同じパスに作り直せて、要求が届いた（3/3。両方の OS）【実測】。仕様 §7 の unix socket の前提（同じユーザーは届く）と同じ線。
 - docker では socket の bind mount が要る。Docker Desktop で host から繋げるかは未確認（M4）。
 - 対応している upstream は少ない見込み【推測】。github-mcp-server v2.3.0 は対応していない。
 
@@ -312,5 +312,5 @@ if err := check(); err != nil { conn.Close(); return nil, err } // 張った後
 
 ## 5.7 A0: 何もしない（文書だけ）
 
-- README §7、D28、設計メモ §5.1 の記述を、§2 の事実に合わせて直す（別のワーカーが進めている）。窓はそのまま残る。
+- 仕様 §7、D28、設計メモ §5.1 の記述を、§2 の事実に合わせて直す（別のワーカーが進めている）。窓はそのまま残る。
 - M2 の relay は ready の直後に `initialize` を送るので、場面が成り立てば、ほぼ確実に漏れる（S1、S3 は 10/10）。

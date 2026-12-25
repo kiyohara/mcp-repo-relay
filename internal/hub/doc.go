@@ -1,5 +1,5 @@
 // Package hub serves Streamable HTTP on a unix socket and reverse-proxies it
-// to the upstream, injecting headers (README §4.2, docs/design/m1-hub.md §6).
+// to the upstream, injecting headers (spec §4.2, docs/design/m1-hub.md §6).
 //
 // [Server] is the HTTP part. It accepts two paths only, /mcp and
 // /_relay/health, forwards /mcp to one fixed upstream URL, lets through only

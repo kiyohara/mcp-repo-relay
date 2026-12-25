@@ -10,7 +10,7 @@ import (
 )
 
 // The labels that a hub puts on its container (internal/hub's serverLabel
-// and keyLabel; README D50), and the form of its name.
+// and keyLabel; spec D50), and the form of its name.
 const (
 	serverLabel     = "mcp-repo-relay.server"
 	keyLabel        = "mcp-repo-relay.key"

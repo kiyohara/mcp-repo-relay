@@ -6,7 +6,7 @@
 - **state home:** `state.Home(env)` の1つだけ。`--all` も、その中だけ。
 - **一覧:** `state.List`。誤りのある state dir は、key とパスを添えた「分からない」の行にして、ほかを続ける。
 - **対象の選び方:** `stop`、`stop <name>`、`logs <name>`、`doctor` の対象は、`meta.json` の `root`（と `name`）が合う state dir と、今の config から計算した key の state dir の和。今の config が読めなくても、記録で選べる対象は続ける（その config の誤りは行で出す）。`meta.json` のない state dir（M3 より前の hub、`--lock-fd` だけで起動した hub）は、今の config の key と一致するときだけ対象にし、「記録なし」と出す。`--all` と `ps` は全部。
-- **生死（見た時点のことだけを言う）:** `ProbeLock`。ない → 「lock が見えない」（起動されたことがない、とは言わない）。空き → その時点で lock を持つ者はいない。持たれている → 誰かが持っている（hub、起動の途中か失敗の記録の途中の relay、ほかのコマンドの一瞬の見回り）【読: `internal/state/lock.go`、`internal/relay/start.go` の `start`】。lock のファイルが不正か、エラー → 「分からない」（取り合いと区別する。README §12 の M3）。
+- **生死（見た時点のことだけを言う）:** `ProbeLock`。ない → 「lock が見えない」（起動されたことがない、とは言わない）。空き → その時点で lock を持つ者はいない。持たれている → 誰かが持っている（hub、起動の途中か失敗の記録の途中の relay、ほかのコマンドの一瞬の見回り）【読: `internal/state/lock.go`、`internal/relay/start.go` の `start`】。lock のファイルが不正か、エラー → 「分からない」（取り合いと区別する。仕様 §12 の M3）。
 - **socket（O の決め。§13.2）:** この state dir から決まる socket だけを使う: `state.(*Dir).BoundSocketPath`（`hub.sock` か、名前がこの state dir の D75 の名前である記録のパス。§3.1）【読: `internal/state/socket.go` の `SocketPath`、`fallbackSocketName`】。記録のパスの名前が違う、確かめに通らない → 「分からない」で、何も送らない。
 - **health:** relay と同じ上限で読み、redirect に従わない【読: `internal/relay/start.go` の `checkHealth`】。答えを使う前に、本文の形、`key`（state dir の key と同じ）、`pid`（2 以上）、`upstream.kind` を確かめる。違えば「分からない」にし、何もしない。503 は `status` で分ける: `stopping` は止まる途中、`upstream_exited` は「upstream が終わり、hub が終わる途中」（このコマンドが止めたのではない）【読: `server.go` の `Health`、`serveHealth`】。ほかの `status` は「分からない」。`status` や `name` など health の文字列は、決まった値のときだけそのまま出し、ほかは出さない（§10.2）。
 - どのコマンドも `hub.lock`、state dir、記録を作らず、消さない。表示する値は §10.2 の決まりで逃がす。
@@ -112,5 +112,5 @@
 
 ## 7.7 消すもの
 
-- M3 のどのコマンドも、`hub.lock`、state dir、記録を消さない。README §12 の M3 の「state dir ごと消すのは lock が取れたときだけ」は、消すコマンドを作るときの条件として残す（§15.3）。
+- M3 のどのコマンドも、`hub.lock`、state dir、記録を消さない。仕様 §12 の M3 の「state dir ごと消すのは lock が取れたときだけ」は、消すコマンドを作るときの条件として残す（§15.3）。
 - `respawns`: いまの案内（relay の stderr の「数え直すには消す」）のまま。

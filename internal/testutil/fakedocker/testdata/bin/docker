@@ -29,6 +29,6 @@ fi
 # status 0 (atexit_sleep_ms of GORACE), and most docker commands do. Turn the
 # sleep off; races are still detected and reported. A GORACE that the caller
 # set is kept, also an empty one, as raceexit.Env does. The fake itself does
-# not look at GORACE (README §10 D42).
+# not look at GORACE (spec §10 D42).
 export GORACE="${GORACE-atexit_sleep_ms=0}"
 exec "${FAKE_DOCKER_BIN}" fake-docker "$@"

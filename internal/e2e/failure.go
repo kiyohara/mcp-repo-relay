@@ -76,7 +76,7 @@ var failureWords = map[failureKind]string{
 // jsonTypes are the words of the JSON types.
 var jsonTypes = []string{"null", "bool", "number", "string", "array", "object"}
 
-// AnswerFailure is why a row is an unexpected failure (README §10, D102): a
+// AnswerFailure is why a row is an unexpected failure (spec §10, D102): a
 // fixed word and, for a field, its name and the JSON type found there. It is
 // also the error of the readers of answers.go. The zero value is none.
 //

@@ -107,7 +107,7 @@ func TestUpstreamNotVerifiedDial(t *testing.T) {
 // then took over; net/http drops its error). A request after that must not
 // reuse the idle connection, though that connection was verified when it was
 // opened: the Server closes it, and refuses the request on entry with 502
-// upstream_not_verified, without a dial (README §10 D55: no forwarding after
+// upstream_not_verified, without a dial (spec §10 D55: no forwarding after
 // a failed check). Once the upstream has exited, the answer is 503
 // upstream_exited as before.
 //

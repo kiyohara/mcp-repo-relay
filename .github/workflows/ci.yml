@@ -49,7 +49,7 @@ jobs:
           CGO_ENABLED: "1"
 
   # The tests on macOS (arm64), on a standard runner, which is free for a
-  # public repository (README §10 D122). No race detector here: on macOS it
+  # public repository (spec §10 D122). No race detector here: on macOS it
   # runs on the Mac, with scripts/test-darwin.sh --race.
   test-macos:
     runs-on: macos-latest

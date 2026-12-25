@@ -27,7 +27,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// Exit codes of the hub subcommand (README §8, docs/design/m1-hub.md §7).
+// Exit codes of the hub subcommand (spec §8, docs/design/m1-hub.md §7).
 // ExitOK and ExitError keep their meaning: stopped by a signal with the
 // cleanup done, and a wrong command line, configuration or precondition
 // (nothing was started).
@@ -37,7 +37,7 @@ const (
 	ExitStartFailed = 2
 	// ExitUpstreamExited: the upstream was lost while the hub was running:
 	// it exited, or the owner check of its port failed and the hub stopped
-	// it (README §10 D56). The cleanup is done.
+	// it (spec §10 D56). The cleanup is done.
 	ExitUpstreamExited = 3
 	// ExitCleanupFailed: the cleanup of the upstream could not confirm that
 	// nothing is left; a process or a container may still be running. It

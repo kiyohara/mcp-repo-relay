@@ -1,5 +1,5 @@
 // Package raceexit handles the race detector in child processes of the
-// tests: it keeps them from sleeping at exit (README §10 D42), and
+// tests: it keeps them from sleeping at exit (spec §10 D42), and
 // [RequireNoReport] makes a race found in a child fail the test.
 //
 // A race in a child does not fail the test by itself. The child prints a
