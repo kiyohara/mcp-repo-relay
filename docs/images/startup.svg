@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 412" width="760" height="412" role="img" aria-labelledby="title desc" font-family="Helvetica, Arial, sans-serif">
+  <title id="title">How the first relay starts the hub</title>
+  <desc id="desc">Time runs from top to bottom. (1) The first relay finds no running hub, takes the lock and starts the hub. (2) The hub asks the 1Password CLI for the token. (3) The hub starts the upstream and waits until it is ready. (4) The hub is ready and the first relay connects. (5) A later relay finds the running hub and only connects.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#111"/>
+    </marker>
+    <marker id="arrow-token" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1a66c2"/>
+    </marker>
+  </defs>
+
+  <rect width="760" height="412" fill="#fff"/>
+
+  <!-- Time, from top to bottom -->
+  <g fill="none" stroke="#666" stroke-width="1.5">
+    <path d="M92 64 V396"/>
+    <path d="M400 116 V396"/>
+    <path d="M650 260 V396"/>
+    <path d="M205 372 V396"/>
+  </g>
+
+  <!-- Processes, each at the time it starts -->
+  <g fill="#fff" stroke="#111" stroke-width="1.5">
+    <rect x="32" y="16" width="120" height="48" rx="3"/>
+    <rect x="340" y="72" width="120" height="44" rx="3"/>
+    <rect x="570" y="138" width="160" height="48" rx="3"/>
+    <rect x="570" y="212" width="160" height="48" rx="3"/>
+    <rect x="160" y="324" width="90" height="48" rx="3"/>
+  </g>
+
+  <!-- Steps -->
+  <g fill="none" stroke="#111" stroke-width="1.5">
+    <path d="M92 94 H340" marker-end="url(#arrow)"/>
+    <path d="M400 152 H570" marker-end="url(#arrow)"/>
+    <path d="M400 236 H570" marker-end="url(#arrow)"/>
+    <path d="M92 294 H400" marker-end="url(#arrow)"/>
+    <path d="M250 348 H400" marker-end="url(#arrow)"/>
+  </g>
+  <path d="M570 172 H400" fill="none" stroke="#1a66c2" stroke-width="1.5" marker-end="url(#arrow-token)"/>
+
+  <!-- Labels -->
+  <g fill="#111" font-size="14" text-anchor="middle">
+    <text x="92" y="37">relay 1</text>
+    <text x="400" y="99">hub</text>
+    <text x="650" y="159">1Password CLI</text>
+    <text x="650" y="233">upstream</text>
+    <text x="205" y="345">relay 2</text>
+  </g>
+
+  <!-- Step labels -->
+  <g fill="#111" font-size="12">
+    <text x="104" y="86">(1) no hub yet: take the lock</text>
+    <text x="104" y="110">and start the hub</text>
+    <text x="412" y="144">(2) ask for the token</text>
+    <text x="412" y="228">(3) start the server</text>
+    <text x="104" y="286">(4) the hub is ready: connect</text>
+    <text x="262" y="340">(5) connect</text>
+  </g>
+
+  <!-- Notes -->
+  <g fill="#666" font-size="12">
+    <g text-anchor="middle">
+      <text x="92" y="54">session 1</text>
+      <text x="650" y="176">asks for approval</text>
+      <text x="650" y="250">MCP server</text>
+      <text x="205" y="362">session 2</text>
+    </g>
+    <text x="412" y="252">and wait until ready</text>
+    <text x="262" y="364">the hub is running</text>
+  </g>
+
+  <!-- Note on the token -->
+  <text x="412" y="188" fill="#1a66c2" font-size="12">token</text>
+</svg>
