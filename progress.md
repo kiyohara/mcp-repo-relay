@@ -44,6 +44,16 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 
 ## 2. 次の手順
 
+### 文書の整備（2026-12-25 に開始。M5 の完了待ちと並行）
+
+ユーザーの依頼（2026-12-25）: 文書の徹底的な整備。方針は 5 点。(1) 開発の動機の説明に、具体的なリポジトリ名を入れない（private の 2 つは、いまのファイル全部から消す。git の履歴は許容）。(2) 文書を、文脈とサイズで分ける。(3) アーキテクチャの説明に画像を使う（シンプルに。大学生向けの教科書のテイスト）。(4) 日本語にも、使い方に特化したページ。(5) 人間向けと AI 向けの導線を分ける（経緯と設計判断の記録は AI 向け。人間向けの文書に、D 番号のようなポインタを載せない）。
+
+- **ユーザーの決定（2026-12-25）:** 名前は、private の 2 つを全部から消し、slapex と、もう 1 つの public のリポジトリは、動機（背景）と移行の節からだけ消す（slapex は、S3 の記録、スクリプト、M5 の完了条件に残す）。日英の両方は、使い方（README）だけ。記録は、AI 向けの置き場に移して分割し、文は変えない。「README §N」は、呼び名を変えて一括で置き換える（節の番号はそのまま）。追加の提案 4 つを採用（リンクと決まりの自動確認を check と CI に、`progress.md` の縮小、「設計の要点と理由」の読み物、PR #4 の本文の直し）。
+- **計画と目標の構成:** `.git/orch-notes/DOCS-plan.md`。人間向け = `README.md`、`README.ja.md`（日本語の使い方に作り直す）、`docs/` の直下の数本（architecture、configuration、security、troubleshooting、design-notes）。AI と開発者向け = `docs/dev/`（仕様 = いまの `README.ja.md` の §1〜§17 を節ごとに、設計メモ、調査、結果、手順）。
+- **済んだこと:** PR #4 の本文から、private のリポジトリの名前を消した（GitHub 上の文章。2026-12-25）。この `progress.md` の §7 からも消した。
+- **進行中（2026-12-25）:** ワーカー 3 人。N = 名前の削除（`docs-remove-repo-names`）、C = 文書の検査の道具（`docs-check`。CI の workflow の変更を含む）、F = 図の見本（`docs-architecture`。段 1 で止まり、ユーザーがテイストを確かめる）。依頼文は `.git/orch-notes/briefs/DOCS-*.md`。
+- **この後:** N と C の merge（ユーザーの確認）→ S = 仕様と記録を `docs/dev/` へ移して分割、呼び名の置き換え、`README.ja.md` を日本語の使い方に → H = 人間向けの残りの文書 → `CLAUDE.md` と `relay-worker.md` の文面（ユーザーの承認）、`progress.md` の縮小（過去の経緯は `docs/dev/history/` へ）。
+
 ### いまの状態（2026-12-24）: `v0.1.0` を release し、Homebrew で導入できた。M5 の完了は、slapex の #312 の段 1 を待っている
 
 - **次（M5 = 配布。未着手）:** (1) README §12 の M5 の「配布の前に」: docker の port の窓を閉じる手を入れるか（D105、D113。設計の判断 = ユーザーに聞く）、揺れるテスト 2 つ、`use --root` の文言、GitHub の設定（ユーザーの確認）、macOS のランナーの再考（D16。課金 = ユーザーの確認）。(2) M5 の本体: GoReleaser と release の workflow（CI の設定の変更）、Homebrew tap（外への push）、README の英語化、CHANGELOG。release、tag、tap への push、ホストへの導入は、どれもユーザーの確認が要る。**M5 は、設計メモ（読むだけのワーカーの案 → ユーザーの判断点）から始める。** (3) ~~振り返りのレポート（artifact）の更新~~ → 済み（2026-12-24。要約、マイルストーンの表、「M4 の結果」の節、次のタスク、判断が要るもの、参照先を、M4 完了の状態に書き換えた）。
@@ -719,6 +729,6 @@ M3 のワーカーの worktree と手元のブランチは、全部消した（�
 | `kiyohara/mcp-repo-relay-e2e` | `~/projects/mcp-repo-relay-e2e` | E2E の操作対象（private）。`main` と `e2e-fixture` branch、`e2e` ラベルがある。issue と PR は 0 件 |
 
 - E2E 用の fine-grained PAT は、Repository access が `mcp-repo-relay-e2e` だけ。権限は Actions: Read、Commit statuses: Read、Issues: Read and write、Pull requests: Read and write、Metadata: Read。
-- 移行元の資料（参照のみ）: `~/projects/slapex` の `.agents/mcp/github-op-integrated/`、`doc/design/decision-log/0023`、`0051`、`0053`、`.goreleaser.yaml`、`.github/workflows/release.yml`。bizdate の `.agents/mcp/github-op-integrated/README.md`（トラブルシュート表）。asahimaru の `support-antigravity` branch の `7c1f695`。背景は README §1。
+- 移行元の資料（参照のみ）: `~/projects/slapex` の `.agents/mcp/github-op-integrated/`、`doc/design/decision-log/0023`、`0051`、`0053`、`.goreleaser.yaml`、`.github/workflows/release.yml`。同じ wrapper を使う、ほかのリポジトリの README（トラブルシュート表）と、PATH の補完の改善。背景は README §1。
 - Homebrew tap: `~/projects/homebrew-tap`（`kiyohara/homebrew-tap`）。
 - この Mac にあるもの: Docker Desktop、1Password CLI、`gh`、Codex の plugin（レビュー用）、MCP host（`claude`、`codex`、`cursor`、`cursor-agent`。**ワーカーもオーケストレーターも起動しない。host を使う手順は、ユーザー本人が行う**）。Go、golangci-lint、github-mcp-server のバイナリはない。
