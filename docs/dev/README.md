@@ -18,6 +18,7 @@ AI のエージェントと開発者のための文書。使い方は [README.ja
 | [results/](results/) | 確かめた結果（M4、M5） |
 | [design/](design/) | マイルストーンごとの設計メモと、決めた経緯 |
 | [investigation/](investigation/) | 設計の前の調査 |
+| [history/](history/README.md) | `progress.md`（取りまとめ役の状態ノート）の、過去の版。開発の経過 |
 
 設計メモ: [m1-hub](design/m1-hub/README.md)、[m2-owner-check](design/m2-owner-check/README.md)、[m2-relay](design/m2-relay/README.md)、[m3-lifecycle](design/m3-lifecycle/README.md)、[m4-github-e2e](design/m4-github-e2e/README.md)、[m5-release](design/m5-release.md)（release の手順は、この §2）。
 
