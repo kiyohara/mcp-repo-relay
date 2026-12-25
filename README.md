@@ -143,6 +143,7 @@ After `brew upgrade`, run `mcp-repo-relay stop --all`, and restart the server in
 
 ## More
 
-- [README.ja.md](README.ja.md) (in Japanese) is the full specification, with the design decisions and the reasons for them. Where the documents or the code say "README §N", they mean that file. The messages of the commands name the sections of this one.
+- [README.ja.md](README.ja.md) is this page in Japanese.
+- [docs/README.md](docs/README.md) (in Japanese) lists the other documents, such as how it works, with figures.
 - [CHANGELOG.md](CHANGELOG.md) lists the changes in each version.
 - The license is [MIT](LICENSE). The licenses of the software in the released binaries are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

@@ -19,3 +19,22 @@
 | GUI 経由で起動した host が渡す PATH で、`op`、`docker`、`git` が見つかるか。仕様 §5.1 のフォルダを補えば見つかるか | 仕様 §5.1、§10 の D20、§12 の M4 | `PATH`、`lookup ...` の行 |
 
 §11-2（cwd）と M4 の PATH の確認は、同じ道具と同じ手順でできる。D14 のために host を起動したときに、cwd と PATH の行も一緒に記録に残る。M4 では、GUI からの起動（§4.6）を足すだけでよい。
+
+## 章の一覧
+
+| ファイル | 中身 |
+|---|---|
+| [00-m2-questions.md](00-m2-questions.md) | M2 の設計メモの C1〜C8 との対応 |
+| [01-before-you-start.md](01-before-you-start.md) | 1. host を起動する前に知っておくこと |
+| [02-tool.md](02-tool.md) | 2. 道具 |
+| [03-setup.md](03-setup.md) | 3. 準備 |
+| [04-1-hosts.md](04-1-hosts.md) | 4. host ごとの手順 |
+| [04-2-probe-exit.md](04-2-probe-exit.md) | 4. host ごとの手順（続き: 4.7） |
+| [04-3-host-close-and-timeout.md](04-3-host-close-and-timeout.md) | 4. host ごとの手順（続き: 4.8、4.9） |
+| [05-reading-records.md](05-reading-records.md) | 5. 記録の読み方 |
+| [06-results.md](06-results.md) | 6. 結果を書く |
+| [07-cleanup.md](07-cleanup.md) | 7. 片付け |
+| [08-tool-checks.md](08-tool-checks.md) | 8. 道具そのものを確かめた結果（2026-11-27） |
+| [09-limits.md](09-limits.md) | 9. 確かめられないこと、残したこと |
+| [10-where-results-go.md](10-where-results-go.md) | 10. 結果が出たら反映する場所 |
+| [11-decisions.md](11-decisions.md) | 11. 決めたことと理由 |

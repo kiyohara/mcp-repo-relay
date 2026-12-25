@@ -1,6 +1,6 @@
 # mcp-repo-relay
 
-（英語の短い入口は [README.md](../../../README.md)。文書とコードの「README §N」は、このファイルの節を指す。コマンドの出力が案内する README の節は、英語の README.md のもの。）
+（このフォルダは仕様書。使い方は、英語の [README.md](../../../README.md) と、日本語の [README.ja.md](../../../README.ja.md)。文書の「仕様 §N」とコードの「spec §N」は、このフォルダの、番号が N の章を指す。コマンドの出力が案内する README の節は、英語の README.md のもの。）
 
 **リポジトリ単位で MCP server を常駐・共有し、secret を 1Password から一度だけ解決して注入する中継ツール。**
 
@@ -18,8 +18,8 @@
 - **使うのに要るもの:** macOS と `git`。Intel の Mac では、実行して確かめていない（D131）。MCP server を動かす Docker か、HTTP で話せる MCP server の実行ファイル。secret を 1Password に置くなら、1Password CLI（`op`）。
 - **入れ方:** `brew install --cask kiyohara/tap/mcp-repo-relay`（`v0.1.0` から）。ソースから作るなら、Docker のある Mac で `scripts/build-darwin.sh` を実行し、できた `bin/mcp-repo-relay` を PATH に置く（§5.1、§14.2）。
 - **読む順:** 概要は §3、設定は §5、コマンドは §8、設計の判断とその理由は §10。GitHub で使うなら、`mcp-repo-relay init github` が設定の雛形を書き出す（§8）。
-- この README は、実装を担当するセッションへの仕様書と申し送りも兼ねている。M0〜M5 は §12 のマイルストーン、D で始まる番号は §10 の判断、# で始まる番号は手順書（[docs/dev/manual-test/](../manual-test/README.md)）の項目を指す。
-- 実装中に判断が変わった場合は、この README と「設計判断の記録」節を更新すること。開発はユーザーの Mac 上で行い、Go は Docker コンテナの中で動かす（§14.2）。作業ルールは [CLAUDE.md](../../../CLAUDE.md)。ライセンスは MIT（§17）。
+- この仕様書は、実装を担当するセッションへの申し送りも兼ねている。章ごとに 1 ファイルで、§N は、名前の頭の番号が N のファイル（§10 はフォルダ）にある。M0〜M5 は §12 のマイルストーン、D で始まる番号は §10 の判断、# で始まる番号は手順書（[docs/dev/manual-test/](../manual-test/README.md)）の項目を指す。
+- 実装中に判断が変わった場合は、該当の章と「設計判断の記録」（§10）を更新すること。開発はユーザーの Mac 上で行い、Go は Docker コンテナの中で動かす（§14.2）。作業ルールは [CLAUDE.md](../../../CLAUDE.md)。ライセンスは MIT（§17）。
 
 ---
 

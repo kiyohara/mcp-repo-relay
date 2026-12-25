@@ -14,3 +14,19 @@ hub から upstream への転送で、upstream の port をほかのプロセス
   - **【推測】** 確かめていない。
   - **【既知】** PR #31 のレビュー役が確かめたもの（§2 の出どころ）。
   - **【レビュー実測】** このメモのレビュー役が実測したもの。調査者は再現していない。
+
+## 章の一覧
+
+| ファイル | 中身 |
+|---|---|
+| [01-summary.md](01-summary.md) | 1. 要約 |
+| [02-facts.md](02-facts.md) | 2. 窓の事実（確かめ済みのもの） |
+| [03-scenes-and-candidates.md](03-scenes-and-candidates.md) | 3. 場面と候補 |
+| [04-table.md](04-table.md) | 4. 候補 × 場面の表 |
+| [05-candidates.md](05-candidates.md) | 5. 候補ごとの詳細 |
+| [06-fit-with-v1.md](06-fit-with-v1.md) | 6. v1 の方針との相性 |
+| [07-combinations.md](07-combinations.md) | 7. 組み合わせの案 |
+| [08-recommendation.md](08-recommendation.md) | 8. 推奨と理由 |
+| [09-decision-points.md](09-decision-points.md) | 9. ユーザーに決めてほしい点 |
+| [10-unchecked.md](10-unchecked.md) | 10. 未確認のこと（M4 などに回すもの） |
+| [11-appendix-poc.md](11-appendix-poc.md) | 付録: PoC |

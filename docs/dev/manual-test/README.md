@@ -23,3 +23,19 @@ M4 の手順の行の頭には、本物に触れるものに、次の印を付�
 まだ決まっていないことで、回の前にユーザーが選ぶものには **【ユーザーが決める】** を付け、案を並べたままにする（2026-12-16。オーケストレーターが聞く）。
 
 MCP host（Claude Code、Codex、Cursor）が stdio の MCP server をどう起動し、最初に何を送るか（プロトコルバージョン、cwd など）を確かめる手順は、別の手順書 [host-protocol-probe/](../host-protocol-probe/README.md) にある（`server/discover` を扱う PR（stdio の中継）の前に行う。仕様 §10 の D14、D54）。そのうち最小限の回と続きの回は、`scripts/manual/host-probe/run.sh` で1歩ずつ進められる（手順書の §1.3）。最小限の回と続きの回は 2026-12-06 に行い、結果は手順書の §6 と 仕様の D14 にある（フラグの回と全部の回は行っておらず、M4 でも行わないと決めた。仕様 §10 の D109）。
+
+## 章の一覧
+
+| ファイル | 中身 |
+|---|---|
+| [01-op.md](01-op.md) | 1. op のモックが想定した挙動を、本物の `op` と照合する |
+| [02-docker.md](02-docker.md) | 2. 偽の `docker` コマンドが想定した挙動を、本物の Docker と照合する |
+| [03-docker-port-window.md](03-docker-port-window.md) | 3. port の窓についての Docker の前提を、本物の Docker で確かめる（M4） |
+| [04-exec-terminal-and-other-user.md](04-exec-terminal-and-other-user.md) | 4. exec の upstream の、前景の hub の端末と、macOS の別のユーザー（M2） |
+| [05-relay-with-real-hosts.md](05-relay-with-real-hosts.md) | 5. relay と、本物の MCP host、本物の `git`、本物の upstream（M4） |
+| [06-1-lifecycle-53-56.md](06-1-lifecycle-53-56.md) | 6. M3 の idle、残りの知らせ、運用コマンド（`ps`、`doctor`、`stop`、`logs`） |
+| [06-2-lifecycle-57-60.md](06-2-lifecycle-57-60.md) | 6. M3 の idle、残りの知らせ、運用コマンド（`ps`、`doctor`、`stop`、`logs`）（続き: #57〜#60） |
+| [07-attended-sessions.md](07-attended-sessions.md) | 7. M4 の立ち会いの回（S1、S2、S3） |
+| [08-1-e2e-run.md](08-1-e2e-run.md) | 8. E2E（`scripts/manual/e2e/run.sh`。S1） |
+| [08-2-e2e-results-and-recovery.md](08-2-e2e-results-and-recovery.md) | 8. E2E（`scripts/manual/e2e/run.sh`。S1）（続き: 8.4〜8.8） |
+| [09-slapex-trial.md](09-slapex-trial.md) | 9. slapex での試し（S3。設計メモ §7.2、J4） |

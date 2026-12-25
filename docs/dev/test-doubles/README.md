@@ -14,3 +14,15 @@ M1（hub）と M2（relay）の自動テストで使う代役の使い方と、�
 op のモック、偽 upstream、偽の `docker` コマンド、偽の `git` は、どれも Go のないホストの Mac で動く。テストの実行中に `go` を呼ばない。`scripts/dev.sh go test ./internal/testutil/...` と `scripts/test-darwin.sh ./internal/testutil/...` の両方で通る。
 
 `internal/testutil` を import してよいのは `_test.go` だけ（`testing` と MCP Go SDK が relay のバイナリに入らないように、`.golangci.yml` の depguard で検査している）。
+
+## 章の一覧
+
+| ファイル | 中身 |
+|---|---|
+| [01-op-mock.md](01-op-mock.md) | 1. op のモック |
+| [02-fake-upstream.md](02-fake-upstream.md) | 2. 偽 upstream |
+| [03-dummy-values.md](03-dummy-values.md) | 3. ダミーの値の決まり |
+| [04-decisions.md](04-decisions.md) | 4. 設計判断と理由 |
+| [05-later.md](05-later.md) | 5. M1 以降で足すもの |
+| [06-fake-docker.md](06-fake-docker.md) | 6. 偽の `docker` コマンド |
+| [07-fake-git.md](07-fake-git.md) | 7. 偽の `git` |
