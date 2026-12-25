@@ -54,6 +54,21 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | 人間 | `SECURITY.md`、`CHANGELOG.md` | 弱点の報告の仕方、版ごとの変更（英語） |
 | AI と開発者 | `docs/dev/` | 入口の `README.md`、`spec/`（仕様。§N = 頭の番号が N のファイル。D は `spec/10-decisions/`）、`design/`、`investigation/`、`results/`、`runbooks/`、`manual-test/`、`host-protocol-probe/`、`test-doubles/`、`docscheck.md`、`history/` |
 
+整備の PR（どれも、ユーザーの確認を得て merge。経過は、それぞれの PR の本文）:
+
+| PR | merge commit | 中身 |
+|---|---|---|
+| #112 | `d5bab46` | ほかのリポジトリの名前を消す（private の 2 つは全ファイルから。背景と移行の節は記号に）。PR #4 の本文も直した |
+| #113 | `24ff5bf` | `docs/architecture.md` と図 5 枚 |
+| #114 | `792d609` | `tools/docscheck`（リンク、アンカー、文書の決まり）を `check` と CI に |
+| #115 | `4cf035b` | `docs/security.md`、`docs/design-notes.md` |
+| #116 | `f5c081b` | `docs/configuration.md`、`docs/troubleshooting.md` |
+| #117 | `a324560` | 仕様と記録を `docs/dev/` へ移して 158 ファイルに分割。呼び名を「仕様 §N」に。`README.ja.md` を日本語の使い方に。D134 |
+| #118 | `8d5d8c5` | `CLAUDE.md` と `relay-worker.md`（ユーザーが承認した文面） |
+| #119 | `1a39a86` | ページの案内、README の 2 つに図、`SECURITY.md`、人間向けから `docs/dev/` へのリンクを禁じる決まり |
+| #120 | — | このファイルを縮め、過去の版を `docs/dev/history/` へ |
+
+- #117 の確かめ（オーケストレーター）: 分けたファイルに、元の行が 1 行も欠けていない。呼び名とパスの置き換えは、その語だけ。試しに main と合わせた木で、`docscheck` と関係のテストが通る。
 - 決まりは `CLAUDE.md` の「仕様と目的」と、`tools/docscheck`（`rules.go` の表）。人間向けは 20KB まで、D の番号と `§` を書かない、`docs/dev/` へのリンクは `docs/README.md` の 1 行だけ。`docs/dev/` は 60KB まで。
 - **利用者に見える動作を変えたら、`README.md`、`README.ja.md`、`docs/` の直下の該当のページ、`CHANGELOG.md` も直す。** 人間向けのページは、仕様の写しなので、仕様を変えたら、ずれていないかを見る。
 - 図は、手で書いた SVG（白い地、黒い線、色は token の通り道の青 `#1a66c2` だけ、ラベルは英語）。出どころのメモは `.git/orch-notes/DOCS-F-figures-notes.md`。
