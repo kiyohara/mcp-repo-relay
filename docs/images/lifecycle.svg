@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 208" width="760" height="208" role="img" aria-labelledby="title desc" font-family="Helvetica, Arial, sans-serif">
+  <title id="title">The life of a hub</title>
+  <desc id="desc">A hub that is not running is started when a session starts or a relay has the next request. While it starts, it reads the token. When the upstream is ready, it runs and holds the token. After 30 minutes without requests, or on the stop command, it stops the upstream and ends. If the upstream or the hub crashes, the hub is not running, and the next request starts a new one.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#111"/>
+    </marker>
+  </defs>
+
+  <rect width="760" height="208" fill="#fff"/>
+
+  <!-- States -->
+  <g fill="#fff" stroke="#111" stroke-width="1.5">
+    <rect x="32" y="80" width="102" height="48" rx="3"/>
+    <rect x="230" y="80" width="102" height="48" rx="3"/>
+    <rect x="428" y="80" width="102" height="48" rx="3"/>
+    <rect x="626" y="80" width="102" height="48" rx="3"/>
+  </g>
+
+  <!-- Changes -->
+  <g fill="none" stroke="#111" stroke-width="1.5">
+    <path d="M134 104 H230" marker-end="url(#arrow)"/>
+    <path d="M332 104 H428" marker-end="url(#arrow)"/>
+    <path d="M530 104 H626" marker-end="url(#arrow)"/>
+    <path d="M479 80 V44 H83 V80" marker-end="url(#arrow)"/>
+    <path d="M677 128 V164 H83 V128" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- Labels -->
+  <g fill="#111" font-size="14" text-anchor="middle">
+    <text x="83" y="101">not running</text>
+    <text x="281" y="101">starting</text>
+    <text x="479" y="101">running</text>
+    <text x="677" y="109">stopping</text>
+  </g>
+
+  <!-- Notes -->
+  <g fill="#666" font-size="12" text-anchor="middle">
+    <text x="182" y="96">session starts</text>
+    <text x="182" y="120">or next request</text>
+    <text x="380" y="96">upstream ready</text>
+    <text x="578" y="96">idle for 30 min</text>
+    <text x="578" y="120">or you stop it</text>
+    <text x="281" y="36">the upstream or the hub crashes</text>
+    <text x="380" y="182">the upstream and the hub have ended</text>
+  </g>
+
+  <!-- Notes on the token -->
+  <g fill="#1a66c2" font-size="12" text-anchor="middle">
+    <text x="83" y="118">no token</text>
+    <text x="281" y="118">reads the token</text>
+    <text x="479" y="118">holds the token</text>
+  </g>
+</svg>

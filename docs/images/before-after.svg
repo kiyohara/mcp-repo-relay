@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 428" width="760" height="428" role="img" aria-labelledby="title desc" font-family="Helvetica, Arial, sans-serif">
+  <title id="title">Approvals before and after mcp-repo-relay</title>
+  <desc id="desc">Before: every session starts its own MCP server and its own 1Password CLI, so 1Password asks for approval once per session. After: the sessions share one hub through their relays, and 1Password asks when the hub starts.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#111"/>
+    </marker>
+    <marker id="arrow-token" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1a66c2"/>
+    </marker>
+  </defs>
+
+  <rect width="760" height="428" fill="#fff"/>
+
+  <!-- Before and after -->
+  <g fill="#f4f4f4">
+    <rect x="16" y="16" width="728" height="164" rx="4"/>
+    <rect x="16" y="196" width="728" height="216" rx="4"/>
+  </g>
+
+  <!-- Processes -->
+  <g fill="#fff" stroke="#111" stroke-width="1.5">
+    <!-- before -->
+    <rect x="32" y="56" width="120" height="44" rx="3"/>
+    <rect x="32" y="120" width="120" height="44" rx="3"/>
+    <rect x="300" y="56" width="128" height="44" rx="3"/>
+    <rect x="300" y="120" width="128" height="44" rx="3"/>
+    <rect x="568" y="56" width="160" height="44" rx="3"/>
+    <rect x="568" y="120" width="160" height="44" rx="3"/>
+    <!-- after -->
+    <rect x="32" y="236" width="120" height="44" rx="3"/>
+    <rect x="32" y="300" width="120" height="44" rx="3"/>
+    <rect x="220" y="236" width="80" height="44" rx="3"/>
+    <rect x="220" y="300" width="80" height="44" rx="3"/>
+    <rect x="392" y="268" width="128" height="44" rx="3"/>
+    <rect x="612" y="268" width="116" height="44" rx="3"/>
+    <rect x="376" y="352" width="160" height="44" rx="3"/>
+  </g>
+
+  <!-- MCP messages -->
+  <g fill="none" stroke="#111" stroke-width="1.5">
+    <path d="M152 78 H300" marker-end="url(#arrow)"/>
+    <path d="M152 142 H300" marker-end="url(#arrow)"/>
+    <path d="M152 258 H220" marker-end="url(#arrow)"/>
+    <path d="M152 322 H220" marker-end="url(#arrow)"/>
+    <path d="M300 258 L392 280" marker-end="url(#arrow)"/>
+    <path d="M300 322 L392 300" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- Path of the token -->
+  <g fill="none" stroke="#1a66c2" stroke-width="1.5">
+    <path d="M568 78 H428" marker-end="url(#arrow-token)"/>
+    <path d="M568 142 H428" marker-end="url(#arrow-token)"/>
+    <path d="M456 352 V312" marker-end="url(#arrow-token)"/>
+    <path d="M520 290 H612" marker-end="url(#arrow-token)"/>
+  </g>
+
+  <!-- Labels -->
+  <g fill="#111" font-size="14">
+    <text x="32" y="40"><tspan font-weight="bold">Before:</tspan> one approval per session</text>
+    <text x="32" y="220"><tspan font-weight="bold">After:</tspan> one approval each time the hub starts</text>
+    <g text-anchor="middle">
+      <text x="92" y="83">session 1</text>
+      <text x="92" y="147">session 2</text>
+      <text x="364" y="83">MCP server 1</text>
+      <text x="364" y="147">MCP server 2</text>
+      <text x="648" y="75">1Password CLI</text>
+      <text x="648" y="139">1Password CLI</text>
+      <text x="92" y="263">session 1</text>
+      <text x="92" y="327">session 2</text>
+      <text x="260" y="263">relay</text>
+      <text x="260" y="327">relay</text>
+      <text x="456" y="295">hub</text>
+      <text x="670" y="287">upstream</text>
+      <text x="456" y="371">1Password CLI</text>
+    </g>
+  </g>
+
+  <!-- Notes -->
+  <g fill="#666" font-size="12" text-anchor="middle">
+    <text x="648" y="91">asks for approval</text>
+    <text x="648" y="155">asks for approval</text>
+    <text x="670" y="303">MCP server</text>
+    <text x="456" y="387">asks for approval</text>
+  </g>
+
+  <!-- Notes on the token -->
+  <g fill="#1a66c2" font-size="12">
+    <text x="466" y="336">token</text>
+    <g text-anchor="middle">
+      <text x="498" y="70">token</text>
+      <text x="498" y="134">token</text>
+      <text x="566" y="282">token</text>
+    </g>
+  </g>
+</svg>

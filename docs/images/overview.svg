@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 432" width="760" height="432" role="img" aria-labelledby="title desc" font-family="Helvetica, Arial, sans-serif">
+  <title id="title">How mcp-repo-relay connects sessions to an MCP server</title>
+  <desc id="desc">Each MCP host session starts its own relay over stdio. The relays in one repository share one hub over a unix socket. The hub gets the token from the 1Password CLI once, when it starts, and adds it to the HTTP requests to the upstream MCP server. Another repository has its own hub and upstream.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#111"/>
+    </marker>
+    <marker id="arrow-token" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1a66c2"/>
+    </marker>
+  </defs>
+
+  <rect width="760" height="432" fill="#fff"/>
+
+  <!-- Repositories -->
+  <g fill="#f4f4f4">
+    <rect x="16" y="16" width="728" height="180" rx="4"/>
+    <rect x="16" y="284" width="728" height="104" rx="4"/>
+  </g>
+
+  <!-- Processes -->
+  <g fill="#fff" stroke="#111" stroke-width="1.5">
+    <!-- repository A -->
+    <rect x="32" y="52" width="120" height="48" rx="3"/>
+    <rect x="32" y="120" width="120" height="48" rx="3"/>
+    <rect x="220" y="52" width="80" height="48" rx="3"/>
+    <rect x="220" y="120" width="80" height="48" rx="3"/>
+    <rect x="392" y="80" width="128" height="60" rx="3"/>
+    <rect x="612" y="80" width="116" height="60" rx="3"/>
+    <!-- 1Password CLI -->
+    <rect x="376" y="216" width="160" height="48" rx="3"/>
+    <!-- repository B -->
+    <rect x="32" y="320" width="120" height="48" rx="3"/>
+    <rect x="220" y="320" width="80" height="48" rx="3"/>
+    <rect x="392" y="320" width="128" height="48" rx="3"/>
+    <rect x="612" y="320" width="116" height="48" rx="3"/>
+  </g>
+
+  <!-- MCP messages -->
+  <g fill="none" stroke="#111" stroke-width="1.5">
+    <path d="M152 76 H220" marker-end="url(#arrow)"/>
+    <path d="M152 144 H220" marker-end="url(#arrow)"/>
+    <path d="M300 76 L392 98" marker-end="url(#arrow)"/>
+    <path d="M300 144 L392 122" marker-end="url(#arrow)"/>
+    <path d="M152 344 H220" marker-end="url(#arrow)"/>
+    <path d="M300 344 H392" marker-end="url(#arrow)"/>
+    <path d="M32 410 H64" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- Path of the token -->
+  <g fill="none" stroke="#1a66c2" stroke-width="1.5">
+    <path d="M456 216 V140" marker-end="url(#arrow-token)"/>
+    <path d="M520 110 H612" marker-end="url(#arrow-token)"/>
+    <path d="M456 264 V320" marker-end="url(#arrow-token)"/>
+    <path d="M520 344 H612" marker-end="url(#arrow-token)"/>
+    <path d="M200 410 H232" marker-end="url(#arrow-token)"/>
+  </g>
+
+  <!-- Labels -->
+  <g fill="#111" font-size="14">
+    <text x="32" y="38" font-weight="bold">Repository A</text>
+    <text x="32" y="306" font-weight="bold">Repository B</text>
+    <g text-anchor="middle">
+      <text x="92" y="73">MCP host</text>
+      <text x="92" y="141">MCP host</text>
+      <text x="260" y="81">relay</text>
+      <text x="260" y="149">relay</text>
+      <text x="456" y="107">hub</text>
+      <text x="670" y="107">upstream</text>
+      <text x="456" y="237">1Password CLI</text>
+      <text x="92" y="341">MCP host</text>
+      <text x="260" y="349">relay</text>
+      <text x="456" y="341">hub</text>
+      <text x="670" y="341">upstream</text>
+    </g>
+  </g>
+
+  <!-- Notes -->
+  <g fill="#666" font-size="12">
+    <g text-anchor="middle">
+      <text x="92" y="90">session 1</text>
+      <text x="92" y="158">session 2</text>
+      <text x="456" y="125">holds the token</text>
+      <text x="670" y="125">MCP server</text>
+      <text x="456" y="254">run by the hub</text>
+      <text x="92" y="358">session 3</text>
+      <text x="456" y="358">holds the token</text>
+      <text x="670" y="358">MCP server</text>
+      <text x="186" y="68">stdio</text>
+      <text x="186" y="136">stdio</text>
+      <text x="346" y="68">unix socket</text>
+      <text x="566" y="102">HTTP</text>
+      <text x="186" y="336">stdio</text>
+      <text x="346" y="336">unix socket</text>
+      <text x="566" y="336">HTTP</text>
+    </g>
+    <text x="466" y="182">once, when the hub starts</text>
+    <text x="72" y="414">MCP messages</text>
+    <text x="240" y="414">path of the token</text>
+  </g>
+
+  <!-- Notes on the token -->
+  <g fill="#1a66c2" font-size="12">
+    <text x="466" y="166">token</text>
+    <text x="466" y="304">token</text>
+    <g text-anchor="middle">
+      <text x="566" y="126">+ token</text>
+      <text x="566" y="360">+ token</text>
+    </g>
+  </g>
+</svg>
