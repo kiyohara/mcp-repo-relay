@@ -66,7 +66,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 | #117 | `a324560` | 仕様と記録を `docs/dev/` へ移して 158 ファイルに分割。呼び名を「仕様 §N」に。`README.ja.md` を日本語の使い方に。D134 |
 | #118 | `8d5d8c5` | `CLAUDE.md` と `relay-worker.md`（ユーザーが承認した文面） |
 | #119 | `1a39a86` | ページの案内、README の 2 つに図、`SECURITY.md`、人間向けから `docs/dev/` へのリンクを禁じる決まり |
-| #120 | — | このファイルを縮め、過去の版を `docs/dev/history/` へ |
+| #120 | `b855410` | このファイルを縮め、過去の版を `docs/dev/history/` へ（main の CI = success、run 51733940752） |
 
 - #117 の確かめ（オーケストレーター）: 分けたファイルに、元の行が 1 行も欠けていない。呼び名とパスの置き換えは、その語だけ。試しに main と合わせた木で、`docscheck` と関係のテストが通る。
 - 決まりは `CLAUDE.md` の「仕様と目的」と、`tools/docscheck`（`rules.go` の表）。人間向けは 20KB まで、D の番号と `§` を書かない、`docs/dev/` へのリンクは `docs/README.md` の 1 行だけ。`docs/dev/` は 60KB まで。
@@ -80,7 +80,7 @@ mcp-repo-relay の開発を取りまとめるセッション（オーケスト�
 - 確かめていないこと（`README.md` の "What has been tested" と同じ）: `brew upgrade`、Intel の Mac、Linux の Docker と host、macOS での exec の github-mcp-server、別の macOS ユーザー（#42〜#44）、GUI から起動した host の PATH（#59）、`op://` の参照が 2 つ以上のときの承認の回数。
 - 後の候補（仕様 §12）: docker の port の窓、`doctor` の起動の確かめ、op のモックの文言、`notcreated` の広げ方、rate limit の語、SIGPIPE の終了コード、tag の ruleset と保護された environment、Apple の署名、導入のスクリプト。
 - 小さい宿題: `retryTakenPort` を `relay_respawn_test.go`、`path_test.go`、`acceptance_test.go` にも使う。`withoutRootFlag` の、時間切れとフォルダなしの助言の文。Codex の `startup_timeout_sec` の書く場所（Codex の文書で未確認）。
-- 片づけ: 古いローカルのブランチ（`worktree-agent-*`、`m4-s3-host`、`m2-host-probe-ja`）と、古い worktree 2 つ（`agent-a06ae2f334eb18575`、`agent-a7716843ab9ebb7a2`）。ユーザーの側: cloud 環境の環境変数（E2E 用 PAT）の削除（完了は未確認）。
+- 片づけ: 文書の整備のワーカーの worktree とブランチは、消した（2026-12-25。メモは `.git/orch-notes/DOCS-*.md` に写した）。残り: 古いローカルのブランチ（`worktree-agent-*`、`m4-s3-host`、`m2-host-probe-ja`）と、古い worktree 2 つ（`agent-a06ae2f334eb18575`、`agent-a7716843ab9ebb7a2`）。ユーザーの側: cloud 環境の環境変数（E2E 用 PAT）の削除（完了は未確認）。
 - launchd のような常駐にしない理由は、仕様 §10 に書かれていない（`docs/design-notes.md` に載せなかった。載せるなら、先にユーザーに理由を聞いて、判断として足す）。
 
 ## 5. 運用のこつ（オーケストレーター用。決まりそのものは `CLAUDE.md`）
