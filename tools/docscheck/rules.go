@@ -17,6 +17,10 @@ type rule struct {
 	// a rule does not stop working when files move.
 	files []string
 
+	// except are documents that files matches, but that the rule leaves out. A
+	// pattern that matches no document is a problem here too.
+	except []string
+
 	// maxBytes is the largest size of the file. 0 means no limit.
 	maxBytes int
 
@@ -26,7 +30,15 @@ type rule struct {
 	// noSectionSigns forbids "§", the way the internal documents point at the
 	// sections of the specification.
 	noSectionSigns bool
+
+	// noLinksInto is a folder, from the root of the repository, that the
+	// document must not link to: neither to the folder nor to anything below
+	// it. Empty means no such folder.
+	noLinksInto string
 }
+
+// forPeople are the documents for people.
+var forPeople = []string{"README.md", "README.ja.md", "SECURITY.md", "CHANGELOG.md", "docs/*.md"}
 
 // rules is the configuration of docscheck.
 //
@@ -36,10 +48,17 @@ var rules = []rule{
 	// Documents for people. They must read well without knowing the internal
 	// numbering, and stay short.
 	{
-		files:             []string{"README.md", "README.ja.md", "docs/*.md"},
+		files:             forPeople,
 		maxBytes:          20 * 1024,
 		noDecisionNumbers: true,
 		noSectionSigns:    true,
+	},
+	// They do not send people to the specification and the records either. The
+	// one way in is the last line of docs/README.md.
+	{
+		files:       forPeople,
+		except:      []string{"docs/README.md"},
+		noLinksInto: "docs/dev",
 	},
 	// The specification and the records. One file must fit in one read.
 	{
@@ -57,8 +76,8 @@ func matchPattern(pattern, name string) (bool, error) {
 	return path.Match(pattern, name)
 }
 
-func (r rule) matches(name string) (bool, error) {
-	for _, pattern := range r.files {
+func matchAny(patterns []string, name string) (bool, error) {
+	for _, pattern := range patterns {
 		ok, err := matchPattern(pattern, name)
 		if err != nil {
 			return false, fmt.Errorf("rules: pattern %q: %w", pattern, err)
@@ -68,6 +87,14 @@ func (r rule) matches(name string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func (r rule) matches(name string) (bool, error) {
+	excepted, err := matchAny(r.except, name)
+	if err != nil || excepted {
+		return false, err
+	}
+	return matchAny(r.files, name)
 }
 
 // apply returns the problems of one document under r.
@@ -87,6 +114,17 @@ func (r rule) apply(name string, size int, doc *document) []problem {
 				for range strings.Count(line, "§") {
 					out = append(out, problem{name, t.line + i, `internal section reference ("§") in a document for people`})
 				}
+			}
+		}
+	}
+	if r.noLinksInto != "" {
+		for _, l := range doc.links {
+			t, message := resolve(name, l.dest)
+			if t.external || message != "" { // checkLinks reports the message
+				continue
+			}
+			if t.path == r.noLinksInto || strings.HasPrefix(t.path, r.noLinksInto+"/") {
+				out = append(out, problem{name, l.line, fmt.Sprintf("link %q into %s in a document for people", l.dest, r.noLinksInto)})
 			}
 		}
 	}
