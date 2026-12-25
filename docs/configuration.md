@@ -1,6 +1,6 @@
 # 設定とコマンド
 
-このページは、[README](../README.md) の手順で動かした後に、設定を変えたい人と、コマンドを調べたい人のためのものです。relay、hub、upstream という言葉の意味は、[仕組みのページ](architecture.md) にあります。
+このページは、[README](../README.ja.md) の手順で動かした後に、設定を変えたい人と、コマンドを調べたい人のためのものです。relay、hub、upstream という言葉の意味は、[仕組みのページ](architecture.md) にあります。
 
 設定ファイルのことは前半に、[コマンド](#コマンド) のことは後半にあります。
 
@@ -157,7 +157,7 @@ Docker では、`PATH`、`HOME`、`DOCKER_` で始まる名前は書けません
 
 ## MCP host の設定の補足
 
-Claude Code、Codex、Cursor に書く設定は、README の [Set up the MCP host](../README.md#set-up-the-mcp-host) にあります。ここでは補足だけを書きます。
+Claude Code、Codex、Cursor に書く設定は、README の [MCP host を設定する](../README.ja.md#mcp-host-を設定する) にあります。ここでは補足だけを書きます。
 
 - server を 2 つ以上使うときは、設定ファイルも host の設定も、server の数だけ書きます。
 - relay は、開いたフォルダから `git` でリポジトリを探します。別のフォルダを使わせたいときは、`args` に `"--root", "<フォルダ>"` を足します。
@@ -220,7 +220,7 @@ hub が自分で書いたログを表示します。hub が終わった後でも
 | `--raw` | upstream の出力も含めて、全部を表示する |
 | `--root <フォルダ>` | リポジトリのフォルダを指定する |
 
-ログには `op://` の参照が出ることがあります。token の値ではありませんが、保管庫と項目の名前が分かります。人に見せる前に確かめてください。`--raw` には、upstream の出力も入ります。token は伏せてありますが、upstream が形を変えて書いた token は、残ることがあります。
+ログには [`op://` の参照が出ることがあります](security.md#op-が失敗したときの表示)。token の値ではありませんが、保管庫と項目の名前が分かります。人に見せる前に確かめてください。`--raw` には、upstream の出力も入ります。token は伏せてありますが、upstream が形を変えて書いた token は、[残ることがあります](security.md#ログ)。
 
 ### `doctor [<名前>]`
 

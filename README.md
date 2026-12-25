@@ -8,6 +8,10 @@ MCP hosts such as Claude Code, Codex and Cursor usually start their own copy of 
 
 ## How it works
 
+![Two repositories. Each has its own hub and upstream, and each session has its own relay. The two sessions in repository A share one hub](docs/images/overview.svg)
+
+*Black lines: MCP messages. Blue lines: the path of the token.*
+
 - The **relay** is what the MCP host starts, one per session. To the host it is an ordinary stdio MCP server.
 - The **hub** runs in the background, one per repository and server definition. The first relay starts it. It reads the secrets, starts the upstream, and adds the configured headers (such as `Authorization`) to each request.
 - The **upstream** is the real MCP server: a Docker container or a local command. It must speak MCP over Streamable HTTP; a server that only speaks stdio cannot be used.
@@ -121,6 +125,8 @@ startup_timeout_sec = 150
 - **Review changes to the server definition.** It decides which image or command runs on your machine.
 - **A hub that is killed (`kill -9`) leaves its container running.** To check, run `doctor` with the Docker that the hub used (the same `DOCKER_HOST` or context). If it names a container and says `it is the recorded container`, remove that one there with `docker rm -f <name>`.
 
+If you find a vulnerability, report it privately, not in a public issue. [SECURITY.md](SECURITY.md) tells how.
+
 ## Updating
 
 After `brew upgrade`, run `mcp-repo-relay stop --all`, and restart the server in your MCP hosts. A hub that is already running stays on the old version until it ends.
@@ -128,8 +134,8 @@ After `brew upgrade`, run `mcp-repo-relay stop --all`, and restart the server in
 ## What has been tested
 
 - The automated tests pass on Linux and on macOS (Apple silicon).
-- On one Apple silicon Mac, with the real Docker Desktop, 1Password and GitHub API, each of the 16 tools of the GitHub preset worked against a test repository, apart from the two operations that the template names. Claude Code, Codex, Cursor and `cursor-agent`, opened one after another, read pull requests, issues and CI results through one hub, with one approval. This was a build from source, before the first release. See the [results](docs/dev/results/m4.md) (in Japanese).
-- `v0.1.0` was installed with Homebrew on one Apple silicon Mac, and `mcp-repo-relay version` ran there. See the [results](docs/dev/results/m5.md) (in Japanese).
+- On one Apple silicon Mac, with the real Docker Desktop, 1Password and GitHub API, each of the 16 tools of the GitHub preset worked against a test repository, apart from the two operations that the template names. Claude Code, Codex, Cursor and `cursor-agent`, opened one after another, read pull requests, issues and CI results through one hub, with one approval. This was a build from source, before the first release.
+- `v0.1.0` was installed with Homebrew on one Apple silicon Mac, and `mcp-repo-relay version` ran there.
 - Not tested yet:
   - the binary from Homebrew with an MCP host and a real server
   - upgrading with Homebrew
