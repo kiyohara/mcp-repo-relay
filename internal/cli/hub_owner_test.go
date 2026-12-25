@@ -20,7 +20,7 @@ import (
 )
 
 // Tests of the hub subcommand with the owner check of the upstream's port
-// (docs/design/m2-owner-check.md §8.3, the rows of cli). The hub process runs
+// (docs/dev/design/m2-owner-check/ §8.3, the rows of cli). The hub process runs
 // the real self-test, and starts the upstream as a child in a session of its
 // own (StartExec); nothing here changes how the hub process is started.
 
@@ -31,7 +31,7 @@ const msgStoppedNotVerified = `level=ERROR msg="the upstream was stopped because
 
 // TestHubNotVerified: the check fails while the hub serves (the upstream
 // closes its listener and lives on): the request gets 502
-// upstream_not_verified, and the hub ends with exit code 3 (README §10 D56),
+// upstream_not_verified, and the hub ends with exit code 3 (spec §10 D56),
 // after its cleanup, with the fixed ERROR line and no piece of the token.
 func TestHubNotVerified(t *testing.T) {
 	t.Parallel()

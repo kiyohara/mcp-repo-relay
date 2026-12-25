@@ -19,7 +19,7 @@ import (
 // This file starts the processes of the E2E: the relays, and the commands
 // that the harness runs (the relay's version and stop, and docker and op
 // with read-only arguments). Only scripts/manual/e2e/run.sh builds it
-// (docs/design/m4-github-e2e.md §3.2). Every process gets the environment
+// (docs/dev/design/m4-github-e2e/ §3.2). Every process gets the environment
 // that the caller built (RelayEnv), never os.Environ, and a process group of
 // its own, so that the Ctrl-C of the terminal reaches the harness only: the
 // harness ends the relays itself after the recovery (§3.9). Their stderr goes
@@ -33,7 +33,7 @@ import (
 // its state directory in the temporary folder of the run. The run lock of the
 // harness (RunLock, a flock) ends with the harness; the next run lists the
 // temporary folders that are left (LeftTempFolders), where that hub.lock
-// names the hub, and README §7 says how to stop it.
+// names the hub, and spec §7 says how to stop it.
 
 // relayProc is a relay that the harness started: its stdin, the client on
 // its stdout, and the end of its process.

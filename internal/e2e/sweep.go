@@ -6,7 +6,7 @@ import (
 )
 
 // BlockReason is the fixed reason why the sweep may not close a candidate
-// (docs/design/m4-github-e2e.md §3.9).
+// (docs/dev/design/m4-github-e2e/ §3.9).
 type BlockReason int
 
 const (

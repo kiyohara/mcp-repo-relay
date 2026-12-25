@@ -12,7 +12,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/config"
 )
 
-// Tests of what Run takes from the relay (docs/design/m2-relay.md §3.4,
+// Tests of what Run takes from the relay (docs/dev/design/m2-relay/ §3.4,
 // §12.3 "hub"): the definition as content (RunOptions.ConfigData) and the
 // key (RunOptions.Key).
 

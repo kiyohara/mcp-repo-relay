@@ -1,4 +1,4 @@
-# The items of run.zsh: #47 and #48 of docs/manual-test.md. Each has a work
+# The items of run.zsh: #47 and #48 of docs/dev/manual-test/. Each has a work
 # folder and a state home of its own (dnew in lib/hub.zsh), with small
 # repositories made there; no other repository is touched. The upstream is the
 # fake one of internal/hub's test binary; the definition has no [secrets] and a
@@ -9,7 +9,7 @@
 # sha256(<root>\0<server name>\0<content of the definition>).
 
 NAME=keys
-ABOUT="For the orchestrator (an agent): the key of a server with the real git (root, subfolder, worktree, submodule, linked root), and with a --root in other upper and lower case (docs/manual-test.md, #47 and #48). No op, no sudo, no Docker, no MCP host."
+ABOUT="For the orchestrator (an agent): the key of a server with the real git (root, subfolder, worktree, submodule, linked root), and with a --root in other upper and lower case (docs/dev/manual-test/, #47 and #48). No op, no sudo, no Docker, no MCP host."
 ITEMS=(
   "47 the key with the real git: root, subfolder, worktree, submodule, linked root"
   "48 the key when --root differs only in upper and lower case"
@@ -131,7 +131,7 @@ place() {
 }
 
 # The same folder by two spellings, REPO and repo (its name on the disk). Which key a spelling gives is what is looked for,
-# not a condition: key_of tells it. What must hold is that every relay gets an answer (docs/manual-test.md: nothing breaks,
+# not a condition: key_of tells it. What must hold is that every relay gets an answer (docs/dev/manual-test/: nothing breaks,
 # at most there is one hub more). The first two are there at the same time; before each of the others every hub is stopped,
 # so that its relay starts one.
 item48() {

@@ -1,4 +1,4 @@
-# The release build (docs/design/m5-release.md). It runs only in GitHub Actions:
+# The release build (docs/dev/design/m5-release.md). It runs only in GitHub Actions:
 # release.yml publishes a pushed v* tag, and release-check.yml builds a snapshot
 # in pull requests without publishing.
 version: 2

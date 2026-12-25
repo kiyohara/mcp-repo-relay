@@ -1,7 +1,7 @@
 // Package state finds the repository root, computes the key of a
 // (repository, server name, config) triple and manages the state directory
 // of that key: its lock, the path of the hub's socket and the records that
-// the relays keep there (README §6, docs/design/m2-relay.md §3.1, §4, §5, §8).
+// the relays keep there (spec §6, docs/dev/design/m2-relay/ §3.1, §4, §5, §8).
 //
 // The state directory is <Home>/mcp-repo-relay/<key>/, with mode 0700. In M2
 // it holds:
@@ -15,7 +15,7 @@
 //   - start-failed: the record of a failed start (§5.8).
 //   - respawns: the times at which a running hub was started again (§8).
 //
-// M3 adds (docs/design/m3-lifecycle.md §3.1, §5):
+// M3 adds (docs/dev/design/m3-lifecycle/ §3.1, §5):
 //
 //   - meta.json: the record of the current hub, written by the hub that a
 //     relay started with --state-dir, while it holds the lock.

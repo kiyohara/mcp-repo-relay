@@ -27,7 +27,7 @@ import (
 )
 
 // Tests of the records of a hub that a relay bound to its state directory
-// (docs/design/m3-lifecycle.md §5.2 to §5.6, §11.3 for P5a): the binding,
+// (docs/dev/design/m3-lifecycle/ §5.2 to §5.6, §11.3 for P5a): the binding,
 // meta.json and leftovers, the warning of §5.4, and Y10. The hubs run as hub
 // processes (the cli-test-hub role), as in hub_relay_test.go, with the flags
 // that the relay gives them.

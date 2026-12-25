@@ -15,7 +15,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/config"
 )
 
-// Tests of the respawn while running (docs/design/m2-relay.md §8, §13.3
+// Tests of the respawn while running (docs/dev/design/m2-relay/ §8, §13.3
 // Q5b): the mark (iii) in hub.log, the gate (respawnGate), and connect as Run
 // builds it (newConnect) with the session and the second call of D8. The
 // flows through a real hub are the cli's (internal/cli,
@@ -122,7 +122,7 @@ func TestStoppedNotVerified(t *testing.T) {
 		}
 	})
 	t.Run("not private", func(t *testing.T) {
-		// hub.log is read with state.OpenPrivate (docs/design/m3-lifecycle.md
+		// hub.log is read with state.OpenPrivate (docs/dev/design/m3-lifecycle/
 		// §9.2): a link (even to a log with the mark), a log that the group
 		// or others may read, and a FIFO are errors, never "no mark".
 		t.Parallel()

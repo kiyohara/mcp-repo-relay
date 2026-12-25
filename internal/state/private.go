@@ -11,7 +11,7 @@ import (
 // that it is a regular file of the current user whose group and other bits
 // are all 0, and then clears O_NONBLOCK.
 //
-// It is how the files in a state directory are read (docs/design/m3-lifecycle.md
+// It is how the files in a state directory are read (docs/dev/design/m3-lifecycle/
 // §9.2): a FIFO does not stop the reader (the open does not wait for a
 // writer, and the check on the open file refuses it), and a symbolic link,
 // with or without a target, is refused (the error is ELOOP, so it is not

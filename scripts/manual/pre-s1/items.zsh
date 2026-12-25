@@ -1,10 +1,10 @@
-# The items of run.zsh: #53 to #55 of docs/manual-test.md. Each has a work
+# The items of run.zsh: #53 to #55 of docs/dev/manual-test/. Each has a work
 # folder, a state home and a hub of its own. The upstream is the fake one of
 # internal/hub's test binary; the definition has no [secrets] and a dummy
 # token, so op is never looked for.
 
 NAME=pre-s1
-ABOUT="For the orchestrator (an agent): ps, doctor, logs and stop on a running hub, kill -9, and the idle end (docs/manual-test.md, #53 to #55). No op, no container, no MCP host."
+ABOUT="For the orchestrator (an agent): ps, doctor, logs and stop on a running hub, kill -9, and the idle end (docs/dev/manual-test/, #53 to #55). No op, no container, no MCP host."
 ITEMS=(
   "53 ps, doctor, logs and stop on a running hub"
   "54 kill -9 of the hub: what is left is told, and the next relay recovers"

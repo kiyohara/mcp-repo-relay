@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-// The gate of docs/design/m4-github-e2e.md §3.2 (J3 = G2): the E2E is
+// The gate of docs/dev/design/m4-github-e2e/ §3.2 (J3 = G2): the E2E is
 // compiled only with the e2e build tag, so that no ordinary run (`go test`,
 // check, CI, scripts/test-darwin.sh) can reach the real op, Docker or the E2E
 // repository. This test reads the .go files of the repository, without the

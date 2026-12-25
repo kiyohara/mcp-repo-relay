@@ -9,11 +9,11 @@ import (
 )
 
 // The time budgets of a hub, for the relay that starts it and waits for it
-// (docs/design/m2-relay.md §3.4, §5.5). Every part comes from the constant
+// (docs/dev/design/m2-relay/ §3.4, §5.5). Every part comes from the constant
 // that bounds that step in its own package; nothing is copied.
 
 // StartBudget is the longest time from the start of a hub with cfg until it
-// is ready, or has failed and begins to return (README §6.2):
+// is ready, or has failed and begins to return (spec §6.2):
 //
 //   - docker: the check of the image (upstream.DockerCommandTimeout, 10s)
 //   - exec: the owner check of the upstream's port, its self-test and the
@@ -25,7 +25,7 @@ import (
 //     secret.DefaultKillGrace (2s, from SIGTERM to SIGKILL) +
 //     secret.PipeGrace (1s), 5s
 //   - cfg.Upstream.ReadyTimeout, once: a failed owner check at the start is
-//     not retried inside the hub (docs/design/m2-owner-check.md, decision 1
+//     not retried inside the hub (docs/dev/design/m2-owner-check/, decision 1
 //     = (a))
 //
 // With the default ready_timeout (30s) that is 135s for docker and 126s for
@@ -41,7 +41,7 @@ func StartBudget(cfg *config.Config) time.Duration {
 }
 
 // StopBudget is the longest time from the moment a hub with an upstream of
-// kind begins to stop until it has ended (README §10 D37): the drain of the
+// kind begins to stop until it has ended (spec §10 D37): the drain of the
 // requests in flight (5s, and 1s more for the handlers that it canceled),
 // the stop of the upstream (upstream.DefaultStopGrace +
 // upstream.CleanupMargin for exec, + upstream.DockerCleanupMargin for

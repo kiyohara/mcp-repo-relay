@@ -12,7 +12,7 @@ import (
 )
 
 // Tests of the points of observation of the hub role
-// (docs/design/m3-lifecycle.md §11.1, see hubRole): that they work, for the
+// (docs/dev/design/m3-lifecycle/ §11.1, see hubRole): that they work, for the
 // tests of P9 (T-idle, T-kill9) that use them through a relay.
 
 // readExitFile waits for <dir>/<pid>.exit and returns its exit code.
@@ -90,7 +90,7 @@ func sendTick(t *testing.T, gate string, n int, d string) {
 
 // requireNotStopping checks that the hub answers health with ok: a claim of
 // the idle watch would have set it to stopping, under the lock that health
-// takes too (docs/design/m3-lifecycle.md §4.4).
+// takes too (docs/dev/design/m3-lifecycle/ §4.4).
 func requireNotStopping(t *testing.T, sock, when string) {
 	t.Helper()
 	if h := hubHealth(t, sock); h.Status != hub.HealthOK || h.Activity == nil || h.Activity.InFlight != 0 {

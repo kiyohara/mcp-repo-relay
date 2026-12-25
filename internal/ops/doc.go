@@ -1,6 +1,6 @@
 // Package ops holds the bodies of the operation commands: ps, stop, logs and
-// doctor (docs/design/m3-lifecycle.md §7), and init
-// (docs/design/m4-github-e2e.md §2). The cli reads the command line, builds
+// doctor (docs/dev/design/m3-lifecycle/ §7), and init
+// (docs/dev/design/m4-github-e2e/ §2). The cli reads the command line, builds
 // the environment once (PATH completed and cleaned, §7.1, §8) and calls them;
 // they read no environment of their own process.
 //

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The owner check on macOS (docs/design/m2-owner-check.md §3.3), with
+// The owner check on macOS (docs/dev/design/m2-owner-check/ §3.3), with
 // libproc (libproc_darwin.go): the pids of the group (proc_listpgrppids),
 // their fds (PROC_PIDLISTFDS), the socket behind a fd (PROC_PIDFDSOCKETINFO,
 // struct socket_fdinfo) and the group and start time of a process

@@ -148,7 +148,7 @@ func TestPickLoopbackPort(t *testing.T) {
 
 func TestStageString(t *testing.T) {
 	t.Parallel()
-	// The numbers are part of the contract (docs/design/m1-hub.md §2.2).
+	// The numbers are part of the contract (docs/dev/design/m1-hub/ §2.2).
 	want := map[Stage]string{
 		1: "preflight", 2: "spawn", 3: "port", 4: "ready", 5: "exited", 6: "owner", 7: "record",
 		0: "stage(0)", 8: "stage(8)",

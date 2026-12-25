@@ -25,7 +25,7 @@ import (
 )
 
 // The HTTP behaviour asserted here was measured against the pinned
-// github-mcp-server v2.3.0 image on 2026-11-27 (docs/test-doubles.md §2.3).
+// github-mcp-server v2.3.0 image on 2026-11-27 (docs/dev/test-doubles/ §2.3).
 // The tests use plain net/http on purpose: that is what the hub and the relay
 // will use, not the MCP SDK client.
 
@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 // anything else with 400) but are far too short to be real ones. They start
 // with "github_pat_" because that is the shape for which the real server does
 // not contact api.github.com; the same values can then be sent to the real
-// image when the two are compared (docs/test-doubles.md §2.3).
+// image when the two are compared (docs/dev/test-doubles/ §2.3).
 const (
 	dummyToken     = "github_pat_dummyA1"
 	dummyAuth      = "Bearer " + dummyToken
@@ -268,7 +268,7 @@ func TestMissingAuthorization(t *testing.T) {
 // every authenticated request. When these rows were first measured, outbound
 // traffic was not blocked, so those requests may have reached GitHub with a
 // dummy token. To repeat the measurement, cut the container off from the
-// network (docs/test-doubles.md §2.3). Here the rows only go to the fake.
+// network (docs/dev/test-doubles/ §2.3). Here the rows only go to the fake.
 //
 // The 40-digit value is not short like the other dummies; the old token
 // format cannot be pinned down with fewer digits.

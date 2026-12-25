@@ -19,7 +19,7 @@ import (
 
 const (
 	// stopInterval is the time between two looks of stop (at the lock, the
-	// health of the hub, or a pid; docs/design/m3-lifecycle.md §7.3).
+	// health of the hub, or a pid; docs/dev/design/m3-lifecycle/ §7.3).
 	stopInterval = 200 * time.Millisecond
 	// stopMargin is added to hub.StopBudget for the one deadline of stop
 	// (§7.3): the round trip of the request, the delay of the looks, and the
@@ -65,7 +65,7 @@ var beforeStopPost func(d *state.Dir)
 // answers, as the clock of the test does not run in real time.
 var stopPostContext = context.WithTimeout
 
-// Stop asks the hubs of the targets to stop (docs/design/m3-lifecycle.md
+// Stop asks the hubs of the targets to stop (docs/dev/design/m3-lifecycle/
 // §7.3), and returns the exit code of §7.6. targets is what Select found for
 // the command line (stop, stop <name>, --root, --all).
 //

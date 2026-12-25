@@ -15,7 +15,7 @@ import (
 
 // The tests in this file check where the signals go when the context ends
 // while `op` runs: to the whole process group of op, first SIGTERM and after
-// KillGrace SIGKILL (docs/design/m1-hub.md §9.3). Process groups behave a
+// KillGrace SIGKILL (docs/dev/design/m1-hub/ §9.3). Process groups behave a
 // little differently on macOS, so these tests matter most under
 // scripts/test-darwin.sh.
 //

@@ -10,7 +10,7 @@ import (
 
 // The errors that the entries of a Session return. Each is a fixed text:
 // nothing of an answer, of an error of the Caller, of an argument or of the
-// reference reaches one (docs/design/m4-github-e2e.md §3.10).
+// reference reaches one (docs/dev/design/m4-github-e2e/ §3.10).
 var (
 	// errWritesClosed: a write was asked for while writes are closed (before
 	// tools/list and the allowlist probe passed, after a gate failed, or
@@ -42,7 +42,7 @@ var (
 
 // Session is one run of the E2E as this package sees it: the calls, their
 // results, the record, and the gate that keeps writes closed until rows 1
-// and 1a have passed (docs/design/m4-github-e2e.md §3.5, §3.6). It sends
+// and 1a have passed (docs/dev/design/m4-github-e2e/ §3.5, §3.6). It sends
 // every call through a [Caller]; [Session.Via] gives a view that sends
 // through another relay and shares everything else.
 //

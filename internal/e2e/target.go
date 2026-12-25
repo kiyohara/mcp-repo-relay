@@ -2,8 +2,8 @@ package e2e
 
 import "strconv"
 
-// The one repository that the E2E touches (README §14.4, CLAUDE.md, and
-// docs/design/m4-github-e2e.md §3.4). Every argument that names a repository,
+// The one repository that the E2E touches (spec §14.4, CLAUDE.md, and
+// docs/dev/design/m4-github-e2e/ §3.4). Every argument that names a repository,
 // in a write, a read, a search, a retry or a sweep, is built from these
 // constants and from nothing else: not from an argument, an environment
 // variable, the reference file or an answer of a tool. A PAT that is wider
@@ -87,7 +87,7 @@ const searchPageSize = 100
 // searchQuery returns the query of search_issues or search_pull_requests,
 // the only form that the harness sends: the repo: qualifier of the E2E
 // repository, the kind of item, and a quoted phrase in the title
-// (docs/design/m4-github-e2e.md §3.5). An unqualified search would pull the
+// (docs/dev/design/m4-github-e2e/ §3.5). An unqualified search would pull the
 // content of other repositories into the harness when the PAT is too wide.
 // Open and closed items are both found (no is:open).
 func searchQuery(k Kind, phrase string) string {

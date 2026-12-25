@@ -6,12 +6,12 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 )
 
-// The JSON-RPC errors that the relay makes itself (docs/design/m2-relay.md
+// The JSON-RPC errors that the relay makes itself (docs/dev/design/m2-relay/
 // §7.4, §10.2). They never hold a byte of a message body, a header value,
 // bytes that the hub or the upstream chose, or the text of an error of
 // another package (§3.2).
 
-// The answer to server/discover (§10.2, README D14). The relay never sends
+// The answer to server/discover (§10.2, spec D14). The relay never sends
 // server/discover to the hub and answers it at once, also while it waits for
 // the hub. The hosts that the probe checked (Claude Code, Codex) go on with
 // initialize after this code (memo §10.3, case 2; checked on 2026-12-06).

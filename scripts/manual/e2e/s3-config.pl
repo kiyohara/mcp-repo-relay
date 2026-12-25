@@ -122,7 +122,7 @@ EOF
     my $command = toml($front);
     $table !~ /^\s*args\s*=/m && ($table =~ s/^command = "[^"\n]*"$/command = $command\nargs = ["$host", "github"]/mg) == 1
       or stop('a configuration is not of the known form');
-    # the relay may wait 140 s for a hub of kind docker (README 5.1)
+    # the relay may wait 140 s for a hub of kind docker (spec 5.1)
     ($table =~ s/^startup_timeout_sec = \d+$/startup_timeout_sec = 150/mg) == 1
       or stop('a configuration is not of the known form');
     my $more = "\n[mcp_servers.selftest-$host]\ncommand = $command\nargs = [\"$host\", \"selftest-$host\"]\nstartup_timeout_sec = 150\n";

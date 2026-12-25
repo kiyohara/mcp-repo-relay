@@ -27,7 +27,7 @@ func TestKindString(t *testing.T) {
 			t.Errorf("Kind(%d).String() = %q, want %q", int(kind), got, s)
 		}
 	}
-	// The values are part of the contract (docs/design/m1-hub.md §2.2).
+	// The values are part of the contract (docs/dev/design/m1-hub/ §2.2).
 	if secret.KindInvalidRef != 1 || secret.KindInvalidValue != 8 {
 		t.Error("the Kind constants do not run from 1 to 8")
 	}
@@ -78,7 +78,7 @@ func TestErrorMessage(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("Error() = %q, want %q", got, tt.want)
 			}
-			// docs/design/m1-hub.md §9.2: lower case first, no period at the end.
+			// docs/dev/design/m1-hub/ §9.2: lower case first, no period at the end.
 			if strings.HasSuffix(got, ".") || got[:1] != strings.ToLower(got[:1]) {
 				t.Errorf("Error() = %q does not follow the form of error messages", got)
 			}

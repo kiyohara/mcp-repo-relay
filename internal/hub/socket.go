@@ -39,7 +39,7 @@ const socketMode fs.FileMode = 0o600
 // operating system accepts: the size of sockaddr_un.sun_path without the
 // terminating NUL. It is 108-1 on Linux and 104-1 on macOS and the BSDs.
 // [CheckSocketPath] refuses a longer path; the relay uses it to choose the
-// place of the socket (docs/design/m2-relay.md §4.4).
+// place of the socket (docs/dev/design/m2-relay/ §4.4).
 func SocketPathLimit() int {
 	if runtime.GOOS == "linux" {
 		return 107

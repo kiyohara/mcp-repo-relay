@@ -74,7 +74,7 @@ var defaultExecHooks = execHooks{kill: syscall.Kill, killWait: cleanupMargin, ow
 // whose process group id is its pid, and returns once it is ready and the
 // listener on its port has been found in that group (the owner check).
 //
-// The owner check (docs/design/m2-owner-check.md §3): after the readiness
+// The owner check (docs/dev/design/m2-owner-check/ §3): after the readiness
 // request, the listener on 127.0.0.1:<port> must be held by a process of the
 // group of the child, on exactly 127.0.0.1 over AF_INET, without
 // SO_REUSEPORT; on Linux, it must also be the only listener that can receive
@@ -376,7 +376,7 @@ func (u *execUpstream) Dial(ctx context.Context) (net.Conn, error) {
 		return nil, u.latch(reason, "after_dial")
 	}
 	// Another Dial may have latched in the meantime: from then on, no
-	// connection is handed out (README §10 D55).
+	// connection is handed out (spec §10 D55).
 	u.mu.Lock()
 	latched = u.latched
 	u.mu.Unlock()
@@ -394,7 +394,7 @@ var errStopping = errors.New("the upstream is being stopped")
 
 // latch records a failed check of Dial and returns the error of every later
 // Dial. The first failure also logs it and starts to stop the child: the
-// port can no longer be trusted, and the hub ends (README §10 D53). Under mu
+// port can no longer be trusted, and the hub ends (spec §10 D53). Under mu
 // it decides Err the way Stop does: the failure becomes Err only if done has
 // not closed and Stop has not been called.
 //
@@ -402,7 +402,7 @@ var errStopping = errors.New("the upstream is being stopped")
 // first latch (stopFirst; a Stop after done does not count) is not a failed
 // owner check: the caller is stopping the child, which closes
 // its listener (a dial that http.Transport goes on with after the hub has
-// drained its requests ends here; docs/design/m2-owner-check.md §5.1). It
+// drained its requests ends here; docs/dev/design/m2-owner-check/ §5.1). It
 // latches nothing, logs no error, starts no stop of its own, and returns
 // errStopping. The connection is closed all the same. A child that exits or
 // closes its listener without Stop is still a failed check.

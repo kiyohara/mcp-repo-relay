@@ -2,7 +2,7 @@
 # For the user. Whether another user of this Mac (here: the system user
 # nobody, started with sudo) can take the port of an exec upstream, and
 # whether the hub then sends it anything: #37 and #42 to #44 of
-# docs/manual-test.md. See README.md.
+# docs/dev/manual-test/. See README.md.
 #
 # The user tells the orchestrator the last line only. However this ends (but
 # for --help and --list), that line is one of the two of lastline; only the

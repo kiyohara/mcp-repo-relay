@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watcher for the manual checks #40 and #41 of docs/manual-test.md (section 4).
+"""Watcher for the manual checks #40 and #41 of docs/dev/manual-test/ (section 4).
 
 run.sh (in this folder) starts it before the hub. It moves into its own
 session (so a Ctrl-C in the terminal, or closing the terminal, does not reach
@@ -92,7 +92,7 @@ def main():
 
     def finish():
         ok_all = all(r[0] for r in results)
-        lines = ["manual check #%s (docs/manual-test.md section 4)" % a.case, ""]
+        lines = ["manual check #%s (docs/dev/manual-test/ section 4)" % a.case, ""]
         for ok, name, detail in results:
             lines.append("%s  %s%s" % ("PASS" if ok else "FAIL", name,
                                         ("  [" + detail + "]") if detail else ""))

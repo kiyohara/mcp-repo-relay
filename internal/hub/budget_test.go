@@ -9,9 +9,9 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 )
 
-// Tests of the time budgets for the relay (docs/design/m2-relay.md §3.4,
+// Tests of the time budgets for the relay (docs/dev/design/m2-relay/ §3.4,
 // §12.3 "hub"): the value computed from the constants of each step, and the
-// value that README §6.2 and D37 name.
+// value that spec §6.2 and D37 name.
 
 // budgetConfig parses a minimal definition of kind, with ready_timeout when
 // it is not empty (the default of 30s otherwise).
@@ -33,7 +33,7 @@ func budgetConfig(t *testing.T, kind config.Kind, readyTimeout string) *config.C
 
 func TestStartBudget(t *testing.T) {
 	// Stopping op after the secrets ran out: 2 × the kill grace + the
-	// grace of its pipes (README §6.2).
+	// grace of its pipes (spec §6.2).
 	opStop := 2*secret.DefaultKillGrace + secret.PipeGrace
 	tests := []struct {
 		name  string
@@ -50,7 +50,7 @@ func TestStartBudget(t *testing.T) {
 		},
 		{
 			// The owner check is added, the image check is not; ready_timeout
-			// once (docs/design/m2-owner-check.md, decision 1 = (a)).
+			// once (docs/dev/design/m2-owner-check/, decision 1 = (a)).
 			name:  "exec",
 			kind:  config.KindExec,
 			want:  upstream.OwnerCheckBudget + defaultSecretTimeout + opStop + 30*time.Second,

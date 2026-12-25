@@ -19,7 +19,7 @@ import (
 )
 
 // The CLI and the container are two processes, as with Docker
-// (docs/design/m3-lifecycle.md §11.4). `docker run` (the CLI, cmdRun) starts
+// (docs/dev/design/m3-lifecycle/ §11.4). `docker run` (the CLI, cmdRun) starts
 // the test binary again in the role containerArg, in a process group of its
 // own. The container listens, holds the lock of its state file and serves;
 // the CLI only watches it. Killing the CLI, or its process group, leaves the

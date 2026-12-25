@@ -21,7 +21,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// Time limits of Run (docs/design/m1-hub.md §4, §6.3).
+// Time limits of Run (docs/dev/design/m1-hub/ §4, §6.3).
 const (
 	// defaultSecretTimeout is used when RunOptions.SecretTimeout is not
 	// positive. It includes the wait for an approval of `op`.
@@ -70,18 +70,18 @@ const (
 	msgReady              = "hub is ready"
 	// msgStoppedNotVerified is logged at level ERROR when the owner check
 	// of the upstream's port failed while the hub was running. Its level and
-	// text are a contract with the relay (docs/design/m2-owner-check.md
+	// text are a contract with the relay (docs/dev/design/m2-owner-check/
 	// §6.3, 4): change them only together with the relay.
 	msgStoppedNotVerified = "the upstream was stopped because its port could not be verified"
 	// msgIdle is logged at level INFO, with the attribute idle_timeout only,
-	// when the hub stops because it was idle (docs/design/m3-lifecycle.md
+	// when the hub stops because it was idle (docs/dev/design/m3-lifecycle/
 	// §4.6). It says that the hub is going to stop, not that it stopped
 	// cleanly. The relay does not read it.
 	msgIdle = "stopping the hub because it was idle"
 )
 
 // The interval of the idle watch: idle_timeout / 4, at most
-// maxIdleInterval and at least minIdleInterval (docs/design/m3-lifecycle.md
+// maxIdleInterval and at least minIdleInterval (docs/dev/design/m3-lifecycle/
 // §4.3, §14 A3).
 const (
 	maxIdleInterval = 30 * time.Second
@@ -103,7 +103,7 @@ type RunOptions struct {
 	// parses it (config.Parse(ConfigData, ConfigPath)) instead of reading
 	// ConfigPath. An empty, non-nil slice is an empty definition. The CLI
 	// passes what the relay wrote on the hub's stdin, after checking its
-	// digest (docs/design/m2-relay.md §5.2).
+	// digest (docs/dev/design/m2-relay/ §5.2).
 	ConfigData []byte
 	// Key is the key that the relay computed for this hub. When not empty it
 	// goes into the label mcp-repo-relay.key of a docker upstream's
@@ -139,7 +139,7 @@ type RunOptions struct {
 	// the idle watch. Clock returns a wall-clock time and a monotonic reading
 	// taken together (§4.3). Only tests set them (§11.1, §11.2).
 	//
-	// (Sections of docs/design/m3-lifecycle.md.) Clock is called from several
+	// (Sections of docs/dev/design/m3-lifecycle/.) Clock is called from several
 	// goroutines, also while the Server holds its lock: it must not block.
 	// Its wall-clock time is used without a monotonic reading. At each value
 	// from IdleTick the watch asks the Server, which reads Clock unless a
@@ -156,7 +156,7 @@ type RunOptions struct {
 	// Run calls it from its own goroutine only, and waits for it. Its error:
 	// §5.6.
 	//
-	// (Sections of docs/design/m3-lifecycle.md.) An error of pending ends Run
+	// (Sections of docs/dev/design/m3-lifecycle/.) An error of pending ends Run
 	// in PhasePrecondition, whether or not ctx has ended, and nothing is
 	// started. An error of running fails the start (upstream.StageRecord):
 	// PhaseUpstream, also when ctx has ended at the same time, or
@@ -175,7 +175,7 @@ type RunOptions struct {
 	// shares. When nil, the Server answers /_relay/stop with 404, as it does
 	// an unknown path.
 	//
-	// (Sections of docs/design/m3-lifecycle.md.) It is called from a
+	// (Sections of docs/dev/design/m3-lifecycle/.) It is called from a
 	// goroutine of the Server, and must not block for long: the 202 is
 	// written after it returns. A hub without Key answers 404 as well.
 	RequestStop func()
@@ -217,7 +217,7 @@ func (e *recordError) Unwrap() error { return e.err }
 
 // Run starts a hub and serves it until ctx is done.
 //
-// In this order (docs/design/m1-hub.md §7) it reads the server definition,
+// In this order (docs/dev/design/m1-hub/ §7) it reads the server definition,
 // checks everything that can be checked without running anything (secret
 // references, executables, the socket path and, for exec, the self-test of
 // the owner check of the upstream's port) and reports all of those problems
@@ -232,7 +232,7 @@ func (e *recordError) Unwrap() error { return e.err }
 // lifecycle.idle_timeout (no /mcp request in flight, and that long since the
 // later of the ready and the latest request, by the wall clock or the
 // monotonic clock), Run closes the socket first, stops the upstream and
-// returns nil (docs/design/m3-lifecycle.md §4); a cancellation, an exit of
+// returns nil (docs/dev/design/m3-lifecycle/ §4); a cancellation, an exit of
 // the upstream or a failed owner check that Run sees when it wakes up wins
 // over the idle end. Every other end is an *Error.
 // For exec, every new connection to the upstream goes through the owner check
@@ -494,7 +494,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 			return hooks.startExec(ctx, spec, o)
 		}
 	}
-	// The record of the upstream (OnUpstream, docs/design/m3-lifecycle.md
+	// The record of the upstream (OnUpstream, docs/dev/design/m3-lifecycle/
 	// §5.2): every call is made here, in Run's goroutine (OnSpawn runs in the
 	// goroutine of the start, which is this one).
 	record := func(r UpstreamRecord) error {
@@ -617,7 +617,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		readyAttrs = append(readyAttrs, "key", p.key)
 	}
 	// The base of the idle watch when no request came
-	// (docs/design/m3-lifecycle.md §4.2).
+	// (docs/dev/design/m3-lifecycle/ §4.2).
 	readyAt := stampOf(clock)
 	log.Info(msgReady, readyAttrs...)
 	if o.OnReady != nil {
@@ -675,7 +675,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		// A dial failed the owner check: the upstream has latched and
 		// started to stop its child. Done closes when the child is gone, but
 		// not if that stop cannot end it; Stop shares the stop and returns
-		// its result in either case (docs/design/m2-owner-check.md §6.2).
+		// its result in either case (docs/dev/design/m2-owner-check/ §6.2).
 		stopErr, stopped = stop(up, output), true
 	}
 	upstreamGone := end == endUpstreamGone || (stopped && isDone(up.Done()))
@@ -692,7 +692,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		phase, cause = PhaseRuntime, up.Err()
 		if errors.Is(cause, upstream.ErrNotVerified) {
 			// A fixed line that the relay looks for in hub.log before it
-			// starts a hub again (docs/design/m2-owner-check.md §6.3, 4):
+			// starts a hub again (docs/dev/design/m2-owner-check/ §6.3, 4):
 			// the level and the text are a contract; no attributes.
 			log.Error(msgStoppedNotVerified)
 		} else {
@@ -712,7 +712,7 @@ func run(ctx context.Context, o RunOptions, hooks runHooks) error {
 		log.Error(msgStoppedNotVerified)
 	case end == endIdle:
 		// Idle, and none of the above when Run woke up
-		// (docs/design/m3-lifecycle.md §4.4, 1).
+		// (docs/dev/design/m3-lifecycle/ §4.4, 1).
 		return stopIdle(log, srv, l, up, serveEnd, idleTimeout, func() error { return stop(up, output) })
 	default:
 		phase, cause = PhaseListen, fmt.Errorf("serving on the socket stopped: %w", serveErr)
@@ -759,7 +759,7 @@ const (
 )
 
 // decideEnd decides the end from what Run saw when it woke up, and from
-// nothing else (docs/design/m3-lifecycle.md §4.4, 1). A cancellation wins,
+// nothing else (docs/dev/design/m3-lifecycle/ §4.4, 1). A cancellation wins,
 // unless Run woke on the failed check; then a failed check, then an exit of
 // the upstream; idle only when Run woke on it and none of those was seen.
 func decideEnd(w wake) endKind {
@@ -803,7 +803,7 @@ func waitServe(log *slog.Logger, serveEnd <-chan error) {
 }
 
 // stopIdle stops a hub whose Server claimIdle found idle, in the order of
-// docs/design/m3-lifecycle.md §4.5 (O-3, I1): the listener first (the Server
+// docs/dev/design/m3-lifecycle/ §4.5 (O-3, I1): the listener first (the Server
 // is already stopping, and nothing is in flight, so there is nothing to
 // drain), the fixed line, the return of Serve, the stop of the upstream
 // (stop), and then the one look at a failed owner check (§4.4, 2).
@@ -898,7 +898,7 @@ func idleInterval(timeout time.Duration) time.Duration {
 //  2. ctx was done when the path was decided (canceled): nil. A failure
 //     during a stop by the caller is not one of the hub. A start that failed
 //     because OnUpstream could not record it is passed with canceled false
-//     (docs/design/m3-lifecycle.md §5.6).
+//     (docs/dev/design/m3-lifecycle/ §5.6).
 //  3. Otherwise the phase of the path with its cause, or nil without one.
 func finish(log *slog.Logger, canceled bool, phase Phase, cause, cleanup error) error {
 	leftCause := errors.Is(cause, upstream.ErrLeftBehind)
@@ -926,7 +926,7 @@ func isRecordStage(err error) bool {
 }
 
 // upstreamDial is the Dial that Run gives the Server: Upstream.Dial, which
-// checks the owner of the port for exec (README §10 D55), with a failed check
+// checks the owner of the port for exec (spec §10 D55), with a failed check
 // wrapped in ErrUpstreamNotVerified (the Server does not import upstream).
 func upstreamDial(up upstream.Upstream) func(ctx context.Context) (net.Conn, error) {
 	return func(ctx context.Context) (net.Conn, error) {
@@ -950,7 +950,7 @@ func stopUpstream(up upstream.Upstream, output interface{ Close() error }, timeo
 	return err
 }
 
-// prepare does steps 1 and 2 of docs/design/m1-hub.md §7: nothing is run.
+// prepare does steps 1 and 2 of docs/dev/design/m1-hub/ §7: nothing is run.
 // It collects every problem and returns them at once: PhaseConfig if any of
 // them is one of the definition, PhasePrecondition otherwise.
 func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
@@ -1007,7 +1007,7 @@ func prepare(o RunOptions, env []string, hooks runHooks) (*plan, error) {
 				preconditions = append(preconditions, fmt.Errorf("upstream.command was not found in PATH or is not an executable file: %w", err))
 			}
 			p.cmdPath = path
-			// The self-test of the owner check (README §10 D57): before the
+			// The self-test of the owner check (spec §10 D57): before the
 			// secrets, so that op is not run (and approved) for a hub that
 			// cannot verify its upstream. prepare runs nothing, which the
 			// self-test needs (see upstream.CheckOwnerSupport).

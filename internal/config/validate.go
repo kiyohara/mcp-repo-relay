@@ -58,7 +58,7 @@ const (
 )
 
 // reservedHeaders cannot be injected: the client or the hub decides them
-// (docs/design/m1-hub.md §3.1, §6.2). Lower case.
+// (docs/dev/design/m1-hub/ §3.1, §6.2). Lower case.
 var reservedHeaders = map[string]bool{
 	"host":              true,
 	"content-length":    true,
@@ -401,7 +401,7 @@ func (v *validator) env(tbl map[string]any) []Pair {
 
 // isDockerCLIEnv reports whether name would also change the docker command:
 // [inject.env] is laid over the environment of `docker run` so that the
-// values can be passed with -e NAME (docs/design/m1-hub.md §5.2).
+// values can be passed with -e NAME (docs/dev/design/m1-hub/ §5.2).
 func isDockerCLIEnv(name string) bool {
 	return name == "PATH" || name == "HOME" || strings.HasPrefix(name, "DOCKER_")
 }

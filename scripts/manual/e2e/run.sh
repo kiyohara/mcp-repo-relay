@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the E2E of the GitHub preset against the E2E repository
-# (docs/design/m4-github-e2e.md §3). Only the user runs it, on the Mac, from
+# (docs/dev/design/m4-github-e2e/ §3). Only the user runs it, on the Mac, from
 # a terminal: it writes to the E2E repository, runs the real 1Password CLI
 # (one approval dialog per hub), and runs real containers.
 #

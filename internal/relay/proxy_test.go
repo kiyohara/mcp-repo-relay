@@ -25,7 +25,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 )
 
-// Tests of the bridge (docs/design/m2-relay.md §6, §7, §10.2, §12.3 "relay
+// Tests of the bridge (docs/dev/design/m2-relay/ §6, §7, §10.2, §12.3 "relay
 // (中継)"). The hub is a hub.Server in the test process in front of an
 // upstream in the test process, or, for the answers that a hub.Server cannot
 // be made to give, a plain HTTP server on the socket ("fake hub"). The relay
@@ -34,7 +34,7 @@ import (
 // by waitLimit for a failure.
 
 // dummyToken stands for a token in the bodies that the relay must not repeat
-// (docs/test-doubles.md §3).
+// (docs/dev/test-doubles/ §3).
 const dummyToken = "github_pat_dummy_q3relay"
 
 // --- The host's side ---------------------------------------------------
@@ -615,7 +615,7 @@ func (c *teeConn) Close() error {
 }
 
 // requireNoToken checks that no part of 8 bytes or more of dummyToken is in
-// s (docs/design/m2-relay.md §12.1).
+// s (docs/dev/design/m2-relay/ §12.1).
 func requireNoToken(t *testing.T, what, s string) {
 	t.Helper()
 	for i := 0; i+8 <= len(dummyToken); i++ {

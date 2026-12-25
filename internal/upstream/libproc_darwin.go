@@ -1,7 +1,7 @@
 package upstream
 
 // libproc of libSystem without cgo, in the trampoline pattern of
-// golang.org/x/sys/unix (docs/design/m2-owner-check.md §3.3.1): the
+// golang.org/x/sys/unix (docs/dev/design/m2-owner-check/ §3.3.1): the
 // trampolines are in libproc_darwin_arm64.s and libproc_darwin_amd64.s, and
 // the call goes through syscall.syscall6, which may be linked to from
 // outside (see the comment on it in syscall_darwin.go of the standard

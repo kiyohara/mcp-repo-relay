@@ -17,7 +17,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// The exit codes of the operation commands (docs/design/m3-lifecycle.md §7.6).
+// The exit codes of the operation commands (docs/dev/design/m3-lifecycle/ §7.6).
 // When there are several targets, the strongest wins: ExitIncomplete over
 // ExitOK.
 const (
@@ -37,7 +37,7 @@ const (
 const errorPrefix = "mcp-repo-relay: "
 
 // gitTimeout bounds git rev-parse --show-toplevel, as in relay mode
-// (internal/cli's gitTimeout; docs/design/m3-lifecycle.md §7.5).
+// (internal/cli's gitTimeout; docs/dev/design/m3-lifecycle/ §7.5).
 const gitTimeout = 10 * time.Second
 
 // Options are what every command gets from the cli.

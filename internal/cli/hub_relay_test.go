@@ -21,7 +21,7 @@ import (
 )
 
 // Tests of the flags that the relay gives the hub subcommand
-// (docs/design/m2-relay.md §3.4, §5.1, §5.2, §12.3 "cli"). The hubs run as
+// (docs/dev/design/m2-relay/ §3.4, §5.1, §5.2, §12.3 "cli"). The hubs run as
 // hub processes (the cli-test-hub role), as in hub_test.go.
 
 // testKey is a key of the form that state.Key gives.

@@ -98,7 +98,7 @@ type Leftover struct {
 // (nil, nil). Anything else that is not a valid record of this Dir is an
 // error, and the file is left as it is.
 //
-// A valid record is one that the rules of docs/design/m3-lifecycle.md §3.1
+// A valid record is one that the rules of docs/dev/design/m3-lifecycle/ §3.1
 // allow (see checkMeta and checkLeftovers), of at most MaxRecordBytes, whose
 // bytes are exactly what this version writes for the decoded value: the
 // value is encoded again, as WriteMeta and CarryOver encode it (indented
@@ -183,7 +183,7 @@ func (d *Dir) WriteMeta(m *Meta) error {
 // nil prev (no record) adds nothing. A prev that is not a valid record of
 // this Dir is an error. So is a leftovers that [Dir.ReadLeftovers] refuses:
 // then nothing is written, and the file is left as it is (the caller sets
-// it aside first, docs/design/m3-lifecycle.md §5.3). Started is compared as
+// it aside first, docs/dev/design/m3-lifecycle/ §5.3). Started is compared as
 // an instant (time.Time.Equal), whatever its location.
 //
 // Dropped stops at math.MaxInt (it saturates): from there on it means "at
@@ -360,7 +360,7 @@ func sameLeftovers(a, b *Leftovers) bool {
 	return a.Version == b.Version && a.Key == b.Key && a.Dropped == b.Dropped && slices.Equal(a.Entries, b.Entries)
 }
 
-// checkMeta checks m against the rules of a record (docs/design/m3-lifecycle.md
+// checkMeta checks m against the rules of a record (docs/dev/design/m3-lifecycle/
 // §3.1) for the directory of key. The errors quote nothing of m.
 func checkMeta(m *Meta, key string) error {
 	switch {

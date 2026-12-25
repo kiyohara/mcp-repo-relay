@@ -1,5 +1,5 @@
 // Package preset holds the templates of the server definitions that init
-// writes: <name>.toml.example for each preset (docs/design/m4-github-e2e.md
+// writes: <name>.toml.example for each preset (docs/dev/design/m4-github-e2e/
 // §2). It only embeds the files, and depends on no other package of this
 // module.
 package preset

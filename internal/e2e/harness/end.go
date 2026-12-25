@@ -11,7 +11,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
-// This file holds the end of a run (docs/design/m4-github-e2e.md §3.4 item
+// This file holds the end of a run (docs/dev/design/m4-github-e2e/ §3.4 item
 // 8, §3.9), without the processes: the one end of the record of a run,
 // whichever way the harness leaves (Ending), what makes the test binary fail
 // (RunExit), and the questions to the user (Prompter). The file with the e2e

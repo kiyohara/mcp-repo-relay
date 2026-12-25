@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a command in the development container (README §14.2).
+# Run a command in the development container (spec §14.2).
 #
 #   scripts/dev.sh go test ./...
 #   scripts/dev.sh golangci-lint run

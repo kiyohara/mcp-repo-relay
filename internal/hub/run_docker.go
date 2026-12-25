@@ -13,7 +13,7 @@ import (
 )
 
 // The parts of Run that only an upstream of kind docker has
-// (docs/design/m1-hub.md §5, §5.2, §7 steps 3 and 4).
+// (docs/dev/design/m1-hub/ §5, §5.2, §7 steps 3 and 4).
 
 const (
 	// containerPrefix starts the name of every container of a hub:
@@ -112,7 +112,7 @@ func withPortHint(err error) error {
 //
 // ${port} in the arguments and in [inject.env] is upstream.port, the port
 // that is published; the hub does not read the arguments, so a --port there
-// has to agree with upstream.port (docs/design/m1-hub.md §5).
+// has to agree with upstream.port (docs/dev/design/m1-hub/ §5).
 func dockerSpec(p *plan, env []string, l lookup) (upstream.DockerSpec, error) {
 	args, err := expandArgs(p.cfg.Upstream.Args, l)
 	if err != nil {

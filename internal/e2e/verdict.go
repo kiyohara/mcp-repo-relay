@@ -1,6 +1,6 @@
 package e2e
 
-// Verdict is the result of a whole run (docs/design/m4-github-e2e.md §3.8).
+// Verdict is the result of a whole run (docs/dev/design/m4-github-e2e/ §3.8).
 // It is decided in one place, judge, which Session.Finish calls.
 type Verdict int
 

@@ -23,7 +23,7 @@ import (
 
 // childCommand prepares the test binary to run as the probe (see TestMain) in
 // dir, with exactly the given environment, and returns it with its log path.
-// The environment is never inherited from the test process (README §14.1).
+// The environment is never inherited from the test process (spec §14.1).
 func childCommand(t *testing.T, dir string, env []string, flags ...string) (*exec.Cmd, string) {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "probe.jsonl")

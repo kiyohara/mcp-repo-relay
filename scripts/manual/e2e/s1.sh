@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The E2E of the attended session S1 in one command (docs/runbooks/s1.md).
+# The E2E of the attended session S1 in one command (docs/dev/runbooks/s1.md).
 # Only the user runs it, on the Mac, from a terminal: it starts
 # scripts/manual/e2e/run.sh, which writes to the E2E repository, runs the real
 # 1Password CLI and runs real containers.

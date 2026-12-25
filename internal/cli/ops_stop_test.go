@@ -16,7 +16,7 @@ import (
 )
 
 // Tests of the operation command stop against hub processes
-// (docs/design/m3-lifecycle.md §7.3, §11.3, §11.5): stop runs as main runs
+// (docs/dev/design/m3-lifecycle/ §7.3, §11.3, §11.5): stop runs as main runs
 // it (startOps), and the hub is the hub role, bound to its state directory.
 // The steps of stop one by one, and the hubs that change in between, are
 // tested in internal/ops with hubs of the test.

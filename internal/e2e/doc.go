@@ -1,5 +1,5 @@
 // Package e2e holds the end-to-end test of the GitHub preset
-// (docs/design/m4-github-e2e.md §3).
+// (docs/dev/design/m4-github-e2e/ §3).
 //
 // The files without a build tag, which every ordinary `go test`, `check`, CI
 // run and `scripts/test-darwin.sh` compiles, hold only the rules that keep the
@@ -19,7 +19,7 @@
 // # What it holds against, and what it does not
 //
 // The PAT of the E2E is fine-grained, for the E2E repository only, and can
-// read its contents but not write them (README §10, D103): at worst, a
+// read its contents but not write them (spec §10, D103): at worst, a
 // mistake labels or closes an issue or a pull request of the E2E repository.
 // Within that, the package holds:
 //

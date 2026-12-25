@@ -19,7 +19,7 @@ import (
 // This file holds the small decisions of the harness around the calls: the
 // environment that it gives the relays, what it reads of the version
 // commands, the check of one hub, the checks of the cleanup, and the lock of
-// one run at a time (docs/design/m4-github-e2e.md §3.4, §3.9, §3.10). It
+// one run at a time (docs/dev/design/m4-github-e2e/ §3.4, §3.9, §3.10). It
 // starts nothing: the files with the e2e tag run the commands and pass their
 // output here.
 

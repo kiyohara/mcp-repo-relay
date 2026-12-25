@@ -1,6 +1,6 @@
 # The container that is left after kill -9 of the hub
 
-For the orchestrator (an agent). Item #57 and the first part of #58 of `docs/manual-test.md`, on the real Docker.
+For the orchestrator (an agent). Item #57 and the first part of #58 of `docs/dev/manual-test/`, on the real Docker.
 
 **Needs**: macOS, `git`, Docker running, the github-mcp-server image of the preset, and the image `mcp-repo-relay-dev` for the build (neither is ever pulled). The definition has no `[secrets]` and no `Authorization`, and no message is sent to the server, so there is no token, no `op` and no tool call. The container does have a network.
 

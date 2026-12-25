@@ -21,10 +21,10 @@ import (
 )
 
 // The test binary runs itself again in other roles, because tests must not
-// call `go` at run time (README §14.1):
+// call `go` at run time (spec §14.1):
 //
-//   - fake-upstream: the fake upstream (docs/test-doubles.md §2.2).
-//   - fake-docker: the fake docker command (docs/test-doubles.md §6), which
+//   - fake-upstream: the fake upstream (docs/dev/test-doubles/ §2.2).
+//   - fake-docker: the fake docker command (docs/dev/test-doubles/ §6), which
 //     runs the fake upstream as its container.
 //   - hub-test-child: an exec upstream of this package's own, for what the
 //     fake upstream does not do (see testChildMain).
@@ -67,7 +67,7 @@ func TestMain(m *testing.M) {
 // exits 1 when it does not appear in time. -close-after FILE closes the
 // listener and every connection once FILE exists, writes "hub-test-child:
 // closed" on stderr, and lives on until SIGTERM (R3 of
-// docs/design/m2-owner-check.md §8.3: the port is no longer the child's,
+// docs/dev/design/m2-owner-check/ §8.3: the port is no longer the child's,
 // the child is still there). -echo-env NAME prints the
 // value of NAME on stderr, at the start and at the end (see the code for the
 // exact form).

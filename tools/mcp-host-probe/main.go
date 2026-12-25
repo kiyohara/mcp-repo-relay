@@ -1,14 +1,14 @@
 // Command mcp-host-probe is a stdio MCP server that records how an MCP host
 // starts it and what the host sends to it.
 //
-// It exists to answer the open questions of README §10 (D14), §11-2 and M4
+// It exists to answer the open questions of spec §10 (D14), §11-2 and M4
 // before the relay is designed: which message a host sends first
 // ("initialize" or "server/discover"), which protocol version it announces,
 // how it reacts when "server/discover" is answered with a JSON-RPC error, and
 // with which working directory and PATH it starts a project-scoped server.
 //
 // Optional timing flags measure what the M2 relay design leaves to the host
-// checks (docs/design/m2-relay.md §0.8): how long a host waits for the
+// checks (docs/dev/design/m2-relay/ §0.8): how long a host waits for the
 // "initialize" reply (C3, --initialize-delay), how it stops a server and how
 // long it waits after the first step (C7, --linger), and whether it restarts
 // a server that ends on its own while in use (C8, --exit-after,
@@ -21,7 +21,7 @@
 // Like the relay, stdout carries MCP JSON-RPC only in serve mode. Diagnostics
 // go to stderr and the record goes to the file named by --log. The record
 // never holds the value of an environment variable outside a short allowlist;
-// see record.go. Usage is described in docs/host-protocol-probe.md.
+// see record.go. Usage is described in docs/dev/host-protocol-probe/.
 package main
 
 import (
@@ -98,7 +98,7 @@ type process struct {
 	// that only the end of stdin ends it.
 	signals <-chan os.Signal
 	// supplementDirs are the directories the relay and the hub will append to
-	// PATH (README §5.1, D20). They are only used to report where commands
+	// PATH (spec §5.1, D20). They are only used to report where commands
 	// would resolve; the probe never changes PATH and never runs anything.
 	supplementDirs []string
 	now            func() time.Time
@@ -107,7 +107,7 @@ type process struct {
 	after func(time.Duration) <-chan time.Time
 }
 
-// defaultSupplementDirs is the list of README §5.1, in that order.
+// defaultSupplementDirs is the list of spec §5.1, in that order.
 var defaultSupplementDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 
 func main() {

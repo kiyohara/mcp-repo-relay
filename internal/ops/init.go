@@ -58,7 +58,7 @@ var initFolders = []string{".config", "mcp-repo-relay"}
 // of o.Dir. It never overwrites a file, writes nothing else, and starts
 // nothing but git rev-parse --show-toplevel.
 //
-// The way it writes (docs/design/m4-github-e2e.md §2.2): every step that
+// The way it writes (docs/dev/design/m4-github-e2e/ §2.2): every step that
 // creates or looks at a folder is done on an *os.Root of the repo root, so,
 // in a repository that does not move while init runs, nothing is written
 // outside of it. The folders .config and mcp-repo-relay

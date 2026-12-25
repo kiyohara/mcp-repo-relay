@@ -10,7 +10,7 @@ import (
 )
 
 // The labels that a hub puts on its container (internal/hub's serverLabel
-// and keyLabel; README D50), and the form of its name.
+// and keyLabel; spec D50), and the form of its name.
 const (
 	serverLabel     = "mcp-repo-relay.server"
 	keyLabel        = "mcp-repo-relay.key"
@@ -23,7 +23,7 @@ const (
 const dockerPSOutputLimit = 64 << 10
 
 // dockerPSFormat is the --format of docker ps: the name and the two labels,
-// separated by tabs (docs/test-doubles.md §6.2: {{.Label "k"}}, not the
+// separated by tabs (docs/dev/test-doubles/ §6.2: {{.Label "k"}}, not the
 // order of {{.Labels}}).
 var dockerPSFormat = "{{.Names}}\t{{.Label \"" + serverLabel + "\"}}\t{{.Label \"" + keyLabel + "\"}}"
 

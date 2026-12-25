@@ -1,6 +1,6 @@
 // Package fakeupstream is a small MCP server for tests that behaves like
 // github-mcp-server v2.3.0 in HTTP mode, as far as the hub and the relay can
-// tell (docs/investigation/m0-github-mcp-server.md §3).
+// tell (docs/dev/investigation/m0-github-mcp-server.md §3).
 //
 // It can run in two ways:
 //
@@ -14,7 +14,7 @@
 //     process without a hub.
 //
 // Tests must not call `go` at run time and have to pass on a Mac without Go
-// (README §14.1), which is why the separate process is the test binary itself
+// (spec §14.1), which is why the separate process is the test binary itself
 // and not something built on demand.
 //
 // What is mimicked, and measured against the pinned v2.3.0 image on
@@ -54,7 +54,7 @@
 // a classic one ("ghp_" or 40 hexadecimal digits) it looks up the scopes at
 // api.github.com on every authenticated request. Dummy tokens in this
 // repository therefore start with "github_pat_", which triggers no lookup
-// (docs/test-doubles.md).
+// (docs/dev/test-doubles/).
 package fakeupstream
 
 import (

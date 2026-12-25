@@ -12,7 +12,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/config"
 )
 
-// Tests of Run (docs/design/m2-relay.md §3.2). The start and the bridge
+// Tests of Run (docs/dev/design/m2-relay/ §3.2). The start and the bridge
 // have their own tests (start_test.go, proxy_test.go); the flows through a
 // real hub are the cli's (internal/cli, relay_test.go). Like the tests of
 // the start, those with a state directory are not parallel (start_test.go).

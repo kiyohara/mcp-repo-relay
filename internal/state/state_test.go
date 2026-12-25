@@ -147,7 +147,7 @@ func TestValidName(t *testing.T) {
 
 	want := []string{"ps", "stop", "logs", "doctor", "init", "hub", "version", "help", "run", "relay", "status"}
 	if strings.Join(Reserved, ",") != strings.Join(want, ",") {
-		t.Errorf("Reserved = %v, want %v (docs/design/m2-relay.md §3.5)", Reserved, want)
+		t.Errorf("Reserved = %v, want %v (docs/dev/design/m2-relay/ §3.5)", Reserved, want)
 	}
 }
 
@@ -503,7 +503,7 @@ func requireOwnerIsMe(t testing.TB, path string) {
 
 func TestErrorsDoNotQuoteOutsideText(t *testing.T) {
 	// The errors are written to stderr by the relay. They hold no text that
-	// git or another package chose (docs/design/m2-relay.md §3.2): git's
+	// git or another package chose (docs/dev/design/m2-relay/ §3.2): git's
 	// output is not shown at all, and an error of the operating system is
 	// given as a fixed class. The cause stays available to errors.Is.
 	ctx := context.Background()
@@ -547,7 +547,7 @@ func TestErrorsDoNotQuoteOutsideText(t *testing.T) {
 
 func TestResolveRootDotDot(t *testing.T) {
 	// ".." after a symbolic link is the parent of the link's target, as for
-	// realpath(3) (README §6.1), not the directory that holds the link.
+	// realpath(3) (spec §6.1), not the directory that holds the link.
 	base := realTempDir(t)
 	mkdirMode(t, filepath.Join(base, "a"), 0o755)
 	mkdirMode(t, filepath.Join(base, "a", "b"), 0o755)

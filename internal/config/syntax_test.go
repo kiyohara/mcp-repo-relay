@@ -27,7 +27,7 @@ func leakOffset(text, value string, n int) (int, bool) {
 	return 0, false
 }
 
-// syntaxCase is one kind of broken input of docs/design/m1-hub.md §3. The
+// syntaxCase is one kind of broken input of docs/dev/design/m1-hub/ §3. The
 // values are made up: none has the form and length of a real token.
 type syntaxCase struct {
 	name   string
@@ -114,7 +114,7 @@ func (c syntaxCase) input(t *testing.T) []byte {
 
 // A syntax error is reported as one problem with the line number and a fixed
 // text. Nothing of the file, and nothing of the parser's own message, may
-// appear in it (docs/design/m1-hub.md §3).
+// appear in it (docs/dev/design/m1-hub/ §3).
 func TestSyntaxErrorsShowOnlyTheLine(t *testing.T) {
 	for _, c := range syntaxCases {
 		t.Run(c.name, func(t *testing.T) {

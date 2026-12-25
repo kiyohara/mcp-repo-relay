@@ -1,6 +1,6 @@
 # What the design assumes of the real Docker
 
-For the orchestrator (an agent). Items #17 to #28, #32, #33 and #38 of `docs/manual-test.md`.
+For the orchestrator (an agent). Items #17 to #28, #32, #33 and #38 of `docs/dev/manual-test/`.
 
 **Needs**: macOS, Docker running, and these images, which are never pulled: `golang:1.26.11`; for #38 also the github-mcp-server image of the preset and `mcp-repo-relay-dev`. No `op`, no real token. #38 runs the real image only in a container without a network, after a check that nothing gets out of it; when any part of that check cannot be read, the row is `not-run` and the image is not started.
 

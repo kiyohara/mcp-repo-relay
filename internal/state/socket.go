@@ -45,7 +45,7 @@ const (
 // with "/", is not clean, holds more than one line, or does not fit into
 // limit is an error.
 //
-// One exception to "anything wrong is an error" (docs/design/m2-relay.md
+// One exception to "anything wrong is an error" (docs/dev/design/m2-relay/
 // §3.1): when the directory of the recorded path does not exist (Lstat
 // reports ENOENT; a temporary directory cleaned up since the record was
 // written), path is "" and ok is false, as without a record, and there is
@@ -131,7 +131,7 @@ func checkRecordedSocket(p string, limit int) error {
 // ChooseFallbackSocket chooses the socket path for when <Path>/hub.sock is
 // too long: <TMPDIR or /tmp>/mcp-repo-relay-<uid>/<hash>.sock, where <hash>
 // is the first 16 hexadecimal digits of sha256("fallback-socket" + "\x00" +
-// Path) (docs/design/m2-relay.md §4.4). The name depends on the state
+// Path) (docs/dev/design/m2-relay/ §4.4). The name depends on the state
 // directory, not only on the key: two state directories of one key (two
 // XDG_STATE_HOME values, say) under one TMPDIR choose different paths, as
 // their locks and records are different too. TMPDIR is read from env, and
@@ -277,7 +277,7 @@ func fallbackSocketName(path string) string {
 // fallbackSocketBase returns the directory below which the fallback socket
 // directory is made: TMPDIR of env when it is an absolute path, and /tmp
 // otherwise. Like [Home], it is one of the two places that decide where
-// things live (docs/design/m2-relay.md §4.3, §4.4).
+// things live (docs/dev/design/m2-relay/ §4.3, §4.4).
 func fallbackSocketBase(env []string) string {
 	if dir, _ := procenv.Get(env, "TMPDIR"); filepath.IsAbs(dir) {
 		return filepath.Clean(dir)

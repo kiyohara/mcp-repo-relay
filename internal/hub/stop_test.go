@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Tests of POST /_relay/stop (docs/design/m3-lifecycle.md §6.1, §11.2 for
+// Tests of POST /_relay/stop (docs/dev/design/m3-lifecycle/ §6.1, §11.2 for
 // P10). The order of a request and the state of the Server is fixed by
 // setting that state first, or by a RequestStop that holds until the test
 // releases it; no test waits for time to pass.
@@ -281,7 +281,7 @@ func chunk(body string) string {
 
 // TestStopWire: what a sender of the stop request relies on, written here as
 // literals and not with the constants of this package, so that a change of a
-// constant fails a test (docs/design/m3-lifecycle.md §6.1, §14): the path,
+// constant fails a test (docs/dev/design/m3-lifecycle/ §6.1, §14): the path,
 // the header and code of a wrong key, the limit of 1,024 bytes, and the
 // answer of 202.
 func TestStopWire(t *testing.T) {
@@ -341,7 +341,7 @@ func TestStopNotServed(t *testing.T) {
 				}
 			}
 			// The debug lines follow the routing: this hub does not serve
-			// StopPath, so its path is "unknown" (docs/design/m4-github-e2e.md
+			// StopPath, so its path is "unknown" (docs/dev/design/m4-github-e2e/
 			// §0.7, K3). One line for /_relay/other and nine for StopPath;
 			// each is written after its answer.
 			eventually(t, "the ten debug lines with the path unknown", func() bool {

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// dummyToken is the made-up token of the fixtures (docs/test-doubles.md §3).
+// dummyToken is the made-up token of the fixtures (docs/dev/test-doubles/ §3).
 const dummyToken = "github_pat_dummyA1"
 
 // Messages that are built from the expected and the found type.
@@ -24,7 +24,7 @@ const (
 
 // invalidFixtures lists, for every file in testdata/invalid, the problems in
 // the order in which Parse has to report them: by key, then by message, both
-// in byte order. The files cover the rows of docs/design/m1-hub.md §3.1.
+// in byte order. The files cover the rows of docs/dev/design/m1-hub/ §3.1.
 var invalidFixtures = []struct {
 	file string
 	want []Problem
@@ -184,7 +184,7 @@ var invalidFixtures = []struct {
 		{Key: "inject.env.UNKNOWN", Message: msgTmplUnknown},
 	}},
 
-	// A raw token in every kind of value (docs/design/m1-hub.md §4.2, row A).
+	// A raw token in every kind of value (docs/dev/design/m1-hub/ §4.2, row A).
 	{"raw-token.toml", []Problem{
 		{Key: "inject.env.GITHUB_PERSONAL_ACCESS_TOKEN", Message: msgEnvNUL},
 		{Key: "inject.env.PATH", Message: msgEnvDocker},
@@ -353,7 +353,7 @@ func TestErrorTextWithoutProblems(t *testing.T) {
 	}
 }
 
-// Messages follow the rules of docs/design/m1-hub.md §9.2: they start in
+// Messages follow the rules of docs/dev/design/m1-hub/ §9.2: they start in
 // lower case and do not end with a period.
 func TestMessageStyle(t *testing.T) {
 	seen := make(map[string]bool)
@@ -632,7 +632,7 @@ func TestTokenWrittenAsKeyName(t *testing.T) {
 }
 
 // Each reserved header name is refused in any case, and so is every name
-// with a reserved prefix (docs/design/m1-hub.md §3.1).
+// with a reserved prefix (docs/dev/design/m1-hub/ §3.1).
 func TestReservedHeaderNames(t *testing.T) {
 	reserved := []string{
 		"Host", "Content-Length", "Content-Type", "Content-Encoding", "Accept", "Accept-Encoding",
@@ -658,7 +658,7 @@ func TestReservedHeaderNames(t *testing.T) {
 	}
 }
 
-// Which placeholder may be used where (the table of docs/design/m1-hub.md §3.1).
+// Which placeholder may be used where (the table of docs/dev/design/m1-hub/ §3.1).
 func TestPlaceholderPlaces(t *testing.T) {
 	const secrets = "[secrets]\nA = \"env:A\"\n"
 	// keep uses the secret in a place where it is allowed, so that it is

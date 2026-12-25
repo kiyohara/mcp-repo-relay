@@ -1,0 +1,347 @@
+package portpoc
+
+// TEMPORARY PoC (not committed): bind coexistence, cost of the owner check,
+// fd passing and a unix socket upstream.
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+)
+
+var procs = flag.Int("poc.procs", 0, "extra sleeping processes for TestPerf")
+
+func listenCfg(reuse bool) net.ListenConfig {
+	return net.ListenConfig{Control: func(network, address string, c syscall.RawConn) error {
+		if !reuse {
+			return nil
+		}
+		var serr error
+		err := c.Control(func(fd uintptr) { serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, sockoptReusePort, 1) })
+		if err != nil {
+			return err
+		}
+		return serr
+	}}
+}
+
+func freePort(t *testing.T) int {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := l.Addr().(*net.TCPAddr).Port
+	_ = l.Close()
+	return p
+}
+
+func countAccepts(l net.Listener, n *atomic.Int64) {
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			_ = c.Close()
+		}
+	}()
+}
+
+// TestCoexist: can a second listener (same user, Go defaults: SO_REUSEADDR)
+// bind next to a first one, and who gets connections to 127.0.0.1:port?
+func TestCoexist(t *testing.T) {
+	type addr struct{ name, network, host string }
+	addrs := []addr{{"127.0.0.1", "tcp4", "127.0.0.1"}, {"0.0.0.0", "tcp4", "0.0.0.0"}, {"[::]", "tcp", "::"}}
+	for _, mode := range []string{"none", "second", "both"} {
+		for _, a := range addrs {
+			for _, b := range addrs {
+				port := freePort(t)
+				ctx := context.Background()
+				lc1, lc2 := listenCfg(mode == "both"), listenCfg(mode != "none")
+				l1, err := lc1.Listen(ctx, a.network, net.JoinHostPort(a.host, strconv.Itoa(port)))
+				if err != nil {
+					t.Logf("reuseport=%-6s first %-9s: %v", mode, a.name, err)
+					continue
+				}
+				l2, err := lc2.Listen(ctx, b.network, net.JoinHostPort(b.host, strconv.Itoa(port)))
+				if err != nil {
+					t.Logf("reuseport=%-6s first %-9s second %-9s: refused (%v)", mode, a.name, b.name, errnoOf(err))
+					_ = l1.Close()
+					continue
+				}
+				var n1, n2 atomic.Int64
+				countAccepts(l1, &n1)
+				countAccepts(l2, &n2)
+				for i := 0; i < 20; i++ {
+					c, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+					if err == nil {
+						_ = c.Close()
+					}
+				}
+				time.Sleep(100 * time.Millisecond)
+				t.Logf("reuseport=%-6s first %-9s second %-9s: BOTH BOUND; 20 dials to 127.0.0.1 -> first %d, second %d", mode, a.name, b.name, n1.Load(), n2.Load())
+				_ = l1.Close()
+				_ = l2.Close()
+			}
+		}
+	}
+}
+
+func errnoOf(err error) error {
+	var e syscall.Errno
+	for err != nil {
+		if x, ok := err.(syscall.Errno); ok {
+			return x
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			break
+		}
+		err = u.Unwrap()
+	}
+	_ = e
+	return err
+}
+
+// TestPerf times the owner check (full and re-check) on this process's own
+// listener, then again with 1000 more listening sockets in this process.
+func TestPerf(t *testing.T) {
+	var sleepers []*exec.Cmd
+	for i := 0; i < *procs; i++ {
+		c := exec.Command("/bin/sleep", "60")
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		sleepers = append(sleepers, c)
+	}
+	defer func() {
+		for _, c := range sleepers {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+		}
+	}()
+	pgid, _ := syscall.Getpgid(0)
+	measure := func(label string) {
+		// A new target, after any other socket of this process: the search
+		// finds it last.
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		port := l.Addr().(*net.TCPAddr).Port
+		ol, reason, err := findGroupListener(pgid, port)
+		if err != nil || reason != "" {
+			t.Fatalf("own listener not found: %v %q", err, reason)
+		}
+		const nFull, nRe = 200, 2000
+		start := time.Now()
+		for i := 0; i < nFull; i++ {
+			_, _, _ = findGroupListener(pgid, port)
+		}
+		full := time.Since(start) / nFull
+		start = time.Now()
+		for i := 0; i < nRe; i++ {
+			if ok, why := recheck(ol, port); !ok {
+				t.Fatalf("recheck: %s", why)
+			}
+		}
+		re := time.Since(start) / nRe
+		start = time.Now()
+		for i := 0; i < nRe; i++ {
+			c, err := net.Dial("tcp4", l.Addr().String())
+			if err == nil {
+				_ = c.Close()
+			}
+		}
+		dial := time.Since(start) / nRe
+		t.Logf("%s: full check %v, re-check %v, plain dial %v (pid count in /proc or group: %s)", label, full, re, dial, procCount())
+	}
+	measure("baseline")
+	var extra []net.Listener
+	for i := 0; i < 1000; i++ {
+		x, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra = append(extra, x)
+	}
+	measure("with 1000 more listeners")
+	for _, x := range extra {
+		_ = x.Close()
+	}
+}
+
+func procCount() string {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return "n/a"
+	}
+	n := 0
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err == nil {
+			n++
+		}
+	}
+	return strconv.Itoa(n)
+}
+
+// TestFDPassing: the hub listens, hands the fd to the child and keeps its
+// own copy until the child is reaped.
+func TestFDPassing(t *testing.T) {
+	type scene struct {
+		name string
+		args []string
+		r    bool
+	}
+	for _, sc := range []scene{
+		{name: "S (polls from the spawn)", args: nil},
+		{name: "R1", args: []string{"-close-after", "300ms"}, r: true},
+		{name: "R3", args: []string{"-close-after", "300ms", "-linger", "1s"}, r: true},
+	} {
+		var bound, leaked, timeouts, childAnswers, runsN int
+		for i := 0; i < *runs; i++ {
+			runsN++
+			l, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := l.Addr().(*net.TCPAddr).Port
+			f, err := l.(*net.TCPListener).File()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(execPath(t), append([]string{"poc-child", "-fd"}, sc.args...)...)
+			cmd.ExtraFiles = []*os.File{f}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			cmd.Env = []string{}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = f.Close()
+			done := make(chan struct{})
+			go func() { _ = cmd.Wait(); close(done) }()
+			ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+			every := time.Millisecond
+			if sc.r {
+				every = 200 * time.Microsecond
+			}
+			polled := pollBind(ctx, port, every, 203)
+			base := &url.URL{Scheme: "http", Host: l.Addr().String()}
+			// ready
+			for j := 0; j < 30; j++ {
+				resp, err := http.Get(base.String() + "/ready")
+				if err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+					if resp.StatusCode == 200 {
+						break
+					}
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			fwd := newForwarder(base, done, nil, nil)
+			end := time.Now().Add(300 * time.Millisecond)
+			if sc.r {
+				end = time.Now().Add(2 * time.Second)
+			}
+			for time.Now().Before(end) && !isClosed(done) {
+				t0 := time.Now()
+				_, body := fwd.send(300 * time.Millisecond)
+				switch {
+				case body == "child":
+					childAnswers++
+				case time.Since(t0) >= 290*time.Millisecond:
+					timeouts++
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			if !sc.r {
+				_ = cmd.Process.Signal(syscall.SIGTERM)
+			}
+			<-done
+			letGo := time.Now()
+			_ = l.Close() // only now does the hub give the port up
+			cancel()
+			if imp := <-polled; imp != nil {
+				if imp.boundAt.Before(letGo) {
+					bound++
+				}
+				if imp.leaks.Load() > 0 {
+					leaked++
+				}
+				imp.close()
+			}
+		}
+		t.Logf("fd %s: other listener bound before the hub let go %d/%d, leaked %d, child answers %d, requests that hung until the 300ms timeout %d",
+			sc.name, bound, runsN, leaked, childAnswers, timeouts)
+	}
+}
+
+// TestUnixSocket: an upstream on a unix socket in a 0700 directory. The
+// other listener here is the same user (the premise of spec §7).
+func TestUnixSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "pu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "u.sock")
+	var leakedRuns int
+	for i := 0; i < 3; i++ {
+		cmd := exec.Command(execPath(t), "poc-child", "-unix", path, "-close-after", "300ms", "-linger", "1s")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Env = []string{}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		var d net.Dialer
+		dial := func(ctx context.Context) (net.Conn, error) { return d.DialContext(ctx, "unix", path) }
+		fwd := newForwarder(&url.URL{Scheme: "http", Host: "upstream"}, done, nil, dial)
+		time.Sleep(100 * time.Millisecond)
+		_, body := fwd.send(time.Second)
+		t.Logf("unix run %d: first answer %q", i, body)
+		// Same user: re-create the socket once the child has removed it.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		got := make(chan *impostor, 1)
+		go func() {
+			for ctx.Err() == nil {
+				if l, err := net.Listen("unix", path); err == nil {
+					got <- serveImpostor(l, 203)
+					return
+				}
+				time.Sleep(200 * time.Microsecond)
+			}
+			got <- nil
+		}()
+		for !isClosed(done) {
+			_, _ = fwd.send(300 * time.Millisecond)
+			time.Sleep(2 * time.Millisecond)
+		}
+		cancel()
+		if imp := <-got; imp != nil {
+			if imp.leaks.Load() > 0 {
+				leakedRuns++
+			}
+			imp.close()
+		}
+		_ = os.Remove(path)
+	}
+	t.Logf("unix socket, same-user other listener: leaked %d/3", leakedRuns)
+	fmt.Fprint(io.Discard)
+}

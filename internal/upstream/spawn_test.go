@@ -14,7 +14,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakedocker"
 )
 
-// The tests of Options.OnSpawn (docs/design/m3-lifecycle.md §3.3, §11.2).
+// The tests of Options.OnSpawn (docs/dev/design/m3-lifecycle/ §3.3, §11.2).
 // None of them depends on how long anything takes: "before ready" is shown
 // with upstreams that never become ready, and the error of OnSpawn is
 // returned only once the child (or the container) is known to run.

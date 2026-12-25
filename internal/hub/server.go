@@ -26,22 +26,22 @@ import (
 
 // The paths the hub answers. Every other path is 404: the upstream may
 // select tools by URL path, so forwarding arbitrary paths would bypass the
-// injected tool allowlist (README §10 D21). The relay uses the first two
-// (docs/design/m2-relay.md §3.4).
+// injected tool allowlist (spec §10 D21). The relay uses the first two
+// (docs/dev/design/m2-relay/ §3.4).
 const (
 	// MCPPath is forwarded to the upstream.
 	MCPPath = "/mcp"
 	// HealthPath answers GET with [Health].
 	HealthPath = "/_relay/health"
 	// StopPath takes POST with {"key":"<key>"} and makes the hub stop
-	// (docs/design/m3-lifecycle.md §6.1). Only a hub that has
+	// (docs/dev/design/m3-lifecycle/ §6.1). Only a hub that has
 	// RunOptions.RequestStop answers it; any other hub answers 404, as it
 	// does an unknown path.
 	StopPath = "/_relay/stop"
 )
 
 // maxStopBody is the largest body of a POST to [StopPath] that the hub reads
-// (docs/design/m3-lifecycle.md §6.1, §14). It is the limit of what the hub
+// (docs/dev/design/m3-lifecycle/ §6.1, §14). It is the limit of what the hub
 // takes; a sender keeps its own limit on what it reads of the answer.
 const maxStopBody = 1 << 10
 
@@ -51,7 +51,7 @@ const maxStopBody = 1 << 10
 const RelayErrorHeader = "X-Relay-Error"
 
 // Values of [RelayErrorHeader] and of "code" in the error body. The relay
-// reads them (docs/design/m2-relay.md §7.1).
+// reads them (docs/dev/design/m2-relay/ §7.1).
 const (
 	// CodeNotFound: 404, a path other than MCPPath and HealthPath.
 	CodeNotFound = "not_found"
@@ -108,7 +108,7 @@ const (
 	defaultAccept = "application/json, text/event-stream"
 
 	// MaxRequestBody is the largest request body that the hub accepts
-	// (README §10 D51). The hub reads a body whole before it forwards it, so
+	// (spec §10 D51). The hub reads a body whole before it forwards it, so
 	// this bounds what one request can make it hold in memory. It is a guard
 	// against a broken client, not the upstream's limit: a body below it
 	// reaches the upstream, which may refuse it itself.
@@ -160,7 +160,7 @@ var (
 
 // ErrUpstreamNotVerified is wrapped by the error of the Dial that [Run] gives
 // the Server when the owner check of the upstream's port failed
-// (docs/design/m2-owner-check.md §5.1). The Server answers such a dial with
+// (docs/dev/design/m2-owner-check/ §5.1). The Server answers such a dial with
 // 502 upstream_not_verified, and from then on forwards nothing.
 var ErrUpstreamNotVerified = errors.New("the upstream's listener could not be verified")
 
@@ -198,7 +198,7 @@ type ServerOptions struct {
 	// refuse every later /mcp request on entry with the same 502, until
 	// UpstreamDone is closed (then 503 upstream_exited, as before): a request
 	// that would reuse a kept-alive connection does not dial, and the
-	// failed check stops all forwarding (README §10 D55, D56).
+	// failed check stops all forwarding (spec §10 D55, D56).
 	Dial func(ctx context.Context) (net.Conn, error)
 }
 
@@ -216,13 +216,13 @@ type Health struct {
 	// Empty (and left out) for a hub started without one.
 	Key string `json:"key,omitempty"`
 	// Activity is set by the Server of an M3 hub, in every answer; it is
-	// absent from an older one (docs/design/m3-lifecycle.md §3.2). The
+	// absent from an older one (docs/dev/design/m3-lifecycle/ §3.2). The
 	// caller leaves it nil.
 	Activity *HealthActivity `json:"activity,omitempty"`
 }
 
 // HealthActivity is the activity of the /mcp requests in [Health]
-// (docs/design/m3-lifecycle.md §4.2).
+// (docs/dev/design/m3-lifecycle/ §4.2).
 type HealthActivity struct {
 	// LastRequest is the latest of the times when a counted request arrived
 	// or ended (see [Server.Activity]), in RFC 3339 and UTC; "" when no
@@ -250,7 +250,7 @@ type HealthUpstream struct {
 // one reader: when they did, a response that the upstream started before it
 // had read the body could be cut off, a client and an upstream that each
 // write everything before they read could block each other, and the upstream
-// could get a request whose body ends half way (README §10 D51).
+// could get a request whose body ends half way (spec §10 D51).
 //
 // What the Server writes itself (its log, its error responses) contains
 // nothing that the upstream can choose: no error text of net/http, only fixed
@@ -530,7 +530,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 // do not count.
 //
 // The time is the later of the arrival and the end of each counted request,
-// the latest of them all (docs/design/m3-lifecycle.md §4.2): the end of a
+// the latest of them all (docs/dev/design/m3-lifecycle/ §4.2): the end of a
 // long response moves it. It is the wall-clock time, without a monotonic
 // reading. A request leaves the flights and moves the time in one step, so
 // that inFlight 0 comes with the time of its end.
@@ -542,7 +542,7 @@ func (s *Server) Activity() (last time.Time, inFlight int) {
 
 // stamp is a time of the idle watch: a wall-clock time without a monotonic
 // reading, and a monotonic reading, taken together
-// (docs/design/m3-lifecycle.md §4.3). set is false for "no time".
+// (docs/dev/design/m3-lifecycle/ §4.3). set is false for "no time".
 type stamp struct {
 	wall time.Time
 	mono time.Duration
@@ -585,7 +585,7 @@ func later(older, newer stamp) stamp {
 
 // idleSince reports whether timeout has passed from base to now by either
 // clock: the monotonic readings, or the wall-clock times
-// (docs/design/m3-lifecycle.md §4.3, Y3 = (c)).
+// (docs/dev/design/m3-lifecycle/ §4.3, Y3 = (c)).
 func idleSince(base, now stamp, timeout time.Duration) bool {
 	return now.mono-base.mono >= timeout || now.wall.Sub(base.wall) >= timeout
 }
@@ -601,10 +601,10 @@ func (s *Server) touchLocked() {
 // stopping state (as Drain does, without waiting: nothing is in flight) and
 // returns true. The hub is idle when no request is in flight, the Server is
 // not stopping, no dial failed the owner check, no stop was accepted on
-// StopPath (docs/design/m3-lifecycle.md §6.1), and timeout has passed since
+// StopPath (docs/dev/design/m3-lifecycle/ §6.1), and timeout has passed since
 // the later of ready (when Run became ready) and the latest request (the
 // request on the same monotonic reading), by either clock
-// (docs/design/m3-lifecycle.md §4.4). The clock is read here, under the
+// (docs/dev/design/m3-lifecycle/ §4.4). The clock is read here, under the
 // lock, after those checks: a request cannot end between the reading and the
 // decision. A request that comes after a true is refused on entry with 503
 // shutting_down, until unclaimIdle.
@@ -622,7 +622,7 @@ func (s *Server) claimIdle(ready stamp, timeout time.Duration) bool {
 }
 
 // unclaimIdle takes back a claim of claimIdle that lost to another end of Run
-// (docs/design/m3-lifecycle.md §4.4, 1): the stopping state goes, if the
+// (docs/dev/design/m3-lifecycle/ §4.4, 1): the stopping state goes, if the
 // claim alone had set it. After Drain or Shutdown it stays.
 func (s *Server) unclaimIdle() {
 	s.mu.Lock()
@@ -634,7 +634,7 @@ func (s *Server) unclaimIdle() {
 
 // notVerified records that the owner check of the upstream's port failed:
 // from now on /mcp is refused on entry, and the connections kept alive are
-// closed, so that no request reuses one (README §10 D55).
+// closed, so that no request reuses one (spec §10 D55).
 func (s *Server) notVerified() {
 	s.mu.Lock()
 	if !s.failed {
@@ -696,7 +696,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		refuseUnread(rec, r, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "the stop endpoint accepts POST only")
 	case path != MCPPath:
 		// Also StopPath on a hub without RequestStop: the same answer as an
-		// unknown path, as an older hub gives (docs/design/m3-lifecycle.md
+		// unknown path, as an older hub gives (docs/dev/design/m3-lifecycle/
 		// §6.1).
 		refuseUnread(rec, r, http.StatusNotFound, CodeNotFound, "the hub serves "+MCPPath+" and "+HealthPath+" only")
 	case r.Method == http.MethodPost || r.Method == http.MethodGet || r.Method == http.MethodDelete:
@@ -732,7 +732,7 @@ func (s *Server) serveHealth(w http.ResponseWriter) {
 
 // stopEnabled reports whether the Server answers StopPath: only with a
 // requestStop and a key to compare with (a hub without a key was not bound to
-// a state directory; docs/design/m3-lifecycle.md §6.1).
+// a state directory; docs/dev/design/m3-lifecycle/ §6.1).
 func (s *Server) stopEnabled() bool {
 	return s.requestStop != nil && s.opts.Health.Key != ""
 }
@@ -741,7 +741,7 @@ func (s *Server) stopEnabled() bool {
 // does not have the one form it takes.
 const stopBodyForm = `the body must be one JSON object with one string field, "key"`
 
-// serveStop answers a POST to StopPath (docs/design/m3-lifecycle.md §6.1).
+// serveStop answers a POST to StopPath (docs/dev/design/m3-lifecycle/ §6.1).
 // The request is not forwarded, gets no injected header, and is not counted
 // among the requests in flight.
 //
@@ -890,7 +890,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		s.mu.Lock()
-		// The end of the request counts as well (docs/design/m3-lifecycle.md
+		// The end of the request counts as well (docs/dev/design/m3-lifecycle/
 		// §4.2), in the same step as leaving the flights.
 		delete(s.flights, f)
 		s.touchLocked()
@@ -946,7 +946,7 @@ func gotConn(ctx context.Context) bool {
 // returns false if it could not, after it has answered the request itself.
 // Nothing is sent to the upstream before the body is complete.
 //
-// The body is not interpreted (README §15): it is one message of the client
+// The body is not interpreted (spec §15): it is one message of the client
 // (an MCP POST body is one complete JSON-RPC message or batch), and it goes
 // to the upstream as the same bytes.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
@@ -971,7 +971,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) (*http.Request
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	// No GetBody, although the body could now be read again: the
-	// transport is not to send a request with a body a second time (README
+	// transport is not to send a request with a body a second time (spec
 	// §10 D51). (It still may resend one without a body, as before.)
 	r.GetBody = nil
 	return r, true
@@ -1027,8 +1027,8 @@ func refuseTooLarge(w http.ResponseWriter, message string) {
 // Connection: close, for the reason of refuseTooLarge: otherwise the HTTP
 // server would read the rest of the body before it writes the answer, and a
 // client that has stopped sending in the middle of its body would never get
-// it (docs/investigation/m1-hub-entry-refusals.md, case (b);
-// docs/design/m2-relay.md §13.3, B8). A refusal of a request without a body
+// it (docs/dev/investigation/m1-hub-entry-refusals.md, case (b);
+// docs/dev/design/m2-relay/ §13.3, B8). A refusal of a request without a body
 // keeps the connection.
 //
 // The cost: a client that ignores the close and writes its next request on
@@ -1198,10 +1198,10 @@ func (s *Server) hubPath(path string) string {
 
 // logRequest writes one debug line per request: method, path on the hub,
 // status, duration and the X-Relay-Error code. Never header values, the query
-// or the body (README §7). The method and the path are fixed words, never the
+// or the body (spec §7). The method and the path are fixed words, never the
 // sender's bytes: the method is methodWord's (any token is a method that
-// net/http takes; docs/design/m3-lifecycle.md §6.1, §10.2), and the path is
-// the one that handle routed by (hubPath; docs/design/m4-github-e2e.md §0.7,
+// net/http takes; docs/dev/design/m3-lifecycle/ §6.1, §10.2), and the path is
+// the one that handle routed by (hubPath; docs/dev/design/m4-github-e2e/ §0.7,
 // K3).
 func (s *Server) logRequest(r *http.Request, path string, rec *statusRecorder, start time.Time) {
 	if !s.log.Enabled(r.Context(), slog.LevelDebug) {

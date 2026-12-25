@@ -18,7 +18,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// The usage of each operation command (README §8; docs/design/m3-lifecycle.md
+// The usage of each operation command (spec §8; docs/dev/design/m3-lifecycle/
 // §3.5).
 const (
 	psUsage = `Usage:

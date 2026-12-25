@@ -18,7 +18,7 @@ import (
 const (
 	// healthTimeout bounds one health request, and maxHealthBody what is
 	// read of its answer: the limits of the relay (internal/relay's
-	// healthTimeout and maxHealthBody; docs/design/m2-relay.md §5.4), which
+	// healthTimeout and maxHealthBody; docs/dev/design/m2-relay/ §5.4), which
 	// §7.1 asks for.
 	healthTimeout = time.Second
 	maxHealthBody = 4 << 10

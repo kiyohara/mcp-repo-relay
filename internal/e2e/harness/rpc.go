@@ -19,14 +19,14 @@ import (
 
 // This file is the MCP client of the harness: JSON-RPC 2.0 over the stdio of
 // one relay, one message per line (the relay writes only MCP messages to its
-// stdout, README §15). It turns the envelope of an answer into a [Reply]
+// stdout, spec §15). It turns the envelope of an answer into a [Reply]
 // (caller.go) and nothing more: it does not read the text of a result, and
 // it never writes what a server sent to a record, a log or an error. It starts
 // nothing: the files with the e2e tag start the relay and hand its pipes to
 // NewClient.
 //
-// The envelope (MCP, the JSON-RPC 2.0 of README §15 and docs/design/
-// m2-relay.md §6.1, as internal/relay reads it):
+// The envelope (MCP, the JSON-RPC 2.0 of spec §15 and docs/dev/design/
+// m2-relay/ §6.1, as internal/relay reads it):
 //
 //   - a message with a "method" member and no "id" is a notification of the
 //     server: the reader drops it;
@@ -619,7 +619,7 @@ func (e *rpcAnswer) Error() string { return errRPC.Error() }
 func (e *rpcAnswer) Unwrap() error { return errRPC }
 
 // relayErrors are the errors that the relay makes itself: the code and the
-// message of each, by its reason (internal/relay errors.go; README §10, D71).
+// message of each, by its reason (internal/relay errors.go; spec §10, D71).
 // The relay does not export them; TestRelayErrors compares them with its
 // source.
 var relayErrors = map[string]e2e.RPCError{

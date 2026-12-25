@@ -23,7 +23,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// The scenes of the owner check (docs/design/m2-owner-check.md §8.3, §7.4):
+// The scenes of the owner check (docs/dev/design/m2-owner-check/ §8.3, §7.4):
 // StartExec starts owner-test-child (owner_roles_test.go) in a session of its
 // own, as in the product, and requests with the dummy token go through
 // Upstream.Dial. The other side ("impostor") is a listener of the test
@@ -394,7 +394,7 @@ func TestOwnerSceneRuntime(t *testing.T) {
 // closed the impostor right after its row was read got "changed" every time;
 // why the child's row is the one missed, from the order of the rows inside
 // the kernel, has not been checked: see the note in
-// docs/design/m2-owner-check.md §3.2.2.) So impostor.Close closes the
+// docs/dev/design/m2-owner-check/ §3.2.2.) So impostor.Close closes the
 // listener before it returns, and the test is not parallel: a process that a
 // parallel test forks holds a copy of the listener until it calls exec, and
 // the listener stays open until then (see ownGroup).

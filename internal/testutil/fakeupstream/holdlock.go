@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// The -hold-lock DIR flag of the process (docs/design/m3-lifecycle.md §11.1
+// The -hold-lock DIR flag of the process (docs/dev/design/m3-lifecycle/ §11.1
 // and §11.4) lets a test see whether one particular upstream process still
 // runs, and end it, without a signal to its pid:
 //

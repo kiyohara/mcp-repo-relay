@@ -1391,7 +1391,7 @@ func TestDriveUnansweredStopsTheRun(t *testing.T) {
 // hand nor which run comes next.
 func checkGuidance(t *testing.T, term string) {
 	t.Helper()
-	if !strings.Contains(term, "\ne2e: change nothing on GitHub by hand yet, and start no other run: follow docs/manual-test.md §8.6 (never merge)\n") {
+	if !strings.Contains(term, "\ne2e: change nothing on GitHub by hand yet, and start no other run: follow docs/dev/manual-test/ §8.6 (never merge)\n") {
 		t.Errorf("the terminal does not point to the runbook:\n%s", term)
 	}
 	for _, bad := range []string{"close it", "close them", "close each", "then close", "run.sh", "--sweep-only", "--sweep-run", "--settle"} {

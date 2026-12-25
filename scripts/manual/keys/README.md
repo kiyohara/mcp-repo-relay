@@ -1,6 +1,6 @@
 # The key of a server with the real git
 
-For the orchestrator (an agent). Items #47 and #48 of `docs/manual-test.md`.
+For the orchestrator (an agent). Items #47 and #48 of `docs/dev/manual-test/`.
 
 - #47: a relay without `--root` in the root of a repository, a subfolder, a worktree, a submodule, and a link to the root. The key must be the one that the rule of the README gives for the root that `git` tells; the script computes it by itself.
 - #48: the same folder in two spellings that differ only in upper and lower case. Which key each gives is told (`key_of`), and is not a condition. Each relay must get an answer.

@@ -32,7 +32,7 @@ const (
 // ResolveTool returns the absolute path of the executable name (op or
 // docker) in the PATH of env, completed and cleaned the way the relay does
 // it at its entry: procenv.CompletePath with procenv.CompleteDirs, then
-// procenv.CleanPath (docs/design/m4-github-e2e.md §3.2). It runs nothing.
+// procenv.CleanPath (docs/dev/design/m4-github-e2e/ §3.2). It runs nothing.
 // env is the environment that the harness gives the relay (§3.4).
 //
 // It fails when the path, with its symbolic links resolved, is inside

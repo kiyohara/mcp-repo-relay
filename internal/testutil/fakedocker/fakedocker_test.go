@@ -30,7 +30,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// The tests follow the table in docs/design/m1-hub.md §5.3, one group per row.
+// The tests follow the table in docs/dev/design/m1-hub/ §5.3, one group per row.
 //
 // They never run `docker` by name, except in TestResolvesThroughPATH after
 // the PATH was checked: everything else starts the shim by its absolute path
@@ -43,7 +43,7 @@ func TestMain(m *testing.M) {
 }
 
 // Dummy values look like GitHub tokens but are far too short to be real ones
-// (docs/test-doubles.md §3).
+// (docs/dev/test-doubles/ §3).
 const (
 	dummyToken    = "github_pat_dummyA1"
 	dummyAuth     = "Bearer " + dummyToken

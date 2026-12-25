@@ -6,14 +6,14 @@ import (
 )
 
 // Dummy secrets. They look like GitHub tokens, are far too short to be real
-// ones, and start with github_pat_dummy (docs/test-doubles.md §3).
+// ones, and start with github_pat_dummy (docs/dev/test-doubles/ §3).
 const (
 	dummyToken  = "github_pat_dummyB7"
 	dummyToken2 = "github_pat_dummyQ4x"
 )
 
 // leakWindow is the length of the shortest piece of a dummy secret that must
-// not show up anywhere (docs/design/m1-hub.md §4.2).
+// not show up anywhere (docs/dev/design/m1-hub/ §4.2).
 const leakWindow = 8
 
 // leaks reports whether text contains any piece of secret that is leakWindow

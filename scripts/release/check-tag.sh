@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Refuse to release a tag that is not on main, that was moved or deleted on
-# GitHub, or that is already published (docs/design/m5-release.md §1).
+# GitHub, or that is already published (docs/dev/design/m5-release.md §1).
 # release.yml runs this right after the checkout, and again just before
 # GoReleaser, because the tests take minutes.
 #

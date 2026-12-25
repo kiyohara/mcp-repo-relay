@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-build the macOS binary in the development container (README §14.2).
+# Cross-build the macOS binary in the development container (spec §14.2).
 #
 #   scripts/build-darwin.sh        # writes bin/mcp-repo-relay
 #   bin/mcp-repo-relay version     # run it on the Mac

@@ -22,7 +22,7 @@ import (
 )
 
 // The bridge between the host's stdio and the hub's Streamable HTTP
-// (docs/design/m2-relay.md §6, §7).
+// (docs/dev/design/m2-relay/ §6, §7).
 
 const (
 	// notifyTimeout bounds the wait for the response headers of a POST that
@@ -55,7 +55,7 @@ const (
 	hubURL = "http://mcp-repo-relay" + hub.MCPPath
 )
 
-// connectFunc returns the socket of a usable hub (docs/design/m2-relay.md
+// connectFunc returns the socket of a usable hub (docs/dev/design/m2-relay/
 // §5, §8). The bridge calls it once when it begins, with respawn false, and
 // again before it sends a message a second time (§7.5), with respawn true.
 // session tells whether the bridge holds an MCP session (Mcp-Session-Id):

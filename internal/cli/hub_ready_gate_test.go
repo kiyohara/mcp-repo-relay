@@ -19,7 +19,7 @@ import (
 // while the hub holds there, it serves health and /_relay/stop (neither reads
 // the clock), its signal handling runs, and Run has not begun to stop: a
 // signal or a stop request that the test sends then is taken before the
-// Server drains (docs/design/m3-lifecycle.md §3.2, §6.1).
+// Server drains (docs/dev/design/m3-lifecycle/ §3.2, §6.1).
 //
 // The value is a directory of the test, which exists. On the first read the
 // hub writes <dir>/<pid>.entered (renamed into place), and returns from the

@@ -1,4 +1,4 @@
-# Functions of the hand steps in docs/manual-test.md that no script here calls
+# Functions of the hand steps in docs/dev/manual-test/ that no script here calls
 # (the foreground hub, a server definition with another port, one MCP ping, and
 # the counts of section 8). They are kept with their scenes in test/, so that a
 # change of own.zsh, which they build on, is tried on them too. Source own.zsh

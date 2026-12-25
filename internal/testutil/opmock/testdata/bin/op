@@ -1,9 +1,9 @@
 #!/bin/bash
-# Mock of the 1Password CLI (`op`) for automated tests (README §14.3).
+# Mock of the 1Password CLI (`op`) for automated tests (spec §14.3).
 #
 # Tests put the directory of this file at the front of PATH, so the hub runs
 # its real `op` provider code against this script instead of 1Password. Use it
-# through the Go helper in internal/testutil/opmock; docs/test-doubles.md has
+# through the Go helper in internal/testutil/opmock; docs/dev/test-doubles/ has
 # the full description.
 #
 # It must run without Go, in the Linux development container and on macOS with
@@ -57,7 +57,7 @@
 # OP_MOCK_DELAY, OP_MOCK_GATE and OP_MOCK_FAIL affect `op read` only.
 #
 # ASSUMED behaviour of the real CLI. None of this has been compared with a
-# real `op` yet; docs/manual-test.md lists what to check (README §12, M4).
+# real `op` yet; docs/dev/manual-test/ lists what to check (spec §12, M4).
 #   - `op read` prints the value and a newline on stdout and exits 0;
 #     `-n`/`--no-newline` drops the newline.
 #   - Every failure prints one line `[ERROR] YYYY/MM/DD HH:MM:SS <message>` on

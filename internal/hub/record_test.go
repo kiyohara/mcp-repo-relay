@@ -11,7 +11,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 )
 
-// Tests of RunOptions.OnUpstream (docs/design/m3-lifecycle.md §3.2, §5.2,
+// Tests of RunOptions.OnUpstream (docs/dev/design/m3-lifecycle/ §3.2, §5.2,
 // §5.6, §11.3): when Run calls it, with what, and what its errors do. The
 // records themselves (meta.json) are the cli's; here a recorder stands in.
 

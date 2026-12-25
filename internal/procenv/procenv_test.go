@@ -1,13 +1,13 @@
 package procenv_test
 
-// The tests follow the rules in docs/design/m1-hub.md §2.3; each test names
+// The tests follow the rules in docs/dev/design/m1-hub/ §2.3; each test names
 // the rule it covers.
 //
 // Nothing here runs a program. The package under test only resolves names, and
 // the files it finds are dummies under t.TempDir() or the op mock of the
 // repository. No test reads the PATH of the test process: every PATH is built
 // from temporary directories, so a lookup cannot reach a real `op` or
-// `docker` on a developer machine (README §10, D20). The one test that touches
+// `docker` on a developer machine (spec §10, D20). The one test that touches
 // the PATH of the test process sets it to a temporary directory.
 
 import (
@@ -418,7 +418,7 @@ func TestLookPathIgnoresProcessPath(t *testing.T) {
 
 // §2.3, rule 7: with a PATH made only of absolute entries, LookPath agrees
 // with opmock.Resolve. Tests of the hub rely on this: they predict with the op
-// mock's helper where `op` resolves before the hub runs it (README §10, D20).
+// mock's helper where `op` resolves before the hub runs it (spec §10, D20).
 func TestLookPathMatchesOpmockResolve(t *testing.T) {
 	m := opmock.New(t)
 	dir := t.TempDir()

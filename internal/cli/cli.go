@@ -22,7 +22,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// Exit codes (README §8). The hub subcommand has its own codes for the ways a
+// Exit codes (spec §8). The hub subcommand has its own codes for the ways a
 // hub can end; see the Exit* constants in hub.go.
 const (
 	ExitOK    = 0
@@ -64,22 +64,22 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "hub":
 		return runHub(ctx, args[1:], stdin, stderr)
 	case "ps", "stop", "logs", "doctor":
-		// The operation commands (docs/design/m3-lifecycle.md §7): their
+		// The operation commands (docs/dev/design/m3-lifecycle/ §7): their
 		// exit codes are those of internal/ops (§7.6).
 		return runOps(ctx, args, stdout, stderr)
 	case "init":
 		// An operation command too: the exit codes of internal/ops
-		// (docs/design/m4-github-e2e.md §2.1).
+		// (docs/dev/design/m4-github-e2e/ §2.1).
 		return runInit(ctx, args[1:], stdout, stderr)
 	default:
 		// Anything else is a server name for relay mode, which refuses the
 		// reserved names and the names that start with "-"
-		// (docs/design/m2-relay.md §3.5).
+		// (docs/dev/design/m2-relay/ §3.5).
 		return runRelay(ctx, args, stdin, stdout, stderr)
 	}
 }
 
-// initUsage is the usage of init (README §8; docs/design/m4-github-e2e.md
+// initUsage is the usage of init (spec §8; docs/dev/design/m4-github-e2e/
 // §2.1), with the names of the presets.
 func initUsage() string {
 	return `Usage:

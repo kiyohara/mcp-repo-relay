@@ -31,7 +31,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// Tests of the start of the hub (docs/design/m2-relay.md §5, §12.3 "relay
+// Tests of the start of the hub (docs/dev/design/m2-relay/ §5, §12.3 "relay
 // (起動)"). The relay runs in the test process; the hub is the role of
 // hubRoleMain. None of them is parallel: a child forked by a parallel test
 // holds copies of the open lock files until its exec, which would make the
@@ -981,7 +981,7 @@ func returnsWithoutWriter(t *testing.T, fifo string, f func() error) error {
 }
 
 // TestHubLogLinesPrivate: hub.log is read with state.OpenPrivate
-// (docs/design/m3-lifecycle.md §9.2): a link, a log that the group or others
+// (docs/dev/design/m3-lifecycle/ §9.2): a link, a log that the group or others
 // may read, and a FIFO are errors, and nothing of them is copied.
 func TestHubLogLinesPrivate(t *testing.T) {
 	t.Parallel()

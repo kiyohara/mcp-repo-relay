@@ -14,7 +14,7 @@ import (
 	"syscall"
 )
 
-// The owner check on Linux (docs/design/m2-owner-check.md §3.2). It reads the
+// The owner check on Linux (docs/dev/design/m2-owner-check/ §3.2). It reads the
 // TCP tables of the network namespace of this process (/proc/self/net/tcp and
 // tcp6), the stat files of the processes, and the fd links of the processes
 // of the group. It never reads comm, cmdline or environ. On top of the rows,

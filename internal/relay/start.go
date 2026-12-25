@@ -29,7 +29,7 @@ import (
 )
 
 // The start of the hub, or the reuse of a running one
-// (docs/design/m2-relay.md §5).
+// (docs/dev/design/m2-relay/ §5).
 
 const (
 	// pollInterval is the pause between the rounds of the wait (§5.5).
@@ -66,7 +66,7 @@ type starter struct {
 	// connected to any hub yet) and true for a start after it lost a hub
 	// it was connected to. A nil result allows the start. Otherwise the
 	// relay releases the lock, writes no record, leaves the socket alone,
-	// and returns that error (docs/design/m2-relay.md §13.3, Q4): KindLost
+	// and returns that error (docs/dev/design/m2-relay/ §13.3, Q4): KindLost
 	// when the hook decided to refuse, KindPrecondition when it could not
 	// read or write the state that it needs to decide. nil allows every
 	// start.
@@ -138,7 +138,7 @@ type ownHub struct {
 
 // start returns the socket of a usable hub of the key: one that runs
 // already, one that another relay starts, or one that it starts itself
-// (docs/design/m2-relay.md §5.5). respawn tells allowStart which start this
+// (docs/dev/design/m2-relay/ §5.5). respawn tells allowStart which start this
 // is.
 //
 // A failure is an *Error. When ctx is done while it waits, it returns
@@ -427,7 +427,7 @@ func (s *starter) spawn(ctx context.Context, deadline time.Time, lock *state.Loc
 		"--socket", socket,
 		"--lock-fd", strconv.Itoa(lockFD),
 		// The hub binds itself to the state directory and writes its records
-		// there (docs/design/m3-lifecycle.md §5.2).
+		// there (docs/dev/design/m3-lifecycle/ §5.2).
 		"--state-dir", o.Dir.Path,
 	)
 	cmd := exec.Command(command[0], args...)
@@ -484,7 +484,7 @@ func (s *starter) spawn(ctx context.Context, deadline time.Time, lock *state.Loc
 // the hub the environment of this process).
 //
 // The hub computes its key again from its working directory, and refuses to
-// start when it is not --key (docs/design/m3-lifecycle.md §5.2). os.Getwd
+// start when it is not --key (docs/dev/design/m3-lifecycle/ §5.2). os.Getwd
 // returns PWD when that names the working directory, and what the system says
 // otherwise. On a volume that ignores case, one folder has several
 // spellings: with the relay's own PWD, the hub could get another spelling
@@ -888,7 +888,7 @@ func hubLogEnd(path string) (int64, error) {
 
 // hubLogLines returns the lines that copyHubLog copies, from the range of
 // hub.log between offset and end. hub.log is opened with state.OpenPrivate
-// (docs/design/m3-lifecycle.md §9.2): a symbolic link, a FIFO or a file that
+// (docs/dev/design/m3-lifecycle/ §9.2): a symbolic link, a FIFO or a file that
 // is not private is an error.
 func hubLogLines(path string, offset, end int64) ([]string, error) {
 	f, err := state.OpenPrivate(path)
@@ -965,7 +965,7 @@ func seconds(d time.Duration) string {
 }
 
 // errorClass names a cause from another package without its text: a fixed
-// class, or the type name (docs/design/m2-relay.md §3.2).
+// class, or the type name (docs/dev/design/m2-relay/ §3.2).
 func errorClass(err error) string {
 	var errno syscall.Errno
 	switch {

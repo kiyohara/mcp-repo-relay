@@ -15,7 +15,7 @@ import (
 
 // Run relays between the host (o.Stdin, o.Stdout) and the hub of the key
 // until stdin ends, ctx is done, or stdout cannot be written; those ends are
-// nil (docs/design/m2-relay.md §3.2). It starts the hub of the key, or uses
+// nil (docs/dev/design/m2-relay/ §3.2). It starts the hub of the key, or uses
 // the one that runs already (§5), and reads stdin while it waits: it answers
 // server/discover at once and keeps the other lines until the hub is there
 // (§5.5, §6.2).
@@ -81,7 +81,7 @@ func newConnect(s *starter) connectFunc {
 const (
 	// defaultRespawnWindow and defaultMaxRespawns are the limit on respawns
 	// while running when Options leaves it at 0: 3 in 10 minutes, per key
-	// (docs/design/m2-relay.md §8, K1b).
+	// (docs/dev/design/m2-relay/ §8, K1b).
 	defaultRespawnWindow = 10 * time.Minute
 	defaultMaxRespawns   = 3
 	// markReadLimit bounds what is read from the end of hub.log for the mark
@@ -90,7 +90,7 @@ const (
 	// lineStoppedNotVerified is what follows the time in the fixed line of
 	// the hub when it stopped its upstream because the port could not be
 	// verified while it served: the mark of §8 (iii), a contract with the hub
-	// (docs/design/m2-owner-check.md §6.3, 4; internal/hub's
+	// (docs/dev/design/m2-owner-check/ §6.3, 4; internal/hub's
 	// msgStoppedNotVerified as its text handler writes it, without
 	// attributes).
 	lineStoppedNotVerified = `level=ERROR msg="the upstream was stopped because its port could not be verified"`
@@ -99,7 +99,7 @@ const (
 	msgReadyField = `msg="hub is ready"`
 )
 
-// respawnGate is the allowStart of the relay (docs/design/m2-relay.md §8,
+// respawnGate is the allowStart of the relay (docs/dev/design/m2-relay/ §8,
 // §13.3 Q5b). It is asked with the lock held, after the starter found no
 // usable hub; a hub that another relay started in the meantime is used
 // without asking. In order:
@@ -174,12 +174,12 @@ func (g *respawnGate) allow(respawn bool) *Error {
 }
 
 // stoppedNotVerified reports whether the hub.log at path has the mark of
-// docs/design/m2-relay.md §8 (iii). It reads at most markReadLimit bytes from
+// docs/dev/design/m2-relay/ §8 (iii). It reads at most markReadLimit bytes from
 // the end; when that starts within a line, the cut line is dropped. Of what
 // it read, it looks at the part after the last ready line (all of it when
 // there is none): the mark is there when one line of that part is the fixed
 // line (fixedLine). A missing hub.log has no mark. hub.log is opened with
-// state.OpenPrivate (docs/design/m3-lifecycle.md §9.2): a symbolic link, a
+// state.OpenPrivate (docs/dev/design/m3-lifecycle/ §9.2): a symbolic link, a
 // FIFO or a file that is not private is an error, which the gate takes as
 // "cannot tell". Nothing that is read goes anywhere else.
 func stoppedNotVerified(path string) (bool, error) {

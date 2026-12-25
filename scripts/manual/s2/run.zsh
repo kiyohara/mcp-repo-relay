@@ -1,6 +1,6 @@
 #!/bin/zsh -f
 # For the orchestrator (an agent). What the design assumes of the real Docker:
-# #17 to #28, #32, #33 and #38 of docs/manual-test.md. See README.md.
+# #17 to #28, #32, #33 and #38 of docs/dev/manual-test/. See README.md.
 LIB=${0:A:h:h}/lib
 source "$LIB/narrow.zsh" && narrow "${0:A}" "$@" || exit 2
 shift

@@ -11,7 +11,7 @@ import (
 // hubKill9DirEnv turns on the self-kill of the hub role (hubRole calls
 // watchSelfKill): once <dir>/<pid>.kill9 exists, the hub sends SIGKILL to
 // itself, and so ends as on a `kill -9` of its pid (T-kill9 of
-// docs/design/m3-lifecycle.md §11.1). The hub of a relay is the relay's child,
+// docs/dev/design/m3-lifecycle/ §11.1). The hub of a relay is the relay's child,
 // not the test's: with this, the test never sends a signal to a pid that it
 // read from a file or from health. Nothing of the hub's code changes, and the
 // product code never reads this variable.

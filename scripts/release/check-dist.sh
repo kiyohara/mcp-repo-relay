@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check what GoReleaser wrote to dist/ (docs/design/m5-release.md §1).
+# Check what GoReleaser wrote to dist/ (docs/dev/design/m5-release.md §1).
 # release-check.yml runs this after `goreleaser release --snapshot`.
 #
 # Every check compares with a value that is written here or computed from the

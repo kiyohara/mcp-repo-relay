@@ -23,7 +23,7 @@ import (
 )
 
 // Tests of Run with the owner check of the upstream's port
-// (docs/design/m2-owner-check.md §8.3, the rows of the hub): the self-test in
+// (docs/dev/design/m2-owner-check/ §8.3, the rows of the hub): the self-test in
 // prepare, and a check that fails while the hub serves, through the Server's
 // Transport. The upstream is started by the real StartExec, as a child in a
 // session of its own; the checks at ready and on each dial are the real ones.

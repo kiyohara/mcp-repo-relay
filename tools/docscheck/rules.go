@@ -30,17 +30,21 @@ type rule struct {
 
 // rules is the configuration of docscheck.
 //
-// The documents are being reorganized. Later pull requests extend this table:
-// README.ja.md and docs/*.md join the documents for people, noSectionSigns is
-// turned on for them (the last section of README.md still has one "§"), and
-// docs/dev/** gets a rule of its own with only a size limit of about 60 KB.
+// The documents are in two groups: those for people, and those for agents and
+// developers (spec §10 D134).
 var rules = []rule{
 	// Documents for people. They must read well without knowing the internal
 	// numbering, and stay short.
 	{
-		files:             []string{"README.md"},
+		files:             []string{"README.md", "README.ja.md", "docs/*.md"},
 		maxBytes:          20 * 1024,
 		noDecisionNumbers: true,
+		noSectionSigns:    true,
+	},
+	// The specification and the records. One file must fit in one read.
+	{
+		files:    []string{"docs/dev/**"},
+		maxBytes: 60 * 1024,
 	},
 }
 

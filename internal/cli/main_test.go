@@ -26,16 +26,16 @@ import (
 )
 
 // The test binary runs itself again in other roles, because tests must not
-// call `go` at run time (README §14.1):
+// call `go` at run time (spec §14.1):
 //
 //   - hub: the hub that a relay starts. The relay runs [os.Executable(),
 //     "hub", ...] as in production, which is this test binary here, so the
 //     first argument "hub" goes to Run with all the arguments, as main does
-//     (docs/design/m2-relay.md §12.2). It comes first: without it, the hub
+//     (docs/dev/design/m2-relay/ §12.2). It comes first: without it, the hub
 //     would run the tests again, and start relays of its own.
 //   - cli-test-hub: the hub process of the hub tests. It calls Run with the
 //     rest of its arguments, exactly as main does, and exits with its result.
-//     Nothing of the hub subcommand is repeated here (docs/design/m1-hub.md
+//     Nothing of the hub subcommand is repeated here (docs/dev/design/m1-hub/
 //     §6.3).
 //   - cli-test-relay: the relay process (relay mode). It calls Run with the
 //     rest of its arguments and the process's stdin, stdout and stderr, as
@@ -56,7 +56,7 @@ import (
 //     use it; every other role runs with no completeDirs.
 //
 // The hub and cli-test-hub roles go through hubRole, which has the two
-// points of observation of docs/design/m3-lifecycle.md §11.1, each turned on
+// points of observation of docs/dev/design/m3-lifecycle/ §11.1, each turned on
 // by a variable of the hub's environment: hubExitDirEnv (the exit code) and
 // hubClockDirEnv (the clock gate); and a hold for the tests of §11.3
 // (hubHoldDirEnv). A relay passes its environment to the hub
@@ -71,7 +71,7 @@ const (
 )
 
 // The variables of the hub's environment that turn on the points of
-// observation of hubRole (docs/design/m3-lifecycle.md §11.1). Their values
+// observation of hubRole (docs/dev/design/m3-lifecycle/ §11.1). Their values
 // are directories of the test (below its t.TempDir()), which exist.
 const (
 	// hubExitDirEnv: the hub writes <dir>/<pid>.exit, the exit code of the
@@ -245,7 +245,7 @@ func writeRenamed(name string, data []byte) error {
 // directories for completeDirs, separated by ":" (empty: none), args[1] is
 // hubRoleArg or relayRoleArg, and the rest are the arguments of that role.
 // The directories are those of the test (below its t.TempDir()), never the
-// ones of production (docs/design/m3-lifecycle.md §8.3, §11.5).
+// ones of production (docs/dev/design/m3-lifecycle/ §8.3, §11.5).
 func completingRole(args []string) int {
 	if len(args) < 2 {
 		fmt.Fprintln(os.Stderr, completingRoleArg+": need the directories and a role")
@@ -313,7 +313,7 @@ const upstreamNoPath = "no PATH"
 func TestMain(m *testing.M) {
 	// First, in every role: no PATH that a test builds may be completed with
 	// the directories of production, which on a developer's Mac hold the real
-	// op, docker and git (D20; docs/design/m3-lifecycle.md §8.3). Only the
+	// op, docker and git (D20; docs/dev/design/m3-lifecycle/ §8.3). Only the
 	// completing role sets them again, to directories of its test.
 	completeDirs = nil
 	if len(os.Args) > 1 && os.Args[1] == "hub" {
@@ -321,7 +321,7 @@ func TestMain(m *testing.M) {
 	}
 	// fake-upstream: the fake upstream of internal/testutil, an MCP server
 	// for the flow of the completion criterion (TestHubFlow, and the relay
-	// tests). fake-docker: the fake docker command (docs/test-doubles.md §6).
+	// tests). fake-docker: the fake docker command (docs/dev/test-doubles/ §6).
 	fakeupstream.RunIfChild()
 	fakedocker.RunIfChild()
 	if len(os.Args) > 1 {
@@ -341,7 +341,7 @@ func TestMain(m *testing.M) {
 		}
 		// The test binary is run with flags only (-test.*). Anything else is
 		// a role that nothing above took: running the tests in that child
-		// would start more children of the same kind (docs/test-doubles.md,
+		// would start more children of the same kind (docs/dev/test-doubles/,
 		// T8), so it ends here at once.
 		if !strings.HasPrefix(os.Args[1], "-") {
 			fmt.Fprintln(os.Stderr, "cli test binary: the first argument is no known role; the tests are not run")
@@ -382,7 +382,7 @@ func TestMain(m *testing.M) {
 // process id there once it listens, and with -addrfile its address
 // (host:port), before the pid file. With -close-after FILE it closes its
 // listener once FILE exists, writes "cli-test-upstream: closed", and lives on
-// (the port is no longer its own; R3 of docs/design/m2-owner-check.md §8.3).
+// (the port is no longer its own; R3 of docs/dev/design/m2-owner-check/ §8.3).
 // With -stop-file FILE it sends SIGTERM to itself once FILE exists, and so
 // stops as on a SIGTERM of the hub: a test ends an upstream that its hub may
 // have left behind this way, without a signal to a process id

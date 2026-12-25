@@ -10,7 +10,7 @@ import (
 )
 
 // The environment of the test binary with the e2e tag
-// (docs/design/m4-github-e2e.md §3.2, §13). scripts/manual/e2e/run.sh sets
+// (docs/dev/design/m4-github-e2e/ §3.2, §13). scripts/manual/e2e/run.sh sets
 // them on the test binary only (never exported to the user's shell). None of
 // them holds a token or a reference: the reference file is given by its path.
 const (

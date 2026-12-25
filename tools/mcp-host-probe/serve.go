@@ -105,7 +105,7 @@ var selfExitErrorData = json.RawMessage(`{"source":"mcp-host-probe","reason":"hu
 
 // legacyVersions are the protocol versions that use the initialize handshake.
 // By default the probe answers "initialize" the way github-mcp-server v2.3.0
-// does (docs/investigation/m0-github-mcp-server.md §3.5): it echoes one of
+// does (docs/dev/investigation/m0-github-mcp-server.md §3.5): it echoes one of
 // these and answers anything else with the newest of them.
 var legacyVersions = []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 

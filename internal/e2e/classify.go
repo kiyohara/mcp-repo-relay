@@ -6,7 +6,7 @@ import (
 )
 
 // Outcome is the class of the result of one call: one of the six classes of
-// docs/design/m4-github-e2e.md §3.8.
+// docs/dev/design/m4-github-e2e/ §3.8.
 type Outcome int
 
 const (
@@ -171,7 +171,7 @@ type RowResult struct {
 	Outcome Outcome
 	// Reason is why a call was not made, and Failure why the answer of one
 	// that was made is an unexpected failure, or a refusal of GraphQL that no
-	// permission is known to fix (README §10, D102, D104).
+	// permission is known to fix (spec §10, D102, D104).
 	Reason  NotRunReason
 	Failure AnswerFailure
 	Status  int

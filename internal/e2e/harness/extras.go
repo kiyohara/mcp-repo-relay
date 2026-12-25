@@ -9,7 +9,7 @@ import (
 )
 
 // This file holds the order and the guards of the extra stage
-// (docs/design/m4-github-e2e.md §3.7), without the processes: whether it may
+// (docs/dev/design/m4-github-e2e/ §3.7), without the processes: whether it may
 // run at all (ExtrasAllowed), and what keeps each of its checks from running
 // after the first Ctrl-C or after a request without an answer. The file with
 // the e2e tag gives the steps that read the hub, run docker or ask the user
@@ -141,7 +141,7 @@ func (d *Driver) waitIdle(ctx context.Context, w *waiter, h ExtraHooks) (e2e.Ext
 }
 
 // killUpstream is #50 (§3.7): the upstream container is killed (Kill), the
-// hub ends because its upstream did (README §10, D26), then relay A sends
+// hub ends because its upstream did (spec §10, D26), then relay A sends
 // tools/list, and the relay starts the hub again (D64; one more approval, so
 // the request has no deadline). It passes when tools/list is answered and a
 // new hub of the key runs (NewHub).

@@ -32,11 +32,11 @@ var ownerSupport = upstream.CheckOwnerSupport
 
 // readmeLeftUpstream points to where README.md, which users open, tells how to
 // check and remove a container that a hub left (memo §5.4; the details are in
-// README.ja.md §7). doctor never writes the command itself.
+// spec §7). doctor never writes the command itself.
 const readmeLeftUpstream = `to check it and remove it, see the README (section "Security"), on the Docker that the hub used`
 
 // Doctor checks what the hubs of the repo need, and what they may have left,
-// without starting anything (docs/design/m3-lifecycle.md §7.5; U4): one line
+// without starting anything (docs/dev/design/m3-lifecycle/ §7.5; U4): one line
 // per check on o.Stdout, "ok", "warn" or "error" and what was found.
 //
 //  1. git, and docker and op, in the PATH of o.Env (docker is an error only

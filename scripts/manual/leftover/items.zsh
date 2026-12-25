@@ -1,11 +1,11 @@
-# The items of run.zsh: #57 and the first part of #58 of docs/manual-test.md,
+# The items of run.zsh: #57 and the first part of #58 of docs/dev/manual-test/,
 # with a definition that has no token. The hub runs the real
 # github-mcp-server image, which has access to the network; no message is
 # sent to it, so no tool is called. The hub asks only for the ready path,
 # which needs no token.
 
 NAME=leftover
-ABOUT="For the orchestrator (an agent): the container that is left after kill -9 of the hub, and the time of stop, on the real Docker (docs/manual-test.md, #57 and the first part of #58). No token, no op, no tool call."
+ABOUT="For the orchestrator (an agent): the container that is left after kill -9 of the hub, and the time of stop, on the real Docker (docs/dev/manual-test/, #57 and the first part of #58). No token, no op, no tool call."
 ITEMS=(
   "57 after kill -9 of the hub, the container is left, is told by ps, doctor and stop, and can be removed; the next hub recovers"
   "58 the time that stop takes with a container"

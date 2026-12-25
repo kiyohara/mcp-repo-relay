@@ -7,7 +7,7 @@ import (
 	"io"
 )
 
-// The reading of a text/event-stream response (docs/design/m2-relay.md §6.5),
+// The reading of a text/event-stream response (docs/dev/design/m2-relay/ §6.5),
 // as the SSE standard builds events
 // (https://html.spec.whatwg.org/multipage/server-sent-events.html): lines end
 // with \n, \r\n or \r; a line that starts with ":" is a comment; an empty

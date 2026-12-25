@@ -27,7 +27,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// Exit codes of the hub subcommand (README §8, docs/design/m1-hub.md §7).
+// Exit codes of the hub subcommand (spec §8, docs/dev/design/m1-hub/ §7).
 // ExitOK and ExitError keep their meaning: stopped by a signal with the
 // cleanup done, and a wrong command line, configuration or precondition
 // (nothing was started).
@@ -37,7 +37,7 @@ const (
 	ExitStartFailed = 2
 	// ExitUpstreamExited: the upstream was lost while the hub was running:
 	// it exited, or the owner check of its port failed and the hub stopped
-	// it (README §10 D56). The cleanup is done.
+	// it (spec §10 D56). The cleanup is done.
 	ExitUpstreamExited = 3
 	// ExitCleanupFailed: the cleanup of the upstream could not confirm that
 	// nothing is left; a process or a container may still be running. It
@@ -81,7 +81,7 @@ const (
 // foreground until SIGINT, SIGTERM or SIGHUP, and maps its result to an
 // exit code.
 //
-// The flags that the relay adds (docs/design/m2-relay.md §3.4, §5.2) are
+// The flags that the relay adds (docs/dev/design/m2-relay/ §3.4, §5.2) are
 // handled before hub.Run: --lock-fd first (close-on-exec and the check of
 // the lock), then --config-stdin, read from stdin (main passes the process's
 // stdin) and checked
@@ -89,7 +89,7 @@ const (
 // nothing is started. Without them the hub runs as in M1. With --state-dir
 // (only together with --lock-fd, --key and --config-stdin), the hub binds
 // itself to that state directory and writes its records there before and
-// while hub.Run runs (docs/design/m3-lifecycle.md §5.2); without it, it
+// while hub.Run runs (docs/dev/design/m3-lifecycle/ §5.2); without it, it
 // writes no record. A bound hub whose --socket is the socket of that state
 // directory also stops on a POST to /_relay/stop with its key, as on the
 // first signal (§6.1); every other hub answers that path with 404.
@@ -157,7 +157,7 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 		// The value is not repeated.
 		return hubUsageError(stderr, fmt.Sprintf("--key must be lowercase hexadecimal digits, at most %d", maxKeyLen))
 	case stateDirSet && (!lockFDSet || *key == "" || !*configStdin):
-		// docs/design/m3-lifecycle.md §5.2: a hub is bound to a state
+		// docs/dev/design/m3-lifecycle/ §5.2: a hub is bound to a state
 		// directory only through what the relay hands over.
 		return hubUsageError(stderr, "--state-dir is used only with --lock-fd, --key and --config-stdin")
 	}
@@ -172,7 +172,7 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 
 	// The lock first, before anything else runs: once a child (op, docker,
 	// the upstream) inherits the descriptor, the lock outlives the hub
-	// (docs/design/m2-relay.md §5.1).
+	// (docs/dev/design/m2-relay/ §5.1).
 	if lockFDSet {
 		if err := takeLockFD(*lockFD); err != nil {
 			fmt.Fprintln(stderr, errorPrefix+"hub: "+err.Error())
@@ -216,7 +216,7 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 	}
 
 	// The records of a hub that a relay bound to its state directory
-	// (docs/design/m3-lifecycle.md §5.2): the binding first, then the
+	// (docs/dev/design/m3-lifecycle/ §5.2): the binding first, then the
 	// records of the earlier hub and the new meta.json, all before hub.Run.
 	// Any failure ends the hub with ExitError, and nothing is started (§5.6).
 	var (
@@ -278,14 +278,14 @@ func runHub(ctx context.Context, args []string, stdin io.Reader, stderr io.Write
 
 // hubClock and hubIdleTick become RunOptions.Clock and IdleTick. They are nil
 // except in the hub role of the tests of this package, which sets them
-// before Run (docs/design/m3-lifecycle.md §11.1).
+// before Run (docs/dev/design/m3-lifecycle/ §11.1).
 var (
 	hubClock    func() (wall time.Time, mono time.Duration)
 	hubIdleTick <-chan time.Time
 )
 
 // Log messages about the records of the state directory
-// (docs/design/m3-lifecycle.md §5.3, §5.4). Their attributes are fixed
+// (docs/dev/design/m3-lifecycle/ §5.3, §5.4). Their attributes are fixed
 // names and numbers: no path, pid or container name.
 const (
 	// msgEarlierUpstream is the warning when leftovers has entries, or
@@ -299,13 +299,13 @@ const (
 )
 
 // recordVersion is the version of the records that this hub writes
-// (docs/design/m3-lifecycle.md §3.1).
+// (docs/dev/design/m3-lifecycle/ §3.1).
 const recordVersion = 1
 
 // The errors about --state-dir and the records. Each is a fixed text that
 // says which check, or which record and which operation, failed. None wraps
 // the error of internal/state, whose text may name paths read from a record
-// (docs/design/m3-lifecycle.md §10.2): nothing reads that chain, and so
+// (docs/dev/design/m3-lifecycle/ §10.2): nothing reads that chain, and so
 // nothing can print it.
 var (
 	errStateDirForm     = errors.New("--state-dir: not the absolute, clean path of the state directory of --key")
@@ -323,7 +323,7 @@ var (
 )
 
 // bindStateDir checks that the hub may write the records of the state
-// directory stateDir (docs/design/m3-lifecycle.md §5.2): stateDir is the
+// directory stateDir (docs/dev/design/m3-lifecycle/ §5.2): stateDir is the
 // directory of key below its state home (state.Lookup, which creates
 // nothing), the descriptor lockFD is its hub.lock (the same device and
 // inode), that file is a regular file of this user (what ProbeLock accepts),
@@ -377,7 +377,7 @@ func bindStateDir(stateDir, key string, lockFD int, name string, config []byte) 
 
 // ownSocket reports whether socketPath (--socket) is the socket of the state
 // directory dir, as the operation commands find it (state.Dir.BoundSocketPath;
-// docs/design/m3-lifecycle.md §5.2, §6.1): the same string, not normalized.
+// docs/dev/design/m3-lifecycle/ §5.2, §6.1): the same string, not normalized.
 // An error, or no socket found, is a no: the hub then answers /_relay/stop
 // with 404, and the error is not shown (its text may name what a record
 // holds; §10.2).
@@ -406,7 +406,7 @@ type recordDir interface {
 }
 
 // hubRecords writes the records of the hub in its state directory
-// (docs/design/m3-lifecycle.md §5.2). meta is the record of this hub; its
+// (docs/dev/design/m3-lifecycle/ §5.2). meta is the record of this hub; its
 // HubPID and Started never change after start.
 type hubRecords struct {
 	dir  recordDir
@@ -521,12 +521,12 @@ func validKey(key string) bool {
 }
 
 // msgConfigIncomplete is the error when the server definition on stdin does
-// not have the digest of --config-sha256 (docs/design/m2-relay.md §3.4): the
+// not have the digest of --config-sha256 (docs/dev/design/m2-relay/ §3.4): the
 // relay may have died while writing it.
 const msgConfigIncomplete = "the server definition from the relay is incomplete"
 
 // takeLockFD takes over the lock of hub.lock that the relay handed over as
-// descriptor fd (docs/design/m2-relay.md §3.4, §5.1). It sets close-on-exec
+// descriptor fd (docs/dev/design/m2-relay/ §3.4, §5.1). It sets close-on-exec
 // on fd, so that no child of the hub (op, docker, the upstream) inherits it:
 // a child that held it would keep the lock after the hub has died. It then
 // checks with flock(LOCK_EX|LOCK_NB) that this descriptor holds the lock,
@@ -612,7 +612,7 @@ func (w withheldLogWriter) Write(p []byte) (int, error) {
 // hub subcommand is the last thing the process does.
 //
 // requestStop is hub.RunOptions.RequestStop. It shares the one "stopping"
-// state with the signals (docs/design/m3-lifecycle.md §3.2): whichever comes
+// state with the signals (docs/dev/design/m3-lifecycle/ §3.2): whichever comes
 // first cancels ctx, and what comes later does nothing more. A signal after
 // a request is logged as one after a signal; a request after a signal, or
 // after a request, writes nothing (watchStops).

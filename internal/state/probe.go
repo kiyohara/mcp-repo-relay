@@ -38,7 +38,7 @@ const (
 // The lock is taken only for the moment of the try (LOCK_EX|LOCK_NB), and
 // released by closing the file. A relay that comes in that moment sees the
 // lock held, says once that it waits, and goes on at its next try
-// (docs/design/m3-lifecycle.md §3.1); that does no harm. LockFree and
+// (docs/dev/design/m3-lifecycle/ §3.1); that does no harm. LockFree and
 // LockHeld tell only what was true at that moment.
 func (d *Dir) ProbeLock() (LockState, error) {
 	path := d.LockPath()

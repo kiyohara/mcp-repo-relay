@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the pinned GoReleaser in GitHub Actions (docs/design/m5-release.md §1).
+# Install the pinned GoReleaser in GitHub Actions (docs/dev/design/m5-release.md §1).
 #
 # The archive must match the SHA-256 below before anything in it runs.
 # goreleaser-action does not guarantee that: when it cannot download the list

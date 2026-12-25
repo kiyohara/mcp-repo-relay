@@ -18,7 +18,7 @@ type Caller interface {
 //
 // Its strings come from the server (and through it from GitHub). They are
 // read in answers.go and classify.go, and never written to a record, a log
-// or an error of this package (docs/design/m4-github-e2e.md §3.10).
+// or an error of this package (docs/dev/design/m4-github-e2e/ §3.10).
 //
 // The Caller (the adapter of P2b) fills it from the JSON-RPC envelope as it
 // came: RPCError when the envelope has an "error" member, HasResult when it
@@ -46,5 +46,5 @@ type RPCError struct {
 
 // codeInvalidParams is the JSON-RPC code with which github-mcp-server v2.3.0
 // refuses a tool that is not in its list (`-32602 unknown tool "..."`;
-// docs/investigation/m0-github-mcp-server.md §3.3, read by the memo §3.6).
+// docs/dev/investigation/m0-github-mcp-server.md §3.3, read by the memo §3.6).
 const codeInvalidParams = -32602

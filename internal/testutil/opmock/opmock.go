@@ -1,4 +1,4 @@
-// Package opmock sets up the mock of the 1Password CLI for tests (README §14.3).
+// Package opmock sets up the mock of the 1Password CLI for tests (spec §14.3).
 //
 // The mock itself is the bash script testdata/bin/op next to this file. Tests
 // put its directory at the front of PATH, so the code under test runs its real
@@ -16,7 +16,7 @@
 // PATH that the code under test finally uses. On a developer's Mac the real
 // CLI is installed (Homebrew puts it in /opt/homebrew/bin), so a test must
 // make sure that `op` resolves to the mock before anything runs it by name:
-// see [Mock.RequireFirstInPath] and [Resolve] (README §14.1).
+// see [Mock.RequireFirstInPath] and [Resolve] (spec §14.1).
 //
 // The script is used from the repository checkout instead of being embedded
 // and copied: writing an executable and running it right away can fail with
@@ -27,10 +27,10 @@
 //
 // Only fake values belong in the fixtures. A real secret such as the E2E token
 // is never handed to the mock; the E2E tests read it with the real CLI
-// (README §10, D19).
+// (spec §10, D19).
 //
 // The output format and exit codes of the real `op` are assumptions until they
-// are compared with the real CLI (docs/manual-test.md). docs/test-doubles.md
+// are compared with the real CLI (docs/dev/manual-test/). docs/dev/test-doubles/
 // describes the mock and the reasons behind its design.
 package opmock
 

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// What the relay reads of the messages (docs/design/m2-relay.md §6.1): the
+// What the relay reads of the messages (docs/dev/design/m2-relay/ §6.1): the
 // id and the method of the host's messages, the id and whether there is a
 // result, an error or a method in the hub's, and the protocolVersion of the
 // answer to initialize. The relay decodes these and nothing else; it never

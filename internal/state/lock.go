@@ -28,7 +28,7 @@ var errStartFailure = errors.New(`invalid start failure: want "exit <code>" (0 t
 
 // Lock is the flock (LOCK_EX) on hub.lock. While some process holds it, a
 // hub of the key is alive: starting, running or stopping
-// (docs/design/m2-relay.md §5.1). hub.lock is never removed by anyone:
+// (docs/dev/design/m2-relay/ §5.1). hub.lock is never removed by anyone:
 // a relay that opened a new file at the same path could take a lock on it
 // while the hub still holds the lock on the old one.
 type Lock struct{ f *os.File }
@@ -83,7 +83,7 @@ func flockNB(f *os.File) (locked bool, err error) {
 }
 
 // File returns the open lock file, to hand to the hub in
-// exec.Cmd.ExtraFiles (docs/design/m2-relay.md §5.1). The flock belongs to
+// exec.Cmd.ExtraFiles (docs/dev/design/m2-relay/ §5.1). The flock belongs to
 // the open file description, which the hub's descriptor then shares.
 func (l *Lock) File() *os.File { return l.f }
 
@@ -101,7 +101,7 @@ func (l *Lock) Close() error {
 
 // MarkStartFailed writes the record of a failed start to <Path>/start-failed
 // (mode 0600, replaced with a rename). Only a relay that holds the lock
-// calls it (docs/design/m2-relay.md §5.7, §5.8).
+// calls it (docs/dev/design/m2-relay/ §5.7, §5.8).
 //
 // what tells how the hub ended, in one of three forms: "exit <code>", the
 // exit code of the hub in decimal (0 to 255, no leading zeros);
@@ -163,7 +163,7 @@ func (d *Dir) ClearStartFailed() error {
 // A record that cannot be read, or that [Dir.MarkStartFailed] would not have
 // written, is an error, whatever its time; the error does not quote it. The
 // caller treats such an error as "do not start the hub again" and reports
-// it (docs/design/m2-relay.md §5.8).
+// it (docs/dev/design/m2-relay/ §5.8).
 //
 // It assumes that only the current user can write in the state directory
 // ([Open] checks that it is owned by the current user and that the group
