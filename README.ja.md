@@ -10,13 +10,13 @@ Claude Code、Codex、Cursor などの MCP host は、ふつう、セッショ�
 
 ![2 つのリポジトリの構成。リポジトリごとに hub と upstream が 1 つずつあり、セッションごとに relay がある。リポジトリ A の 2 つのセッションは、1 つの hub を共有する](docs/images/overview.svg)
 
-*黒い線は MCP のメッセージ、青い線は token の通り道。*
+*黒い線は MCP のメッセージ、青い線は token の通り道。hub から upstream へは、MCP の要求に token を付けて送る。*
 
 - **relay** は、MCP host がセッションごとに起動するものです。host からは、ふつうの stdio の MCP server に見えます。
 - **hub** は、裏で動き続けるプロセスです。リポジトリと server の定義の組ごとに 1 つあり、最初の relay が起動します。hub は、secret を読み、upstream を起動し、設定したヘッダ（`Authorization` など）を要求のたびに付けます。
-- **upstream** は、本物の MCP server です。Docker のコンテナか、ローカルのコマンドです。MCP を Streamable HTTP で話せる必要があります。stdio でしか話せない server は使えません。
+- **upstream** は、本物の MCP server です。Docker のコンテナか、ローカルのコマンドです。MCP を Streamable HTTP で話せる必要があります。stdio でしか話せない server は使えません。要求への応答とは別に server が送る通知は、host に届きません。
 
-要求がない時間が 30 分（既定）続くと、hub は upstream を止めて終わります。GitHub のプリセットでは、次の要求で新しい hub が起動し、1Password がもう一度承認を求めることがあります。
+処理中の要求がなく、最後の要求が終わってから 30 分（既定）たつと、hub は upstream を止めて終わります。GitHub のプリセットでは、次の要求で新しい hub が起動し、1Password がもう一度承認を求めることがあります。
 
 ## 必要なもの
 
@@ -33,9 +33,9 @@ Homebrew で入れます。
 brew install --cask kiyohara/tap/mcp-repo-relay
 ```
 
-名前は、上のとおり全部書いてください。この cask は Homebrew 自身の tap にはないので、Homebrew が `Homebrew will trust and load this cask.` と表示し、確認を求めます。名前を全部書くと、信頼するのはこの cask だけで、tap の全体ではありません。バイナリには Apple の署名も公証もありません。そのままでは macOS に止められるので、cask が quarantine の属性を外します。
+名前は、上のとおり全部書いてください。この cask は Homebrew 自身の tap にはないので、Homebrew が `Homebrew will trust and load this cask.` と表示し、確認を求めます。名前を全部書くと、信頼するのはこの cask だけで、tap の全体ではありません。バイナリには Apple の署名も公証もありません。そのままでは macOS に止められることがあるので、cask が quarantine の属性を外します。
 
-Mac でソースからビルドすることもできます。Docker が必要で、Go は要りません。
+Mac でソースからビルドすることもできます。Docker（Compose を含む）が必要で、Go は要りません。
 
 ```sh
 git clone https://github.com/kiyohara/mcp-repo-relay.git
@@ -52,6 +52,8 @@ scripts/build-darwin.sh
    ```sh
    mcp-repo-relay init github
    ```
+
+   中身の違う雛形がすでにあると、`init` は書き換えずに止まります。それを使うなら、先に image とコマンドを確かめてください。
 
 2. `.config/mcp-repo-relay/github.toml.example` を、同じフォルダの `github.toml` にコピーします。コピーしたほうで、仮の値を自分の token の参照に書き換えます。token そのものは、決して書かないでください。
 
@@ -100,7 +102,7 @@ args = ["github"]
 startup_timeout_sec = 150
 ```
 
-- Codex が server の起動を待つのは、既定では 10 秒だけです。relay は、Docker の upstream の起動を最大 140 秒待ちます。承認にかかる時間も、これに含まれます。`startup_timeout_sec` をこの表に書くことは、Codex のドキュメントではまだ確かめていません。
+- Codex が server の起動を待つのは、既定では 10 秒だけです。relay は、Docker の upstream の起動を、1 回につき最大 140 秒待ちます。承認にかかる時間も、これに含まれます。`startup_timeout_sec` をこの表に書くことは、Codex のドキュメントではまだ確かめていません。
 - 承認する前に host があきらめても、hub は起動を続けます。起動から 90 秒以内に承認してから、host で server を起動し直してください（Claude Code では `/mcp`）。
 - `XDG_STATE_HOME` を設定していると、host によっては、それが relay に渡らないことがあります（Codex と `cursor-agent` は、一部の変数だけを渡します）。この値が違う host どうしは、hub を共有しません。
 
@@ -108,9 +110,9 @@ startup_timeout_sec = 150
 
 | コマンド | すること |
 |---|---|
-| `mcp-repo-relay <name>` | relay。MCP host が実行する。`<name>` は `.toml` ファイルの名前 |
+| `mcp-repo-relay <name>` | relay。MCP host が実行する。`github.toml` なら、`<name>` は `github` |
 | `mcp-repo-relay ps` | 動いている可能性のある hub と、前の hub が残した可能性のあるものを一覧にする |
-| `mcp-repo-relay stop [<name>]` | このリポジトリの hub を止める。`--all` は、全部のリポジトリの hub を止める |
+| `mcp-repo-relay stop [<name>]` | このリポジトリの hub を止める。`--all` は、全部のリポジトリの hub を止める（`XDG_STATE_HOME` が同じもの） |
 | `mcp-repo-relay logs <name>` | hub 自身のログの行を表示する。`-f` は続きを追い、`--raw` は upstream の出力も加える |
 | `mcp-repo-relay doctor [<name>]` | このリポジトリの server に必要なものを確かめる。server は起動しない |
 | `mcp-repo-relay init <preset>` | プリセットの雛形を書き出す。いまは `github` だけ |
@@ -118,12 +120,12 @@ startup_timeout_sec = 150
 
 ## セキュリティ
 
-- **token は、hub のメモリにだけあります。** hub は、要求のたびに token を upstream に送ります。hub 自身が、ファイル、ログ、コマンドラインに token を書くことはありません。upstream の出力は、secret を伏せて hub のログ（`hub.log`）に書きます。ただし、upstream が形を変えて出力した secret は、見分けられません。
-- **Docker では、port に短いすき間ができます。** コンテナが終わると、hub が気づく少し前に、Docker が Mac の port を手放します（Docker Desktop での実測で 20〜45 ミリ秒）。クラッシュのように、hub が止めたのではない形でコンテナが終わると、その間に同じ Mac の別のプログラムが port を取り、token の付いた要求を受け取ることがあります。別のユーザーのプログラムでも起こりえます。共用の Mac で Docker の upstream を使う前に、このことを考えてください。
+- **1Password の token をヘッダで渡す形（GitHub のプリセットなど）では、token を持ち続けるのは hub だけで、メモリに置きます。** hub は、要求のたびに token を upstream に送ります。hub 自身が、ファイル、ログ、コマンドラインに token を書くことはありません。upstream の出力は、secret を伏せて hub のログ（`hub.log`）に書きます。ただし、形を変えた secret と、8 バイトより短い secret は、伏せられません。`env:` や `[inject.env]` を使うと、ほかの場所にも token があります（[セキュリティのページ](docs/security.md)）。
+- **Docker では、port に短いすき間ができます。** コンテナが終わると、hub が気づく少し前に、Docker が Mac の port を手放します。クラッシュのように、hub が止めたのではない形でコンテナが終わると、その間に同じ Mac の別のプログラムが port を取り、token の付いた要求を受け取ることがあります。別のユーザーのプログラムでも起こりえます。共用の Mac で Docker の upstream を使う前に、このことを考えてください。
 - **エラーの出力に、`op://` の参照が出ることがあります。** `op` が失敗すると、relay のエラー出力と `hub.log` に参照が出ることがあり、vault と item の名前が分かります。secret そのものではありませんが、出力を人に見せる前に確かめてください。
 - **自分のユーザーで動くプログラムは、hub に届きます。** hub を通して MCP server を使えます。
 - **server の定義の変更は、よく見てください。** どの image やコマンドが自分のマシンで動くかを、この定義が決めます。
-- **hub を強制終了（`kill -9`）すると、コンテナが動いたまま残ります。** 確かめるには、その hub が使った Docker（同じ `DOCKER_HOST` か context）で `doctor` を実行します。`doctor` がコンテナの名前を挙げて `it is the recorded container` と言ったら、同じ Docker で `docker rm -f <name>` を実行し、そのコンテナを消します。
+- **hub を強制終了（`kill -9`）すると、コンテナが動いたまま残ります。** 後始末に失敗したときも、残ることがあります。確かめるには、その hub が使った Docker（同じ `DOCKER_HOST` か context）で `doctor` を実行します。`doctor` がコンテナの名前を挙げて `it is the recorded container` と言ったら、同じ Docker で `docker rm -f <name>` を実行し、そのコンテナを消します。
 
 弱点を見つけたら、公開の issue には書かず、非公開で知らせてください。方法は [SECURITY.md](SECURITY.md)（英語）にあります。
 
@@ -145,7 +147,7 @@ startup_timeout_sec = 150
   - サブフォルダや git worktree で host を開くこと
   - Claude Code と Cursor が、server の起動を何秒待つか
   - macOS の別のユーザーが、upstream の port を取ろうとする場合
-  - Dock から起動した host の `PATH` に、Homebrew のフォルダがない場合（relay が補います。確かめたのは自動テストだけです）
+  - Dock から起動した host の `PATH` に、Homebrew のフォルダがない場合（`op` と `docker` を探す先は、relay が補います。確かめたのは自動テストだけです）
 
 ## ほかの文書
 

@@ -16,9 +16,9 @@ mcp-repo-relay logs github
 
 直した後は、MCP host で server を起動し直します。Claude Code では `/mcp` から行えます。
 
-relay のメッセージは、MCP host の側の、MCP server のログに出ます。見方は host によって違います。どの行も `mcp-repo-relay: ` で始まります。
+relay のメッセージは、MCP host の側の、MCP server のログに出ます。見方は host によって違います。relay の行は `mcp-repo-relay: ` で始まります。hub の起動に失敗したときは、hub のログの行（`time=` で始まる）も出ます。
 
-**ログを人に見せる前に:** ログには [`op://` の参照が出ることがあります](security.md#op-が失敗したときの表示)。token の値ではありませんが、vault と item の名前が分かります。
+**ログを人に見せる前に:** hub のログにも MCP host のログにも、[`op://` の参照や、`op` が書いた失敗の理由が出ることがあります](security.md#op-が失敗したときの表示)。参照は token の値ではありませんが、vault と item の名前が分かります。
 
 ### 症状の一覧
 
@@ -51,9 +51,9 @@ relay のメッセージは、MCP host の側の、MCP server のログに出ま
 
 | メッセージ | 意味 |
 |---|---|
-| `starting the hub for "github"; 1Password may ask for approval (waiting up to 140s)` | hub を起動した。承認の画面が、ほかのウィンドウの後ろに隠れていないかを見る |
+| `starting the hub for "github"; 1Password may ask for approval (waiting up to 140s)` | これから hub を起動する。承認の画面が、ほかのウィンドウの後ろに隠れていないかを見る |
 | `waiting for the hub for "github" that another session is starting` | ほかのセッションが起動している。承認は、そちらの分の 1 回だけ |
-| どちらも出ない | 起動の前に止まっている。`doctor` で確かめる |
+| どちらも出ない | 動いている hub につながったか、起動の前に止まったか。つながらないなら、`doctor` で確かめる |
 
 `op` がまだ使えない状態なら、1Password アプリの Settings > Developer で「Integrate with 1Password CLI」を有効にします（[1Password の文書](https://developer.1password.com/docs/cli/app-integration/)）。
 
@@ -64,9 +64,9 @@ mcp-repo-relay: resolving secrets failed: secret "GITHUB_TOKEN": timed out readi
 mcp-repo-relay: resolving secrets failed: secret "GITHUB_TOKEN": reading "op://<VAULT>/<ITEM>/<FIELD>" failed: exit status 1
 ```
 
-1 行目は時間切れです。hub の起動から 90 秒以内に承認が要ります。2 行目は `op` の失敗です。承認を断ったときも、参照が間違っているときも、この形になります。
+1 行目は時間切れです。承認は、hub が token を読み始めてから 90 秒以内に要ります。2 行目は `op` の失敗です。承認を断ったときも、参照が間違っているときも、この形になります。
 
-**すること:** MCP host で server を起動し直し、承認します。2 行目がまた出るなら、設定ファイルの `op://` の参照を確かめます。`op` が書いた理由は、`mcp-repo-relay logs github --raw` で読めます。`reading a secret failed` の行の `detail` を見てください。
+**すること:** MCP host で server を起動し直し、承認します。2 行目がまた出るなら、設定ファイルの `op://` の参照を確かめます。`op` が書いた理由は、MCP host のログか、`mcp-repo-relay logs github --raw` で読めます。`reading a secret failed` の行の `detail` を見てください。
 
 ### `op` か `docker` が見つからない
 
@@ -83,7 +83,7 @@ MCP host が relay に渡す `PATH` に、そのコマンドのフォルダが�
 
 上と同じ `PATH` の問題ですが、relay が起動していないので、relay のメッセージは出ません。relay が `PATH` を補うこともできません。
 
-**すること:** ターミナルで `mcp-repo-relay version` が動くかを確かめます。動くなら、そのターミナルから MCP host を起動してみます。
+**すること:** ターミナルで `mcp-repo-relay version` が動くかを確かめます。動くなら、そのターミナルから MCP host を起動してみます。MCP host の設定の `command` に、絶対パスを書く方法も試せます。
 
 ### image がない、Docker が動いていない
 
@@ -135,9 +135,9 @@ mcp-repo-relay: preconditions are not met: secret "GITHUB_TOKEN": the environmen
 starting the upstream failed: the upstream may listen on another port inside the container than upstream.port, or may need more time to start
 ```
 
-このメッセージは、Docker の server のときに出ます。コンテナは起動しましたが、応答がありませんでした。
+このメッセージは、Docker の server のときに出ます。コンテナは起動しましたが、使えることを、時間内に確かめられませんでした。
 
-**すること:** 設定の `port` が、コンテナの中の port と同じかを確かめます。起動の遅い server なら、`ready_timeout` を延ばします。server が書いた理由は、`mcp-repo-relay logs <名前> --raw` で読めます。
+**すること:** 設定の `port` が、コンテナの中の port と同じかを確かめます。`ready_path` を書いているなら、token なしで 200 を返すパスかを確かめます。最後の確認の結果は、メッセージの `last attempt` の後にあります。起動の遅い server なら、`ready_timeout` を延ばします。server が書いた理由は、`mcp-repo-relay logs <名前> --raw` で読めます。
 
 ## つながるが、おかしい
 
@@ -151,18 +151,18 @@ starting the upstream failed: the upstream may listen on another port inside the
 
 動いている hub は、終わるまで古い版のままです。
 
-**すること:** `mcp-repo-relay stop --all` の後に、MCP host で server を起動し直します。
+**すること:** `mcp-repo-relay stop --all` の後に、MCP host で server を起動し直します。`it was not stopped` と出たら、少し後で、もう一度止めます。
 
 ### セッションごとに承認が出る、hub が別になる
 
 `mcp-repo-relay ps` を見ます。
 
-**同じ server の行が 2 つ以上あるとき。** hub が分かれています。
+**同じ server で、`STATE` が `running` の行が 2 つ以上あるとき。** hub が分かれています。
 
 - `REPO` が違うなら、フォルダが違います。git worktree も、それぞれ別のフォルダとして扱います。そのままで問題ありません。承認は、フォルダごとに要ります。
-- `REPO` が同じで `KEY` が違うなら、途中で設定ファイルを変えています。`stop github` の後に、開いている host の全部で server を起動し直します。
+- `REPO` が同じで `KEY` が違うなら、設定ファイルの中身が違います。途中で変えたか、host ごとに別の `--config` を使っています。途中で変えたなら、`stop github` の後に、開いている host の全部で server を起動し直します。
 
-**行が 1 つのとき。** hub が終わって、起動し直したのかもしれません。使わない時間が 30 分続くと、hub は終わります。この長さは、設定の [`idle_timeout`](configuration.md#時間の設定) で変えられます。
+**`running` の行が 1 つのとき。** hub が終わって、起動し直したのかもしれません。最後の要求が終わってから 30 分たつと、hub は終わります。この長さは、設定の [`idle_timeout`](configuration.md#時間の設定) で変えられます。
 
 **シェルで `XDG_STATE_HOME` を設定しているとき。** Codex と `cursor-agent` には、この変数が届かないことがあります。すると、hub の置き場所が host ごとに分かれます。`ps` が見るのは、いまのターミナルの置き場所だけです。もう一方は、次のコマンドで見られます。
 
@@ -178,7 +178,7 @@ env -u XDG_STATE_HOME mcp-repo-relay ps
 the hub for "github" reached the limit of 3 starts within 10m0s after it ended while running; the relay does not start it again
 ```
 
-hub が短い間に何度も終わっています。承認が出続けないように、10 分に 3 回で止めています。
+hub が短い間に何度も終わっています。承認が出続けないように、relay による起動し直しを、10 分に 3 回で止めています。
 
 **すること:** `mcp-repo-relay logs github` で、終わった理由を見ます。
 
@@ -189,13 +189,13 @@ hub が短い間に何度も終わっています。承認が出続けないよ�
 
 ### upstream のコンテナが残った
 
-hub が `kill -9` などで強制終了されると、[コンテナが残ります](security.md#強制終了の後に残るコンテナ)。`ps` や `doctor` に `may be left` と出ます。自動では消しません。
+hub が `kill -9` などで強制終了されたときや、後始末に失敗したときは、[コンテナが残ることがあります](security.md#強制終了の後に残るコンテナ)。`ps`、`stop`、`doctor` に `may be left` と出ます。自動では消しません。
 
 **すること:**
 
 1. hub が使っていた Docker につながる状態で、`mcp-repo-relay doctor` を実行します。
 2. `it is the recorded container, on the current Docker` と出たら、その行にあるコンテナを `docker rm -f <コンテナの名前>` で消します。この文が出ないコンテナは、消さないでください。
-3. `once what may be left is dealt with` で始まる行があれば、その server を使うセッションを閉じてから、行の終わりにあるファイル（`leftovers`）を消します。知らせが出なくなります。
+3. `may be left` の行の全部を確かめて片づけ、その server を使うセッションも閉じます。その後で、`once what may be left is dealt with` を含む行の終わりにあるファイル（`leftovers`）を消すと、知らせが出なくなります。確かめられないものが 1 つでもあれば、消さないでください。
 
 `exec` の server では、`ps` の行に、残ったプロセスの見分け方が出ます。
 
@@ -222,6 +222,6 @@ token の権限が足りないか、fine-grained の token ではできない操
 
 **貼る前に、次のものを消してください。** issue は、だれでも読めます。
 
-- token。`logs --raw` の出力は、そのまま貼らないでください
+- token。`logs <名前> --raw` の出力は、そのまま貼らないでください
 - `op://` の参照。relay のメッセージと `logs` の出力に出ることがあります
 - ユーザーの名前や、リポジトリの名前が入ったフォルダのパス。`doctor` の出力にもあります
