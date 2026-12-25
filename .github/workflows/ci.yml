@@ -38,6 +38,8 @@ jobs:
       # binaries. Without this, a module that THIRD_PARTY_LICENSES does not
       # name would stop the release only after its tag is pushed.
       - run: scripts/release/check-licenses.sh
+      # Links, anchors and the rules for the documents (docs/docscheck.md).
+      - run: go run ./tools/docscheck
       - run: go test ./...
       # The race detector needs cgo on Linux. cgo is enabled for this step
       # only; the build, vet and plain test steps above stay cgo-free, like
