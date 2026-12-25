@@ -112,7 +112,7 @@ hub は、Mac の中だけで開いた port（`127.0.0.1`）を通して、コ�
 
 hub が強制終了（`kill -9`）されると、upstream が残ることがあります。`[inject.env]` を使っていれば、残った upstream は token も持っています。
 
-mcp-repo-relay は、残ったものを自動では消しません。`mcp-repo-relay doctor` で確かめ、自分で片づけてください。手順は、[README](../README.ja.md#セキュリティ) にあります。
+mcp-repo-relay は、残ったものを自動では消しません。`mcp-repo-relay doctor` で確かめ、自分で片づけてください。手順は、[困ったときのページ](troubleshooting.md#upstream-のコンテナが残った)にあります。
 
 ### token がメモリに残る時間
 

@@ -18,7 +18,7 @@ mcp-repo-relay logs github
 
 relay のメッセージは、MCP host の側の、MCP server のログに出ます。見方は host によって違います。どの行も `mcp-repo-relay: ` で始まります。
 
-**ログを人に見せる前に:** ログには [`op://` の参照が出ることがあります](security.md#op-が失敗したときの表示)。token の値ではありませんが、保管庫と項目の名前が分かります。
+**ログを人に見せる前に:** ログには [`op://` の参照が出ることがあります](security.md#op-が失敗したときの表示)。token の値ではありませんが、vault と item の名前が分かります。
 
 ### 症状の一覧
 
@@ -211,7 +211,9 @@ token の権限が足りないか、fine-grained の token ではできない操
 
 ## それでも分からないとき
 
-[issue](https://github.com/kiyohara/mcp-repo-relay/issues) を立ててください。次のことがあると、調べやすくなります。
+弱点（脆弱性）を見つけたときは、公開の issue に書かず、[SECURITY.md](../SECURITY.md)（英語）の方法で、非公開で知らせてください。
+
+それ以外は、[issue](https://github.com/kiyohara/mcp-repo-relay/issues) を立ててください。次のことがあると、調べやすくなります。
 
 - 何をしたら、どうなったか。表示されたメッセージ
 - `mcp-repo-relay version` と `mcp-repo-relay doctor` の出力
