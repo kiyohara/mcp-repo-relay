@@ -1,5 +1,5 @@
 // Package e2e holds the end-to-end test of the GitHub preset
-// (docs/design/m4-github-e2e.md §3).
+// (docs/dev/design/m4-github-e2e/ §3).
 //
 // The files without a build tag, which every ordinary `go test`, `check`, CI
 // run and `scripts/test-darwin.sh` compiles, hold only the rules that keep the

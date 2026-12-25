@@ -62,7 +62,7 @@ func (s *Session) SkipRest(g Group, reason NotRunReason) error {
 	return nil
 }
 
-// Extra is one check of the extra stage (docs/design/m4-github-e2e.md §3.4
+// Extra is one check of the extra stage (docs/dev/design/m4-github-e2e/ §3.4
 // item 8, §11.1).
 type Extra int
 

@@ -2,7 +2,7 @@
 
 M1 の hub は、upstream が終わると自分も終わる（D26。終了コード 3）。M2 では、運転中の持ち主の確認の失敗でも hub は終わる（もう1本の判断点 2 = (a)）。M3 では、idle timeout でも hub は終わる。どちらの後も、host のセッション（relay）は続いている。
 
-**注（2026-12-10。M4 の P5）:** idle での終了は M3 で入った（PR #75。D82、D84、D94）。idle の後の起動し直しも、起動し直しの上限（K1b。仕様の D64）に数える（D94。`docs/design/m3-lifecycle.md` §4.8）。
+**注（2026-12-10。M4 の P5）:** idle での終了は M3 で入った（PR #75。D82、D84、D94）。idle の後の起動し直しも、起動し直しの上限（K1b。仕様の D64）に数える（D94。`docs/dev/design/m3-lifecycle/` §4.8）。
 
 **決定（B2 = K1。2026-12-05）: D26 はそのまま。relay は、要求を送るときに hub がいなければ、もう一度 hub を確かめ、いなければ起動する（起動の手順は §5 と同じ。lock があるので、同じ key の relay のうち1つだけが起動し、ほかはそれを待つ）。** 起動し直しの前に、口 (iii)（前の hub が確認の失敗で止まった印）と上限（K1b）を見る（下）。採らなかった案（K1a、K2、K3）は §14.4。細部:
 
@@ -22,7 +22,7 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 - **数え方:** key ごと。state dir に起動し直しの記録（`respawns`。時刻を1行ずつ。§3.1 の `RespawnsWithin`、`RecordRespawn`）を置き、運転中の起動し直しの前に、lock を持ったまま読む。直近 10 分に 3 回あれば起動し直さない。起動し直すときは時刻を書き足す。最初の起動は数えない（細部は下）。見せた文面の「server ごと」の server は、この key（hub の単位）のこと（§14.2 のオーケストレーターの注）。
 - **承認ダイアログの回数（運転中の分）:** **上限が効く場合**（約 3.3 分より短い間隔で落ちる）は、開いているセッションの数によらず、key ごとに 10 分に 3 回で止まる。**上限が効かない場合**（ユーザーに見せた限定。§14.1）: (1) 約 3.3 分より長い間隔で落ち続ける upstream は止めない（使っている間、落ちるたびに承認。1時間なら最大で約 18 回）。(2) 上限に当たって relay が終わった後に、host が server を自動で起動し直すなら（C8）、そのたびに最初の起動として承認が1回足される（最初の起動は数えないため）。
 - **引き換え:** state dir のファイルが1つ増える（M3 の掃除と `doctor` が知る）。上限に当たると、開いている全部のセッションが、次の要求で失敗して終わる（利用者は host で server を起動し直す。そのときの最初の起動は数えない）。ただし、上限を見るのは、既存の hub を再利用できず、運転中の起動し直しが要る relay だけ。新しい relay は、上限に当たっていても最初の起動ができ、ほかの relay は、その hub がある間は再利用できる（最初の起動は `TestRelayRespawnLimit` の3つ目の relay が見る。再利用は、口の前に使える hub を見つけた場合で、`start.go` の `start` と `underLock`【読んだ】。下の「口の中の順番と戻り値」）。前の版は、この条件を書いていなかった（PR #66 の Codex の照らし合わせで足した（2026-12-07））。
-  - **注（2026-12-10。M4 の P5）:** M3 の運用コマンド（`ps`、`stop`、`logs`、`doctor`）は `respawns` を読まず、知らせない（`internal/ops` に `respawns` を読む所はない）。`respawns` の案内は、relay の stderr の「数え直すには消す」のまま（`docs/design/m3-lifecycle.md` §7.7）。
+  - **注（2026-12-10。M4 の P5）:** M3 の運用コマンド（`ps`、`stop`、`logs`、`doctor`）は `respawns` を読まず、知らせない（`internal/ops` に `respawns` を読む所はない）。`respawns` の案内は、relay の stderr の「数え直すには消す」のまま（`docs/dev/design/m3-lifecycle/` §7.7）。
 
 - 窓の長さと回数は目安。M4 で github-mcp-server の落ち方を見て直す（窓を長くする、回数を減らす、など）。
 - **K1b の記録の細部:**
@@ -99,4 +99,4 @@ M1 の hub は、upstream が終わると自分も終わる（D26。終了コー
 - **D8（§14.2）:** 見に行く間に session が来た場合、その見に行き（`session=false`）が hub を起動し直していれば、記録を書いて起動した後（記録は1行）。D8 の2回目（`session=true`）は、その新しい hub がまだ使えれば、見つけて使う。その hub も止まっていれば、口が KindLost を返し、起動せず、記録を足さない（すでにある1行はそのまま）。口が断るのは、新しい起動が要るときだけ（`TestConnectRespawn/D8`）。
 - **host が新しく起動した relay は数えない:** relay の側で共通なのは、新しいプロセスの最初の起動を数えないこと（上の「上限が効かない場合」の (2)。ユーザーに見せた限定）。§10.4 の例: Cursor（IDE）が、止まった server を 300 秒後に起動し直したこと（手で SIGTERM か SIGKILL を送った回の観測。relay が自分で終わる回は未測定）と、Codex の短い起動（tool の一覧を取るための起動を含む。「119 秒後」の件は、`/mcp` を開いたことによる起動と読んだ。オーケストレーターの読み）。Q5b は、これを止める仕組みを足していない（オーケストレーターが Q5b の前に決めた（2026-12-07））。
 - **state dir の中のファイルが FIFO のとき（PR #64 の Codex のレビューの C2。直さない。オーケストレーターの判断（2026-12-07））:** `hub.log` か `respawns` が書き手のいない FIFO だと、口の読み取りの `open` が待ち続け、relay は key の lock を持ったまま止まる（PR #64 の本文）。同じ形は、`internal/state` の `readSmallFile` を通す読み取り（`start-failed`、`respawns`、`socket-path`）と、`start.go` の `hub.log` の読み取り（`hubLogLines`）にもあるので、口だけを直してもそろわない【読んだ: どれも待たない指定なしの `os.Open`。FIFO で実際に止まるかは、このメモの作業では試していない】。state dir は利用者だけのもの（作るときは 0700。既存のフォルダは §4.3 の条件: 自分の持ち物で、symlink でなく、group と other のビットが 0。`state.Open` が確かめる）。口の中で止まるのは、口が読む `hub.log` か `respawns` が FIFO のときだけ。`start-failed` と `socket-path` は、口の前に読む（`start.go` の `start` は lock の前に `socket-path` を、`underLock` は lock を取った後で口の前に `start-failed` と `socket-path` を読む）ので、これらが書き手のいない FIFO なら、口に着く前に止まりうる（lock の後の読み取りなら、lock を持ったまま）【推論。試していない】。ただし `socket-path` のファイルを読むのは、ふつうの `hub.sock` のパスが長さの上限を超えて、記録を読む場合だけ（収まれば、`state` の `SocketPath` はそのパスをすぐ返し、ファイルを開かない）。M3 のレビューの候補（§16）。
-  - **注（2026-12-10。M4 の P5）:** M3 で直った（PR #76。`docs/design/m3-lifecycle.md` §0.4 の M2-16、§9.2）。state dir の中のファイルを読む所は `state.OpenPrivate` を通り、待たずに開き（`O_NONBLOCK`、`O_NOFOLLOW`）、開いた fd で、通常のファイルで、自分のもので、group と other のビットが 0 であることを確かめる。仕様 §10 の D の番号はない。
+  - **注（2026-12-10。M4 の P5）:** M3 で直った（PR #76。`docs/dev/design/m3-lifecycle/` §0.4 の M2-16、§9.2）。state dir の中のファイルを読む所は `state.OpenPrivate` を通り、待たずに開き（`O_NONBLOCK`、`O_NOFOLLOW`）、開いた fd で、通常のファイルで、自分のもので、group と other のビットが 0 であることを確かめる。仕様 §10 の D の番号はない。

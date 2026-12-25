@@ -1,6 +1,6 @@
 # 6. M3 の idle、残りの知らせ、運用コマンド（`ps`、`doctor`、`stop`、`logs`）
 
-自動テストは、実装の PR で足した部品ごとのテスト（偽の `git`、偽 upstream、偽の `docker`、op のモック）と、完了条件の受け入れのテスト（設計メモ [design/m3-lifecycle.md](design/m3-lifecycle.md) の §11.1。P9、PR #82 で入った。`internal/cli/acceptance_test.go` の `TestAcceptIdle`、`TestAcceptKill9`、`TestAcceptStop`。exec と偽の `docker` の両方）。受け入れのテストは、idle の行、kill -9 の後の WARN の行、`ps` と `doctor` の出力の全体、`stop` の行を確かめた。下の #54 と #55 の期待する行は、その文面と照らしてある。ここは、端末から本物の relay と hub を動かして、idle の後の終了、kill -9 の後の復旧と知らせ、運用コマンドを、目で確かめる手順（同 §11.6）。
+自動テストは、実装の PR で足した部品ごとのテスト（偽の `git`、偽 upstream、偽の `docker`、op のモック）と、完了条件の受け入れのテスト（設計メモ [design/m3-lifecycle/](../design/m3-lifecycle/README.md) の §11.1。P9、PR #82 で入った。`internal/cli/acceptance_test.go` の `TestAcceptIdle`、`TestAcceptKill9`、`TestAcceptStop`。exec と偽の `docker` の両方）。受け入れのテストは、idle の行、kill -9 の後の WARN の行、`ps` と `doctor` の出力の全体、`stop` の行を確かめた。下の #54 と #55 の期待する行は、その文面と照らしてある。ここは、端末から本物の relay と hub を動かして、idle の後の終了、kill -9 の後の復旧と知らせ、運用コマンドを、目で確かめる手順（同 §11.6）。
 
 **手順は、まだ実行していない下書き。** 期待する行と終了コードは、コード（`internal/ops`、`internal/cli`、`internal/hub`）の文と照らして書いた。行う人（ユーザー）が、確かめながら直す。時間（「2 分 30 秒」など）は、見る目安で、期限として保証されたものではない。
 
@@ -11,7 +11,7 @@
 ## 決まり
 
 - **#53〜#56 の実行に、本物の `op`、Docker、MCP host は要らない。** ただし、下の「準備」のビルドには Docker（`dev` コンテナ）が要る。同じ版のビルド済みのバイナリ（`bin/mcp-repo-relay` と `bin/darwin-test/internal/hub.test`）があれば、ビルドは省ける。config に `[secrets]` を書かず、token はダミーの値（`github_pat_dummyMANUAL`）をそのまま書く（§4 と同じ。直接書くのは、このダミーの値に限る）。`op://` がないので、hub も `doctor` も `op` を探さない。docker の server がないので、`doctor` は Docker に問い合わせない。
-- upstream は、`internal/hub` のテスト用バイナリの偽 upstream の役（`fake-upstream`）に `-hold-lock` を付けて使う（[test-doubles.md](test-doubles.md) の §2.2 の「upstream の生死の観測」）。偽 upstream は、`<観測のフォルダ>/<pid>.lock` に排他の lock を持ち、終わるまで放さない。動いているかは、その lock で見て、pid に signal を送らない。lock が空いたことは、ふつうはその upstream が終わったことを示すが、pid がないことや、終わった理由の証明にはならない。止めるときは、そのフォルダに `stop` のファイルを置く（20 ms ごとに見ている。**同じフォルダを使う upstream は、すべて止まる**）。
+- upstream は、`internal/hub` のテスト用バイナリの偽 upstream の役（`fake-upstream`）に `-hold-lock` を付けて使う（[test-doubles/](../test-doubles/README.md) の §2.2 の「upstream の生死の観測」）。偽 upstream は、`<観測のフォルダ>/<pid>.lock` に排他の lock を持ち、終わるまで放さない。動いているかは、その lock で見て、pid に signal を送らない。lock が空いたことは、ふつうはその upstream が終わったことを示すが、pid がないことや、終わった理由の証明にはならない。止めるときは、そのフォルダに `stop` のファイルを置く（20 ms ごとに見ている。**同じフォルダを使う upstream は、すべて止まる**）。
 - **signal を送るのは、#54 の、自分が起動した hub への kill -9 だけ**（下の `notehub` で起動の直後に控え、`killhub` で、送る直前に、控えと2回照らす）。記録か health の pid だけを根拠に、signal を送らない。同じ場面（hub の kill -9 の後の復旧と知らせ）は、自動のテスト（P9。PR #82 で入った `TestAcceptKill9`）が、テストの hub が自分に SIGKILL を送る形で確かめた。ここでの手の kill -9 は、本物の relay と hub で目で見るためのもの。
 - state home は、作業用のフォルダの下に置く（`XDG_STATE_HOME` を、どの端末でも設定する）。ふだんの state home には触れない。
 - 作業用のフォルダを消すのは、下の「後始末」の `cleanup` だけ（作ったフォルダと同じであること、`stop` の成功、`stop` のファイル、観測の lock が全部空いたこと、を確かめた後）。

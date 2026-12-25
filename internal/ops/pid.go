@@ -31,7 +31,7 @@ const (
 )
 
 // lookPID tells whether a process with pid exists, with signal 0
-// (kill(pid, 0)), which delivers nothing (docs/design/m3-lifecycle.md §2.2,
+// (kill(pid, 0)), which delivers nothing (docs/dev/design/m3-lifecycle/ §2.2,
 // §13.2: of the two ways the memo allows, the simpler one, the same on Linux
 // and macOS). A pid out of the range of validPID is never looked at (it is
 // unknown): 0 and negative values would be a process group or every process,

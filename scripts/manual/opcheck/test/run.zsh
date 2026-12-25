@@ -26,7 +26,7 @@ trap 'rm -rf -- "${work:?}"' EXIT
 typeset -i checks=0 failures=0 scenes=0
 
 # Every last line that there is.
-go_line="opcheck: NEXT: go on with command 2 of docs/runbooks/s1.md"
+go_line="opcheck: NEXT: go on with command 2 of docs/dev/runbooks/s1.md"
 stop_line="opcheck: NEXT: stop. Tell the orchestrator this line only"
 lost_line="opcheck: NEXT: stop. The result was not written. Tell the orchestrator this line only"
 left_line="opcheck: NEXT: stop. Temporary files are left. Tell the orchestrator this line only"

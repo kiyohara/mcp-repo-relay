@@ -25,8 +25,8 @@ import (
 // The test binary runs itself again in other roles, because tests must not
 // call `go` at run time (spec §14.1):
 //
-//   - fake-upstream: the fake upstream (docs/test-doubles.md §2.2).
-//   - fake-docker: the fake docker command (docs/test-doubles.md §6), which
+//   - fake-upstream: the fake upstream (docs/dev/test-doubles/ §2.2).
+//   - fake-docker: the fake docker command (docs/dev/test-doubles/ §6), which
 //     the tests of StartDocker run through its shim.
 //   - upstream-test-child: a child of this package's own, for what the fake
 //     upstream does not do (report its environment, redirect, ignore SIGTERM,

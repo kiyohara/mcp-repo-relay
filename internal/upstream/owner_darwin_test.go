@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// Tests of the owner check that only macOS has (docs/design/m2-owner-check.md
+// Tests of the owner check that only macOS has (docs/dev/design/m2-owner-check/
 // §8.2): the buffers of libproc, the offsets of the structs, and the start
 // time in struct proc_bsdinfo.
 

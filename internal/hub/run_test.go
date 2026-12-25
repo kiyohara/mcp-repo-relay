@@ -32,13 +32,13 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// Tests of Run (docs/design/m1-hub.md §7, §8). Run starts real processes: the
+// Tests of Run (docs/dev/design/m1-hub/ §7, §8). Run starts real processes: the
 // op mock (a script) and, as the exec upstream, this test binary in the role
 // of the fake upstream or of hub-test-child (main_test.go). Names of tests
 // that listen on a socket are short: t.TempDir() contains them, and a socket
 // path on macOS has at most 103 bytes.
 
-// Dummy values (docs/test-doubles.md §3).
+// Dummy values (docs/dev/test-doubles/ §3).
 const (
 	runToken    = dummyTokenPrefix + "RUN"    // what op returns
 	envToken    = dummyTokenPrefix + "ENV"    // what an env: reference reads
@@ -61,7 +61,7 @@ const (
 )
 
 // bindAttempts is how often startReady starts Run again when the port it
-// picked for the upstream was taken (docs/design/m1-hub.md §5.1).
+// picked for the upstream was taken (docs/dev/design/m1-hub/ §5.1).
 const bindAttempts = 5
 
 // The server definitions. @EXE@ is replaced with the path of the test binary,
@@ -680,8 +680,8 @@ func callEcho(t testing.TB, session *mcp.ClientSession) fakeupstream.EchoResult 
 
 // TestRunTakenAfterReady: another listener takes the port Run picked and
 // answers the readiness check while the child is alive but not yet
-// listening (docs/design/m1-hub.md §5.1, §8). Before the owner check
-// (spec §10 D53, docs/design/m2-owner-check.md), Run became ready with
+// listening (docs/dev/design/m1-hub/ §5.1, §8). Before the owner check
+// (spec §10 D53, docs/dev/design/m2-owner-check/), Run became ready with
 // that listener as its upstream, and only the child's failed bind after
 // OnReady ended it. Now StartExec does not find the child's listener on the
 // port: Run ends before it is ready, with PhaseUpstream and StageOwner, and

@@ -202,7 +202,7 @@ func containerEnvNames(env Env) []string {
 }
 
 // dockerRunArgs returns the arguments of `docker run` for s, after the
-// program name (docs/design/m1-hub.md §5): attached, removed when it ends,
+// program name (docs/dev/design/m1-hub/ §5): attached, removed when it ends,
 // never pulled, labels and -e names sorted, published on 127.0.0.1 only.
 // Call it on a validated spec.
 func dockerRunArgs(s DockerSpec) []string {
@@ -275,7 +275,7 @@ func CheckDockerImage(ctx context.Context, s DockerSpec) error {
 }
 
 // DockerPS runs `docker ps <args>` for the operation commands (doctor;
-// docs/design/m3-lifecycle.md §5.4, §7.5) and returns its output: the docker
+// docs/dev/design/m3-lifecycle/ §5.4, §7.5) and returns its output: the docker
 // command at dockerPath (absolute; not looked up), with env as its whole
 // environment (nil: empty), in its own process group, for at most
 // DockerCommandTimeout and as long as ctx lasts; then the group gets SIGKILL,
@@ -469,7 +469,7 @@ func (u *dockerUpstream) Done() <-chan struct{} { return u.done }
 // Dial is a plain dial to the published port, limited by ctx and
 // dialTimeout. There is no owner check for docker: the host port is held by
 // the side of Docker, not by the process group of the CLI (spec §10 D53;
-// docs/design/m2-owner-check.md §5.5).
+// docs/dev/design/m2-owner-check/ §5.5).
 func (u *dockerUpstream) Dial(ctx context.Context) (net.Conn, error) {
 	dialer := net.Dialer{Timeout: dialTimeout}
 	return dialer.DialContext(ctx, "tcp4", u.url.Host)
@@ -618,7 +618,7 @@ func (u *dockerUpstream) Stop(ctx context.Context) error {
 // terminate stops the container and confirms that it is gone. running says
 // whether `docker run` was still running when Stop was called.
 //
-// The steps (docs/design/m1-hub.md §2.4, §5): `docker stop -t <seconds>`
+// The steps (docs/dev/design/m1-hub/ §2.4, §5): `docker stop -t <seconds>`
 // unless the caller has run out of time; then, until `docker run` has
 // exited, `docker rm -f` again and again (the container may be created only
 // after a first `rm -f` found nothing); SIGKILL to the CLI if it still does

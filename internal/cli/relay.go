@@ -23,7 +23,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// Exit codes of relay mode (docs/design/m2-relay.md §9.2), besides ExitOK
+// Exit codes of relay mode (docs/dev/design/m2-relay/ §9.2), besides ExitOK
 // (stdin ended, the host closed stdout, or a signal stopped the relay) and
 // ExitError (a wrong command line or name, a precondition, or a hub that
 // ended with exit status 1 before it was ready: relay.KindPrecondition).
@@ -71,7 +71,7 @@ var signalGrace = defaultSignalGrace
 
 // respawnWindow and maxRespawns are relay.Options.RespawnWindow and
 // MaxRespawns, the limit on the starts of the hub after it ended while
-// running (docs/design/m2-relay.md §8, K1b). 0 is the default of the relay
+// running (docs/dev/design/m2-relay/ §8, K1b). 0 is the default of the relay
 // (3 in 10 minutes). Only the relay role of the tests changes them, before
 // Run; production has no way to change them (§12.1).
 var (
@@ -81,7 +81,7 @@ var (
 
 // completeDirs are the directories that relay mode and the hub subcommand
 // add at the end of PATH, in this order, when PATH does not have them yet
-// (spec §5.1, D20; docs/design/m3-lifecycle.md §8). Both build the
+// (spec §5.1, D20; docs/dev/design/m3-lifecycle/ §8). Both build the
 // environment that they use and pass to their children once, at their entry,
 // with procenv.CompletePath; the environment of the process itself is not
 // changed. A host started from the GUI may have a narrow PATH without them.
@@ -107,7 +107,7 @@ func defaultCompleteDirs() []string {
 const msgRelayStandardLogWithheld = errorPrefix + "a library wrote to the standard logger; its text is withheld because it may quote bytes sent by the hub or the upstream\n"
 
 // runRelay is relay mode: mcp-repo-relay <name> [--root <dir>] [--config
-// <file>] (docs/design/m2-relay.md §3.3, §3.5, §4, §9). In this order, it
+// <file>] (docs/dev/design/m2-relay/ §3.3, §3.5, §4, §9). In this order, it
 // catches SIGPIPE, wraps stderr once in a writer with a lock, points the
 // standard logger at a writer that writes one fixed line there, catches
 // SIGINT, SIGTERM and SIGHUP, and then, in a goroutine of its own, reads the

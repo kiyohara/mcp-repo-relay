@@ -17,7 +17,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// The parts of the tests of stop (docs/design/m3-lifecycle.md §7.3, §11.2,
+// The parts of the tests of stop (docs/dev/design/m3-lifecycle/ §7.3, §11.2,
 // §11.3): a clock that moves only when stop pauses, a table of the pids that
 // signal 0 would look at, and a hub of the test on the socket of a state
 // directory. No test of stop runs a process or sends a signal; none decides

@@ -6,7 +6,7 @@
 |---|---|
 | ソースとテスト | `tools/mcp-host-probe/`（Go の `main` package。標準ライブラリだけ） |
 | macOS 向けのビルド | `tools/mcp-host-probe/build-darwin.sh`（`bin/mcp-host-probe` に出力。`bin/` は gitignore 済み） |
-| この手順書 | `docs/host-protocol-probe.md` |
+| この手順書 | `docs/dev/host-protocol-probe/` |
 
 ## 2.1 サブコマンドとフラグ
 

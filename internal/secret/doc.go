@@ -1,5 +1,5 @@
 // Package secret resolves secret references and keeps the resolved values out
-// of logs and error messages (spec §5.3, §7; docs/design/m1-hub.md §4).
+// of logs and error messages (spec §5.3, §7; docs/dev/design/m1-hub/ §4).
 //
 // A reference is either op://<vault>/<item>[/<section>]/<field>, read with the
 // 1Password CLI by [OpProvider], or env:<NAME>, read from a given environment
@@ -17,5 +17,5 @@
 //     produce, such as the output of an upstream process.
 //
 // The package runs `op` only by the absolute path it is given and never looks
-// at the environment of its own process (docs/design/m1-hub.md §2.1).
+// at the environment of its own process (docs/dev/design/m1-hub/ §2.1).
 package secret

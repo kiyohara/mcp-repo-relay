@@ -1,7 +1,7 @@
 # Guards for containers, processes and folders: only what a script made, and
 # can still show that it made, is stopped, killed or removed. Sourced by the
 # scripts under scripts/manual/ (zsh, macOS). The functions come from the hand
-# steps of docs/manual-test.md; test/ runs them against fakes.
+# steps of docs/dev/manual-test/; test/ runs them against fakes.
 #
 # The rules that these functions keep:
 #   - Docker is asked, and changed, only while it is the daemon noted at the

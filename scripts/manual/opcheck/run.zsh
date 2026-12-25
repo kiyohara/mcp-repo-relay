@@ -1,7 +1,7 @@
 #!/bin/zsh -f
 # Compare the real 1Password CLI with what the mock of op assumes
-# (docs/manual-test.md section 1; the mock: internal/testutil/opmock and
-# docs/test-doubles.md section 1.3). Only the user runs it, from a terminal:
+# (docs/dev/manual-test/ section 1; the mock: internal/testutil/opmock and
+# docs/dev/test-doubles/ section 1.3). Only the user runs it, from a terminal:
 # it calls the real op, and 1Password asks for approval.
 #
 #   scripts/manual/opcheck/run.zsh [--ask-ref]
@@ -14,7 +14,7 @@
 # approval first, then the refusal on the first dialog, then the reads that
 # one approval covers.
 #
-#   step       item of docs/manual-test.md section 1            dialog
+#   step       item of docs/dev/manual-test/ section 1          dialog
 #   3          op --version                                     none
 #   10.1 10.2  a malformed reference (two forms)                none
 #   5          the approval is refused                          1, cancel it
@@ -84,7 +84,7 @@ script asks for it. Use a new terminal window (an approval lasts for a while).
 
   --ask-ref   ask for the reference of the check item (it is not shown), when
               the item is not op://Private/mcp-repo-relay-mock-check/token.
-              Its value must be the dummy one of docs/runbooks/s1.md.
+              Its value must be the dummy one of docs/dev/runbooks/s1.md.
               Never give the item of the E2E token
   --help      show this text and end (nothing is run)
 
@@ -98,7 +98,7 @@ say() { print -r -- "$self: $*" }
 last_line() {
   ended=1
   case "$*" in
-    go-on) say "NEXT: go on with command 2 of docs/runbooks/s1.md" ;;
+    go-on) say "NEXT: go on with command 2 of docs/dev/runbooks/s1.md" ;;
     'stop no-result') say "NEXT: stop. The result was not written. Tell the orchestrator this line only" ;;
     'stop files-left') say "NEXT: stop. Temporary files are left. Tell the orchestrator this line only" ;;
     'stop no-result files-left') say "NEXT: stop. The result was not written, and temporary files are left. Tell the orchestrator this line only" ;;

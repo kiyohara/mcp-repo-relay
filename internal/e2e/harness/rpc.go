@@ -25,8 +25,8 @@ import (
 // nothing: the files with the e2e tag start the relay and hand its pipes to
 // NewClient.
 //
-// The envelope (MCP, the JSON-RPC 2.0 of spec §15 and docs/design/
-// m2-relay.md §6.1, as internal/relay reads it):
+// The envelope (MCP, the JSON-RPC 2.0 of spec §15 and docs/dev/design/
+// m2-relay/ §6.1, as internal/relay reads it):
 //
 //   - a message with a "method" member and no "id" is a notification of the
 //     server: the reader drops it;

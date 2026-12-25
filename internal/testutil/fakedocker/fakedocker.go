@@ -1,5 +1,5 @@
 // Package fakedocker is a fake `docker` command for tests of the
-// `kind = "docker"` upstream (docs/design/m1-hub.md §5.3). It lets the hub run
+// `kind = "docker"` upstream (docs/dev/design/m1-hub/ §5.3). It lets the hub run
 // its real code — `docker run`, `docker port`, `docker stop`, `docker rm -f`
 // and `docker image inspect` — without Docker, in the development container
 // and on a Mac without Go.
@@ -45,7 +45,7 @@
 // Exit status 64 and a message that starts with "docker mock:" always mean a
 // mistake in how the fake was used (a command line the hub must not build, an
 // unsupported command, an invalid FAKE_DOCKER_* value). Every other status
-// follows the real CLI. docs/test-doubles.md §6 describes the commands, the
+// follows the real CLI. docs/dev/test-doubles/ §6 describes the commands, the
 // failures that can be simulated and what differs from Docker.
 package fakedocker
 

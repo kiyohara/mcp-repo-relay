@@ -1,4 +1,4 @@
-# The GitHub preset of docs/design/m1-hub.md §3.2 (the op:// reference is a made-up one).
+# The GitHub preset of docs/dev/design/m1-hub/ §3.2 (the op:// reference is a made-up one).
 [upstream]
 kind       = "docker"
 image      = "ghcr.io/github/github-mcp-server@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6" # v2.3.0

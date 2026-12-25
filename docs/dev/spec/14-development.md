@@ -12,7 +12,7 @@
 | 結合 | 偽 upstream + hub + relay を並列に起動。secret は op のモック、`kind = "docker"` は偽の `docker` コマンド（`internal/testutil/fakedocker`）、repo root は偽の `git`（`internal/testutil/fakegit`）。relay の結合のテスト（`internal/cli`）は、テスト用バイナリを relay の役として起動し、relay はテスト用バイナリ自身を hub として起動する（`internal/cli` の `TestMain` は、第1引数が `hub` なら hub として動く） | `dev` コンテナ（Linux）と CI | Docker |
 | macOS | 上の単体と結合のテストを、macOS 向けのテスト用バイナリにして Mac で実行する（unix socket のパス長、ファイルロック、プロセスの切り離し、`$TMPDIR`。D16） | ホストの Mac（`scripts/test-darwin.sh`） | Docker（ビルド用） |
 | E2E | 本物の github-mcp-server（digest 指定の image）+ 本物の `op` + GitHub API + テスト用 PAT（§14.4） | ホストの Mac。明示的に有効にしたときだけ | Docker Desktop、1Password、テスト用 PAT |
-| 実機 | MCP host ごとの挙動（cwd、PATH、プロトコルバージョン） | ホストの Mac（手動。`docs/manual-test.md`） | 各 MCP host |
+| 実機 | MCP host ごとの挙動（cwd、PATH、プロトコルバージョン） | ホストの Mac（手動。`docs/dev/manual-test/`） | 各 MCP host |
 
 手元で確かめられる OS は macOS と、コンテナの Linux。CI は、Linux と macOS（arm64）で走る（macOS は race なし。D122）。
 
@@ -22,13 +22,13 @@
 - テスト対象のバイナリ、偽 upstream、op のモックは、Go がなくても Mac 上で動く形にする（例: シェルスクリプトにする。または、テスト用バイナリ自身を別の役割で起動し直す）。
 - テスト用バイナリは、そのパッケージのフォルダを cwd にして実行する（`go test` と同じ。`scripts/test-darwin.sh` がそうする）。`testdata/` は相対パスで読む。
 - socket と lock は `t.TempDir()` の下に置く。リポジトリのフォルダ（コンテナでは bind mount）には置かない。socket は、`t.TempDir()` の下に作った 0700 のフォルダに置く（`t.TempDir()` が返すフォルダは 0755 で、hub の親フォルダの検査に通らない。D33）。macOS では `t.TempDir()` のパスが長く、unix socket のパス長の制限（§6.1）に当たりうるので、それもテストで確かめる（M2）。**パスが OS の上限に収まらないときに限り、`os.MkdirTemp` で作った短い名前のフォルダ（0700）に置き、`t.Cleanup` で消す。**
-- `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンド（`internal/testutil/fakedocker`）で引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する（`dev` コンテナには Docker の socket を渡していない）。`docker` を名前で実行する前に、解決先が偽の `docker` であることを確かめる（`op` と同じ。[docs/test-doubles.md](docs/test-doubles.md) の §6.1）。
-- relay の repo root の解決（`git rev-parse --show-toplevel`）は、偽の `git`（`internal/testutil/fakegit`。sh のスクリプト）で確かめる。本物の `git` は使わない（本物での確認は、M4 で、手動のスクリプトで行った。2026-12-23。[docs/results/m4.md](docs/results/m4.md) の §9）。`git` を名前で実行する前に、テスト対象が使う PATH の値を `fakegit` の `RequireFirstInPath` か `Resolve` に渡し、解決先が偽物であることを確かめる（`op` と同じ考え。[docs/test-doubles.md](docs/test-doubles.md) の §7）。
+- `kind = "docker"` の upstream は、コンテナでは偽の `docker` コマンド（`internal/testutil/fakedocker`）で引数と手順を検証する。実物の Docker は、ホストの E2E だけで検証する（`dev` コンテナには Docker の socket を渡していない）。`docker` を名前で実行する前に、解決先が偽の `docker` であることを確かめる（`op` と同じ。[docs/dev/test-doubles/](../test-doubles/README.md) の §6.1）。
+- relay の repo root の解決（`git rev-parse --show-toplevel`）は、偽の `git`（`internal/testutil/fakegit`。sh のスクリプト）で確かめる。本物の `git` は使わない（本物での確認は、M4 で、手動のスクリプトで行った。2026-12-23。[docs/dev/results/m4.md](../results/m4.md) の §9）。`git` を名前で実行する前に、テスト対象が使う PATH の値を `fakegit` の `RequireFirstInPath` か `Resolve` に渡し、解決先が偽物であることを確かめる（`op` と同じ考え。[docs/dev/test-doubles/](../test-doubles/README.md) の §7）。
 - package 専用の代役（op のモックや偽 upstream にない動きのためのもの）は、その package の `testdata/` か `main_test.go` に置いてよい。`internal/secret/testdata/bin/fake-op` は、名前が `op` ではなく、絶対パスでだけ実行する（名前で実行される `op` と取り違えないため）。
 - 自動テスト（`go test`）は本物の `op` を呼ばない。op のモック（§14.3）を使う。本物の `op` は承認ダイアログが出るので、手動の確認と、明示的に有効にした E2E に限る。
-- **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（D20）。開発機の Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届く。確かめ方は、テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath`（または `Resolve`）に渡す（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする（[docs/test-doubles.md](docs/test-doubles.md) の §1.1）。
+- **テストは、`op` を名前で実行する前に、解決先が op のモックであることを確かめる**（D20）。開発機の Mac には本物の `op` があり、PATH の順番を誤ると、Mac でだけ本物に届く。確かめ方は、テスト対象が使う PATH の値を `opmock` の `RequireFirstInPath`（または `Resolve`）に渡す（何も実行しない）。テスト対象に渡す環境変数は、`os.Environ()` をそのまま使わず、必要なものだけにする（[docs/dev/test-doubles/](../test-doubles/README.md) の §1.1）。
 - **op のモックを置かないテスト**（`op` が見つからない場合の確認など）は、実行の前に、テスト対象が使う PATH で `op` の解決先が**何もない**こと（`opmock.Resolve` の `ok` が false）を確かめる。relay、hub、運用コマンドは PATH の末尾にフォルダを補う（§5.1。M3）。補うフォルダは `internal/cli` の unexported な変数 `completeDirs` で、`internal/cli` の `TestMain` が、どの役でも最初に空にする（D92）。そのため、テストが渡す PATH だけを見ればよい。補完を確かめるテストは、`completeDirs` に `t.TempDir()` の下のフォルダを入れた子の役で行い、補った後の PATH を `RequireFirstInPath` に渡す。空にしないと、Mac では補った `/opt/homebrew/bin` の本物の `op` に届く。
-- テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする（§11-1、[docs/test-doubles.md](docs/test-doubles.md) の §3）。
+- テストで使うダミーの token は、`github_pat_dummy` で始まる短い文字列にする（§11-1、[docs/dev/test-doubles/](../test-doubles/README.md) の §3）。
 - `internal/testutil` を import するのは `_test.go` だけ（`.golangci.yml` の depguard で検査する）。
 - `_darwin.go` のテスト（macOS の libproc を読む持ち主の確認など）は、`scripts/test-darwin.sh` でしか走らない（CI と `dev` コンテナでは、darwin 向けの vet と lint だけ。D61）。
 - 別の uid の相手を使うテスト（`internal/upstream` の持ち主の確認）は、root のときだけ走り、そうでなければ skip する（`dev` コンテナの `scripts/dev.sh check` では走り、root でない CI では走らない）。
@@ -56,14 +56,14 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 |---|---|
 | 前提条件の確認 | `scripts/dev-doctor.sh`（E2E の前は `scripts/dev-doctor.sh --e2e`。こちらは本物の `op` を実行するので、ユーザーの確認を得てから） |
 | コンテナでコマンドを実行する | `scripts/dev.sh <command...>`（例: `scripts/dev.sh go test ./...`、`scripts/dev.sh golangci-lint run`） |
-| push の前の確認（CI の Linux の job と同じ内容: build、vet、配るバイナリに入る module と `THIRD_PARTY_LICENSES` の照合、文書のリンクと決まりの確認（[docs/docscheck.md](docs/docscheck.md)）、test、race detector つきの test、lint。vet と lint は darwin 向けにも回す（`GOOS=darwin` の arm64 と amd64 の vet、arm64 の lint。実行はしない）） | `scripts/dev.sh check` |
+| push の前の確認（CI の Linux の job と同じ内容: build、vet、配るバイナリに入る module と `THIRD_PARTY_LICENSES` の照合、文書のリンクと決まりの確認（[docs/dev/docscheck.md](../docscheck.md)）、test、race detector つきの test、lint。vet と lint は darwin 向けにも回す（`GOOS=darwin` の arm64 と amd64 の vet、arm64 の lint。実行はしない）） | `scripts/dev.sh check` |
 | macOS 向けのバイナリを作る | `scripts/build-darwin.sh`（`bin/mcp-repo-relay` に出力。`bin/mcp-repo-relay version` で動作を確認できる） |
 | macOS でテストを実行する | `scripts/test-darwin.sh [パッケージ...] [-- -test.v など]`（テスト用バイナリは `bin/darwin-test/` に出力） |
 | macOS でテストを race detector つきで実行する（opt-in。プロセスを扱う変更の PR と、マイルストーンの区切りで） | `scripts/test-darwin.sh --race [パッケージ...] [-- -test.v など]`（テスト用バイナリは `bin/darwin-test-race/` に出力） |
 | `dev` の image を作り直す | `docker compose build dev`（`tools/dev/Dockerfile` を変えたとき） |
 | worktree に local 設定を配る | `scripts/worktree-setup.sh` |
-| 手動の確認 #40、#41（前景の hub を Ctrl-C で止める、端末を閉じる）を、準備と判定つきで流す | `scripts/manual/hub-terminal/run.sh 40` か `run.sh 41`（`python3` が要る。手順は `docs/manual-test.md` の §4） |
-| host のプロトコルの確認の、最小限の回と続きの回を、1歩ずつ進める | `scripts/manual/host-probe/run.sh stage1`、のちに `run.sh stage2`（`python3` が要る。main の checkout から実行する。手順は `docs/host-protocol-probe.md` の §1.3） |
+| 手動の確認 #40、#41（前景の hub を Ctrl-C で止める、端末を閉じる）を、準備と判定つきで流す | `scripts/manual/hub-terminal/run.sh 40` か `run.sh 41`（`python3` が要る。手順は `docs/dev/manual-test/` の §4） |
+| host のプロトコルの確認の、最小限の回と続きの回を、1歩ずつ進める | `scripts/manual/host-probe/run.sh stage1`、のちに `run.sh stage2`（`python3` が要る。main の checkout から実行する。手順は `docs/dev/host-protocol-probe/` の §1.3） |
 
 **構成と、実測で確かめたこと**（2026-11-27。Docker Desktop 29.9.2、arm64）
 
@@ -89,7 +89,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 
 本物の `op` の代わりに PATH の先頭に置く小さな実行ファイル。hub は本番と同じ `op` provider のコードを通る。`dev` コンテナ（Linux）と Mac の両方で、Go なしで動く形にする（§14.1 の制約）。テストハーネスが PATH を設定する。
 
-実体は bash のスクリプト `internal/testutil/opmock/testdata/bin/op`（macOS 標準の bash 3.2 で動く）で、Go の helper（`internal/testutil/opmock`）が fixture、呼び出しの記録、環境変数を用意する。使い方、想定した出力形式、設計判断は [docs/test-doubles.md](docs/test-doubles.md) の §1。
+実体は bash のスクリプト `internal/testutil/opmock/testdata/bin/op`（macOS 標準の bash 3.2 で動く）で、Go の helper（`internal/testutil/opmock`）が fixture、呼び出しの記録、環境変数を用意する。使い方、想定した出力形式、設計判断は [docs/dev/test-doubles/](../test-doubles/README.md) の §1。
 
 - 対応するサブコマンド（hub が実際に使うものだけ）: `op read [-n|--no-newline] <ref>` と `op --version`（版の番号だけを出す）。`op inject` と `op run --env-file` は未対応。hub は `op read` を使うと決まった（D23。§5.3）ので、モックに足すものはない（`op inject` に切り替える場合は、そのときに足す。切り替えるかは未決。D23）。
 - モックの使い方の誤り（未対応のサブコマンド、`OP_MOCK_*` の値の誤りなど）は、終了コード 64 と、`op mock:` で始まる stderr のメッセージで知らせる。`op` の失敗の再現（終了コード 1）と取り違えないようにするため。
@@ -101,7 +101,7 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
   - `OP_MOCK_FAIL=denied|timeout|not_found|locked`: 本物の `op` に近いメッセージと終了コードで失敗する（遅延と関門の後）
 - 呼び出しの記録:
   - `OP_MOCK_CALL_LOG=<path>`: 呼び出しごとに1行（`op` と引数をタブで区切ったもの。値は書かない）を追記する。遅延と関門の前に書く。行数が呼び出し回数になる。「2セッション目では `op` が呼ばれない」ことの検証に使う
-- 本物の `op` の出力形式や終了コードは、想定した形式をテストに明記しておき、M4 で本物と照合する（本物の `op` を呼ぶので、ユーザーの確認を得てから行う。照合は要点に絞り、ユーザーが起動するスクリプトで行う。D100）。→ 照合した（2026-12-22。`op` 2.42.0）: 終了コード、stdout、失敗の種類は想定のとおり。エラーの文言は、想定の文と、ちょうどは同じでない（[docs/results/m4.md](docs/results/m4.md) の §5。モックの文は、まだ直していない）。
+- 本物の `op` の出力形式や終了コードは、想定した形式をテストに明記しておき、M4 で本物と照合する（本物の `op` を呼ぶので、ユーザーの確認を得てから行う。照合は要点に絞り、ユーザーが起動するスクリプトで行う。D100）。→ 照合した（2026-12-22。`op` 2.42.0）: 終了コード、stdout、失敗の種類は想定のとおり。エラーの文言は、想定の文と、ちょうどは同じでない（[docs/dev/results/m4.md](../results/m4.md) の §5。モックの文は、まだ直していない）。
 - モックでは「TTY のない常駐プロセスから呼んだときに承認ダイアログが本当に出るか」は確認できない。これは M4 に残す。→ 出ることを確かめた（2026-12-23。§11-4）。
 
 ## 14.4 E2E の対象リポジトリとテスト用 PAT
@@ -110,10 +110,10 @@ Go、golangci-lint、github-mcp-server のバイナリは、ホストに入れ�
 - PAT は fine-grained で、Repository access をこのリポジトリだけに絞る。権限は本番で推奨する組み合わせと同じにする。ローカルの E2E は PAT をそのまま GitHub に送るので、E2E が通ることが、推奨権限で足りることの確認になる（cloud では proxy が token を差し替えるため、これが成り立たなかった。§11-8）。
   - Metadata: Read（必須）、Issues: Read and write、Pull requests: Read and write、Actions: Read、Commit statuses: Read、Contents: Read
   - **Checks は付与できない。** fine-grained PAT の権限一覧に Checks がない（API ドキュメントには記載があるが、実際には GitHub App でしか選べない）。workflow の run、job、log は Actions: Read で読めるが、check run 系の API（PR の check 一覧や annotations）は 403 になる可能性がある。どの tool やメソッドが動くかを M4 で確認し、本番の推奨権限と README に反映する。slapex や、同じ wrapper を使う別のリポジトリの README にある「Checks: read」の記述も同じ理由で不正確。→ 確かめた（2026-12-23。下の箇条）。
-  - **この権限で通らない操作（2026-12-23 の E2E。[docs/results/m4.md](docs/results/m4.md) の §6.3）。** allowlist の 16 tool は、どれも通る。通らなかったのは、次の2つだけ:
+  - **この権限で通らない操作（2026-12-23 の E2E。[docs/dev/results/m4.md](../results/m4.md) の §6.3）。** allowlist の 16 tool は、どれも通る。通らなかったのは、次の2つだけ:
     - `pull_request_read` の `get_check_runs`: 403（Checks を付与できないため）。CI の結果は、`get_status`（Commit statuses: Read）と、`actions_list`、`actions_get`、`get_job_logs`（Actions: Read）で読める。
     - `update_pull_request` で PR を **draft にする** 変更: GraphQL の権限の断り（Pull requests: Read and write があっても）。逆の向き（draft でなくする）は、確かめていない。
-  - **確かめていない経路:** 親つきの issue の作成、コメントの reaction、reviewers つきの PR の作成（調査メモの実測だけ）、artifact の取り出し（302）、失敗した job の log（設計メモ [docs/design/m4-github-e2e.md](docs/design/m4-github-e2e.md) の J7。D120）。
+  - **確かめていない経路:** 親つきの issue の作成、コメントの reaction、reviewers つきの PR の作成（調査メモの実測だけ）、artifact の取り出し（302）、失敗した job の log（設計メモ [docs/dev/design/m4-github-e2e/](../design/m4-github-e2e/README.md) の J7。D120）。
   - Contents: Read は、`create_pull_request` のため（D103。始めは No access だった）。Contents なしでは、E2E リポジトリ（private）で PR を作れなかった。GitHub の文書の権限の表にはない。
   - Contents: write、Actions: write、Administration、Secrets、Workflows などは付与しない。
   - 有効期限は 30〜90 日程度にし、期限が来たら再発行する。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The steps of the MCP host probe (docs/host-protocol-probe.md), stage 1 and 2.
+"""The steps of the MCP host probe (docs/dev/host-protocol-probe/), stage 1 and 2.
 
 run.sh (in this folder) starts it; see there for the usage. Stage 1 is the
 minimal round of section 1.1 (Claude Code A and B, Codex, Cursor (IDE),
@@ -932,7 +932,7 @@ def ask_observations(key):
 # ------------------------------------------------------------------ preparation
 
 NOTICE = [
-    "始める前に（docs/host-protocol-probe.md の §1.1）:",
+    "始める前に（docs/dev/host-protocol-probe/ の §1.1）:",
     "- main の checkout から実行してください。消すことのある worktree からは実行しません。",
     "  設定ファイルがこの checkout の probe のパスを持ち、段 2 と片付けもそれを使います。",
     "- host は、確認用のフォルダで、あなたの user 側の MCP server、hook、plugin、connector も",
@@ -2864,7 +2864,7 @@ def write_report(ctx, store, stage):
             "cursor-ide": ["cursor-ide-stop"], "cursor-agent": []},
     }[stage]
     title = "the minimal round" if stage == 1 else "the follow-up round"
-    out = ["mcp-host-probe walkthrough, stage %d (%s of docs/host-protocol-probe.md section 1.1)" % (stage, title),
+    out = ["mcp-host-probe walkthrough, stage %d (%s of docs/dev/host-protocol-probe/ section 1.1)" % (stage, title),
            "facts only: the summary lines and what the user saw; no conclusion is drawn here",
            "mode: %s" % ("SIMULATION (mock hosts; not a real result)" if ctx.sim else "real hosts"),
            "written: %s" % iso(now_utc()),

@@ -6,7 +6,7 @@ import (
 )
 
 // The settling of a creation whose result an earlier run did not learn
-// (docs/design/m4-github-e2e.md §3.5). That run stopped with the creation
+// (docs/dev/design/m4-github-e2e/ §3.5). That run stopped with the creation
 // announced in its record and no number (errCreateUnresolved). Until it is
 // settled, the sweep of every later run searches for its marker and stops
 // when the search does not find exactly one item. It is settled, by a

@@ -16,7 +16,7 @@ import (
 
 // The test binary runs itself again as lockHolderArg: a process that holds
 // a lock, because two descriptors of one process are not a reliable stand-in
-// for two processes with flock (docs/design/m2-relay.md §13.3, Q1).
+// for two processes with flock (docs/dev/design/m2-relay/ §13.3, Q1).
 const lockHolderArg = "state-test-lock-holder"
 
 // Modes of the lock holder.

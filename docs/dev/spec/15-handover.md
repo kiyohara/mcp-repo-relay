@@ -1,10 +1,10 @@
 # 15. 実装担当セッションへの申し送り
 
 - **最初にやること:**
-  1. [CLAUDE.md](CLAUDE.md)（作業ルール）と、担当するマイルストーンに関係する節を読む。
+  1. [CLAUDE.md](../../../CLAUDE.md)（作業ルール）と、担当するマイルストーンに関係する節を読む。
   2. `scripts/dev-doctor.sh` で前提条件を確かめる。git worktree で作業する場合は、`scripts/worktree-setup.sh` で local 設定を配る（§14.2）。
   3. `scripts/dev.sh check` が通ることを確かめてから、変更を始める。
-- **ユーザーの確認が要ること:** 本物の `op` を呼ぶ操作（`scripts/dev-doctor.sh --e2e` を含む）、E2E リポジトリへの write、ホストの Mac へのインストールや設定変更など（CLAUDE.md）。MCP host ごとの挙動のように手動でしか確かめられないことは、手順を `docs/manual-test.md` にまとめる。
+- **ユーザーの確認が要ること:** 本物の `op` を呼ぶ操作（`scripts/dev-doctor.sh --e2e` を含む）、E2E リポジトリへの write、ホストの Mac へのインストールや設定変更など（CLAUDE.md）。MCP host ごとの挙動のように手動でしか確かめられないことは、手順を `docs/dev/manual-test/` にまとめる。
 - **守ること:**
   - secret を log、引数、ファイルに出さない（§7）。
   - relay の stdout は MCP の JSON-RPC 専用。診断メッセージはすべて stderr へ出す。

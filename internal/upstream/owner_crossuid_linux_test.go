@@ -14,7 +14,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// Another user (docs/design/m2-owner-check.md §8.4). The dev container runs
+// Another user (docs/dev/design/m2-owner-check/ §8.4). The dev container runs
 // the tests as root, so a test can start processes as other users
 // (SysProcAttr.Credential). Elsewhere (CI runs as a user that is not root)
 // it is skipped.

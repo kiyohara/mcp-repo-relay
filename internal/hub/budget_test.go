@@ -9,7 +9,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 )
 
-// Tests of the time budgets for the relay (docs/design/m2-relay.md §3.4,
+// Tests of the time budgets for the relay (docs/dev/design/m2-relay/ §3.4,
 // §12.3 "hub"): the value computed from the constants of each step, and the
 // value that spec §6.2 and D37 name.
 
@@ -50,7 +50,7 @@ func TestStartBudget(t *testing.T) {
 		},
 		{
 			// The owner check is added, the image check is not; ready_timeout
-			// once (docs/design/m2-owner-check.md, decision 1 = (a)).
+			// once (docs/dev/design/m2-owner-check/, decision 1 = (a)).
 			name:  "exec",
 			kind:  config.KindExec,
 			want:  upstream.OwnerCheckBudget + defaultSecretTimeout + opStop + 30*time.Second,

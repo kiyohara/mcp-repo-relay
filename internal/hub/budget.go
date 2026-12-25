@@ -9,7 +9,7 @@ import (
 )
 
 // The time budgets of a hub, for the relay that starts it and waits for it
-// (docs/design/m2-relay.md §3.4, §5.5). Every part comes from the constant
+// (docs/dev/design/m2-relay/ §3.4, §5.5). Every part comes from the constant
 // that bounds that step in its own package; nothing is copied.
 
 // StartBudget is the longest time from the start of a hub with cfg until it
@@ -25,7 +25,7 @@ import (
 //     secret.DefaultKillGrace (2s, from SIGTERM to SIGKILL) +
 //     secret.PipeGrace (1s), 5s
 //   - cfg.Upstream.ReadyTimeout, once: a failed owner check at the start is
-//     not retried inside the hub (docs/design/m2-owner-check.md, decision 1
+//     not retried inside the hub (docs/dev/design/m2-owner-check/, decision 1
 //     = (a))
 //
 // With the default ready_timeout (30s) that is 135s for docker and 126s for

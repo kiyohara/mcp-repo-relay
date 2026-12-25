@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// The record of a run (docs/design/m4-github-e2e.md §3.10, J13 = k2) is a
+// The record of a run (docs/dev/design/m4-github-e2e/ §3.10, J13 = k2) is a
 // folder <records root>/<UTC time>/ (bin/e2e-records/ in the worktree) with
 // two files:
 //

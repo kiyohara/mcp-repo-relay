@@ -1,6 +1,6 @@
 # exec の port の窓の調査で使った PoC（原本）
 
-調査メモ [m1-port-window.md](../m1-port-window.md) の実測に使った PoC の原本。仕様 §10 の D53 は、exec の port の窓を閉じる確認（A1b'）を M2 の最初の PR で実装し、**組んだ後に、調査メモの場面 J、G、G' を含めて当て直す**、としている。そのときに、場面の作り方をここから取る。
+調査メモ [m1-port-window/](../m1-port-window/README.md) の実測に使った PoC の原本。仕様 §10 の D53 は、exec の port の窓を閉じる確認（A1b'）を M2 の最初の PR で実装し、**組んだ後に、調査メモの場面 J、G、G' を含めて当て直す**、としている。そのときに、場面の作り方をここから取る。
 
 - **製品のコードでもテストでもない。保守しない。** 2026-12-01 の調査のときの形のまま置いてある。main の変化に合わせて直すことはしない。
 - 各ファイルの先頭のコメント（`TEMPORARY PoC (not committed)` など）は、調査の時点のもの。リポジトリに置いた後も、原本のまま変えていない。
@@ -72,10 +72,10 @@
 
 ```sh
 mkdir zz-portpoc
-for f in docs/investigation/m1-port-window-poc/*.txt; do cp "$f" "zz-portpoc/$(basename "$f" .txt)"; done
+for f in docs/dev/investigation/m1-port-window-poc/*.txt; do cp "$f" "zz-portpoc/$(basename "$f" .txt)"; done
 ```
 
-複合コマンドを使えない場合は、`cp docs/investigation/m1-port-window-poc/harness_test.go.txt zz-portpoc/harness_test.go` を、ファイルごとに1回ずつ行う。
+複合コマンドを使えない場合は、`cp docs/dev/investigation/m1-port-window-poc/harness_test.go.txt zz-portpoc/harness_test.go` を、ファイルごとに1回ずつ行う。
 
 PoC は `internal/upstream` の `PickLoopbackPort`、`StartExec`、`ExecSpec`、`Options`、`StartError` を使う。これらの形が変わっていたら、作るところで失敗する。そのときは、写した側を直す（ここに置いた原本は直さない）。
 

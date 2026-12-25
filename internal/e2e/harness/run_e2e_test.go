@@ -27,7 +27,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/opmock"
 )
 
-// This file is the E2E of the GitHub preset (docs/design/m4-github-e2e.md
+// This file is the E2E of the GitHub preset (docs/dev/design/m4-github-e2e/
 // §3): the gate, the checks before anything starts, the temporary folder,
 // the relays, the check of one hub, the extra stage and the cleanup. The
 // order of the calls is drive.go's, and every decision is in a file without

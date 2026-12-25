@@ -40,7 +40,7 @@ var (
 //
 // It starts the executable only by the absolute Path and passes exactly Env:
 // it resolves no name and reads nothing from the environment of its own
-// process (docs/design/m1-hub.md §2.1). Each `op` runs in its own process
+// process (docs/dev/design/m1-hub/ §2.1). Each `op` runs in its own process
 // group with /dev/null as stdin.
 type OpProvider struct {
 	// Path is the absolute path of op. Check works without it.
@@ -111,7 +111,7 @@ func (p *OpProvider) Resolve(ctx context.Context, refs []string) ([]Value, error
 }
 
 // read runs op for one reference. The classification follows
-// docs/design/m1-hub.md §4.1, in this order: could it be started, did the
+// docs/dev/design/m1-hub/ §4.1, in this order: could it be started, did the
 // context end first, the exit code, the shape of stdout. It does not look at
 // what op printed.
 func (p *OpProvider) read(ctx context.Context, ref string) (Value, *Error) {

@@ -9,7 +9,7 @@ import (
 )
 
 // This file holds the order and the guards of the extra stage
-// (docs/design/m4-github-e2e.md §3.7), without the processes: whether it may
+// (docs/dev/design/m4-github-e2e/ §3.7), without the processes: whether it may
 // run at all (ExtrasAllowed), and what keeps each of its checks from running
 // after the first Ctrl-C or after a request without an answer. The file with
 // the e2e tag gives the steps that read the hub, run docker or ask the user

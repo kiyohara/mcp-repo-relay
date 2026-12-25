@@ -1,5 +1,5 @@
 #!/bin/bash
-# Walk through the MCP host probe of docs/host-protocol-probe.md, one step at a
+# Walk through the MCP host probe of docs/dev/host-protocol-probe/, one step at a
 # time, in your own terminal: stage 1 is the minimal round, stage 2 the
 # follow-up round (section 1.1 of the procedure). It prepares the check folder
 # (section 3), starts each host the way the procedure says, tells you what to
@@ -39,7 +39,7 @@ set -u
 case "${1:-help}" in
 help | -h | --help)
 	cat <<'EOF'
-docs/host-protocol-probe.md の MCP host の確認を、自分のターミナルで1歩ずつ進めます。
+docs/dev/host-protocol-probe/ の MCP host の確認を、自分のターミナルで1歩ずつ進めます。
 段 1 は最小限の回、段 2 は続きの回です（手順書の §1.1）。確認用のフォルダを準備し（§3）、
 手順のとおりに各 host を起動し、起動の前に host の画面ですることを出します。probe の記録は
 "mcp-host-probe summary" で読み、オーケストレーターに渡す報告を書きます。

@@ -206,7 +206,7 @@ func TestOpenPrivate(t *testing.T) {
 
 func TestReadSmallFileIsPrivate(t *testing.T) {
 	// The M2 records (start-failed, respawns, socket-path) are read with
-	// OpenPrivate now (docs/design/m3-lifecycle.md §9.2).
+	// OpenPrivate now (docs/dev/design/m3-lifecycle/ §9.2).
 	d := openTestDir(t)
 	now := time.Now()
 	writeMode(t, filepath.Join(d.Path, "respawns"), []byte(stamp(now)+"\n"), 0o644)

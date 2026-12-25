@@ -30,7 +30,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// Dummy values (docs/test-doubles.md §3). Every one starts with
+// Dummy values (docs/dev/test-doubles/ §3). Every one starts with
 // dummyTokenPrefix, and requireNoSecret looks for that prefix: none of them
 // may show up in a response of the hub or in its log.
 const (
@@ -744,7 +744,7 @@ func TestRouting(t *testing.T) {
 		// X-Relay-Error code. No query (startHub's cleanup also checks that
 		// no dummy token is in the log, and one was sent in a query above).
 		// The method and the path are fixed words, never the sender's bytes
-		// (docs/design/m4-github-e2e.md §0.7, K3): a method of net/http's
+		// (docs/dev/design/m4-github-e2e/ §0.7, K3): a method of net/http's
 		// constants or "other", a path the hub serves or "unknown".
 		const methodMarker, pathMarker = "XK3METHODMARKER", "xk3pathmarker"
 		for _, c := range []struct {
@@ -1257,7 +1257,7 @@ func TestForwardFailure(t *testing.T) {
 		{"closed_by_client_gone", canceled, bodyWriteOnClosed, reasonClientGone},
 		{"closed_by_drain", draining, bodyWriteOnClosed, reasonShuttingDown},
 		// The failed owner check comes first: nothing was written, whatever
-		// else happened to the request (docs/design/m2-owner-check.md §5.1).
+		// else happened to the request (docs/dev/design/m2-owner-check/ §5.1).
 		{"not_verified", context.Background(), fmt.Errorf("%w: check", ErrUpstreamNotVerified), reasonNotVerified},
 		{"not_verified_draining", draining, fmt.Errorf("%w: check", ErrUpstreamNotVerified), reasonNotVerified},
 		{"refused", context.Background(), opError("dial", os.NewSyscallError("connect", syscall.ECONNREFUSED)), reasonConnectionRefused},

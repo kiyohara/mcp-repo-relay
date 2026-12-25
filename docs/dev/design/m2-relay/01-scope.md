@@ -15,4 +15,4 @@
 
 **M2 で最低限要るもの（stale な socket と lock）:** stale な socket は、M2 の relay が片づける（lock が空いていて、socket に接続できないとき。§5.6）。lock は、プロセスが死ねば kernel が放す（§17 の【実測】）ので、stale な lock は起きない。hub が kill -9 されたときに、次の relay が hub を起動し直すこと（README の M3 の完了条件の後半）は、M2 の形で成り立つ。残った upstream（exec のプロセス、コンテナ）を消すのは M3。
 
-**注（2026-12-10。M4 の P5）:** 上の表と段落の「M3」の分は、M3 で次のようになった（`docs/design/m3-lifecycle.md` §0.4）。残った upstream は、プログラムが消さず、知らせるだけにした（D76。M3 の完了条件も「消える」から「知らせる」に狭めた）。`meta.json` は入り、`hub.pid` は作らない（D95）。idle timeout は PR #75 で入った（D82、D84、D94）。hub の watchdog は作らず、切り離した hub の SIGHUP の扱いは変えない（D86）。PATH の補完は PR #73 で入った（D92）。`ps`、`stop`、`logs`、`doctor` は M3 で入った（PR #79、#80。D87〜D89、D96〜D98）。`init` は M4（`docs/design/m4-github-e2e.md` §2）。
+**注（2026-12-10。M4 の P5）:** 上の表と段落の「M3」の分は、M3 で次のようになった（`docs/dev/design/m3-lifecycle/` §0.4）。残った upstream は、プログラムが消さず、知らせるだけにした（D76。M3 の完了条件も「消える」から「知らせる」に狭めた）。`meta.json` は入り、`hub.pid` は作らない（D95）。idle timeout は PR #75 で入った（D82、D84、D94）。hub の watchdog は作らず、切り離した hub の SIGHUP の扱いは変えない（D86）。PATH の補完は PR #73 で入った（D92）。`ps`、`stop`、`logs`、`doctor` は M3 で入った（PR #79、#80。D87〜D89、D96〜D98）。`init` は M4（`docs/dev/design/m4-github-e2e/` §2）。

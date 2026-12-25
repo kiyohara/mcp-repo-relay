@@ -74,7 +74,7 @@ var defaultExecHooks = execHooks{kill: syscall.Kill, killWait: cleanupMargin, ow
 // whose process group id is its pid, and returns once it is ready and the
 // listener on its port has been found in that group (the owner check).
 //
-// The owner check (docs/design/m2-owner-check.md §3): after the readiness
+// The owner check (docs/dev/design/m2-owner-check/ §3): after the readiness
 // request, the listener on 127.0.0.1:<port> must be held by a process of the
 // group of the child, on exactly 127.0.0.1 over AF_INET, without
 // SO_REUSEPORT; on Linux, it must also be the only listener that can receive
@@ -402,7 +402,7 @@ var errStopping = errors.New("the upstream is being stopped")
 // first latch (stopFirst; a Stop after done does not count) is not a failed
 // owner check: the caller is stopping the child, which closes
 // its listener (a dial that http.Transport goes on with after the hub has
-// drained its requests ends here; docs/design/m2-owner-check.md §5.1). It
+// drained its requests ends here; docs/dev/design/m2-owner-check/ §5.1). It
 // latches nothing, logs no error, starts no stop of its own, and returns
 // errStopping. The connection is closed all the same. A child that exits or
 // closes its listener without Stop is still a failed check.

@@ -17,7 +17,7 @@ import (
 // childArg is the first argument that makes the test binary act as the probe
 // instead of running tests. Tests cannot build the probe at run time (spec
 // §14.1), so they start the test binary again in this role, the same way the
-// fake upstream does (docs/test-doubles.md §2.2).
+// fake upstream does (docs/dev/test-doubles/ §2.2).
 const childArg = "probe-child"
 
 func TestMain(m *testing.M) {
@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 }
 
 // dummySecret is the prefix of every fake secret in these tests
-// (docs/test-doubles.md §3). No record and no reply may contain it.
+// (docs/dev/test-doubles/ §3). No record and no reply may contain it.
 const dummySecret = "github_pat_dummy"
 
 // session is a probe running in the test process, driven through pipes.

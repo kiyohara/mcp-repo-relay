@@ -1,5 +1,5 @@
 // Package harness runs the E2E of the GitHub preset
-// (docs/design/m4-github-e2e.md §3) on the entries of package e2e. Its files
+// (docs/dev/design/m4-github-e2e/ §3) on the entries of package e2e. Its files
 // without the e2e tag hold the decisions (the flags, the order of the calls,
 // the environment of the relays, the client of the relays' stdio); the files
 // with the tag (*_e2e_test.go) start the processes, and only
@@ -24,7 +24,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/e2e"
 )
 
-// This file holds the order of the calls of a run (docs/design/m4-github-e2e.md
+// This file holds the order of the calls of a run (docs/dev/design/m4-github-e2e/
 // §3.4 items 5 and 6, §3.5, and the read-only stage of the note of §11.1):
 // what the files with the e2e tag run once the relays are up. It uses the
 // exported entries of package e2e only, and sends every call through the
@@ -425,7 +425,7 @@ func (d *Driver) showUnchecked() {
 // GitHub. The terminal never tells to close, to label or to delete by hand,
 // nor which run comes next: whose item it is has to be checked first, and the
 // runbook says how.
-const nextStep = "change nothing on GitHub by hand yet, and start no other run: follow docs/manual-test.md §8.6 (never merge)"
+const nextStep = "change nothing on GitHub by hand yet, and start no other run: follow docs/dev/manual-test/ §8.6 (never merge)"
 
 // showUnrecovered writes the items whose recovery was not confirmed, and
 // where the next step is. After a creation that the get did not confirm

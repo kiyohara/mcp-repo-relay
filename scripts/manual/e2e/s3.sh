@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The host checks of the attended session S3 in one command
-# (docs/runbooks/s3.md): #45, #59, #34 and section 9 of docs/manual-test.md.
+# (docs/dev/runbooks/s3.md): #45, #59, #34 and section 9 of docs/dev/manual-test/.
 # Only the user runs it, on the Mac, from a terminal: it opens MCP hosts, and
 # the hub that they start runs the real 1Password CLI and a real container.
 #
@@ -73,7 +73,7 @@ harness_built="${repo_root}/${harness_rel}"
 hosts="cursor claude codex cursor-agent"
 servers="github selftest-cursor selftest-claude selftest-codex selftest-cursor-agent"
 question='Use only the MCP server github-op-integrated. For the repository kiyohara/mcp-repo-relay-e2e, read these three things and answer with them only: (1) the numbers of the closed pull requests, (2) whether issue #1 is open or closed, (3) the conclusion of the latest workflow run. Do not write anything, and do nothing else.'
-# What tools/list has with X-MCP-Readonly (docs/manual-test.md, section 6), sorted.
+# What tools/list has with X-MCP-Readonly (docs/dev/manual-test/, section 6), sorted.
 read_tools="actions_get actions_list get_job_logs issue_read list_issues list_pull_requests pull_request_read search_issues search_pull_requests"
 write_tools="add_comment_to_pending_review add_issue_comment add_reply_to_pull_request_comment create_pull_request issue_write pull_request_review_write update_pull_request"
 

@@ -8,7 +8,7 @@
 // with which working directory and PATH it starts a project-scoped server.
 //
 // Optional timing flags measure what the M2 relay design leaves to the host
-// checks (docs/design/m2-relay.md §0.8): how long a host waits for the
+// checks (docs/dev/design/m2-relay/ §0.8): how long a host waits for the
 // "initialize" reply (C3, --initialize-delay), how it stops a server and how
 // long it waits after the first step (C7, --linger), and whether it restarts
 // a server that ends on its own while in use (C8, --exit-after,
@@ -21,7 +21,7 @@
 // Like the relay, stdout carries MCP JSON-RPC only in serve mode. Diagnostics
 // go to stderr and the record goes to the file named by --log. The record
 // never holds the value of an environment variable outside a short allowlist;
-// see record.go. Usage is described in docs/host-protocol-probe.md.
+// see record.go. Usage is described in docs/dev/host-protocol-probe/.
 package main
 
 import (

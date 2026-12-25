@@ -30,7 +30,7 @@
 // (spec §10, D19).
 //
 // The output format and exit codes of the real `op` are assumptions until they
-// are compared with the real CLI (docs/manual-test.md). docs/test-doubles.md
+// are compared with the real CLI (docs/dev/manual-test/). docs/dev/test-doubles/
 // describes the mock and the reasons behind its design.
 package opmock
 

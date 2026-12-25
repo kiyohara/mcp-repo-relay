@@ -216,7 +216,7 @@ func TestChooseFallbackSocketNotPrivate(t *testing.T) {
 
 	t.Run("symlink_to_private_dir", func(t *testing.T) {
 		// A link to a 0700 directory of the current user is refused too: the
-		// link could be replaced after the check (docs/design/m2-relay.md §4.4).
+		// link could be replaced after the check (docs/dev/design/m2-relay/ §4.4).
 		d, tmp := openDeepDir(t)
 		target := filepath.Join(tmp, "target")
 		mkdirMode(t, target, 0o700)

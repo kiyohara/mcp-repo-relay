@@ -10,7 +10,7 @@ import (
 
 // TestOwnerUnsupported: on a system other than Linux and macOS, the owner
 // check always fails. This file only runs there; it is built by hand with
-// GOOS=freebsd go vet in the dev container (docs/design/m2-owner-check.md
+// GOOS=freebsd go vet in the dev container (docs/dev/design/m2-owner-check/
 // §9.1; CI does not build it).
 func TestOwnerUnsupported(t *testing.T) {
 	err := CheckOwnerSupport()

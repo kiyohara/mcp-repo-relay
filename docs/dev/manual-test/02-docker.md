@@ -1,9 +1,9 @@
 # 2. 偽の `docker` コマンドが想定した挙動を、本物の Docker と照合する
 
-偽の `docker` コマンド（[test-doubles.md](test-doubles.md) の §6）は、設計メモ（[design/m1-hub.md](design/m1-hub.md) の §5.3）とそのレビューで測った Docker の挙動に合わせてあり、測っていない点は推測で作ってある。本物の Docker を hub 経由で動かすのは M4。違っていたら、偽物、テスト、test-doubles.md の §6.5 を直す。
+偽の `docker` コマンド（[test-doubles/](../test-doubles/README.md) の §6）は、設計メモ（[design/m1-hub/](../design/m1-hub/README.md) の §5.3）とそのレビューで測った Docker の挙動に合わせてあり、測っていない点は推測で作ってある。本物の Docker を hub 経由で動かすのは M4。違っていたら、偽物、テスト、test-doubles/ の §6.5 を直す。
 
 - 使う image は、合意済みのもの（`golang:1.26.11`、github-mcp-server v2.3.0 の digest 指定の image）だけにし、`--pull never` を付ける。
-- #17〜#28 で github-mcp-server の image に何かを送るときは、外向きの通信を止め、`github_pat_dummy` で始まるダミーの token だけを送る（test-doubles.md の §2.3、§3）。`-p` が要る形は、同じ CLI の挙動を `golang:1.26.11` で見る形に替え、替えられなければ「未実施」と理由を書く（設計メモ §4.4）。#29〜#31 は、下の「hub から本物の Docker を動かす項目」の箇条のとおり（J1 の決定で、E2E 用の PAT に替えた）。
+- #17〜#28 で github-mcp-server の image に何かを送るときは、外向きの通信を止め、`github_pat_dummy` で始まるダミーの token だけを送る（test-doubles/ の §2.3、§3）。`-p` が要る形は、同じ CLI の挙動を `golang:1.26.11` で見る形に替え、替えられなければ「未実施」と理由を書く（設計メモ §4.4）。#29〜#31 は、下の「hub から本物の Docker を動かす項目」の箇条のとおり（J1 の決定で、E2E 用の PAT に替えた）。
 - **#17〜#28 は、S2 で行う（§7.3）。** 【本物のコンテナ】。実行するのはユーザー（J1 の 1c の (i)、J2）。
 - **止める、消す相手は、自分がいま作ったコンテナの、控えた完全な ID だけ。** 名前や、名前の前置きは、持ち主の証拠にならない（同じ名前のコンテナが、前からありうる）。
   - **S2 の `docker run`、`docker stop`、`docker kill`、`docker rm -f` には、どれも、頭に `samed &&` を付ける**（下の道具。S2 の始めに控えた daemon と同じときだけ、作る、止める、消す）。表の行にも当てはまる（#24 は `samed && FOO=x docker run ...`）。`not the docker daemon ...` が出たら、何も作らず、消さずに、止める。

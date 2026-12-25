@@ -14,7 +14,7 @@ var (
 	window = 10 * time.Minute
 )
 
-const respawnLimit = 3 // the limit of K1b (docs/design/m2-relay.md §8)
+const respawnLimit = 3 // the limit of K1b (docs/dev/design/m2-relay/ §8)
 
 // stamp formats a time as RecordRespawn writes it.
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -143,7 +143,7 @@ func TestRespawnsUnreadable(t *testing.T) {
 }
 
 func TestRespawnsUnreadableKeepsStopping(t *testing.T) {
-	// docs/design/m2-relay.md §8, the first case: unreadable lines alone
+	// docs/dev/design/m2-relay/ §8, the first case: unreadable lines alone
 	// reach the limit. Moving now beyond the window changes nothing, and
 	// nothing calls RecordRespawn while the limit is reached.
 	d := openTestDir(t)
@@ -154,7 +154,7 @@ func TestRespawnsUnreadableKeepsStopping(t *testing.T) {
 }
 
 func TestRespawnsUnreadableStopsForAWhile(t *testing.T) {
-	// docs/design/m2-relay.md §8, the second case: fewer unreadable lines
+	// docs/dev/design/m2-relay/ §8, the second case: fewer unreadable lines
 	// than the limit, the rest readable. Once the readable lines leave the
 	// window the count is under the limit; RecordRespawn then turns the
 	// unreadable line into a line with now, which leaves the window in turn.

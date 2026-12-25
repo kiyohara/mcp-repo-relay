@@ -8,7 +8,7 @@
 > - 「ユーザーの判断が必要」とした点は決定済み。プロトコル 2026-07-28 の扱いは D14、バージョンの固定は D13（digest 指定の Docker image だけを使い、バイナリは入れない）。
 > - cloud の GitHub proxy や setup script に関する記述は、経緯の記録。ローカルでは当てはまらない。
 >
-> **訂正（2026-11-27、PR #4）:** ローカルで digest 指定の image を測り直したところ、本文と違う点と、本文にない点があった。主なものは下の3つ。本文は書き換えず、該当の箇所（§3.1、§3.2）に注記を足した。まとめは 仕様 §11-1 と [docs/test-doubles.md](../test-doubles.md) の §2.3。
+> **訂正（2026-11-27、PR #4）:** ローカルで digest 指定の image を測り直したところ、本文と違う点と、本文にない点があった。主なものは下の3つ。本文は書き換えず、該当の箇所（§3.1、§3.2）に注記を足した。まとめは 仕様 §11-1 と [docs/dev/test-doubles/](../test-doubles/README.md) の §2.3。
 >
 > - §3.1 の「`Accept: application/json` だけを送っても SSE で返る」は誤り。`Accept` に `application/json` と `text/event-stream` の両方がないと 400 になる。
 > - loopback で受けたリクエストは、`Host` が loopback の名前でないと 403 になる（`exec` 方式に関係する）。
@@ -119,7 +119,7 @@ handler は `/` に mount されている。`/mcp` に限らず、下の表に�
 - token の検証は GitHub API を呼ぶときまで行われない。`tools/list` は無効な token でも 200 を返す。classic PAT（`ghp_`）のときだけ、scope を取得して tool を絞り込む。fine-grained PAT では絞り込まない。（ソース + 実測）
 - したがって、`127.0.0.1` の port に直接来たリクエストは、token を自分で持っていない限り何もできない。仕様 §7 の「port に直接来たリクエストは認証されない」は成立する。
 
-> **補足（2026-11-27、PR #4 のレビューでの実測）:** 上の「classic PAT のときだけ、scope を取得して tool を絞り込む」の取得は、`tools/list` のときだけではなく、認証を通ったリクエストのたびに試みられた。proxy と名前の上書きで GitHub への接続を失敗させたコンテナ（`HTTPS_PROXY` を閉じた port に向け、`--add-host` で `api.github.com` を `127.0.0.1` に向けた。ネットワークそのものは切っていない）で、`ghp_` で始まる値か16進40桁の値を付けて `initialize`、`ping`、通知、`tools/list`、405 になる `GET` を送ると、どれでも1回ずつ `HEAD https://api.github.com/` を試みた（ログの `failed to fetch PAT scopes`）。`github_pat_`、`gho_`、`ghs_` で始まる値では試みない。取得が成功したときに結果が使い回されるかどうかは確かめていない。このため、本物の image に送るダミーの token は `github_pat_` で始める（[docs/test-doubles.md](../test-doubles.md) の §3）。
+> **補足（2026-11-27、PR #4 のレビューでの実測）:** 上の「classic PAT のときだけ、scope を取得して tool を絞り込む」の取得は、`tools/list` のときだけではなく、認証を通ったリクエストのたびに試みられた。proxy と名前の上書きで GitHub への接続を失敗させたコンテナ（`HTTPS_PROXY` を閉じた port に向け、`--add-host` で `api.github.com` を `127.0.0.1` に向けた。ネットワークそのものは切っていない）で、`ghp_` で始まる値か16進40桁の値を付けて `initialize`、`ping`、通知、`tools/list`、405 になる `GET` を送ると、どれでも1回ずつ `HEAD https://api.github.com/` を試みた（ログの `failed to fetch PAT scopes`）。`github_pat_`、`gho_`、`ghs_` で始まる値では試みない。取得が成功したときに結果が使い回されるかどうかは確かめていない。このため、本物の image に送るダミーの token は `github_pat_` で始める（[docs/dev/test-doubles/](../test-doubles/README.md) の §3）。
 
 ### 3.3 tool の絞り込み（ヘッダと env の関係）
 

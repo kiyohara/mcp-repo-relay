@@ -11,7 +11,7 @@ import (
 
 // markerPrefix starts every run marker. It is common to every run, of every
 // worktree and every Mac: it is never a proof that an item belongs to a run
-// whose record is here (docs/design/m4-github-e2e.md §3.4, §3.5).
+// whose record is here (docs/dev/design/m4-github-e2e/ §3.4, §3.5).
 const markerPrefix = "[mcp-repo-relay-e2e run "
 
 // markerTimeLayout is the UTC time in a marker.

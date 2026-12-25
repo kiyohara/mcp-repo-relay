@@ -19,7 +19,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// Tests of the respawn of the hub while relays run (docs/design/m2-relay.md
+// Tests of the respawn of the hub while relays run (docs/dev/design/m2-relay/
 // §8, §12.1 "運転中に hub が終わる" and "起動し直しの上限と口 (iii)"). The
 // success with the limit of production is TestRelayLostHub (relay_test.go).
 // The session and the second call of D8 are tested in internal/relay: the
@@ -359,7 +359,7 @@ func TestRelayRespawnShared(t *testing.T) {
 
 // relayNotVerifiedConfig is an exec upstream that closes its listener once
 // the file @GATE@ exists, and lives on (cli-test-upstream -close-after; R3 of
-// docs/design/m2-owner-check.md §8.3): the owner check of the next dial of
+// docs/dev/design/m2-owner-check/ §8.3): the owner check of the next dial of
 // its hub fails. It writes its pid to @PID@, stops once @STOP@ exists, and
 // writes @STOPPED@ last when it stops on a signal. The token comes from the op
 // mock.

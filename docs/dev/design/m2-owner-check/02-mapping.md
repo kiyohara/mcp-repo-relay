@@ -33,7 +33,7 @@
 | 項目 | 区分 | いつ、どう確かめるか |
 |---|---|---|
 | docker の全部（起動の窓の前提、運転中の窓、host の port の持ち主、bind mount） | (C) | M4。仕様 §12 の M4 の項目のまま。このメモは docker に手を入れない |
-| hub が MCP host の sandbox の中で `/proc`、`proc_info` を読めるか | (C) | M4（host から relay と hub を動かす回）。読めなければ自己試験が失敗し、exec の hub は終了コード 1 で起動を断る（§3.5）。`docs/manual-test.md` に1項目足す（O2。§10.4） |
+| hub が MCP host の sandbox の中で `/proc`、`proc_info` を読めるか | (C) | M4（host から relay と hub を動かす回）。読めなければ自己試験が失敗し、exec の hub は終了コード 1 で起動を断る（§3.5）。`docs/dev/manual-test/` に1項目足す（O2。§10.4） |
 | macOS で他人のソケットが見えないのが OS か sandbox か | (C) | この確認は自分の group しか読まないので、判断には効かない。調べるなら M4 の手動の確認 |
 | macOS の amd64 とほかの版での offset、別のユーザーとの共存 | (C) | amd64 はビルドと vet と lint まで【実測】（実行はできない）。offset は自己試験が毎回確かめる（§3.5）。別のユーザーは手動（§8.4） |
 | 本物の github-mcp-server を exec で起動して確認が通ること | (C) | M4（exec の E2E）か、`--network none` の写しで。`--listen-host 127.0.0.1` が要る（§4.3） |

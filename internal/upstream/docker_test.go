@@ -25,7 +25,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// The tests of StartDocker run the fake docker (docs/test-doubles.md §6),
+// The tests of StartDocker run the fake docker (docs/dev/test-doubles/ §6),
 // never the real one: DockerPath is the absolute path of the shim, and the
 // PATH of every docker command holds only the directory of the shim, which
 // the harness checks before anything runs.
@@ -33,7 +33,7 @@ import (
 const (
 	testImage     = "example.invalid/upstream:test"
 	testContainer = "mcp-repo-relay-test-0123abcd"
-	// testToken is a dummy token (docs/test-doubles.md §3).
+	// testToken is a dummy token (docs/dev/test-doubles/ §3).
 	testToken = "github_pat_dummyD1"
 )
 

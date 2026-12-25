@@ -15,7 +15,7 @@ linters:
       rules:
         # The test doubles import "testing" and the MCP Go SDK. They must not
         # be linked into the relay, so only _test.go files (and the test
-        # doubles themselves) may import them (docs/test-doubles.md).
+        # doubles themselves) may import them (docs/dev/test-doubles/).
         test-doubles-in-tests-only:
           files:
             - "!$test"

@@ -20,7 +20,7 @@ import (
 )
 
 // Tests of the hub subcommand with the owner check of the upstream's port
-// (docs/design/m2-owner-check.md §8.3, the rows of cli). The hub process runs
+// (docs/dev/design/m2-owner-check/ §8.3, the rows of cli). The hub process runs
 // the real self-test, and starts the upstream as a child in a session of its
 // own (StartExec); nothing here changes how the hub process is started.
 

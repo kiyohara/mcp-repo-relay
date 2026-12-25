@@ -1,5 +1,5 @@
 #!/bin/bash
-# Manual checks #40 and #41 of docs/manual-test.md (section 4), with the
+# Manual checks #40 and #41 of docs/dev/manual-test/ (section 4), with the
 # preparation and the judgement done by scripts. The only manual step is the
 # one the check is about: pressing Ctrl-C (#40) or closing the terminal
 # window (#41), when the line that starts with "[check] >>>" asks for it.

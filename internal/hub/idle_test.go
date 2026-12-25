@@ -21,7 +21,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 )
 
-// Tests of the idle watch (docs/design/m3-lifecycle.md §4, §11.2, §11.3).
+// Tests of the idle watch (docs/dev/design/m3-lifecycle/ §4, §11.2, §11.3).
 // None of them waits for time to pass: the clock is a testClock, the ticks
 // are sent by the test, and the order of a request and a claim is fixed by
 // gates (an upstream that holds the request, an unbuffered tick). Real time

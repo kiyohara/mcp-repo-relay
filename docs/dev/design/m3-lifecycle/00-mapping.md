@@ -32,7 +32,7 @@
 | N5 | §11-2 host ごとの cwd | (D) M4。運用コマンドの repo の決め方は relay と同じ |
 | N6 | §11-1、§11-3、§11-7〜§11-9 | (D) M3 に関わらない |
 
-## 0.3 M1 のメモ（`docs/design/m1-hub.md`）の M3 への申し送り
+## 0.3 M1 のメモ（`docs/dev/design/m1-hub/`）の M3 への申し送り
 
 | # | 項目 | 扱い |
 |---|---|---|
@@ -50,7 +50,7 @@
 | M1-12 | 補完を入れるときの差し替えの口 | (A) `internal/cli` の `completeDirs` →§8.3 |
 | M1-13 | 切り離した hub の SIGHUP | (O) R7 と同じ →§6.2 |
 
-## 0.4 M2 のメモ（`docs/design/m2-relay.md`）の M3 への申し送り
+## 0.4 M2 のメモ（`docs/dev/design/m2-relay/`）の M3 への申し送り
 
 | # | 項目 | 扱い |
 |---|---|---|
@@ -79,7 +79,7 @@
 | M2-23 | op のモックの遅延を関門に置き換える | (D) M3 の範囲外 |
 | M2-24 | session を持つ upstream で、hub が終わった後の relay | (A) 帰結として書く →§4.8 |
 
-## 0.5 `docs/design/m2-owner-check.md` §11.3
+## 0.5 `docs/dev/design/m2-owner-check/` §11.3
 
 | # | 項目 | 扱い |
 |---|---|---|

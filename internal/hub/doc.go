@@ -1,5 +1,5 @@
 // Package hub serves Streamable HTTP on a unix socket and reverse-proxies it
-// to the upstream, injecting headers (spec §4.2, docs/design/m1-hub.md §6).
+// to the upstream, injecting headers (spec §4.2, docs/dev/design/m1-hub/ §6).
 //
 // [Server] is the HTTP part. It accepts two paths only, /mcp and
 // /_relay/health, forwards /mcp to one fixed upstream URL, lets through only
@@ -17,7 +17,7 @@
 // The Server and the socket code do not import config, secret, upstream or
 // procenv; whoever assembles a hub passes them plain values and functions.
 //
-// [Run] is that assembly (docs/design/m1-hub.md §7). It reads the server
+// [Run] is that assembly (docs/dev/design/m1-hub/ §7). It reads the server
 // definition, checks what can be checked without running anything, makes
 // sure that the image of a docker upstream is present, resolves the secrets
 // (env: first, then op), starts the upstream (an exec process or a docker

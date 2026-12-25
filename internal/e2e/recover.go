@@ -7,7 +7,7 @@ import (
 )
 
 // RecoveryFailure is the fixed reason why the recovery of an item was not
-// confirmed (docs/design/m4-github-e2e.md §3.9).
+// confirmed (docs/dev/design/m4-github-e2e/ §3.9).
 type RecoveryFailure int
 
 const (

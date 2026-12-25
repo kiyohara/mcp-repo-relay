@@ -10,7 +10,7 @@ import (
 )
 
 // Tests of the refusals before the body is read (B8 = H1,
-// docs/design/m2-relay.md §13.3; docs/investigation/m1-hub-entry-refusals.md,
+// docs/dev/design/m2-relay/ §13.3; docs/dev/investigation/m1-hub-entry-refusals.md,
 // case (b)): a refused request with a body gets Connection: close, so that a
 // client that stops in the middle of its body still gets the answer; a
 // refused request without a body keeps its connection.

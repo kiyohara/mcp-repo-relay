@@ -5,7 +5,7 @@
 - **【実測】の条件:** `dev` コンテナ（Linux arm64、Go 1.26.11、root）と、この Mac（macOS 27.2.1、arm64。`scripts/test-darwin.sh` でクロスビルドしたテスト用バイナリ。race なしと `--race`）。worktree の一時フォルダの試作の package（コミットしていない。終わった後に消した）。stub の `op` を PATH の先頭に置いた（記録は空）。本物の `op`、Docker のコンテナ（`dev` 以外）、MCP host は使っていない。
 - 確かめたこと: §3.6 の表。あわせて、Linux の標準の `syscall` に `Getsid` がないこと（`SYS_GETSID` の定数だけ。darwin にはある）。darwin の arm64 と amd64 の `go vet`、amd64 の `go test -c`、darwin amd64 の `golangci-lint`。`net/http` の `dialConnFor` が、渡せなかった dial のエラーを捨てること（読んだ）。
 - 試作で確かめていないこと: J、S1〜S4、R1〜R3（調査の実測を引いた）、`StartExec`、`hub.Server`、`hub.Run` に組んだ形。
-- PoC の原本は、いまは main の `docs/investigation/m1-port-window-poc/` にある（このメモの最初の作業の時点では scratchpad にしかなかった）。このメモが引く PoC の数字は、調査メモの節から引いた。
+- PoC の原本は、いまは main の `docs/dev/investigation/m1-port-window-poc/` にある（このメモの最初の作業の時点では scratchpad にしかなかった）。このメモが引く PoC の数字は、調査メモの節から引いた。
 - **【改訂の実測】の条件:** 同じ `dev` コンテナと Mac（race なしと `--race`。`--race` は `internal/upstream` の写しだけ）。worktree の一時フォルダの package 2つ（コミットしていない。終わった後に消した。写しは scratchpad の `m2-design-owner-check-rev/`）: (1) J の形と `Setsid` の影響を見る package（§7.2 の表）と、macOS の `PROC_PIDTBSDINFO`、Linux の stat の starttime の読み（§3.2.1、§3.3.5）。(2) `internal/upstream` の写しで、`exec.go` の `Setpgid: true` を `Setsid: true` に変えただけのもの（そのテストを全部回した）。stub の `op` を PATH の先頭に置いた（記録は空）。本物の `op`、Docker のコンテナ（`dev` 以外）、MCP host は使っていない。
 - 改訂で確かめていないこと: 確認の仕組みと `Setsid` を組んだ形（O1 のテストで当てる）、制御端末の振る舞い（§7.3 の【推測】。O1 のテストと、O2 が足す手動の手順で見る。§7.4）、pid の使い回しの直しを入れた Find（読み方の部品だけ。O1 の `TestOwnerPidReuse`）。`hub.Run` と cli を `Setsid` の子で回すことは、PR #36 のレビュー（2回目）が `internal/hub` と `internal/cli` のテストで確かめた（§7.2）。
 - 改訂で読んで確かめたこと: latch が `Stop` を通ると終了コード 0 になる経路（§5.1）。`net/http` の `shouldRetryRequest` と `isReplayable`（§5.4）。

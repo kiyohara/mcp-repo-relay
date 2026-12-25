@@ -23,7 +23,7 @@ const (
 const dockerPSOutputLimit = 64 << 10
 
 // dockerPSFormat is the --format of docker ps: the name and the two labels,
-// separated by tabs (docs/test-doubles.md §6.2: {{.Label "k"}}, not the
+// separated by tabs (docs/dev/test-doubles/ §6.2: {{.Label "k"}}, not the
 // order of {{.Labels}}).
 var dockerPSFormat = "{{.Names}}\t{{.Label \"" + serverLabel + "\"}}\t{{.Label \"" + keyLabel + "\"}}"
 

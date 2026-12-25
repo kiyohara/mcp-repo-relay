@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fake git for tests (docs/test-doubles.md §7). POSIX sh: it runs under dash
+# Fake git for tests (docs/dev/test-doubles/ §7). POSIX sh: it runs under dash
 # in the development container and under bash 3.2 (as sh) on macOS.
 #
 # Only `git rev-parse --show-toplevel` is supported. Anything else exits 64

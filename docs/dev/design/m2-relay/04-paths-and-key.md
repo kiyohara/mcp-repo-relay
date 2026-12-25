@@ -4,10 +4,10 @@
 
 - `--root <dir>` があれば `state.ResolveRoot(dir)`。なければ、relay の cwd で `state.RepoRoot`（`git rev-parse --show-toplevel`、期限 10 秒）。git worktree では worktree の root になる（仕様 §6.4。worktree ごとに別の hub）。
 - `git` は、relay が受け取った環境の PATH を `procenv.CleanPath` に通したものだけで探す（D29 の relay の分。空と相対の要素は使わない。cwd の `git` を拾わない）。見つからなければ「`git` が PATH にない。`--root` を使う」の案内で終了コード 1。PATH は補わない（M3。D20）。
-  - **注（2026-12-10。M4 の P5）:** PATH の補完は M3 で入った（PR #73。D92）。relay は、入口で補った環境の PATH で `git` を探す。補うフォルダは末尾に足すので、狭い PATH に `/usr/bin/git` があれば、そちらが先（`docs/design/m3-lifecycle.md` §0.4 の M2-7、§8.2）。
+  - **注（2026-12-10。M4 の P5）:** PATH の補完は M3 で入った（PR #73。D92）。relay は、入口で補った環境の PATH で `git` を探す。補うフォルダは末尾に足すので、狭い PATH に `/usr/bin/git` があれば、そちらが先（`docs/dev/design/m3-lifecycle/` §0.4 の M2-7、§8.2）。
 - 結果は `filepath.EvalSymlinks` で realpath にする（仕様 §6.1 の `realpath(repo root)`。macOS の `/var` → `/private/var` などで key が分かれないように）。
 - 理由: 仕様 §4.2 の決まり（`git rev-parse --show-toplevel`）のまま。`.git` を自分で上にたどる案は、`GIT_DIR` や `safe.directory`、submodule の扱いを自前で真似ることになるので採らない。
-- テストは本物の `git` を使わない。偽の `git`（`internal/testutil/fakegit`。Q5a の cli のテストも使うので、package 専用にしない。`rev-parse --show-toplevel` にだけ、`FAKE_GIT_TOPLEVEL` の値を出す sh のスクリプト。ほかの引数は終了コード 64）を PATH の先頭に置き、実行の前に解決先を確かめる（opmock の `RequireFirstInPath` と同じ考え）。本物の `git` での確認（worktree、submodule、`/usr/bin/git` の Command Line Tools の案内が出る Mac）は M4 の手動の確認に足す（§16）。→ 足した（2026-12-07。Q6 = PR #67。`docs/manual-test.md` の §5 の #47 と #49）。
+- テストは本物の `git` を使わない。偽の `git`（`internal/testutil/fakegit`。Q5a の cli のテストも使うので、package 専用にしない。`rev-parse --show-toplevel` にだけ、`FAKE_GIT_TOPLEVEL` の値を出す sh のスクリプト。ほかの引数は終了コード 64）を PATH の先頭に置き、実行の前に解決先を確かめる（opmock の `RequireFirstInPath` と同じ考え）。本物の `git` での確認（worktree、submodule、`/usr/bin/git` の Command Line Tools の案内が出る Mac）は M4 の手動の確認に足す（§16）。→ 足した（2026-12-07。Q6 = PR #67。`docs/dev/manual-test/` の §5 の #47 と #49）。
 
 ## 4.2 config と key
 
@@ -36,7 +36,7 @@
 - `hub.pid` と `meta.json`（仕様 §6.1）は M2 では作らない。M2 の relay は、生きているかを lock で（B1 = L1）、pid を health の `pid` で知る。M3 の `ps` と `stop` で要るなら、そのときに足す（§16）。
   - **注（2026-12-10。M4 の P5）:** M3 で、記録は `meta.json`（いまの hub）と `leftovers`（持ち越し）の別のファイルになり、`hub.pid` は作らない形に決まった（D95。PR #76、#77）。記録を書くのは、state dir と結びつけた hub だけ（D93）。
 - `hub.log` は、M2 では大きさの上限も回転もない（M3 の `logs`。§16）。
-  - **注（2026-12-10。M4 の P5）:** M3 でも回転は入れていない。`ps` と `doctor` が大きさを出す（D78。PR #79）。回転は、M4 で本物の upstream のログの量を測ってから決める（D78。`docs/design/m4-github-e2e.md` §6.1）。`logs` は M3 で入った（PR #79。D88、D89）。
+  - **注（2026-12-10。M4 の P5）:** M3 でも回転は入れていない。`ps` と `doctor` が大きさを出す（D78。PR #79）。回転は、M4 で本物の upstream のログの量を測ってから決める（D78。`docs/dev/design/m4-github-e2e/` §6.1）。`logs` は M3 で入った（PR #79。D88、D89）。
 
 ## 4.4 socket のパス
 

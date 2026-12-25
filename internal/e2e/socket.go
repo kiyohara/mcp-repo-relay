@@ -22,7 +22,7 @@ const stateAppDir = "mcp-repo-relay"
 // environment that the harness gives the relay; its XDG_STATE_HOME, HOME and
 // TMPDIR decide), and fails when it would not fit into limit (P2b passes
 // hub.SocketPathLimit()). It computes it as the relay does
-// (docs/design/m4-github-e2e.md §3.4 item 2): the root resolved with
+// (docs/dev/design/m4-github-e2e/ §3.4 item 2): the root resolved with
 // state.ResolveRoot, the key with state.Key, then <state home>/<app>/<key>/
 // hub.sock when it fits, and otherwise the fallback below TMPDIR, checked as
 // state.Dir.CheckFallbackSocket checks it (which looks at the folders but

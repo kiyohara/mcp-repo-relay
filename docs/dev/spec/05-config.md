@@ -30,7 +30,7 @@ args = ["github"]
 }
 ```
 
-- Cursor の `type: "stdio"` は、Cursor のドキュメントが stdio の server に必須としているので、書いておく（2026-12-06 の host の確認では、Cursor（IDE）3.33.23 と cursor-agent 2026.12.04-3564be9 は、`type` がなくても起動した。手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の §6）。
+- Cursor の `type: "stdio"` は、Cursor のドキュメントが stdio の server に必須としているので、書いておく（2026-12-06 の host の確認では、Cursor（IDE）3.33.23 と cursor-agent 2026.12.04-3564be9 は、`type` がなくても起動した。手順書 [docs/dev/host-protocol-probe/](../host-protocol-probe/README.md) の §6）。
 - 絶対パスを書かない。`mcp-repo-relay` は PATH から解決する（Homebrew で入れると、Homebrew の bin に link される。ソースから作ったときは、`scripts/build-darwin.sh` が作る `bin/mcp-repo-relay` を、host の PATH から見つかる場所に置く必要がある）。
 - GUI 経由で起動された host は PATH が狭いことがある。relay と hub は `/opt/homebrew/bin` と `/usr/local/bin` を PATH に補う（あるリポジトリで試した改善を取り込む。M3 で入った。PR #73。自動テストで確かめた。本物の GUI の host で補完が効くところは、まだ測っていない。M4 で試した Cursor は、`docker` と `op` の見つかる PATH を渡したので、補完が要らなかった。D112）。**補うフォルダは PATH の末尾に足す。** すでに PATH にあるものを優先し、既存の要素より前には置かない（D20）。
   - 足す順番は `/opt/homebrew/bin`、`/usr/local/bin`。すでに PATH にあるフォルダは足さない（重複させない。綴りが完全に同じものを同じとみなす）。PATH がない環境で、足すフォルダもないときは、PATH はないまま。
@@ -40,7 +40,7 @@ args = ["github"]
   - hub は、PATH の空の要素と、絶対パスでない要素を、子プロセス（`op`、`docker`、`exec` 方式の upstream）の実行ファイルの解決に使わず、子に渡す PATH からも除く。除いたときは、hub のログに、何を除いたかを1行出す（D29）。
   - `exec` 方式で `[inject.env]` に `PATH` を書いた場合も、子に渡す前に同じ要素を除く。このときログには、除いた要素の数だけを出す（D38）。`command` の解決は hub の PATH で行うので、この場合は、解決に使う PATH と子が見る PATH が違う。相対の PATH に頼る upstream には、`[inject.env]` の `PATH` に、要るフォルダを絶対パスで書く。
 
-**host ごとの注意**（2026-12-06 の host の確認の結果。手順書 [docs/host-protocol-probe.md](docs/host-protocol-probe.md) の §6 と、設計メモ [docs/design/m2-relay.md](docs/design/m2-relay.md) の §10.4。確かめた版は Claude Code 2.1.337、Codex 0.174.0、Cursor（IDE）3.33.23、cursor-agent 2026.12.04-3564be9）
+**host ごとの注意**（2026-12-06 の host の確認の結果。手順書 [docs/dev/host-protocol-probe/](../host-protocol-probe/README.md) の §6 と、設計メモ [docs/dev/design/m2-relay/](../design/m2-relay/README.md) の §10.4。確かめた版は Claude Code 2.1.337、Codex 0.174.0、Cursor（IDE）3.33.23、cursor-agent 2026.12.04-3564be9）
 
 - **起動の待ち:** relay は、hub が ready になるまで、既定で 140 秒（docker）か 131 秒（exec）を予算に待つ（1Password の承認待ちを含む。1回の起動の待ちごとの予算で、この relay が自分で hub を起動するときに取り直す。§6.2）。host がそれより短く打ち切ると、relay は終わるが、hub は起動を続け、次に起動された relay がそれを使う（hub は二重に起動されない。D62）。
   - Codex は、server の起動を既定で 10 秒しか待たない（`startup_timeout_sec`。Codex のドキュメント）。`.codex/config.toml` の `startup_timeout_sec` を 150 以上にする。キーを書く位置（server ごとの `[mcp_servers.<name>]` の中か）は、ドキュメントで確かめていない（[Codex MCP 設定](https://developers.openai.com/codex/mcp)）。
@@ -133,7 +133,7 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 | `upstream.args` | 不可（コマンドライン引数に secret を出さない。§7） | 可 |
 
 - `${port}` は「upstream が listen すべき port」。exec では hub が選んだ port、docker では `upstream.port` の値。exec で `args` にも `[inject.env]` にも `${port}` がなければエラー（upstream に port を伝える手段がない）。
-- docker では、hub が公開するコンテナの port も `upstream.port`。hub は `args` を読まない（フラグの名前を知らない）ので、`args` で upstream の port を指定するなら、`--port ${port}` のように `${port}` で書き、`upstream.port` と揃える。食い違うと、upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で失敗する見込み（本物の Docker では確かめていない。[docs/manual-test.md](docs/manual-test.md) の #30 は、M4 では行わなかった。D101）。そのとき hub は、`upstream.port` と `ready_timeout` を確かめるよう案内する（D49）。
+- docker では、hub が公開するコンテナの port も `upstream.port`。hub は `args` を読まない（フラグの名前を知らない）ので、`args` で upstream の port を指定するなら、`--port ${port}` のように `${port}` で書き、`upstream.port` と揃える。食い違うと、upstream は公開していない port で listen し、ready にならないまま `ready_timeout` で失敗する見込み（本物の Docker では確かめていない。[docs/dev/manual-test/](../manual-test/README.md) の #30 は、M4 では行わなかった。D101）。そのとき hub は、`upstream.port` と `ready_timeout` を確かめるよう案内する（D49）。
 
 **そのほかの決まり**
 
@@ -149,8 +149,8 @@ placeholder は `${secrets.<NAME>}` と `${port}` だけ。`$$` は `$` 1文字�
 
 ## 5.3 secret の解決
 
-- v1 の secret provider は **1Password CLI** のみ。hub の起動時に、`op read --no-newline <ref>` を reference ごとに、名前順に直列で呼んで解決する（D23）。失敗した呼び出しが失敗した参照なので、`op` の文言を読まずに、どの参照かを特定できる。参照が1つの定義（GitHub のプリセット）では、承認ダイアログが hub の起動時に1回だけ出ることを、本物の `op` で確かめた（2026-12-23。[docs/results/m4.md](docs/results/m4.md) の §6.4、§10.2）。参照が2つ以上のときに何回出るかは、確かめていない。
-  - **切り替える条件:** 続けて読むと承認が複数回求められると分かったら（[docs/manual-test.md](docs/manual-test.md) の #12。M4 では行わなかった。D100）、`op inject` で一括して解決する形に切り替える。変わるのは `op` provider の中と op のモックだけ（provider は参照をまとめて受け取る）。
+- v1 の secret provider は **1Password CLI** のみ。hub の起動時に、`op read --no-newline <ref>` を reference ごとに、名前順に直列で呼んで解決する（D23）。失敗した呼び出しが失敗した参照なので、`op` の文言を読まずに、どの参照かを特定できる。参照が1つの定義（GitHub のプリセット）では、承認ダイアログが hub の起動時に1回だけ出ることを、本物の `op` で確かめた（2026-12-23。[docs/dev/results/m4.md](../results/m4.md) の §6.4、§10.2）。参照が2つ以上のときに何回出るかは、確かめていない。
+  - **切り替える条件:** 続けて読むと承認が複数回求められると分かったら（[docs/dev/manual-test/](../manual-test/README.md) の #12。M4 では行わなかった。D100）、`op inject` で一括して解決する形に切り替える。変わるのは `op` provider の中と op のモックだけ（provider は参照をまとめて受け取る）。
   - **承認より前に、直せる誤りをすべて出す。** 解決の前に全部の参照の形を確かめ、`env:` の変数が未設定か空なら、`op` を呼ぶ前に（承認ダイアログより前に）エラーにする。
   - `op` が失敗したとき（終了コードが 0 でない）は、`op` の stderr の最後の1行を、エラーとは別の行で hub のログに出す（表示専用。エラーの文言には入れない）。hub は `op` の文言で分岐しない。この行には、形の正しい `op://` の参照が出うる（参照は secret ではない。D39）。
   - **注意: `op` が失敗したときの relay の stderr と `hub.log` には、`op://` の参照（secret の値ではなく、vault と item の名前を含む）が出うる。人に見せる前に確かめる**（relay は、起動の失敗のとき、hub が自分で書いた行を `hub.log` から写す。§6.2。既定の `logs` は、この行の `detail` の欄を落とす。§8）。

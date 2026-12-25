@@ -29,7 +29,7 @@ const MaxConfigBytes = 1 << 20
 var ErrNotPrivate = errors.New("state directory must be owned by the current user and not accessible to others")
 
 // Reserved lists the names that cannot be server names because they are, or
-// may become, subcommands (docs/design/m2-relay.md §3.5). The comparison is
+// may become, subcommands (docs/dev/design/m2-relay/ §3.5). The comparison is
 // exact, as the subcommands are matched.
 var Reserved = []string{
 	"ps", "stop", "logs", "doctor", "init", "hub", "version", "help",
@@ -244,7 +244,7 @@ func ValidName(name string) bool {
 // never the environment of this process.
 //
 // This is the one place that decides where the state lives; what the MCP
-// hosts pass to the relay may change it (docs/design/m2-relay.md §4.3).
+// hosts pass to the relay may change it (docs/dev/design/m2-relay/ §4.3).
 func Home(env []string) (string, error) {
 	if dir, _ := procenv.Get(env, "XDG_STATE_HOME"); filepath.IsAbs(dir) {
 		return filepath.Clean(dir), nil

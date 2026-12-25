@@ -21,7 +21,7 @@ var errRecords = errors.New("a record of an earlier run cannot be read")
 const maxRunFileBytes = 1 << 20
 
 // recordSet is the records of the runs of this worktree, as the sweep and
-// the settling of a creation read them (docs/design/m4-github-e2e.md §3.9).
+// the settling of a creation read them (docs/dev/design/m4-github-e2e/ §3.9).
 // The session reads them itself, at the time it needs them: no caller hands
 // it records.
 type recordSet struct {

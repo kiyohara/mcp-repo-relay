@@ -702,7 +702,7 @@ func cmdStop(args []string, s settings, stdout, stderr io.Writer, misuse misuseF
 	timeout := defaultStopTimeout
 	if len(args) == 3 && args[0] == "-t" {
 		// The hub rounds its grace period up to whole seconds, at least 1
-		// (docs/design/m1-hub.md §5). A 0 would be a rounding mistake.
+		// (docs/dev/design/m1-hub/ §5). A 0 would be a rounding mistake.
 		seconds, err := strconv.Atoi(args[1])
 		if err != nil || seconds < 1 {
 			return misuse("docker stop: -t needs a whole number of seconds, 1 or more")

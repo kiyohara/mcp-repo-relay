@@ -1,6 +1,6 @@
 # Another user of this Mac at the port of the upstream
 
-For the user, because it needs `sudo`. Items #42 to #44 of `docs/manual-test.md`, and #37 as their sum: whether another user can bind the port of an exec upstream, and whether the hub then sends that user anything.
+For the user, because it needs `sudo`. Items #42 to #44 of `docs/dev/manual-test/`, and #37 as their sum: whether another user can bind the port of an exec upstream, and whether the hub then sends that user anything.
 
 **Needs**: macOS, a user who may use `sudo`, and two binaries that the orchestrator builds before (the script builds nothing): `scripts/build-darwin.sh`, and `scripts/test-darwin.sh ./internal/hub -- -test.run '^$'`. The script cannot tell an old binary from a new one. No `op`, no Docker, no MCP host.
 

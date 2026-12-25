@@ -75,7 +75,7 @@ func TestTryLock(t *testing.T) {
 func TestLockHandOver(t *testing.T) {
 	// The relay takes the lock, hands the file to the hub as fd 3 and closes
 	// its own descriptor: the hub keeps the lock until it dies
-	// (docs/design/m2-relay.md §5.1, L1).
+	// (docs/dev/design/m2-relay/ §5.1, L1).
 	d := openTestDir(t)
 	l := requireLock(t, d)
 	h := startHolder(t, l.File(), holderInherit)
@@ -224,7 +224,7 @@ func TestStartFailedJustAfterT0(t *testing.T) {
 func TestStartFailedComparesTheRecordedTime(t *testing.T) {
 	// The time in the record decides, not the modification time: a file
 	// system that keeps whole seconds (HFS+) turns 12:00:00.600 into
-	// 12:00:00, before a t0 of 12:00:00.400 (docs/design/m2-relay.md §5.8).
+	// 12:00:00, before a t0 of 12:00:00.400 (docs/dev/design/m2-relay/ §5.8).
 	d := openTestDir(t)
 	path := filepath.Join(d.Path, "start-failed")
 	const record = "2026-12-05T12:00:00.6Z exit 2"
@@ -281,7 +281,7 @@ func TestLockCloseError(t *testing.T) {
 }
 
 func TestStartFailedWhat(t *testing.T) {
-	// what is one of the values of docs/design/m2-relay.md §5.7 and §5.8:
+	// what is one of the values of docs/dev/design/m2-relay/ §5.7 and §5.8:
 	// the exit code of the hub, "timeout", or "signal" for a hub that ended
 	// on a signal (no exit code; the §5.7 table puts it with the other
 	// failures).

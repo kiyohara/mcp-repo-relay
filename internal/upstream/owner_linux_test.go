@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// Tests of the owner check that only Linux has (docs/design/m2-owner-check.md
+// Tests of the owner check that only Linux has (docs/dev/design/m2-owner-check/
 // §8.2): the rows of /proc/self/net/tcp{,6}, and the stat files.
 
 // getsid returns the session id of this process (the syscall package has no

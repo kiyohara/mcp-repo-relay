@@ -22,7 +22,7 @@ import (
 
 // The tests below pin down what the mock does. Where that mirrors the real
 // 1Password CLI, it is an ASSUMPTION that has not been compared with a real
-// `op` yet (docs/manual-test.md lists the checks):
+// `op` yet (docs/dev/manual-test/ lists the checks):
 //
 //   - success: the value and a newline on stdout, nothing on stderr, exit 0
 //   - failure: nothing on stdout, one line

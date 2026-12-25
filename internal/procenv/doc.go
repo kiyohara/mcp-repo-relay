@@ -1,7 +1,7 @@
 // Package procenv works on the environment that the hub hands to its child
 // processes (`op`, `docker` and the command of an exec upstream): it resolves
 // an executable name with the PATH of that environment and cleans that PATH.
-// The rules are in docs/design/m1-hub.md, §2.1 and §2.3.
+// The rules are in docs/dev/design/m1-hub/, §2.1 and §2.3.
 //
 // An environment is a slice of "NAME=value" strings, as in os.Environ and
 // exec.Cmd.Env. Every function takes it as an argument. Nothing in this

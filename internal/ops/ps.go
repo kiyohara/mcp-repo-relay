@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// psHeader are the columns of ps (docs/design/m3-lifecycle.md §7.2).
+// psHeader are the columns of ps (docs/dev/design/m3-lifecycle/ §7.2).
 var psHeader = []string{"KEY", "REPO", "SERVER", "STATE", "STARTED", "LAST REQUEST", "UPSTREAM", "LOG"}
 
 // PS writes to o.Stdout one row per state directory of the state home that is

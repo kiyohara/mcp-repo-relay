@@ -47,7 +47,7 @@
 
 ## 8.6 成功でない run の後（止めて、渡す）
 
-**端末に、次の行が出たら、ここに来る:** `change nothing on GitHub by hand yet, and start no other run: follow docs/manual-test.md §8.6 (never merge)`（未回収、遅れた write、止まった掃き出しの案内の終わりに出る）。この行が出なくても、成功でない run の後は、いつもここに来る。
+**端末に、次の行が出たら、ここに来る:** `change nothing on GitHub by hand yet, and start no other run: follow docs/dev/manual-test/ §8.6 (never merge)`（未回収、遅れた write、止まった掃き出しの案内の終わりに出る）。この行が出なくても、成功でない run の後は、いつもここに来る。
 
 ### 8.6.1 決まり
 

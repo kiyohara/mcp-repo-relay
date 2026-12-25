@@ -12,7 +12,7 @@ import (
 )
 
 // TestMain runs the test binary as the fake docker when the shim of
-// internal/testutil/fakedocker starts it so (docs/test-doubles.md §6.1). In
+// internal/testutil/fakedocker starts it so (docs/dev/test-doubles/ §6.1). In
 // the test process, nothing may write to the standard logger: the commands of
 // this package never set it, and none of what they call may write there.
 func TestMain(m *testing.M) {

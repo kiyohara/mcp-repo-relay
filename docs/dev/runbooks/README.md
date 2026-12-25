@@ -2,7 +2,7 @@
 
 M4 の確かめを、だれが、何で行うか（2026-12-22 と 23 の決定。仕様 §10 の D99〜D101、D106〜D109）。**ユーザーが読むのは、S1 は [s1.md](s1.md)、S3 は [s3.md](s3.md) の、それぞれ1枚だけ。**
 
-| 回 | 行う人 | 使うもの | 見ること（[manual-test.md](../manual-test.md) の番号） |
+| 回 | 行う人 | 使うもの | 見ること（[manual-test/](../manual-test/README.md) の番号） |
 |---|---|---|---|
 | S1 の前の確かめ | オーケストレーター | `scripts/manual/pre-s1/run.zsh` | #53〜#55 |
 | S2（Docker の前提） | オーケストレーター | `scripts/manual/s2/run.zsh` | #17〜#28、#32、#33、#38 |

@@ -1,6 +1,6 @@
 # テスト用の代役（op のモック、偽 upstream、偽の `docker` コマンド、偽の `git`）
 
-M1（hub）と M2（relay）の自動テストで使う代役の使い方と、設計判断の記録。仕様の出どころは 仕様 §14.1（テストの書き方の制約）、§14.3（op のモック）と、調査メモ [m0-github-mcp-server.md](investigation/m0-github-mcp-server.md) の §3。
+M1（hub）と M2（relay）の自動テストで使う代役の使い方と、設計判断の記録。仕様の出どころは 仕様 §14.1（テストの書き方の制約）、§14.3（op のモック）と、調査メモ [m0-github-mcp-server.md](../investigation/m0-github-mcp-server.md) の §3。
 
 | 代役 | 置き場所 | 形 |
 |---|---|---|

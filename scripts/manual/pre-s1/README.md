@@ -1,6 +1,6 @@
 # ps, doctor, logs, stop, kill -9 and the idle end
 
-For the orchestrator (an agent). Items #53 to #55 of `docs/manual-test.md` (not #56, the sleep of the Mac).
+For the orchestrator (an agent). Items #53 to #55 of `docs/dev/manual-test/` (not #56, the sleep of the Mac).
 
 **Needs**: macOS, `git`, Docker running, and the image `mcp-repo-relay-dev` for the build (never built or pulled here). The upstream is the fake one of `internal/hub`; no `op`, no upstream container, no MCP host.
 

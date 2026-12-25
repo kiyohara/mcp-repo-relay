@@ -86,7 +86,7 @@ func recordsReport(root string) (found, stops []string) {
 // reads it: no call, no op, no docker. It is skipped without the variable. It
 // fails on what stops the next sweep whatever GitHub answers; an
 // unsettled-creation stops it too, unless its marker finds exactly one item
-// (docs/manual-test.md §8.6).
+// (docs/dev/manual-test/ §8.6).
 func TestRecordsFolder(t *testing.T) {
 	root := os.Getenv(recordsDirEnv)
 	if root == "" {

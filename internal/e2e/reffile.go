@@ -13,7 +13,7 @@ import (
 
 // RefFileError is the error of ReadRefFile. Its text is "the reference file
 // is not usable: " and the fixed word of the step that failed; it quotes
-// neither the path nor anything of the file (docs/design/m4-github-e2e.md
+// neither the path nor anything of the file (docs/dev/design/m4-github-e2e/
 // §3.3).
 type RefFileError struct {
 	// Step is the fixed word of the step: "open", "not-regular", "owner",

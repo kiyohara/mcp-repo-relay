@@ -20,7 +20,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/fakegit"
 )
 
-// Tests of stop (docs/design/m3-lifecycle.md §7.3, §7.6, §11.3, §11.5). The
+// Tests of stop (docs/dev/design/m3-lifecycle/ §7.3, §7.6, §11.3, §11.5). The
 // hubs are fakeStopHub; the clock moves only when stop pauses, or when a test
 // moves it while stop waits for an answer (stop_helpers_test.go). The texts
 // that stop writes are written out here, and each output is compared whole.

@@ -3,7 +3,7 @@
 ## 1.1 M4 で入れるもの、入れないもの
 
 - **入れる（コード）:** `init github` と、そのプリセットの雛形（§2）。E2E のハーネスと、それを走らせるスクリプト（§3）。M3 の後の候補の小さな直し（§0.7 の K3、K7、K9。K6、K10 は P4）。立ち会いの回の結果しだいの直し（§5.3、§4.4。P6）。
-- **入れる（文書）:** 立ち会いの回の手順（`docs/manual-test.md`）。README の M4 の結果（§14）。
+- **入れる（文書）:** 立ち会いの回の手順（`docs/dev/manual-test/`）。README の M4 の結果（§14）。
 - **入れない:** `doctor` の起動試験（J10 = T3 の決定。§6.2 は後で決めるときの材料として残す。§16.4）。host の設定の自動生成（仕様 §9 の v2。J11）。`docker_args`（D24）。github-mcp-server のバイナリ（D13）。`hub.log` の回転と `idle_timeout` の既定の変更（データを集めてから。§6）。CI の macOS のランナー（N10。M5）。
 - **package の境界:** 新しい package は2つ。`internal/preset`（プリセットの雛形を `embed` で持つだけ。ほかの package に依らない）と、`internal/e2e`（テストだけの package。§3.2）。`init` の本体は `internal/ops`（運用コマンドと同じ `Options` と終了コード）。
 

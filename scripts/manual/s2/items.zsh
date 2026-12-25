@@ -1,10 +1,10 @@
-# The items of run.zsh: #17 to #28, #32, #33 and #38 of docs/manual-test.md.
+# The items of run.zsh: #17 to #28, #32, #33 and #38 of docs/dev/manual-test/.
 # Every container is made after ready (own.zsh) noted the try, is named by its
 # complete id only, and is removed by gone. An item goes on after another one
 # failed; they are independent of each other.
 
 NAME=s2
-ABOUT="For the orchestrator (an agent): what the design assumes of the real Docker (docs/manual-test.md, #17 to #28, #32, #33, #38)."
+ABOUT="For the orchestrator (an agent): what the design assumes of the real Docker (docs/dev/manual-test/, #17 to #28, #32, #33, #38)."
 ITEMS=(
   "17 docker rm -f ends with 0 for a name that is not there, and right after docker stop"
   "18 a container goes on when the attached docker run CLI is killed"

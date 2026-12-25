@@ -21,7 +21,7 @@ import (
 )
 
 // Tests of the completion of PATH at the entry of relay mode and of the hub
-// subcommand (spec §5.1, D20; docs/design/m3-lifecycle.md §8, §11.5). The
+// subcommand (spec §5.1, D20; docs/dev/design/m3-lifecycle/ §8, §11.5). The
 // process under test runs in the cli-test-completing role, with completeDirs
 // set to directories below the test's t.TempDir(): never the directories of
 // production, which on a developer's Mac hold the real op, docker and git.

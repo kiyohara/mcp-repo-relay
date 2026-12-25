@@ -57,7 +57,7 @@ const (
 )
 
 // Logs writes the log of a hub of the server to o.Stdout
-// (docs/design/m3-lifecycle.md §7.4). The hub is chosen as Y7 says: the state
+// (docs/dev/design/m3-lifecycle/ §7.4). The hub is chosen as Y7 says: the state
 // directory of the key of the current definition when it has hub.log;
 // otherwise, of the directories whose meta.json has the repo root and the
 // name, the one whose hub started last (the first key on a tie). The key that

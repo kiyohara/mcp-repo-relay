@@ -1,4 +1,4 @@
-# A value without quotes: hex digits (32 of them; never 40, see docs/test-doubles.md §3).
+# A value without quotes: hex digits (32 of them; never 40, see docs/dev/test-doubles/ §3).
 [upstream]
 kind  = "docker"
 image = "example.test/server:1"

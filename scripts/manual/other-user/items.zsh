@@ -1,5 +1,5 @@
 # The items of run.zsh: #42 to #44, and #37 as their sum, of
-# docs/manual-test.md. The hub runs in the foreground form (`hub --config
+# docs/dev/manual-test/. The hub runs in the foreground form (`hub --config
 # --socket`) as a child of this shell and as the user who started the script.
 # The upstream is the test child of internal/hub's test binary; the definition
 # has no [secrets] and a dummy token, so op is never looked for.
@@ -11,7 +11,7 @@
 # whether that user can log in, so no account is made.
 
 NAME=other-user
-ABOUT="For the user: whether another user of this Mac can take the port of an exec upstream, and whether the hub then sends it anything (docs/manual-test.md, #37 and #42 to #44). Asks before it uses sudo. No op, no Docker, no MCP host."
+ABOUT="For the user: whether another user of this Mac can take the port of an exec upstream, and whether the hub then sends it anything (docs/dev/manual-test/, #37 and #42 to #44). Asks before it uses sudo. No op, no Docker, no MCP host."
 ITEMS=(
   "42 another user binds beside the port while the upstream listens"
   "43 another user has the port before the upstream listens"

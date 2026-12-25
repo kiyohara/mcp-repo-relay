@@ -27,7 +27,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/upstream"
 )
 
-// Tests of the hub subcommand (docs/design/m1-hub.md §7, §8 "I のテスト").
+// Tests of the hub subcommand (docs/dev/design/m1-hub/ §7, §8 "I のテスト").
 // What reaches hub.Run runs in a hub process (the cli-test-hub role of this
 // test binary), never in the test process: the subcommand points the
 // standard logger elsewhere and catches signals for the whole process. The
@@ -35,7 +35,7 @@ import (
 // listen on a socket are short: t.TempDir() contains them, and a socket path
 // on macOS has at most 103 bytes.
 
-// Dummy values (docs/test-doubles.md §3).
+// Dummy values (docs/dev/test-doubles/ §3).
 const (
 	testToken = "github_pat_dummyCLI"
 	tokenEnv  = "CLI_TEST_TOKEN"
@@ -50,7 +50,7 @@ const hubWait = 60 * time.Second
 const readyWait = 30 * time.Second
 
 // portAttempts is how often startReady starts a hub again when the port that
-// the hub picked for its upstream was taken (docs/design/m1-hub.md §5.1).
+// the hub picked for its upstream was taken (docs/dev/design/m1-hub/ §5.1).
 const portAttempts = 3
 
 // ---- the command line, without a hub ----
@@ -69,7 +69,7 @@ func TestHubArgs(t *testing.T) {
 		{"extra", []string{"--config", "c.toml", "--socket", "s", "more"}, ExitError, "unexpected arguments"},
 		{"unknown flag", []string{"--config", "c.toml", "--socket", "s", "--bogus", "k"}, ExitError, "flag provided but not defined"},
 		{"no value", []string{"--config"}, ExitError, "flag needs an argument"},
-		// The flags of the relay (docs/design/m2-relay.md §3.4).
+		// The flags of the relay (docs/dev/design/m2-relay/ §3.4).
 		{"stdin without digest", []string{"--config", "c.toml", "--socket", "s", "--config-stdin"}, ExitError, "--config-sha256 is required with --config-stdin"},
 		{"digest without stdin", []string{"--config", "c.toml", "--socket", "s", "--config-sha256", strings.Repeat("0", 64)}, ExitError, "--config-sha256 is used only with --config-stdin"},
 		{"empty digest without stdin", []string{"--config", "c.toml", "--socket", "s", "--config-sha256="}, ExitError, "--config-sha256 is used only with --config-stdin"},
@@ -746,7 +746,7 @@ func unixClient(sock string) *http.Client {
 	}
 }
 
-// maxSocketPath is the longest socket path the OS takes (docs/design/m1-hub.md §6.4).
+// maxSocketPath is the longest socket path the OS takes (docs/dev/design/m1-hub/ §6.4).
 func maxSocketPath() int {
 	if runtime.GOOS == "darwin" {
 		return 103
@@ -775,7 +775,7 @@ func testSocketPath(t *testing.T) string {
 }
 
 // TestHubConfigStdinFromRun: with --config-stdin, the hub subcommand reads
-// the stdin that Run gets, not the process's (docs/design/m2-relay.md §3.3).
+// the stdin that Run gets, not the process's (docs/dev/design/m2-relay/ §3.3).
 // The child gets the definition through Run, and /dev/null as its own stdin.
 // The definition matches its digest and is wrong (no command), so the hub
 // ends with 1 at the check of the definition, after the read, with the line

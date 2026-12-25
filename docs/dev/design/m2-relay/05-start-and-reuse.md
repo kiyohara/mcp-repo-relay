@@ -90,7 +90,7 @@ loop:
 - lock が取れたときに socket（または `socket-path` の記録の先）が残っていれば、それは stale。`state.RemoveStaleSocket`（socket の種類のときだけ消す。普通のファイルや symlink ならエラーで止まる）。消す前に health をもう一度見るのは、lock を持たない hub（前景の hub を誤って同じパスに向けた場合）を消さないため（§5.4 の「止まる」になる）。
 - lock の中で見た socket に何かがいれば、stale ではないとして、何も消さず、起動せず、lock を放して KindPrecondition で終わる（`XDG_STATE_HOME` か `TMPDIR` を変える案内。本文は出さない）。「何もいない」と読むのは、接続できなかった（`ENOENT`、`ECONNREFUSED`）ときだけ。接続はできたが答えが読めなかった（時間切れ、途中で切れた）ときと、ほかの失敗は、「何かがいる」と読む。既知のパスでは「使える」hub は使い（§5.5）、選び直した代わりの socket では、古い記録と同じパスでも選んだ後にもう一度見る（state dir の外のパスなので、手で起動した hub などがいても、この state dir の lock では分からないため）。選んだ後に見た結果は、既知のパスと同じに読む: 「使える」なら lock を放してそのパスを使い（起動しない）、別の key の hub なら止まり、それ以外で何かがいれば止まる。名前は state dir ごとに違うので（§4.4）、そこに答える同じ key の hub は、同じ key の別の state dir の hub ではなく、既知のパスと同じに使ってよい。前は「使える」でも使わずに止まっていたが、その記録が残り、次の relay はそれを使う、という食い違いがあった（(A)。fallback の名前の PR で決めた（2026-12-06）。オーケストレーターの許可）。起動の失敗の後に socket を消すときも、同じ読み方で、何かがいれば残す（(A)。Q4 のレビューで分かった（2026-12-06）。オーケストレーターの許可）。
 - hub が kill -9 されたとき: lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。次の relay は lock を取り、stale な socket を消して、新しい hub を起動する。残った upstream（exec の子と、コンテナ）は残る（M3 の掃除。コンテナには `mcp-repo-relay.key=<key>` の label がある）。新しい hub は新しい port（exec）と新しいコンテナ名（D50）を使うので、ぶつからない。
-  - **注（2026-12-10。M4 の P5）:** M3 は、残った upstream を消さず、知らせるだけにした（D76。`docs/design/m3-lifecycle.md` §0.4 の M2-3、M2-6、§5）。手がかりを記録し、次の hub が `hub.log` に数を、`ps` と `doctor` が中身を出す（PR #74、#76、#77、#79）。
+  - **注（2026-12-10。M4 の P5）:** M3 は、残った upstream を消さず、知らせるだけにした（D76。`docs/dev/design/m3-lifecycle/` §0.4 の M2-3、M2-6、§5）。手がかりを記録し、次の hub が `hub.log` に数を、`ps` と `doctor` が中身を出す（PR #74、#76、#77、#79）。
 - この規則（取れたら stale）は、B1 = L1 だから成り立つ（採らなかった L2 では、lock が取れても hub が起動中でありうる）。
 
 ## 5.7 hub が ready の前に終わったとき
@@ -110,7 +110,7 @@ relay が知るのは、自分が起動した hub の終了コードだけ（ほ
 - **行の選び方（契約）:** slog の text の行は、行頭が `time=<値> level=<値> ` の形（M1 の hub の CLI。`slog.TextHandler`）。**行頭の2つ目の欄がちょうど `level=WARN` か `level=ERROR` のときだけ**写す（行のどこかに `level=ERROR` があるか、では選ばない。`level=INFO msg="upstream output" line="... level=ERROR ..."` のような upstream の出力の行を写さないため）。`mcp-repo-relay: ` は行頭で比べる（upstream の出力の行は `time=` で始まるので当たらない）。どちらでもない行（panic の stack など）は写さない。テストは §12.3。
 - 写す行を絞る理由: hub が自分で書く行（WARN、ERROR、エラーの行）は、D34 で secret と upstream のバイト列を含まない。`level=INFO` の `upstream output`（upstream の出力。解決した secret だけを伏せたもの）は含みうるので写さない（host は relay の stderr を自分のログに残す）。`op` が失敗したときの `Detail`（ERROR の行）は写す（D39。前景の hub でも stderr に出るもの）。
 - **1 を除くか（D48 の申し送り）:** M2 では、どの 0 でない終了でも、socket を片づけて案内を出す（同じ扱い）。違うのは案内の文と relay の終了コード（上の表）だけ。理由: M2 の「探す」は socket だけで、何も残っていなくても無害（D48 と同じ考え）。`log.Fatalf` の稀な 1（M1 のメモ §11.2）も、socket はこれで片づく。コンテナとプロセスを探して消すのは M3（§16）。
-  - **注（2026-12-10。M4 の P5）:** M3 は、探して知らせるが、消さない（D76）。起動の失敗の案内の `docker ps --filter label=...` と同じ形で、`doctor` が知らせる（`docs/design/m3-lifecycle.md` §0.4 の M2-22、§5.4。PR #79）。
+  - **注（2026-12-10。M4 の P5）:** M3 は、探して知らせるが、消さない（D76）。起動の失敗の案内の `docker ps --filter label=...` と同じ形で、`doctor` が知らせる（`docs/dev/design/m3-lifecycle/` §0.4 の M2-22、§5.4。PR #79）。
 - 起動の失敗の後は、そのまま終わる（終了コードは上の表のとおり 1 か 2。signal を扱った後なら 0。§9.2）。host に送った要求（ふつうは `initialize`）には、§7.4 の error を返してから終わる。運転中に起動し直した hub の失敗（§8）も同じ表で扱う。
 - 待っていたほかの relay は、hub の終了コードを受け取れないので、`start-failed` の1行に書かれた終了コードで同じ対応をする（1 なら 1、ほかは 2。B7 = F1。§5.8）。
 - **細部（(A)。Q4 の実装で分かった（2026-12-06）。オーケストレーターの許可）:**

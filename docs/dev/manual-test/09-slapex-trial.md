@@ -1,6 +1,6 @@
 # 9. slapex での試し（S3。設計メモ §7.2、J4）
 
-**注（2026-12-23。仕様 §10 の D106）: `scripts/manual/e2e/s3.sh` に替えた（[runbooks/s3.md](runbooks/s3.md)）。** 決まったこと:
+**注（2026-12-23。仕様 §10 の D106）: `scripts/manual/e2e/s3.sh` に替えた（[runbooks/s3.md](../runbooks/s3.md)）。** 決まったこと:
 
 - 行うのは、下の (甲) に当たる形だけ。場所は、slapex の作業フォルダでも worktree でもなく、スクリプトが作って終わりに消す、**使い捨ての複製**（remote なし）。複製の中の `github-op-integrated` を、読み取りだけの relay に差し替えるので、write のできる既存の server は、並んで動かない。
 - 4つの host の全部で行う（Cursor も。ユーザーの `~/.cursor/mcp.json` は変えない）。
@@ -42,7 +42,7 @@
    cat "$P/host.json"
    ```
 
-   - **Claude Code:** `cd "$SL"` の後に、`claude --strict-mcp-config --mcp-config "$P/host.json"`（ほかの MCP server を読み込まない。host-protocol-probe.md の §1.1）。user の設定にも slapex にも、何も足さない。
+   - **Claude Code:** `cd "$SL"` の後に、`claude --strict-mcp-config --mcp-config "$P/host.json"`（ほかの MCP server を読み込まない。host-protocol-probe/ の §1.1）。user の設定にも slapex にも、何も足さない。
    - **Codex:** `cd "$SL"` の後に、次の形で、その起動だけの server を足す【推測。`-c` で新しい server を足せるかは、試していない】。`/mcp` に `$N` が出なければ、その host は「未測定」と書く（slapex の設定には足さない）。
 
      ```sh
@@ -63,7 +63,7 @@
    2. 起動した host を全部閉じる。
    3. `both stop "$N" --root "$SL"`。2つとも `stopped: ...` か `not running: ...` で、`exit=0`。
    4. 1 の `docker ps` をもう一度打ち、何も出ないことを見る（同じ context と `DOCKER_HOST` で）。残っていて、ID が控えと同じときだけ、`docker rm -f <その ID>`。
-   5. **3 と 4 が通ってから、** この試しが入れた設定だけを戻す: `~/.cursor/mcp.json` から、エディタで `$N` の1項目だけを消す（元の写しで上書きしない。その間に、ほかの変更が入っているかもしれない）。`cmp "$P/cursor.before" "$HOME/.cursor/mcp.json"` が何も出さなければ、元と同じ。元がなかったときは、`cmp "$P/host.json" "$HOME/.cursor/mcp.json"` が何も出さない（自分が置いたままの）ときだけ、消す。Claude Code と Codex の形は、戻すものがない（host が自分で書く trust の記録は残りうる。host-protocol-probe.md の §7）。
+   5. **3 と 4 が通ってから、** この試しが入れた設定だけを戻す: `~/.cursor/mcp.json` から、エディタで `$N` の1項目だけを消す（元の写しで上書きしない。その間に、ほかの変更が入っているかもしれない）。`cmp "$P/cursor.before" "$HOME/.cursor/mcp.json"` が何も出さなければ、元と同じ。元がなかったときは、`cmp "$P/host.json" "$HOME/.cursor/mcp.json"` が何も出さない（自分が置いたままの）ときだけ、消す。Claude Code と Codex の形は、戻すものがない（host が自分で書く trust の記録は残りうる。host-protocol-probe/ の §7）。
    6. `git --no-optional-locks -C "$SL" status --short > "$P/status.after"` と `cmp "$P/status.before" "$P/status.after"`。何も出なければ、slapex は元のまま。違いが出たら、消さずに、何が変わったかを自分で見る（中身と名前は渡さない）。
    7. 全部通ったら、`cd /` と `rm -rf "${P:?}"`（参照の入った定義も消える）。通らなければ、`$P` を残し、どこで止まったかだけを知らせる。
 

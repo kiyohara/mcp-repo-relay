@@ -2,7 +2,7 @@
 # For the orchestrator (an agent). Which key, and so which hub, a server gets
 # with the real git (the root, a subfolder, a worktree, a submodule, a linked
 # root), and with a --root that differs only in upper and lower case: #47 and
-# #48 of docs/manual-test.md. See README.md.
+# #48 of docs/dev/manual-test/. See README.md.
 LIB=${0:A:h:h}/lib
 source "$LIB/narrow.zsh" && narrow "${0:A}" "$@" || exit 2
 shift

@@ -4,7 +4,7 @@
 
 - 仕様 §6.3 と N1: 応答中のリクエストがなく、最後のリクエストから `idle_timeout` を超えたら、upstream を止めてから終わる。`Mcp-Session-Id` は数えない。本文を受け取っている途中も応答中に数える（D51）。
 - **応答中に数えるもの**【読: `internal/hub/server.go` の `forward`】: 入口の確認を通った `/mcp` の POST、GET、DELETE の、確認の後から handler が戻るまで（本文の受け取りと、SSE を含む応答の全部）。数えないのは、health、`/_relay/stop`、入口で断った要求。
-- relay は GET の SSE を張らないが、session を持つ upstream では終わりに `DELETE` を送る【読: `m2-relay.md` §6.7】。同じ socket に来るほかのクライアントの GET も数える。
+- relay は GET の SSE を張らないが、session を持つ upstream では終わりに `DELETE` を送る【読: `m2-relay/` §6.7】。同じ socket に来るほかのクライアントの GET も数える。
 - `Drain` は、`draining` を立てて応答中の要求を待ち（`drainTimeout`、5 秒）、残った要求を取り消して接続に読み書きの締め切り（`drainGrace`、1 秒）を付け、その後、handler が戻るのを**期限なしで**待つ【読: `server.go` の `Drain` の最後の `waitFlights(nil, waiting)`】。
 
 ## 4.2 `last_request` と基準
@@ -26,7 +26,7 @@
 - **優先:**
   1. `select` が目を覚ました時点の決め方は、いまのまま（取り消し、upstream の終了、確認の失敗）【読: `run.go` の `canceled`、`upstreamGone`、`checkFailed`】。idle は、そのどれでもないときだけ。
   2. idle に決めた後、`Upstream.Stop` が戻ってから、その時点で見える確認の失敗を1回だけ見る: `isDone(srv.checkFailed())`、または `up.Done()` が閉じていて `up.Err()` が `ErrNotVerified`。見えれば**確認の失敗が勝つ**: 固定の行（口 (iii)）を1回出し、終了コード 3（D56）。後始末を確かめられなければ 4 が先（下の 4）。
-     - 拾えるのは、exec の upstream が `Stop` より前に latch した失敗だけ。`Stop` の中で `u.mu` の下に「`Stop` が先か latch が先か」が決まり、latch が先なら `up.Err()` がそれを返す【読: `internal/upstream/exec.go` の `Stop`、`latch`、`wait`】。`Stop` が先（`done` が開いていて、持ち主の失敗がまだ記録されていない時に `Stop` が来て、`stopFirst` が立った）なら、その後の dial の失敗は「止める途中」（`errStopping`）で latch されず、確認の失敗ではない（M2 の決まり。`m2-owner-check.md` §5.1）。Server の印は `Dial` が戻った後に立つので遅れうるが、`up.Err()` が先に見せる。「`claimIdle` の後のすべての dial の失敗が勝つ」とは言わない。
+     - 拾えるのは、exec の upstream が `Stop` より前に latch した失敗だけ。`Stop` の中で `u.mu` の下に「`Stop` が先か latch が先か」が決まり、latch が先なら `up.Err()` がそれを返す【読: `internal/upstream/exec.go` の `Stop`、`latch`、`wait`】。`Stop` が先（`done` が開いていて、持ち主の失敗がまだ記録されていない時に `Stop` が来て、`stopFirst` が立った）なら、その後の dial の失敗は「止める途中」（`errStopping`）で latch されず、確認の失敗ではない（M2 の決まり。`m2-owner-check/` §5.1）。Server の印は `Dial` が戻った後に立つので遅れうるが、`up.Err()` が先に見せる。「`claimIdle` の後のすべての dial の失敗が勝つ」とは言わない。
   3. idle に決めた後に upstream が自分で終わった（確認の失敗でない）場合は、idle のまま。
   4. 後始末を確かめられなければ、4（`PhaseCleanup`。D30。`finish` のまま）。
 - **実装での決め（PR #75）:**
@@ -52,7 +52,7 @@
 
 ## 4.7 本文の読みの期限 〔Y2 = (a)〕
 
-- 決め (a): 付けない。本文の途中で止まったクライアントがいると、hub は idle で終わらない。relay は本文をメモリから一度に書き切るので、当たらない【読: `m2-relay.md` §6.3】。開いた SSE も hub を生かすので、`idle_timeout` は、どのみち token の寿命の絶対の上限ではない。仕様 §7 にそう書く（§16）。
+- 決め (a): 付けない。本文の途中で止まったクライアントがいると、hub は idle で終わらない。relay は本文をメモリから一度に書き切るので、当たらない【読: `m2-relay/` §6.3】。開いた SSE も hub を生かすので、`idle_timeout` は、どのみち token の寿命の絶対の上限ではない。仕様 §7 にそう書く（§16）。
 
 ## 4.8 relay から見た idle の後
 

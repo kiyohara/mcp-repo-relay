@@ -18,7 +18,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/state"
 )
 
-// Tests of the stop request of a hub (docs/design/m3-lifecycle.md §3.2,
+// Tests of the stop request of a hub (docs/dev/design/m3-lifecycle/ §3.2,
 // §6.1, §11.2 for P10): the one "stopping" state that the signals and
 // RequestStop share, and which hub processes take POST /_relay/stop.
 //

@@ -28,8 +28,8 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/version"
 )
 
-// Tests of Run with an upstream of kind docker (docs/design/m1-hub.md §5, §7,
-// §8), against the fake docker command (docs/test-doubles.md §6), never the
+// Tests of Run with an upstream of kind docker (docs/dev/design/m1-hub/ §5, §7,
+// §8), against the fake docker command (docs/dev/test-doubles/ §6), never the
 // real one: PATH has only the directories of the fakes, and every test checks
 // that `docker` resolves to the fake before Run runs it by name.
 //

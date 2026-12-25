@@ -30,7 +30,7 @@ cli ─▶ hub.Run（組み立て）─▶ config    （外部の依存は TOML 
 - **環境が nil でも、親の環境を継がせない。** Go は `cmd.Env == nil` のとき親の環境を渡すので、`secret` と `upstream` は、必ず nil でない slice（空なら `[]string{}`）を `cmd.Env` に入れる。
 - 子プロセス（`op`、exec の upstream、`docker` の全コマンド）は、どれも自分の process group（`Setpgid`）で起動する。前景の hub で Ctrl-C を押したときに、端末の SIGINT が子に直接届かないようにするため（docker の CLI に直接届くと、ふつうの停止が「upstream の異常終了」に見えうる【推測】）。
 - 理由: `exec.Command(name)` は `cmd.Env` ではなく、自分のプロセスの PATH で解決する【実測】。明示の環境で解決すれば、テストは PATH を並列に差し替えられ、`opmock.Resolve` で解決先を実行前に確かめられる。PATH の補完（D20）の実装の形は、M3 で決める。`hub.Run` の外で補う形なら、補った PATH は `RunOptions.Env` を通って来るので、`hub.Run` も変えずに済む見込み。`hub.Run` の中で補う形でも、`secret` と `upstream` は環境を受け取るだけなので、変えずに済む。
-  - **注（2026-12-10。M4 の P5）:** PATH の補完は、M3 で、`hub.Run` の外で補う形で入った（PR #73。D92）。cli の入口（relay、hub、運用コマンド）が、自分が使い子に渡す環境を1回組み立て、自分の環境（`os.Setenv`）は書き換えない。要素を足すだけで、除くのは前と同じく `CleanPath`（`docs/design/m3-lifecycle.md` §8.1）。上の「要素を足したり、順番を変えたりはしない」は、`hub.Run` と、そこから呼ぶ `secret` と `upstream` については、いまもそのまま。
+  - **注（2026-12-10。M4 の P5）:** PATH の補完は、M3 で、`hub.Run` の外で補う形で入った（PR #73。D92）。cli の入口（relay、hub、運用コマンド）が、自分が使い子に渡す環境を1回組み立て、自分の環境（`os.Setenv`）は書き換えない。要素を足すだけで、除くのは前と同じく `CleanPath`（`docs/dev/design/m3-lifecycle/` §8.1）。上の「要素を足したり、順番を変えたりはしない」は、`hub.Run` と、そこから呼ぶ `secret` と `upstream` については、いまもそのまま。
 
 ## 2.2 宣言
 

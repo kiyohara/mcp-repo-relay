@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make the reference file of the E2E: the op:// reference of the E2E token on
 # one line, in a new folder of your own (0700) in your HOME, as a file with
-# mode 0600 (docs/runbooks/s1.md). Only the user runs it, from a terminal.
+# mode 0600 (docs/dev/runbooks/s1.md). Only the user runs it, from a terminal.
 #
 #   scripts/manual/e2e/make-ref-file.sh
 #

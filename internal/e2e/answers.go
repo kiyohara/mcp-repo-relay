@@ -1,7 +1,7 @@
 package e2e
 
 // This file is the one place that reads the answers and the error texts of
-// github-mcp-server v2.3.0 (docs/design/m4-github-e2e.md §3.4, §3.8,
+// github-mcp-server v2.3.0 (docs/dev/design/m4-github-e2e/ §3.4, §3.8,
 // §16.3).
 //
 // [read] The forms below are those of the source of v2.3.0 (its handlers in
@@ -307,7 +307,7 @@ func isClearRefusal(k Kind, te toolError) bool {
 }
 
 // mergeRefusal is the message of the refusal of merge_pull_request, a tool
-// outside the list [read: docs/investigation/m0-github-mcp-server.md, the
+// outside the list [read: docs/dev/investigation/m0-github-mcp-server.md, the
 // measurement of v2.3.0: -32602 unknown tool "merge_pull_request"].
 const mergeRefusal = `unknown tool "merge_pull_request"`
 

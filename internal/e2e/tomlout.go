@@ -15,7 +15,7 @@ import (
 var errConfig = errors.New("the server definition for the E2E could not be built from the template")
 
 // BuildConfig returns the server definition that the harness writes to the
-// temporary root (docs/design/m4-github-e2e.md §3.3): template (the bytes
+// temporary root (docs/dev/design/m4-github-e2e/ §3.3): template (the bytes
 // of the preset, preset.Example("github"), which P2b passes), with the value
 // of its one entry in [secrets] replaced by ref, encoded as a TOML basic
 // string. Every other line stays as it is in the template; only the value of

@@ -23,7 +23,7 @@
 
 ## 6.2 起動と再利用
 
-relay は、hub を使えるようになるまで、次を 100ms おきに繰り返す（設計メモ [docs/design/m2-relay.md](docs/design/m2-relay.md) の §5）。
+relay は、hub を使えるようになるまで、次を 100ms おきに繰り返す（設計メモ [docs/dev/design/m2-relay/](../design/m2-relay/README.md) の §5）。
 
 1. 既知の socket（`hub.sock` か、`socket-path` の記録の先）に health check（`GET /_relay/health`）を試す。hub は、200 と `"status":"ok"` を含む JSON を返す。停止の途中なら 503 と `"stopping"`、upstream が終わった後なら 503 と `"upstream_exited"` を返す（止まる途中では `stopping` が先）。hub は、secret を解決し、upstream の ready を一度確かめてから、socket で listen を始める。listen している間も、止まる途中や upstream が終わった後は 503 を返す。
    - 下の2つは、応答を hub の health の形として読めた（200 か 503 で、上限の長さの中の、形の正しい JSON）ときだけ当てはめる。読めない応答は、使える hub ではない（何かがいるので、stale とも見なさない）。
@@ -49,7 +49,7 @@ relay は、hub を使えるようになるまで、次を 100ms おきに繰り
    - **待つ時間を超えた:** 自分が起動した hub に SIGTERM を1回送り、hub が止まるまでの待ちの予算の和（`hub.StopBudget`。期限のない待ちを除く。§8、D37）+ 2 秒まで終わりを待ち、`start-failed` に `timeout` を書いて、終了コード 2。SIGKILL は送らない。別のセッションが起動した hub を待っていたなら、signal を送らずに終了コード 2。
    - **同じ hub を待っていたほかの relay** は、lock を取ったときに `start-failed` を見て、その失敗の記録（待ち始めた時刻か、それより後のもの）をエラーなく読めれば、起動し直さずに、同じ対応（1 か 2）で終わる（D63）。そのため、hub の起動の試みは、1回の失敗につき、ふつうは1回で済む。ただし、次の場合は、待っていた relay がもう一度 hub を起動しうる: hub を起動した relay が、記録を書く前に死んだ。記録を書けなかった。記録の時刻を取ってから書き終えるまでの間に、ほかの relay が待ち始めた（設計メモ §5.8）。起動のたびに secret を解決するので、`op://` の参照があれば、そのたびに 1Password の承認が出うる。利用者は、直してから host で server を起動し直す。
 
-hub が kill -9 されたときは、lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。新しい relay の最初の起動か、§6.3 の起動し直しの条件を通った relay が、lock を取り、stale な socket を消して、新しい hub を起動する（すでにつないでいた relay は、§6.3 の条件に当たれば、起動し直さずに終了コード 3 で終わる）。残った upstream（exec のプロセスとコンテナ）は残る。プログラムは自動では消さない（D76）。手がかりは記録され（§6.1 の `meta.json`）、次の hub が `leftovers` に持ち越して、`hub.log` に数だけの WARN（`an earlier hub may have left its upstream running; see doctor`、欄は `entries` と `dropped`）を出し、`ps` と `doctor` が中身（hub の pid と起動時刻、exec の pid、docker のコンテナ名）と見分け方の案内つきで知らせる。見分けられないものは「分からない」と出す。確かめ方と消し方は §7 の「残った upstream」。記録されない場合がある: `--state-dir` のない、ふつうの前景の hub（正しく結びつけた hub は、前景でも記録を書く）、`--state-dir` なしで起動した hub（M2 の relay が起動したもの）、M3 より前の hub、記録が読めないとき、別の state home の hub、上限で落ちた項目（数だけ残る）、exec の頭の子が終わった後の子孫（設計メモ [docs/design/m3-lifecycle.md](docs/design/m3-lifecycle.md) §5.5）。
+hub が kill -9 されたときは、lock は kernel が放し（upstream も close-on-exec で fd を持たない）、socket のファイルは残る。新しい relay の最初の起動か、§6.3 の起動し直しの条件を通った relay が、lock を取り、stale な socket を消して、新しい hub を起動する（すでにつないでいた relay は、§6.3 の条件に当たれば、起動し直さずに終了コード 3 で終わる）。残った upstream（exec のプロセスとコンテナ）は残る。プログラムは自動では消さない（D76）。手がかりは記録され（§6.1 の `meta.json`）、次の hub が `leftovers` に持ち越して、`hub.log` に数だけの WARN（`an earlier hub may have left its upstream running; see doctor`、欄は `entries` と `dropped`）を出し、`ps` と `doctor` が中身（hub の pid と起動時刻、exec の pid、docker のコンテナ名）と見分け方の案内つきで知らせる。見分けられないものは「分からない」と出す。確かめ方と消し方は §7 の「残った upstream」。記録されない場合がある: `--state-dir` のない、ふつうの前景の hub（正しく結びつけた hub は、前景でも記録を書く）、`--state-dir` なしで起動した hub（M2 の relay が起動したもの）、M3 より前の hub、記録が読めないとき、別の state home の hub、上限で落ちた項目（数だけ残る）、exec の頭の子が終わった後の子孫（設計メモ [docs/dev/design/m3-lifecycle/](../design/m3-lifecycle/README.md) §5.5）。
 
 ## 6.3 終了
 
@@ -65,7 +65,7 @@ hub が kill -9 されたときは、lock は kernel が放し（upstream も cl
 - SIGTERM、SIGINT、SIGHUP を受けたら upstream を確実に止める（Docker なら `docker stop`、exec なら process group ごと kill。D43）。2回目以降の signal は、後始末が済むまで無視する（D44。§8）。
 - **運転中に upstream が終わったら、hub は upstream を起動し直さずに、自分も終わる**（D26。終了コード 3。§8）。exec の upstream の port の確認が運転中に失敗したときも、hub は upstream を止めて、同じく終わる（D56。§7 の「exec 方式の port」）。引き換えに、upstream が落ちるたびに、次の hub の起動で secret を解決し直す（`op://` の参照があれば、1Password の承認がもう一度出うる）。M2 で、D26 を変えずに、relay が hub を起動し直す形にした（D64。下の箇条）。
 - **運転中に hub がいなくなったら、relay は、次の要求で hub を起動し直す**（D64）。きっかけは、要求を hub に書き切れなかったとき（hub につながらない場合を含む）か、hub の応答に `X-Relay-Error: upstream_exited` の印があったときだけ（relay は HTTP の status を比べず、hub を見張らない）。そのとき relay は hub を確かめ直し、使える hub がいなければ起動する。起動の手順は §6.2 と同じで、同じ key の relay のうち1つだけが起動し、ほかはそれを待つ。その要求は、確かめ直しで見つけた使える hub（ほかの relay が起動したものを含む）か、自分が起動した hub に、1回だけ送り直す（upstream に何も届いていないと分かる、この2つの場合だけ。D66）。書き切った後に応答が切れた要求は、upstream に届いたかもしれないので、送り直さずに error を返す。
-  - hub が secret を捨てたので、**起動し直すと secret を解決し直す**（`op://` の参照があれば、1Password の承認がもう一度出うる。本物の `op` で、起動し直した hub で承認がもう1回出ることを確かめた。2026-12-23。[docs/results/m4.md](docs/results/m4.md) の §6.4）。
+  - hub が secret を捨てたので、**起動し直すと secret を解決し直す**（`op://` の参照があれば、1Password の承認がもう一度出うる。本物の `op` で、起動し直した hub で承認がもう1回出ることを確かめた。2026-12-23。[docs/dev/results/m4.md](../results/m4.md) の §6.4）。
   - 起動し直す前に、lock を持ったまま、次の順に確かめ、どれかに当たれば起動し直さずに、その要求に error を返して終了コード 3 で終わる（stderr に理由の1行）。
     1. **session を持つ relay**（`Mcp-Session-Id` を受け取った relay）は、起動し直さない（新しい upstream はその session を知らない。stderr は「host で server を起動し直す」）。github-mcp-server は session を持たないので、当たらない。
     2. **前の hub が、upstream の port の確認の失敗で止まった**ことが `hub.log` で分かれば（hub が `level=ERROR` で出す固定の行 `the upstream was stopped because its port could not be verified`。`hub.log` の末尾 64 KiB の、途中で切れていない行だけを見て、その中の直近の `hub is ready` の行より後を探す。範囲に ready の行がなければ範囲の全部を探す。`hub.log` がなければ印はない）、起動し直さない。起動し直しても同じになりうるため。

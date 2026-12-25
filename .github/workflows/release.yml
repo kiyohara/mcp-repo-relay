@@ -1,5 +1,5 @@
 # Publishes a release: the GitHub release of this repository and the cask in
-# kiyohara/homebrew-tap (docs/design/m5-release.md). It runs only when a v* tag
+# kiyohara/homebrew-tap (docs/dev/design/m5-release.md). It runs only when a v* tag
 # is pushed. Do not add another trigger: the job holds a write token and the
 # credential of the tap.
 name: Release

@@ -6,7 +6,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/hub"
 )
 
-// The JSON-RPC errors that the relay makes itself (docs/design/m2-relay.md
+// The JSON-RPC errors that the relay makes itself (docs/dev/design/m2-relay/
 // §7.4, §10.2). They never hold a byte of a message body, a header value,
 // bytes that the hub or the upstream chose, or the text of an error of
 // another package (§3.2).

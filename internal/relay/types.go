@@ -9,7 +9,7 @@ import (
 )
 
 // Options is the input of the relay. The cli builds it
-// (docs/design/m2-relay.md §3.2).
+// (docs/dev/design/m2-relay/ §3.2).
 type Options struct {
 	// Name is the server name (one that passed state.ValidName).
 	Name string
@@ -58,7 +58,7 @@ type Options struct {
 }
 
 // Kind classifies an [Error]; the cli maps it to the exit code of the
-// relay (docs/design/m2-relay.md §9.2).
+// relay (docs/dev/design/m2-relay/ §9.2).
 type Kind int
 
 const (
@@ -76,7 +76,7 @@ const (
 )
 
 // Error is a failure of the relay. Its text is the text of Err, which only
-// this repository's packages make (docs/design/m2-relay.md §3.2): it never
+// this repository's packages make (docs/dev/design/m2-relay/ §3.2): it never
 // holds message bodies, header values, bytes that the hub or the upstream
 // chose, or the text of errors of other packages.
 type Error struct {

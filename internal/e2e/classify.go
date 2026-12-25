@@ -6,7 +6,7 @@ import (
 )
 
 // Outcome is the class of the result of one call: one of the six classes of
-// docs/design/m4-github-e2e.md §3.8.
+// docs/dev/design/m4-github-e2e/ §3.8.
 type Outcome int
 
 const (

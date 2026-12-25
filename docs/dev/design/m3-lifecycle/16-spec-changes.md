@@ -20,7 +20,7 @@
 | §6.3 起動し直しの上限 | — | idle の後の起動し直しも数えることを一文 | O-3 の I3 |
 | §7 hub が受けるリクエスト | `/mcp` と `/_relay/health` に限る | `/_relay/stop` を足し、socket に届く同じユーザーのプロセスなら誰でも hub を止められること（kill できる範囲と同じ） | U2 |
 | §7 長寿命の token | `idle_timeout` と `stop` は、どちらも M3 | 入った。`idle_timeout` は絶対の上限でない（開いた応答と、〔Y2 = (a)〕 の本文）。`stop` は `/_relay/stop` で止める | U2、〔Y2 = (a)〕 |
-| §7 新しい行「残った upstream」 | — | kill -9 の後の upstream は自動では消さず知らせる。確かめられない相手に signal を送らない決まり（O-1）と、その範囲。docker の確かめ方（`docker ps --filter label=... --format '{{.Names}}'`）と消し方（`docker rm -f <name>`）を、「その hub が使った Docker の上で」の条件つきで書く。プログラムはこのコマンドを出さず、この節を指す（`docs/manual-test.md` にも同じ条件で） | U1、§13.2 の5回目 |
+| §7 新しい行「残った upstream」 | — | kill -9 の後の upstream は自動では消さず知らせる。確かめられない相手に signal を送らない決まり（O-1）と、その範囲。docker の確かめ方（`docker ps --filter label=... --format '{{.Names}}'`）と消し方（`docker rm -f <name>`）を、「その hub が使った Docker の上で」の条件つきで書く。プログラムはこのコマンドを出さず、この節を指す（`docs/dev/manual-test/` にも同じ条件で） | U1、§13.2 の5回目 |
 | §8 `ps` | 稼働中の hub を一覧表示（欄） | 動いている hub、残りがありうるもの、読めないものの一覧。欄に状態と `hub.log` の大きさ | O-3 の O2、U3 |
 | §8 `stop` | hub を停止する | `/_relay/stop` で止まってもらい（送るのは1回）、lock が空くまで見る。起動の途中の hub の扱い（〔Y4 = (a)〕）。残りは消さない | U2、〔Y4 = (a)〕 |
 | §8 `logs` | hub の log を表示する | 相手の選び方。既定で出すものと `--raw`（〔Y8 = (b)〕） | Y7、〔Y8 = (b)〕 |

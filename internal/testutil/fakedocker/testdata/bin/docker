@@ -1,9 +1,9 @@
 #!/bin/bash
-# Fake `docker` command for automated tests (docs/design/m1-hub.md §5.3).
+# Fake `docker` command for automated tests (docs/dev/design/m1-hub/ §5.3).
 #
 # Tests put the directory of this file at the front of PATH, so the hub runs
 # its real `kind = "docker"` code against this file instead of Docker. Use it
-# through the Go helper in internal/testutil/fakedocker; docs/test-doubles.md
+# through the Go helper in internal/testutil/fakedocker; docs/dev/test-doubles/
 # §6 has the full description.
 #
 # This file only hands over to the Go implementation: the test binary named by

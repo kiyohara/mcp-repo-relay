@@ -265,7 +265,7 @@ func stopDuringDial(u *execUpstream, stop, exit bool, stopped chan<- error) erro
 }
 
 // TestOwnerLatchErr checks the contract of Err with the latch of a failed
-// owner check (docs/design/m2-owner-check.md §5.1): the stop that the latch
+// owner check (docs/dev/design/m2-owner-check/ §5.1): the stop that the latch
 // starts is not a call of Stop.
 func TestOwnerLatchErr(t *testing.T) {
 	t.Parallel()

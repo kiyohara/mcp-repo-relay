@@ -37,7 +37,7 @@
   - その後、子が bind に失敗して普通に終わっても、終了を検知するまでに来た要求は、注入したヘッダつきで相手に届き、相手の応答はそのままクライアントに返る（応答を偽れる）。子が bind に失敗して生き続ければ、届き続ける。
   - 外の相手（子の起動を見てから port を取る相手）にとっては、起動の遅い upstream ほど狙いやすい（相手が bind してから、次の ready の確認（100ms おき）までに、子が bind に失敗しない場合）。ただし、起動の速い upstream なら安全、とは言えない。速い子では、結果が ms の単位の差で入れ替わる（多くが起動の失敗になる条件も、ほとんど届く条件もある）。子の起動の前に port を取る順番は、外の相手には作りにくい（hub は空きを選んだ直後に子を起動する。port を前もって予測できるかは確かめていない）が、偶然の衝突（ほかのプロセスが、たまたま同じ port を先に取る）では起こりうる。
     - 【PR #31 のレビューの実測（Linux と macOS、各 10 回）】子の起動の前に取った場面（テストの hook で作った順番）は 10/10 で届いた。子の起動を見てから 1ms おきに bind を試す場面では、速い子（数 ms で bind する）は 0〜1/10（残りは起動の失敗）、約 400ms 後に bind する子は 10/10。
-    - 【調査メモ（`docs/investigation/m1-port-window.md`）のレビューの実測（2026-12-01）】同じ場面（子の起動を見てから 1ms おきに bind。いまの hub と同じ守り）で、Linux では、`go test` から動かすと 0/10（起動の失敗 10）、同じコードのテスト用バイナリを bind mount の上から実行すると 10/10、50 回で 49/50 届いた。子の起動から listen までの中央値は、それぞれ 3.2 ms と 4.0 ms（この差が入れ替わりの原因というのは推測）。macOS では 10/10 届いた（その子の起動から listen までは、相手なしの測定で中央値 5.5 ms、最大 11.6 ms。macOS で届く理由は分かっていない）。
+    - 【調査メモ（`docs/dev/investigation/m1-port-window/`）のレビューの実測（2026-12-01）】同じ場面（子の起動を見てから 1ms おきに bind。いまの hub と同じ守り）で、Linux では、`go test` から動かすと 0/10（起動の失敗 10）、同じコードのテスト用バイナリを bind mount の上から実行すると 10/10、50 回で 49/50 届いた。子の起動から listen までの中央値は、それぞれ 3.2 ms と 4.0 ms（この差が入れ替わりの原因というのは推測）。macOS では 10/10 届いた（その子の起動から listen までは、相手なしの測定で中央値 5.5 ms、最大 11.6 ms。macOS で届く理由は分かっていない）。
   - `${port}` を `args` に書くと（§3.2 の exec の例の形）、port は引数に出て、他のユーザーから見える。この Mac では、`ps` で他のユーザーの引数が見えた【PR #31 のレビューの実測】。Linux の `/proc/<pid>/cmdline`（`hidepid` がなければ読める）は、読んだだけ。`[inject.env]` だけで渡す形もある（§3.1）が、それで port がほかのユーザーから隠れるとは限らない（listen している間の port については、下の docker の項）。
   - M2 の relay は、hub が ready になった直後に `initialize` を送る見込み（仕様 §4.3）なので、場面が成り立てば、ほぼ確実に当たる（PR #31 のレビューの見立て。ready の直後に1つ送る場面で 10/10）。
 - 残る危険（運転中・終了のとき）:
@@ -50,7 +50,7 @@
   - 起動のとき: hub は自分で port を選ばず、`docker port` が `127.0.0.1:<p>` を返すまで port を知らない（コードを読んだ）。Docker が、公開した host の port を、`docker port` が返す前から持ち続けるなら、当たらない。この前提は、本物の Docker では確かめていない（M4 で確かめる。仕様 §12 の M4）。
   - 運転中・終了のとき: hub は `docker run` の CLI の終了で気づく（コードを読んだ）。host の port が空いてから CLI が終わるまでの間があれば、同じ形の窓がある。本物の Docker では確かめていない（同じく M4）。偽の `docker` での結果は、偽物では `docker run` のプロセス自身が port を持つので、本物の窓の長さを表さない。コンテナの中の server が listener を閉じて生き続ける場合は、Docker が host の port を持ち続けるなら、当たらない見込み（確かめていない）。
   - host の port は、`docker run` の引数に出ない（`-p 127.0.0.1::<port>`。コードを読んだ）。相手がほかの手段で port を知りうるかは、確かめていない。listen している間の port は、引数を見なくても、listen 中の一覧からほかのユーザーにも見えうる（Linux の `/proc/net/tcp` は誰でも読める mode【PR #32 のレビューの確認。mode だけで、ほかのユーザーから見えることは試していない】。macOS は確かめていない）。そのため、仕様 §7 は、引数に出ないことを docker を勧める理由にしていない。
-- 閉じる手: M2 の設計の前に調べた（ユーザーの決定、2026-12-01。D52。調査メモは `docs/investigation/m1-port-window.md`）。前の版の見立ては「listener の持ち主の pid を調べるのは OS ごとの実装になり、fd を渡す方式は upstream の対応が要る」。
+- 閉じる手: M2 の設計の前に調べた（ユーザーの決定、2026-12-01。D52。調査メモは `docs/dev/investigation/m1-port-window/`）。前の版の見立ては「listener の持ち主の pid を調べるのは OS ごとの実装になり、fd を渡す方式は upstream の対応が要る」。
   - **ユーザーが決めた（2026-12-01。仕様の D53）:** listener の持ち主の確認で閉じる（調査メモの案 X、A1b'）。hub は、upstream の port で listen しているものが、hub が起動した upstream の process group のものかを OS に問い合わせる（ready のときと、接続を張るたび）。守る相手は「別のユーザー」と「hub の session の外の同じユーザー」まで（D28 の線の引き上げ）。hub の session の中（hub が session leader なら、hub の子孫）は守りの外。
   - 実装は M2 の最初の PR。前提（relay が hub を session leader として起動する）と細部（前景で動かす hub（`hub` サブコマンドを端末から起動する形。同じ session のほかのプロセスが守りの外に残る。調査メモ §5.1.4 の J）の扱い、確認が失敗したときの振る舞い、macOS の手段、upstream に課す規則、exec での注入を opt-in にする手を併せるか。調査メモ §9 の判断点 1、3〜6、9）は、M2 の設計で決める。PoC（A1b）が upstream に求めたのは `127.0.0.1` への bind だけだが、A1b' は、`127.0.0.1` ちょうどへの bind、`SO_REUSEPORT` を立てないこと、hub が起動した process group の中で listen することを求める（規則の中身は M2 で決める）。A1b' は組んでおらず、「閉じる」は見込み（組んだ後に、調査メモの場面 J、G、G' を含めて当て直す）。
   - 実装が入るまでは、受け入れ（J8、D28）のまま。docker 方式には、この確認はそのままでは効かない見込みで、本物の Docker での確認（M4）まで未確認のまま（docker の窓への手は、決めていない）。
@@ -65,11 +65,11 @@
 
 ## 5.3 偽の `docker` コマンド（`internal/testutil/fakedocker`）
 
-**2026-11-30:** E（PR #11）は merge 済み。使い方と細部の正本は `docs/test-doubles.md` §6（helper の一覧、検査の順番、本物との違い）。この節は、E の後で決まった点を入れて、要点だけを残す。
+**2026-11-30:** E（PR #11）は merge 済み。使い方と細部の正本は `docs/dev/test-doubles/` §6（helper の一覧、検査の順番、本物との違い）。この節は、E の後で決まった点を入れて、要点だけを残す。
 
 - 形: リポジトリに置いた固定の shim（`testdata/bin/docker`。`FAKE_DOCKER_BIN` が実行できるファイルの絶対パスかを検査し（違えば 64）、`exec "$FAKE_DOCKER_BIN" fake-docker "$@"` する bash。検査と `exec` だけ）と、テスト用バイナリ自身を `fake-docker` の役で起動し直す Go の実装。`TestMain` で `fakedocker.RunIfChild()` を呼ぶ（`fakeupstream.RunIfChild()` と順番は問わない。第1引数の役の名前が違う）。理由: 引数の検査を bash 3.2 で書くより確かで、偽 upstream を同じプロセスの中で動かせる。shim を固定のファイルにするのは、op のモックと同じ（T2）。
 - helper（`_test.go` から使う）: `New(t) *Fake`、`(*Fake).Env(base []string) []string`（PATH の先頭に shim のフォルダ、`FAKE_DOCKER_*` を設定）、`Path()`、`BinDir()`、`SetFail(kinds...)`、`SetCrashAfter(d)`、`SetReadyDelay(d)`、`Calls() [][]string`、`RequireFirstInPath(t, pathList)`、`Resolve(pathList)`。op のモックの helper と同じ形にする。**`BinDir()` と `Path()` は絶対パスを返す**（`opmock` と同じ。相対だと、`RequireFirstInPath` は通るのに `LookPath` と `CleanPath` は無視し、Mac では本物の `docker` に届く）。
-  - E が足した helper（PR #11。どれも `docs/test-doubles.md` §6.1）: `Containers()`（いま動いているコンテナ。F と H の「残っていない」の確かめ方）、`RunCalls()`（`docker run` ごとに、`-e` の名前が docker コマンドの環境にあったか。§8 の「`CLIEnv` と `ContainerEnv` の重ね方」に使う）、`StatePath()`、`CallLogPath()`（調べもの用）。`New` は、`TestMain` が `RunIfChild` を呼んでいなければテストを失敗させ、テストの終わりに残ったコンテナを kill する。
+  - E が足した helper（PR #11。どれも `docs/dev/test-doubles/` §6.1）: `Containers()`（いま動いているコンテナ。F と H の「残っていない」の確かめ方）、`RunCalls()`（`docker run` ごとに、`-e` の名前が docker コマンドの環境にあったか。§8 の「`CLIEnv` と `ContainerEnv` の重ね方」に使う）、`StatePath()`、`CallLogPath()`（調べもの用）。`New` は、`TestMain` が `RunIfChild` を呼んでいなければテストを失敗させ、テストの終わりに残ったコンテナを kill する。
 - 終了コード: 64 と `docker mock:` で始まる stderr は、モックの使い方の誤り（op のモックと同じ区別）。それ以外は、本物に合わせる（下）。
 - 検査の順番は、どのコマンドでも、記録 → `FAKE_DOCKER_*` の値（不正は 64）→ 引数の形（不正は 64）→ 失敗の再現 → 本来の動き。`daemon_down` でも、引数の誤りは 64 で出る。
 
@@ -86,5 +86,5 @@
 - 失敗の再現（`FAKE_DOCKER_FAIL`）: `daemon_down`（全コマンドが終了コード 1。`run` も 1【レビューの実測】）、`image_missing`（`run` が 125、`image inspect` が 1）、`exit_early`（ready の前に終了コード 1。これだけならコンテナはできず、`docker port` は一度も成功しない。**`FAKE_DOCKER_READY_DELAY` と重ねると、コンテナができて `docker port` が成功し、遅延が過ぎた時点で、接続を一度も受け付けないまま終了コード 1**。「port は得られたが ready の前に終わる」場面。オーケストレーターの判断、2026-11-30）、`crash_after=<duration>`（運転中に終了コード 1。**時間は、最初のリクエストに応答した後から数える**（どのリクエストでもよい。hub にとっては ready の `GET`）。リクエストが来なければ終わらない。ready の確認と競わない。オーケストレーターの判断、2026-11-30。`FAKE_DOCKER_READY_DELAY` と重ねると、遅延の間にあきらめた `GET` も最初の応答に数えられ、ready の前に終わりうるので、重ねない）、`stop_fails`（`stop` が何もせずに終了コード 1。`rm -f` に進む経路）、`rm_fails`（`rm -f` が何もせずに終了コード 1。起動には成功した後で、後始末だけを失敗させる。`rm -f` の終了コードを見ない実装を、テストで見つけるため）、`port_wildcard`（`port` が `0.0.0.0:<p>` を出す）、`port_multiline`（`port` が `0.0.0.0:<p>` と `[::]:<p>` の2行を出す）。`FAKE_DOCKER_READY_DELAY` で ready を遅らせる（その間も `docker port` は成功し、接続は受け付けない。§9.3 の E）。`FAKE_DOCKER_FAIL` には、カンマで区切って複数を書ける（`rm_fails,crash_after=200ms`、`rm_fails,exit_early` など。後始末の失敗は、ほかの失敗と重ねて試す）。`FAKE_DOCKER_FAIL` は `CLIEnv` で渡るので、起動の後で切り替えることはできない。
 - 寿命の上限: `docker run` は、`FAKE_DOCKER_MAX_LIFETIME`（既定 `10m`、`0` で無効）が過ぎると終了コード 3 で終わる（偽 upstream と同じ。失敗したテストがプロセスを残さないため）。
 - 呼び出しの記録: 1回1行、引数をタブ区切り（op のモックと同じ書式）。`run` では、引数の後ろに `%env` の欄を置き、`-e` の名前ごとに、環境にあったかどうか（`NAME=set|unset`）を書く（`Calls()` は引数だけ、`RunCalls()` がこの欄を読む）。値は書かない（誤った `-e NAME=value` も `[REDACTED]`）。
-- 偽物に合わせた期待値を置かない点（`docs/test-doubles.md` §6.5）: `--listen-host` の扱い、ready の遅延の間の失敗の形（偽物は期限切れ、本物は EOF や reset の見込み）、SIGKILL された `docker run` の終了コード（偽物は -1、本物は 137 の見込み）。
+- 偽物に合わせた期待値を置かない点（`docs/dev/test-doubles/` §6.5）: `--listen-host` の扱い、ready の遅延の間の失敗の形（偽物は期限切れ、本物は EOF や reset の見込み）、SIGKILL された `docker run` の終了コード（偽物は -1、本物は 137 の見込み）。
 - この Mac には本物の `docker` があるので、テストは実行の前に `RequireFirstInPath` で解決先を確かめる。

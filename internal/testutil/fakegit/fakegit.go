@@ -1,5 +1,5 @@
 // Package fakegit sets up a fake `git` command for tests that find the
-// repository root (docs/design/m2-relay.md §4.1, docs/test-doubles.md §7).
+// repository root (docs/dev/design/m2-relay/ §4.1, docs/dev/test-doubles/ §7).
 //
 // The fake is the POSIX sh script testdata/bin/git next to this file. It
 // supports `git rev-parse --show-toplevel` only: it prints the value of

@@ -249,7 +249,7 @@ func (o Options) logger() *slog.Logger {
 
 // PickLoopbackPort listens on 127.0.0.1:0, closes the listener and returns
 // its port. Nothing reserves the port afterwards: another process can take it
-// before the upstream binds (docs/design/m1-hub.md §5.1).
+// before the upstream binds (docs/dev/design/m1-hub/ §5.1).
 func PickLoopbackPort() (int, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -374,7 +374,7 @@ const dialTimeout = 10 * time.Second
 // OwnerCheckBudget is the time that the self-test and the check at ready are
 // allowed in the start budget of the relay (hub.StartBudget) for an exec
 // upstream. It is an estimate with a wide margin (each takes a few
-// milliseconds; docs/design/m2-owner-check.md §3.7), not a limit: nothing
+// milliseconds; docs/dev/design/m2-owner-check/ §3.7), not a limit: nothing
 // stops the check when it takes longer.
 const OwnerCheckBudget = time.Second
 
@@ -440,7 +440,7 @@ func (e *OwnerError) Unwrap() error { return ErrNotVerified }
 // or not) until it calls exec: a listener that the self-test closed is then
 // still open, and the self-test fails although the check works (on the safe
 // side, but exec cannot be used). The hub calls it in prepare, which runs
-// nothing (docs/design/m2-owner-check.md §3.5).
+// nothing (docs/dev/design/m2-owner-check/ §3.5).
 func CheckOwnerSupport() error {
 	return checkOwnerSupport(defaultOwnerHooks())
 }
@@ -538,7 +538,7 @@ const (
 //
 // exited must be closed when the supervised process is gone. A process that
 // has exited is never ready, even when something answers on its port
-// (docs/design/m1-hub.md §5.1), so exited is also checked after a successful
+// (docs/dev/design/m1-hub/ §5.1), so exited is also checked after a successful
 // request. When ctx has ended and the process has exited, ctx wins.
 func waitReady(ctx context.Context, target string, anyStatus bool, timeout time.Duration, exited <-chan struct{}) (readyOutcome, error) {
 	attempt := func(ctx context.Context, limit time.Duration) error {

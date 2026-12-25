@@ -237,7 +237,7 @@ var testEntry = Leftover{HubPID: 1234, Started: testStarted, Name: "github", Kin
 
 func TestReadRecordsRefusesContent(t *testing.T) {
 	// A record is used only when its bytes are exactly what this version
-	// writes for the value read (docs/design/m3-lifecycle.md §3.1): anything
+	// writes for the value read (docs/dev/design/m3-lifecycle/ §3.1): anything
 	// else is an error, and the file is left as it is.
 	d := openTestDir(t)
 	meta := string(encoded(t, validMeta(d, "docker", running("docker"))))
@@ -394,7 +394,7 @@ func TestWriteMetaSize(t *testing.T) {
 	requireSame(t, path, before)
 }
 
-// metaCases are records that break one rule of docs/design/m3-lifecycle.md
+// metaCases are records that break one rule of docs/dev/design/m3-lifecycle/
 // §3.1 each.
 func metaCases(d *Dir) map[string]*Meta {
 	m := func(kind string, u MetaUpstream, change func(*Meta)) *Meta {
@@ -824,7 +824,7 @@ func TestSetAside(t *testing.T) {
 
 func TestRecordErrorsDoNotQuoteTheRecord(t *testing.T) {
 	// The errors name the file and the rule; what the record holds is not
-	// shown (docs/design/m3-lifecycle.md §10.2).
+	// shown (docs/dev/design/m3-lifecycle/ §10.2).
 	d := openTestDir(t)
 	const marker = "MARKER_FROM_THE_RECORD"
 	// Errors of the syntax and of the form.

@@ -9,10 +9,10 @@
 | B | `m1-secret` | `internal/secret/` | - | `internal/secret/*_test.go` | §4 の表と、§4.2 の B の行 |
 | C | `m1-upstream-exec` | `internal/upstream/`（`doc.go`、`upstream.go`（`Upstream`、`Options`、`Env`、エラーの型、ready の確認、`PickLoopbackPort`）、`exec.go`、`main_test.go`（`fakeupstream.RunIfChild` と、自前の子の役）） | - | `internal/upstream/exec_test.go`、`upstream_test.go` | §2.4 と、§8 の exec の行 |
 | D | `m1-hub-server` | `internal/hub/`（`doc.go`、`server.go`、`socket.go`） | - | `internal/hub/server_test.go`、`socket_test.go`（helper の `testSocketPath` もここ） | §6 と、§8 の Server の行 |
-| E | `m1-fakedocker` | `internal/testutil/fakedocker/`（新規）、`docs/test-doubles.md`（冒頭の表に1行と、末尾に新しい節） | - | `internal/testutil/fakedocker/fakedocker_test.go` | §5.3 の表の各行 |
+| E | `m1-fakedocker` | `internal/testutil/fakedocker/`（新規）、`docs/dev/test-doubles/`（冒頭の表に1行と、末尾に新しい節） | - | `internal/testutil/fakedocker/fakedocker_test.go` | §5.3 の表の各行 |
 | F | `m1-upstream-docker` | `internal/upstream/`（`docker.go`: `DockerSpec`、`StartDocker`、`CheckDockerImage`。`main_test.go` に `fakedocker.RunIfChild` を足す） | C、E | `internal/upstream/docker_test.go` | §2.4、§5、§5.2 と、§8 の docker の行 |
 | G | `m1-hub-run` | `internal/hub/`（`run.go`、`main_test.go`（`fakeupstream.RunIfChild` と、標準の logger の見張り）） | P、A、B、C、D | `internal/hub/run_test.go` | §7 の順番。**exec で M1 の完了条件のテストが通る。** `kind = "docker"` は、H が入るまで `PhaseUpstream` と `errors.ErrUnsupported` を返す（H、PR #21 が、この分岐を docker の実装に置き換え、`TestRunDocker` を消した）。PATH のログ（§8）。`PhaseCleanup` への振り分け（§6.3）を実装する（模したテストは G の `TestRunLeft`、本物の失敗は H）。`TestMain` の標準の logger の見張り（§8） |
-| K | `m1-readme` | `README.md`、`docs/manual-test.md`、`docs/test-doubles.md`（題、冒頭の「どちらも…」の文と表、§5） | E（同じファイルを触る）。メモの直し（`m1-memo-fixes`）の merge の後。コードには依存しない | - | §10.2 の全部（README の外の分も）。CLAUDE.md の変更の案は、PR の本文に書く |
+| K | `m1-readme` | `README.md`、`docs/dev/manual-test/`、`docs/dev/test-doubles/`（題、冒頭の「どちらも…」の文と表、§5） | E（同じファイルを触る）。メモの直し（`m1-memo-fixes`）の merge の後。コードには依存しない | - | §10.2 の全部（README の外の分も）。CLAUDE.md の変更の案は、PR の本文に書く |
 | H | `m1-hub-run-docker` | `internal/hub/`（`run_docker.go`、`run.go` の分岐、`main_test.go` に `fakedocker.RunIfChild` を足す）、`README.md`（冒頭の Status と §12 の、M1 の状態だけ） | F、G、K | `internal/hub/run_docker_test.go` | docker でも完了条件のテストが通る。§7 の 3 と 4。後始末の失敗が `PhaseCleanup` になること（§8。`rm_fails`） |
 | I | `m1-hub-cli` | `internal/cli/`（`main_test.go` を含む）、`cmd/mcp-repo-relay/main.go` | G | `internal/cli/cli_test.go` と、標準の `log` のテスト（置くファイルは I に任せる。`internal/cli/` の `_test.go`。hub の役と upstream の役も） | §7 の CLI と終了コード（0〜4）。標準の `log` の向け先（`internal/cli` の `hub` の入口。`main.go` ではない）と、そのテスト（D34。§8 の「I のテスト」）。`scripts/build-darwin.sh` のバイナリで、偽 upstream を相手に手で動かして確かめる |
 
@@ -80,14 +80,14 @@
 
 **E（`m1-fakedocker`）**
 - 決まり:
-  - **`docs/test-doubles.md` の新しい節は、末尾に §6 として足す。既存の節の番号を変えない**（CLAUDE.md と README が「§1.1」「§2.3」「§3」を指している）。冒頭の表に1行足し、「偽の `docker` コマンドは、ここにはない」の1文を直す。§5 は触らない（K が直す）。
+  - **`docs/dev/test-doubles/` の新しい節は、末尾に §6 として足す。既存の節の番号を変えない**（CLAUDE.md と README が「§1.1」「§2.3」「§3」を指している）。冒頭の表に1行足し、「偽の `docker` コマンドは、ここにはない」の1文を直す。§5 は触らない（K が直す）。
   - 偽 upstream は変えない。`fakeupstream.Main` は、自分で listen し、期待する `Authorization` を自分のプロセスの環境から読むので、そのままは使えない。`fakeupstream.NewHandler` を使い、引数の規則は写す。
   - 環境変数の名前: `FAKE_DOCKER_BIN`（shim が起動するテスト用バイナリ）、`FAKE_DOCKER_STATE`、`FAKE_DOCKER_CALL_LOG`、`FAKE_DOCKER_FAIL`、`FAKE_DOCKER_READY_DELAY`、`FAKE_DOCKER_MAX_LIFETIME`。
   - `crash_after` は `FAKE_DOCKER_FAIL=crash_after=<duration>` と書く。helper は、`SetFail(kinds ...FailKind)`（複数を渡すと、カンマでつなぐ。引数なしで解除）と別に `SetCrashAfter(d time.Duration)` を持ち、両方を設定したら1つの `FAKE_DOCKER_FAIL` にまとめる。
   - `rm_fails` と、`BinDir()` / `Path()` が絶対パスを返すことは、§5.3。
   - `FAKE_DOCKER_READY_DELAY` の間: 状態はすぐに書き、`docker port` は成功する。port は bind してあるが、遅延が過ぎるまで接続を受け付けない（ready の `GET` は、1回ごとの期限で失敗する）。F の「ready の時間切れ」のテストが、これに乗る。
 - 任せる: 状態のファイルの形式、helper の内部、`docker stop` が待つ間隔。
-- **結果（PR #11、merge 済み）:** レビューの後に4点を直した（オーケストレーターの判断。§5.3）: `exit_early` と `READY_DELAY` の両方で「`docker port` は成功したが ready の前に終わる」場面を作る。`crash_after` の起点は最初のリクエストに応答した後。`--port` を省いたら 8082 とみなして `-p` と比べる。`docker stop -t 0` は 64 で、`-t` が上限として効くことをテストで見る。メモにない helper と細部も §5.3 に入れた。`docs/test-doubles.md` の題、冒頭の文、§5 は K が直す。
+- **結果（PR #11、merge 済み）:** レビューの後に4点を直した（オーケストレーターの判断。§5.3）: `exit_early` と `READY_DELAY` の両方で「`docker port` は成功したが ready の前に終わる」場面を作る。`crash_after` の起点は最初のリクエストに応答した後。`--port` を省いたら 8082 とみなして `-p` と比べる。`docker stop -t 0` は 64 で、`-t` が上限として効くことをテストで見る。メモにない helper と細部も §5.3 に入れた。`docs/dev/test-doubles/` の題、冒頭の文、§5 は K が直す。
 
 **F（`m1-upstream-docker`）**
 - 決まり:
@@ -138,6 +138,6 @@
   - **K:** §10.2 の全部（README の外の分も）。
 - 任せる: 子の出力を slog に流す writer とレベル（G。G は Info の `upstream output`）。exec の `Run` のテストの port の衝突の扱い（G。§8）。PATH の warn の数の属性の名前（G。§2.1。G は `removed_count`、`remaining_count`）。CLI のログの形（I。text か JSON か）。複数行の `*config.Error` の接頭辞の付け方（I。§7）。標準の `log` の固定の1行の行き先と文言（I。§6.3。置く場所は決まっている）。README の文面の細部（K。§10.2 の内容の中で）。
 - **G の結果（PR #17、merge 済み）:** exec で完了条件のテスト（`TestRunFlow`）が通った。細部は §10.1 の「G の実装の細部」の行と、§2.1、§4.2、§6.3、§6.4、§7、§8 に入れた。名前: 差し替え口 `runHooks`、secret の値を出す関数 `lookup.all`、起動の後の終わり方を決める `finish`、模した後始末の失敗のテスト `TestRunLeft`。
-- **K の結果（PR #20、merge 済み）:** §10.2 の全部を README と `docs/test-doubles.md`、`docs/manual-test.md` に入れた（D21〜D42）。レビューで、D36 の理由を「`%` の意味を決めていない」に寄せた（§3.1）。PR #19 の後に古くなったメモの3点（§3.1 の NUL の注、§11.2 の `Template.String()` と `path` の `%`）は、この改訂で直した。
+- **K の結果（PR #20、merge 済み）:** §10.2 の全部を README と `docs/dev/test-doubles/`、`docs/dev/manual-test/` に入れた（D21〜D42）。レビューで、D36 の理由を「`%` の意味を決めていない」に寄せた（§3.1）。PR #19 の後に古くなったメモの3点（§3.1 の NUL の注、§11.2 の `Template.String()` と `path` の `%`）は、この改訂で直した。
 - **H の結果（PR #21、merge 済み）:** docker で完了条件のテスト（`TestDockerFlow`）が通った。決めたことは §7（「H が決めたこと」）と D49、D50（仕様 §10 に入れなかった細部は §10.1 の第3波の表）: `${port}` は `upstream.port`、`StageReady` だけに port の案内、image の確認の最中の取り消しは `Run` の `ctx` だけで判定、docker を起動できないときは案内なし、`Upstream.Stop` を待つ時間は kind ごと（exec 15s、docker 35s）、コンテナ名の乱数は `crypto/rand`。`run_test.go` を最小限だけ触った（`TestRunDocker` を消し、`runWait` を kind ごとに）。README の冒頭の Status と §12 の M1 を「完了」にした。漏れのテスト `TestDockerLeak` は、成功の経路の `args` も見る。
 - **I の結果（PR #23、merge 済み）:** §7 の CLI の項（signal は `internal/cli` で捕まえる、SIGHUP、2回目以降の signal、SIGPIPE、stdout に書かない、stderr の行の2種類、接頭辞は行ごと）と、終了コードの補足（D47、D48）、§6.3 の標準の `log` の writer、§8 の「I の結果」とテストの注意。ログの形は text（Info。D40）。`scripts/build-darwin.sh` のバイナリで、偽 upstream を相手に手で動かして確かめた（`initialize`、`tools/list`、`tools/call`、SIGINT で終了 0）。

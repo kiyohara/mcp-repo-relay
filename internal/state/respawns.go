@@ -11,7 +11,7 @@ import (
 
 const (
 	// respawnsName is the record of the starts of a hub after a running one
-	// went away (docs/design/m2-relay.md §8, K1b).
+	// went away (docs/dev/design/m2-relay/ §8, K1b).
 	respawnsName = "respawns"
 	// maxRespawnsRecord bounds what is read of that record. Written by
 	// RecordRespawn, it holds a few lines of about 31 bytes each.
@@ -37,7 +37,7 @@ type respawnLine struct {
 // (the clock went back) and a line that is not a time (an empty line too)
 // count as in the window, so that the limit is never loosened. A time
 // exactly window before now, or older, is out. Without the file the count
-// is 0. Only a relay that holds the lock calls it (docs/design/m2-relay.md
+// is 0. Only a relay that holds the lock calls it (docs/dev/design/m2-relay/
 // §8).
 //
 // Beyond the memo, two cases are errors, which never loosen the limit: a
@@ -64,7 +64,7 @@ func (d *Dir) RespawnsWithin(now time.Time, window time.Duration) (int, error) {
 // dropped. A line that is not a time is dropped too, and a line with now
 // takes its place, so that the count does not go down. A time after now is
 // kept as it is. Only a relay that holds the lock calls it
-// (docs/design/m2-relay.md §8).
+// (docs/dev/design/m2-relay/ §8).
 //
 // The errors of [Dir.RespawnsWithin] apply. In addition, when the new record
 // would be larger than 64 KiB (many unreadable lines, each turned into a

@@ -8,7 +8,7 @@
 - **止まり始めは1回だけ。順番:** handler は `s.mu` の中で、前の要求を受けた印（`stopAccepted`）、`draining`（idle の判定か `Drain`）、確認の失敗（`failed`）、upstream の終了のどれかが立っているかを見る。立っていれば、`RequestStop` を呼ばずに 202 を返す（終わり方はもう決まっている）。どれも立っていなければ、同じ鍵の中で `stopAccepted` を立て、鍵の外で `RequestStop` を呼んで 202 を返す。`Run` が `draining` を立てる前に来た2つ目の要求も、`stopAccepted` で止まる。答えは `{"status":"stopping","pid":<hub の pid>}`。health は確認の失敗の間も `ok` を返しうる【読: `server.go` の `serveHealth`】ので、この判定は health に頼らない。
   - `RequestStop` は cli の止まり始めの状態（signal と共有。§3.2）を通るので、signal が先なら何もしない。
   - `RequestStop` を呼んだ後は、signal と同じ取り消し。hub はいつもの手順（`Drain` → `Stop` → `Shutdown`）で止まり、後始末が済めば 0、確かめられなければ 4（D30。202 の後も同じ）。
-  - **言えるのはここまで:** handler が拾うのは、見た時点で server に届いている失敗（`failed`）か、`up.Done()` で見える終わりだけ。exec の upstream は latch を先に記録し、server の `failed` は `Dial` が戻った後に立つ【読: `internal/upstream/exec.go` の `latch`、`server.go` の `DialContext`】ので、latch 済みでまだ届いていない失敗は拾えない。そのときと、handler が見た後で失敗が起きたときに、`select` が取り消しを先に選べば、取り消しが勝ち、固定の行（口 (iii)）は出ない。signal と同じ、M2 で決めた扱い（`m2-owner-check.md` の `hub.Run` で latch と `Stop` が重なる場面の (1)）で、変えない。
+  - **言えるのはここまで:** handler が拾うのは、見た時点で server に届いている失敗（`failed`）か、`up.Done()` で見える終わりだけ。exec の upstream は latch を先に記録し、server の `failed` は `Dial` が戻った後に立つ【読: `internal/upstream/exec.go` の `latch`、`server.go` の `DialContext`】ので、latch 済みでまだ届いていない失敗は拾えない。そのときと、handler が見た後で失敗が起きたときに、`select` が取り消しを先に選べば、取り消しが勝ち、固定の行（口 (iii)）は出ない。signal と同じ、M2 で決めた扱い（`m2-owner-check/` の `hub.Run` で latch と `Stop` が重なる場面の (1)）で、変えない。
 - **hub は自分に SIGTERM を送らない**（O の決め。§13.2）: 重ねて来た要求が「無視した signal」の warn にならず、終わり方を決める所が `Run` の1か所のまま。
 - **古い hub**（M2）は、知らないパスとして 404 を返す【読: `internal/hub/server.go` の `handle`】。listener を閉じた後の hub には、つながらない。`stop` の扱いは §7.3。
 - **呼べる者:** socket に届く同じユーザーのプロセスなら誰でも（U2。kill できる範囲と同じ）。

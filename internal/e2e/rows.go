@@ -10,7 +10,7 @@ import (
 
 // This file holds the entries of the rows of the table that are not the
 // creation (create.go), the sweep (sweep.go) or the recovery (recover.go):
-// rows 2 to 5, 7 to 10 and 13 to 21 of docs/design/m4-github-e2e.md §3.5.
+// rows 2 to 5, 7 to 10 and 13 to 21 of docs/dev/design/m4-github-e2e/ §3.5.
 // Each entry sends the calls of its row only, with the arguments that the
 // row allows; the texts that go to GitHub are the constants below and the
 // run marker, built here. Each returns the class of the call; its error is

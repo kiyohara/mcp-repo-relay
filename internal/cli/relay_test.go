@@ -38,7 +38,7 @@ import (
 	"github.com/kiyohara/mcp-repo-relay/internal/testutil/raceexit"
 )
 
-// Tests of relay mode (docs/design/m2-relay.md §12.1, §12.2): the relay runs
+// Tests of relay mode (docs/dev/design/m2-relay/ §12.1, §12.2): the relay runs
 // as a child process (the cli-test-relay role of this test binary), and
 // starts its hub as in production, as [os.Executable(), "hub", ...]: the
 // "hub" role of TestMain. The hub runs the fake upstream (exec) or the fake
@@ -55,7 +55,7 @@ const relaySignalGraceEnv = "CLI_TEST_RELAY_SIGNAL_GRACE"
 
 // relayRole is the cli-test-relay role: Run in relay mode, as main runs it.
 // The only changes are signalGrace, from relaySignalGraceEnv, and the limit
-// on respawns, which no production entry can change (docs/design/m2-relay.md
+// on respawns, which no production entry can change (docs/dev/design/m2-relay/
 // §12.1).
 func relayRole(args []string) int {
 	if value := os.Getenv(relaySignalGraceEnv); value != "" {
@@ -125,7 +125,7 @@ TOKEN = "@REF@"
 `
 
 // relayDockerConfig is a docker upstream: the fake docker command runs the
-// fake upstream (docs/test-doubles.md §6).
+// fake upstream (docs/dev/test-doubles/ §6).
 const relayDockerConfig = `
 [upstream]
 kind = "docker"
@@ -570,7 +570,7 @@ func readyLines(dir *state.Dir) int {
 
 // relayProc is a relay process whose stdin and stdout the test holds, as a
 // host does: two pipes, or (socket) three socket pairs, as Claude Code and
-// Cursor pass them (docs/host-protocol-probe.md, C7).
+// Cursor pass them (docs/dev/host-protocol-probe/, C7).
 type relayProc struct {
 	t      *testing.T
 	cmd    *exec.Cmd
@@ -1016,7 +1016,7 @@ func (f *relayFixture) requireSDKSession() (taken bool) {
 // runs it again from the start, up to portAttempts times in all, when body
 // returns true: something else (an upstream of a parallel test, say) took the
 // port that a hub had picked for its exec upstream, before the upstream bound
-// it (docs/design/m1-hub.md §5.1). The hub does not try again, and no relay
+// it (docs/dev/design/m1-hub/ §5.1). The hub does not try again, and no relay
 // test is about that. body makes a new fixture each time: the relay starts
 // hubs by itself, and the tests count their starts and the calls of op read,
 // so an attempt cannot go on halfway.
@@ -1287,7 +1287,7 @@ func TestRelayArgs(t *testing.T) {
 	}
 }
 
-// TestRelayHostSequence is what the hosts send (docs/host-protocol-probe.md):
+// TestRelayHostSequence is what the hosts send (docs/dev/host-protocol-probe/):
 // server/discover, initialize, notifications/initialized, tools/list (and
 // tools/call), for both protocol versions, exec and docker, stdio as pipes
 // and as sockets. server/discover comes while the relay waits for the hub
@@ -1316,7 +1316,7 @@ func TestRelayHostSequence(t *testing.T) {
 			p := f.start(relayStart{socket: tt.socket})
 			p.waitStderr("waiting for the hub for")
 
-			// The answer of §10.2 (docs/design/m2-relay.md: code -32601; the
+			// The answer of §10.2 (docs/dev/design/m2-relay/: code -32601; the
 			// relay's own tests pin its constant).
 			code, _ := errorOf(t, p.call(1, "server/discover", map[string]any{}))
 			if code != -32601 {
@@ -1356,7 +1356,7 @@ func TestRelayHostSequence(t *testing.T) {
 }
 
 // relayKinds are the kinds of upstream of the completion criteria: every
-// test of §12.1 runs with both (docs/design/m2-relay.md §12.1).
+// test of §12.1 runs with both (docs/dev/design/m2-relay/ §12.1).
 var relayKinds = []config.Kind{config.KindExec, config.KindDocker}
 
 // TestRelayParallel is the first completion criterion: N relays of the same

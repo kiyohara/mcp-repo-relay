@@ -1,4 +1,4 @@
-# The exec example of docs/design/m1-hub.md §3.2: a command name and ${port} in args.
+# The exec example of docs/dev/design/m1-hub/ §3.2: a command name and ${port} in args.
 [upstream]
 kind    = "exec"
 command = "github-mcp-server"

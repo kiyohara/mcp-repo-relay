@@ -14,7 +14,7 @@ import (
 )
 
 // Tests of the Server's side of the owner check of the upstream's port
-// (docs/design/m2-owner-check.md §5.1, §5.4, §6.3): ServerOptions.Dial, the
+// (docs/dev/design/m2-owner-check/ §5.1, §5.4, §6.3): ServerOptions.Dial, the
 // 502 upstream_not_verified, and what the Server does after a dial failed the
 // check. The check itself is in the upstream package; here Dial is a fake.
 
@@ -36,7 +36,7 @@ func (d *checkedDial) dial(ctx context.Context) (net.Conn, error) {
 }
 
 // specNotVerifiedMessage is the message of the 502 upstream_not_verified as
-// docs/design/m2-owner-check.md §5.4 fixes it. Written out here, not taken
+// docs/dev/design/m2-owner-check/ §5.4 fixes it. Written out here, not taken
 // from the product's constant, so that a change of that constant fails.
 const specNotVerifiedMessage = "the hub could not verify that the upstream's port is held by the upstream"
 
@@ -195,7 +195,7 @@ func TestUpstreamNotVerifiedIdle(t *testing.T) {
 // that second attempt fails the check, the first attempt has already
 // reached the upstream (on a connection that passed the check). The answer
 // must then not be 502 upstream_not_verified, which says that the request
-// reached nobody (docs/design/m2-owner-check.md §5.4), but 502
+// reached nobody (docs/dev/design/m2-owner-check/ §5.4), but 502
 // upstream_unreachable, as for a connection that broke before the response.
 // The failed check still stops the forwarding: the next request is refused
 // on entry.

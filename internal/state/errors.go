@@ -12,7 +12,7 @@ import (
 // package (mostly the operating system). Its text is made here only: what
 // was being done, the path when there is one, and a fixed class of the
 // cause. The relay writes these errors to stderr, where the words of other
-// packages do not belong (docs/design/m2-relay.md §3.2); the cause stays
+// packages do not belong (docs/dev/design/m2-relay/ §3.2); the cause stays
 // available to errors.Is and errors.As.
 type fsError struct {
 	msg string

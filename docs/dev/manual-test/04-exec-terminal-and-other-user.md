@@ -1,13 +1,13 @@
 # 4. exec の upstream の、前景の hub の端末と、macOS の別のユーザー（M2）
 
-exec の upstream の子は、子だけの session で起動する（仕様 §10 の D55）。listener の持ち主の確認（D53）は、upstream の port を、子の process group のものか確かめてから使う。自動テストで見られないものを、手で確かめる（設計メモ [design/m2-owner-check.md](design/m2-owner-check.md) の §7.4 と §8.4）。
+exec の upstream の子は、子だけの session で起動する（仕様 §10 の D55）。listener の持ち主の確認（D53）は、upstream の port を、子の process group のものか確かめてから使う。自動テストで見られないものを、手で確かめる（設計メモ [design/m2-owner-check/](../design/m2-owner-check/README.md) の §7.4 と §8.4）。
 
 - #40、#41: 前景の hub を、Ctrl-C で止める、端末を閉じる。どちらでも、hub が子を止め、子と socket が残らない（§7.4）。
 - #42〜#44: macOS の別のユーザーが、upstream の `127.0.0.1:<port>` に並べるか、確認がそれを断れるか（§8.4。上の #37）。
 
 **いつ行うか:** #40 と #41 は、O2 の PR の merge の確認のときに、ユーザーに頼む（§7.4）。PR #48 の merge の前に、ユーザーが行った（下の「記録」）。#40 と #41 にかかわる変更（hub の signal の扱い、子の起動と停止）をしたときは、もう一度行う。#42〜#44 は、別のユーザーのアカウントが要る。アカウントは、ユーザーが自分で作る（ワーカーはホストにアカウントを作らない）。作れないときは、#42〜#44 を M4 に回す（仕様 §12 の M4）。
 
-**注（2026-12-23。仕様 §10 の D107）: #42〜#44 は、`scripts/manual/other-user/run.zsh` で行う**（ユーザーが起動する1コマンド。`sudo -u nobody` を相手役にするので、アカウントは作らない。[runbooks/s3.md](runbooks/s3.md) の最後）。下の、別のアカウントを使う手順は、経緯として残す。
+**注（2026-12-23。仕様 §10 の D107）: #42〜#44 は、`scripts/manual/other-user/run.zsh` で行う**（ユーザーが起動する1コマンド。`sudo -u nobody` を相手役にするので、アカウントは作らない。[runbooks/s3.md](../runbooks/s3.md) の最後）。下の、別のアカウントを使う手順は、経緯として残す。
 
 ## 決まり
 

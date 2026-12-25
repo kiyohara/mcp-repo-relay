@@ -101,7 +101,7 @@ slapex の release のために作ってある token を流用する。新しい
 1. ユーザーの承認を得て、エージェントが、この Mac で `brew install --cask kiyohara/tap/mcp-repo-relay` と `mcp-repo-relay version` を実行する。macOS の警告なしに、版が出ること。
 2. 仕様 §12 の文面どおりの、`--cask` のない形でも入ること。
 3. slapex を移行するときの、最初の host 1つで tool が答えること（仕様 §13。D130）。M5 の完了は、これを待つ。
-4. 結果を `docs/results/` に残す。
+4. 結果を `docs/dev/results/` に残す。
 
 **注（2026-12-24。`v0.1.0` の release の後）:** 結果は [results/m5.md](../results/m5.md)。
 

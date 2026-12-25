@@ -65,7 +65,7 @@ printf '%s\n' "HOME=${HOME-}" "TMPDIR=${TMPDIR-}" "XDG_STATE_HOME=${XDG_STATE_HO
 
 読み方:
 
-- 設計メモ（`docs/design/m2-relay.md`。PR #37）の案では、relay の state dir は、`XDG_STATE_HOME`（絶対パスのとき）か、`HOME` の下の `.local/state` の下に置き、socket は、state dir の下に収まらないときだけ `TMPDIR` の下に置く（メモの §4.3、§4.4）。これらの値が host ごとに、またはターミナルと違えば、同じリポジトリでも state dir が分かれ、hub が2つ起動されうる（メモの §16 の「危険」。動きは壊れないが、承認が二重になる）。
+- 設計メモ（`docs/dev/design/m2-relay/`。PR #37）の案では、relay の state dir は、`XDG_STATE_HOME`（絶対パスのとき）か、`HOME` の下の `.local/state` の下に置き、socket は、state dir の下に収まらないときだけ `TMPDIR` の下に置く（メモの §4.3、§4.4）。これらの値が host ごとに、またはターミナルと違えば、同じリポジトリでも state dir が分かれ、hub が2つ起動されうる（メモの §16 の「危険」。動きは壊れないが、承認が二重になる）。
 - `(not passed)` のときは、host がその変数を渡していない（`env names` の行にも名前がない）。そのまま「渡されない」と書く。
 - PATH の広さ（`lookup` の行）は、§6.2 の 11 と 12。
 - **比べてから伏せる。** `HOME` と `CLAUDE_PROJECT_DIR` にはユーザー名が、macOS の `TMPDIR` には、ユーザーごとのランダムな部分（`/var/folders/` の後）が入る。ターミナルの値と同じかどうかを先に見て、§6.2 の 21 には、伏せた値（`/Users/<user>`、`/var/folders/<...>/T/` など）と、ターミナルとの違いを書く。

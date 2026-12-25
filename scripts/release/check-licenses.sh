@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check that THIRD_PARTY_LICENSES names every module that is linked into the
-# released binaries, with its version (docs/design/m5-release.md §1).
+# released binaries, with its version (docs/dev/design/m5-release.md §1).
 #
 # Any change of the code can start to import another module of go.mod, so
 # ci.yml and `scripts/dev.sh check` run this for every change. release-check.yml

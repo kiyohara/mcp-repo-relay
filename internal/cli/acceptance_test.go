@@ -27,7 +27,7 @@ import (
 )
 
 // Tests of the completion criterion of M3 (spec §12;
-// docs/design/m3-lifecycle.md §11.1, P9): "after idle_timeout the hub and its
+// docs/dev/design/m3-lifecycle/ §11.1, P9): "after idle_timeout the hub and its
 // upstream are gone; after a kill -9 of the hub the next request through the
 // relay recovers, the next hub tells the count of what may be left in
 // hub.log, and ps and doctor tell what it is and where to look; nothing is
@@ -824,7 +824,7 @@ func (u *unrelated) end() {
 			a.t.Errorf("the upstream of the other state home ended with %d, want 0", code)
 		}
 	case config.KindDocker:
-		// The CLI ends as its container did (by SIGKILL; docs/test-doubles.md
+		// The CLI ends as its container did (by SIGKILL; docs/dev/test-doubles/
 		// §6.5): its exit code is not looked at.
 		u.endOtherContainer()
 	}
@@ -1038,7 +1038,7 @@ func TestAcceptKill9(t *testing.T) {
 // that exists.
 //
 // For docker, "the docker CLI pid exists" is what this fake docker shows: its
-// CLI ignores SIGPIPE and waits until its container ends (docs/test-doubles.md
+// CLI ignores SIGPIPE and waits until its container ends (docs/dev/test-doubles/
 // §6), so it outlives the killed hub. It says nothing of what the real
 // `docker run` CLI does when only the hub is killed (T30; to be seen by hand
 // in M4): with the real one, the text may say that the pid does not exist.

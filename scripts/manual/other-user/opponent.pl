@@ -1,4 +1,4 @@
-# The other user of run.zsh (#37, #42 to #44 of docs/manual-test.md): it tries
+# The other user of run.zsh (#37, #42 to #44 of docs/dev/manual-test/): it tries
 # to take the port of the upstream, as another user of this Mac would. run.zsh
 # gives this text to `perl -` on standard input, so no file of it is needed
 # where the user nobody can read. After __END__, standard input has one command

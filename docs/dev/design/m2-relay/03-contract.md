@@ -236,5 +236,5 @@ func SocketPathLimit() int
 - 決定（B3 = N1）: サブコマンドの名前を予約名にする。CLI の形は 仕様 §8 のまま（`mcp-repo-relay <name>`）。`state.Reserved` の名前は server 名にできない（`mcp-repo-relay stop` は `stop` サブコマンドになる）。
 - (A)（このメモが決めた細部）: 予約名には、いまのサブコマンド（`ps`、`stop`、`logs`、`doctor`、`init`、`hub`、`version`、`help`）に加えて、将来の候補（`run`、`relay`、`status`）を先に入れておく（後からサブコマンドを足しても、既存の名前を壊しにくい）。`-` で始まる名前は形の検査で断る。
 - 予約名の `.toml` を置いても、relay からは使えない。M4 の `init` が予約名を作らないこと、M3 の `doctor` が `.config/mcp-repo-relay/` の予約名を警告すること、仕様 §5.2 と §8 に予約名を書くことを申し送る。
-  - **注（2026-12-10。M4 の P5）:** `doctor` の分は M3 で入った（PR #79。`docs/design/m3-lifecycle.md` §0.4 の M2-21、§7.5）。README の分は Q6（PR #67。D65）で入った。
+  - **注（2026-12-10。M4 の P5）:** `doctor` の分は M3 で入った（PR #79。`docs/dev/design/m3-lifecycle/` §0.4 の M2-21、§7.5）。README の分は Q6（PR #67。D65）で入った。
 - 採らなかった案（N2、N3）は §14.4。

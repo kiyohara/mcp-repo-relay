@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-// The roles of the test binary for the owner check (docs/design/m2-owner-check.md
+// The roles of the test binary for the owner check (docs/dev/design/m2-owner-check/
 // §8.3, §8.4). Each prints its lines on stdout, so that a test (or the role
 // that started it) can wait for them.
 //

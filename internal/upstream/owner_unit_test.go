@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// The unit tests of the owner check (docs/design/m2-owner-check.md §8.2):
+// The unit tests of the owner check (docs/dev/design/m2-owner-check/ §8.2):
 // listeners of the test process, looked for in the process group of the
 // test process.
 

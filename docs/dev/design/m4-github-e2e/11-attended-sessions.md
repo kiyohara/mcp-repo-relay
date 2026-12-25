@@ -45,11 +45,11 @@
 
 ## 11.3 S3: host とユーザーの確かめ（(C)。ユーザーだけ。何回かに分けてよい）
 
-**注（2026-12-23）:** `scripts/manual/e2e/s3.sh` の1コマンドに替えた（[../runbooks/s3.md](../runbooks/s3.md)）。「終わりの数日」は行わない。§12 の頭の、2つ目の注が正。
+**注（2026-12-23）:** `scripts/manual/e2e/s3.sh` の1コマンドに替えた（[../runbooks/s3.md](../../runbooks/s3.md)）。「終わりの数日」は行わない。§12 の頭の、2つ目の注が正。
 
 - **前提:** S1 が済んでいる（本物の PAT で tool が通る）。P1 と P4（#34 の host ごとの手順、K6 の直し）が main に入っている。`bin/mcp-repo-relay` を、ユーザーが決めた形で host から呼べる（PATH に置くか、host の設定に絶対パスを書いた、コミットしない設定。J4）。host の確認の、未測定の回（フラグの回など）を測るかを、回の前にユーザーに聞く（K6）。
 - **行うこと:** §7.1 の表。slapex での試しは §7.2。
 - **ユーザーが承認するもの:** 1Password（host から起動した最初の hub ごと）。host の trust と承認（host の画面）。
-- **記録:** 手順書の各行の実測の欄。probe の結果は `docs/host-protocol-probe.md` の §6（観測の結果だけ。§7.1）。slapex の試しは、手順書の新しい節（§15）に、host ごとに「PR、issue、CI の read ができたか」（J4 の (h2)。host からは read だけで完了とする、と書く）だけを書く（slapex の中の名前は書かない）。
+- **記録:** 手順書の各行の実測の欄。probe の結果は `docs/dev/host-protocol-probe/` の §6（観測の結果だけ。§7.1）。slapex の試しは、手順書の新しい節（§15）に、host ごとに「PR、issue、CI の read ができたか」（J4 の (h2)。host からは read だけで完了とする、と書く）だけを書く（slapex の中の名前は書かない）。
 - **失敗したときの戻し方:** slapex の試しは、コミットしない設定で行うので、設定を消せば元に戻る。hub は `mcp-repo-relay stop github`。別のユーザーの回は、手順書 §4 の「後始末」。
 - **終わりの数日（S3 の一部）:** ふだんどおり使い、#51、#60、`idle_timeout` の材料を集める（§6）。S1 の #50 の `respawns` は、#51 の材料の1つ。

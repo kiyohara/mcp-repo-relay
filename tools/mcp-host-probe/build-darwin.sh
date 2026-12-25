@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-build mcp-host-probe for this Mac in the development container
-# (docs/host-protocol-probe.md).
+# (docs/dev/host-protocol-probe/).
 #
 #   tools/mcp-host-probe/build-darwin.sh   # writes bin/mcp-host-probe
 #   bin/mcp-host-probe help                # run it on the Mac

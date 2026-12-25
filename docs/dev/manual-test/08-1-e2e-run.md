@@ -1,6 +1,6 @@
 # 8. E2E（`scripts/manual/e2e/run.sh`。S1）
 
-**2026-12-22、23 に、ユーザーが行った（結果は [results/m4.md](results/m4.md) の §6）。** 下の文は、その前に書いたもの。フラグと端末の行は、PR #91（P2b）の `scripts/manual/e2e/run.sh` と `internal/e2e`、`internal/e2e/harness` の、`fe7ebba` の時点のもの（PR #91 は、2026-12-22 に、同じ中身で main に入った。後で名前や振る舞いが変わったら、この節を直す）。E2E の設計は、設計メモ §3。
+**2026-12-22、23 に、ユーザーが行った（結果は [results/m4.md](../results/m4.md) の §6）。** 下の文は、その前に書いたもの。フラグと端末の行は、PR #91（P2b）の `scripts/manual/e2e/run.sh` と `internal/e2e`、`internal/e2e/harness` の、`fe7ebba` の時点のもの（PR #91 は、2026-12-22 に、同じ中身で main に入った。後で名前や振る舞いが変わったら、この節を直す）。E2E の設計は、設計メモ §3。
 
 ## 8.0 最初の本物の run で起きそうなこと（起きやすい順）
 

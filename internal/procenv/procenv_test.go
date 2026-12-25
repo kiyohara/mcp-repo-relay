@@ -1,6 +1,6 @@
 package procenv_test
 
-// The tests follow the rules in docs/design/m1-hub.md §2.3; each test names
+// The tests follow the rules in docs/dev/design/m1-hub/ §2.3; each test names
 // the rule it covers.
 //
 // Nothing here runs a program. The package under test only resolves names, and

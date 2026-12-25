@@ -128,8 +128,8 @@ After `brew upgrade`, run `mcp-repo-relay stop --all`, and restart the server in
 ## What has been tested
 
 - The automated tests pass on Linux and on macOS (Apple silicon).
-- On one Apple silicon Mac, with the real Docker Desktop, 1Password and GitHub API, each of the 16 tools of the GitHub preset worked against a test repository, apart from the two operations that the template names. Claude Code, Codex, Cursor and `cursor-agent`, opened one after another, read pull requests, issues and CI results through one hub, with one approval. This was a build from source, before the first release. See the [results](docs/results/m4.md) (in Japanese).
-- `v0.1.0` was installed with Homebrew on one Apple silicon Mac, and `mcp-repo-relay version` ran there. See the [results](docs/results/m5.md) (in Japanese).
+- On one Apple silicon Mac, with the real Docker Desktop, 1Password and GitHub API, each of the 16 tools of the GitHub preset worked against a test repository, apart from the two operations that the template names. Claude Code, Codex, Cursor and `cursor-agent`, opened one after another, read pull requests, issues and CI results through one hub, with one approval. This was a build from source, before the first release. See the [results](docs/dev/results/m4.md) (in Japanese).
+- `v0.1.0` was installed with Homebrew on one Apple silicon Mac, and `mcp-repo-relay version` ran there. See the [results](docs/dev/results/m5.md) (in Japanese).
 - Not tested yet:
   - the binary from Homebrew with an MCP host and a real server
   - upgrading with Homebrew

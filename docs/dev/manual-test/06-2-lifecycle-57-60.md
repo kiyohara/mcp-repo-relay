@@ -172,7 +172,7 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 
    `1` と、mode `-rw-------` が出なければ止める。
 2. 参照を入れる: 「#57、#58 の準備（S1）」の 3 と同じ（ファイルは `ghro.toml`。E2E 用の PAT の参照）。`grep -c 'op://<VAULT>' .config/mcp-repo-relay/ghro.toml` が `0`、`"$B/mcp-repo-relay" doctor ghro` の `config ghro` の行が `ok`。もう一度、`X-MCP-Readonly` の `grep` が `1` であることを見る。
-3. **write が出ていないことの確かめ（host ごと。prompt の前）。** host の MCP の一覧（host-protocol-probe.md の §4.1〜§4.4）で、`ghro` の tool の名前を全部見る。
+3. **write が出ていないことの確かめ（host ごと。prompt の前）。** host の MCP の一覧（host-protocol-probe/ の §4.1〜§4.4）で、`ghro` の tool の名前を全部見る。
    - 出てよいのは、次の 9 個だけ: `list_pull_requests`、`search_pull_requests`、`pull_request_read`、`issue_read`、`list_issues`、`search_issues`、`actions_get`、`actions_list`、`get_job_logs`。
    - **次の 7 個（write）の1つでも出ていたら、prompt を送らない:** `create_pull_request`、`update_pull_request`、`issue_write`、`add_issue_comment`、`add_reply_to_pull_request_comment`、`pull_request_review_write`、`add_comment_to_pending_review`。ほかの名前が出たときと、名前の一覧を見られない host でも、送らない。
    - 送らないと決めたら、host を閉じ、4 で片づけ、出た tool の名前だけを知らせる。
@@ -188,7 +188,7 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
 
 **誰も実行していない下書き。** 行う人（ユーザー）が、確かめながら直す。相手は、GUI から起動する host（Cursor（IDE）など）。(R) か (W) かは、ユーザーが S3 の場で選ぶ。
 
-1. **先に、GUI から起動した host が渡す PATH を見る。** host-protocol-probe.md の §4.6 の回（probe。本物の `op` も `docker` も実行しない）を、同じ host、同じ起動のしかた（Dock など）で行い、`lookup docker` の行を見る。
+1. **先に、GUI から起動した host が渡す PATH を見る。** host-protocol-probe/ の §4.6 の回（probe。本物の `op` も `docker` も実行しない）を、同じ host、同じ起動のしかた（Dock など）で行い、`lookup docker` の行を見る。
    - `(none)` で、括弧の中に `/opt/homebrew/bin/docker` か `/usr/local/bin/docker` が出れば、**元の PATH に `docker` がなく、補完した所で見つかる**。続く 2〜4 が、補完の確かめになる。
    - パスが出れば（元の PATH で見つかる）、その host では補完は要らない。2〜4 で tool が使えても、**補完は「未測定」と書く**。
    - どちらにも出なければ、2〜4 は行わない（docker の upstream は起動できない）。そのことを書く。
@@ -212,7 +212,7 @@ host からは read だけを行う（設計メモ J4 の (h2)）。モデルに
    - **(R)** 1Password のダイアログを承認する。上の「write が出ていないことの確かめ」を通してから、「server `ghro` の tool `list_pull_requests` を、`kiyohara/mcp-repo-relay-e2e` を相手に1回だけ呼んでください。ほかの tool は使わないでください」と頼む（モデルを呼ぶ）。合格: 答えが返る。
    - **(W)** ダイアログは出ない。host の画面では、server が失敗と出ることがある（認証の失敗が、`tools/list` だけでなく `initialize` で出ることもある）。それは不合格ではない。prompt は送らない。
 4. `both logs ghro --root "$P/repo"` のどちらかに、起動の後の時刻の `hub is ready` の行があることを見る。**(W) で数えてよいのは、この ready だけで、「補った PATH の `docker` でコンテナが起動し、認証の要らない ready の確かめが通った」という部分の証拠**（tool が使えることは示さない）。実測の欄に、(R) か (W) か、1 の結果、ready が出たか、(R) なら tool の答えが返ったかを書く。
-5. 片づけ: 上の「read だけの github の定義（S3）」の 4（(R) も (W) も同じ）。1 の probe の片づけは、host-protocol-probe.md の §7。
+5. 片づけ: 上の「read だけの github の定義（S3）」の 4（(R) も (W) も同じ）。1 の probe の片づけは、host-protocol-probe/ の §7。
 
 | # | 確かめること | 手順の要点 | 期待する結果 | 実測（版、日付） |
 |---|---|---|---|---|

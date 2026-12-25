@@ -1,6 +1,6 @@
 package e2e
 
-// Group is a dependency group of the calls (docs/design/m4-github-e2e.md
+// Group is a dependency group of the calls (docs/dev/design/m4-github-e2e/
 // §3.5, §3.8): the unit that a second run repeats. A group makes its own
 // premises (the review group makes the pull request of the PR group again).
 type Group int
