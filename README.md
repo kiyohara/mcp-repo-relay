@@ -10,13 +10,13 @@ MCP hosts such as Claude Code, Codex and Cursor usually start their own copy of 
 
 ![Two repositories. Each has its own hub and upstream, and each session has its own relay. The two sessions in repository A share one hub](docs/images/overview.svg)
 
-*Black lines: MCP messages. Blue lines: the path of the token.*
+*Black lines: MCP messages. Blue lines: the path of the token. From the hub to the upstream, the token goes with the MCP requests.*
 
 - The **relay** is what the MCP host starts, one per session. To the host it is an ordinary stdio MCP server.
 - The **hub** runs in the background, one per repository and server definition. The first relay starts it. It reads the secrets, starts the upstream, and adds the configured headers (such as `Authorization`) to each request.
-- The **upstream** is the real MCP server: a Docker container or a local command. It must speak MCP over Streamable HTTP; a server that only speaks stdio cannot be used.
+- The **upstream** is the real MCP server: a Docker container or a local command. It must speak MCP over Streamable HTTP; a server that only speaks stdio cannot be used. Notifications that the server sends outside the response to a request do not reach the host.
 
-After 30 minutes without requests (the default), the hub stops the upstream and ends. With the GitHub preset, the next request starts a new hub, and 1Password may ask again.
+When no request is running and 30 minutes (the default) have passed since the last one ended, the hub stops the upstream and ends. With the GitHub preset, the next request starts a new hub, and 1Password may ask again.
 
 ## Requirements
 
@@ -33,9 +33,9 @@ With Homebrew:
 brew install --cask kiyohara/tap/mcp-repo-relay
 ```
 
-Use the full name. The cask is not in one of Homebrew's own taps, so Homebrew says `Homebrew will trust and load this cask.` and asks you to confirm. With the full name, you trust this one cask only, not the whole tap. The binary is not signed or notarized by Apple, so the cask removes the quarantine attribute that would make macOS block it.
+Use the full name. The cask is not in one of Homebrew's own taps, so Homebrew says `Homebrew will trust and load this cask.` and asks you to confirm. With the full name, you trust this one cask only, not the whole tap. The binary is not signed or notarized by Apple, so the cask removes the quarantine attribute that can make macOS block it.
 
-To build from source on a Mac, you need Docker, but not Go:
+To build from source on a Mac, you need Docker with Compose, but not Go:
 
 ```sh
 git clone https://github.com/kiyohara/mcp-repo-relay.git
@@ -52,6 +52,8 @@ Then put `bin/mcp-repo-relay` in a folder that is in the `PATH` of your MCP host
    ```sh
    mcp-repo-relay init github
    ```
+
+   If a template with other content is already there, `init` stops and does not replace it. Before you use that one, check its image and command.
 
 2. Copy `.config/mcp-repo-relay/github.toml.example` to `github.toml` in the same folder. In the copy, replace the placeholder with the reference to your token. Never write the token itself there.
 
@@ -100,7 +102,7 @@ args = ["github"]
 startup_timeout_sec = 150
 ```
 
-- Codex waits only 10 seconds for a server by default. The relay waits up to 140 seconds for a Docker upstream to start, including the time that you take to approve. We have not confirmed in the Codex documentation that `startup_timeout_sec` belongs in this table.
+- Codex waits only 10 seconds for a server by default. The relay waits up to 140 seconds for each start of a Docker upstream, including the time that you take to approve. We have not confirmed in the Codex documentation that `startup_timeout_sec` belongs in this table.
 - If a host gives up before you approve, the hub keeps starting. Approve within 90 seconds of the start, then restart the server in the host (in Claude Code, with `/mcp`).
 - If you set `XDG_STATE_HOME`, some hosts may not pass it on (Codex and `cursor-agent` pass only a few variables). Hosts that see different values do not share a hub.
 
@@ -108,9 +110,9 @@ startup_timeout_sec = 150
 
 | Command | What it does |
 |---|---|
-| `mcp-repo-relay <name>` | The relay. The MCP host runs this; `<name>` is the name of the `.toml` file |
+| `mcp-repo-relay <name>` | The relay. The MCP host runs this; for `github.toml`, `<name>` is `github` |
 | `mcp-repo-relay ps` | Lists the hubs that may be running, and what earlier hubs may have left |
-| `mcp-repo-relay stop [<name>]` | Stops the hubs of this repository. `--all` stops the hubs of every repository |
+| `mcp-repo-relay stop [<name>]` | Stops the hubs of this repository. `--all` stops the hubs of every repository (those with the same `XDG_STATE_HOME`) |
 | `mcp-repo-relay logs <name>` | Shows the hub's own log lines. `-f` follows the log, `--raw` adds the output of the upstream |
 | `mcp-repo-relay doctor [<name>]` | Checks what the servers of this repository need. Starts no server |
 | `mcp-repo-relay init <preset>` | Writes the template of a preset. `github` is the only one |
@@ -118,12 +120,12 @@ startup_timeout_sec = 150
 
 ## Security
 
-- **The token is kept only in the memory of the hub**, which sends it to the upstream with each request. The hub itself does not write it to a file, a log or a command line. The output of the upstream goes to the hub's log (`hub.log`) with the secrets masked, but a secret that the upstream prints in another form is not recognized.
-- **Docker leaves a short gap on the port.** When a container ends, Docker frees its port on the Mac shortly before the hub notices (20 to 45 ms in our tests with Docker Desktop). If the container ends without the hub stopping it, such as in a crash, another program on the same Mac can take the port in that time and receive a request with your token. That program can belong to another user, so think about this before you use a Docker upstream on a shared Mac.
+- **With a 1Password token sent in a header (as in the GitHub preset), only the hub keeps the token, in its memory.** It sends the token to the upstream with each request. The hub itself does not write it to a file, a log or a command line. The output of the upstream goes to the hub's log (`hub.log`) with the secrets masked, but a secret in another form, or shorter than 8 bytes, is not masked. With `env:` or `[inject.env]`, the token is in other places too: see [docs/security.md](docs/security.md) (in Japanese).
+- **Docker leaves a short gap on the port.** When a container ends, Docker frees its port on the Mac shortly before the hub notices. If the container ends without the hub stopping it, such as in a crash, another program on the same Mac can take the port in that time and receive a request with your token. That program can belong to another user, so think about this before you use a Docker upstream on a shared Mac.
 - **Error output can show `op://` references.** When `op` fails, the relay's error output and `hub.log` can contain the reference, which names your vault and item. It is not the secret itself, but check before you share the output.
 - **Programs that run as your user can reach the hub**, and use the MCP server through it.
 - **Review changes to the server definition.** It decides which image or command runs on your machine.
-- **A hub that is killed (`kill -9`) leaves its container running.** To check, run `doctor` with the Docker that the hub used (the same `DOCKER_HOST` or context). If it names a container and says `it is the recorded container`, remove that one there with `docker rm -f <name>`.
+- **A hub that is killed (`kill -9`) leaves its container running.** A container can also be left when the hub fails to remove it. To check, run `doctor` with the Docker that the hub used (the same `DOCKER_HOST` or context). If it names a container and says `it is the recorded container`, remove that one there with `docker rm -f <name>`.
 
 If you find a vulnerability, report it privately, not in a public issue. [SECURITY.md](SECURITY.md) tells how.
 
@@ -145,7 +147,7 @@ After `brew upgrade`, run `mcp-repo-relay stop --all`, and restart the server in
   - opening a host in a subfolder or a git worktree
   - how long Claude Code and Cursor wait for a server to start
   - another macOS user trying to take the port of the upstream
-  - a host started from the Dock whose `PATH` lacks the Homebrew folders (the relay adds them; only automated tests cover this)
+  - a host started from the Dock whose `PATH` lacks the Homebrew folders (the relay adds them when it looks for `op` and `docker`; only automated tests cover this)
 
 ## More
 

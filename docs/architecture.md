@@ -31,7 +31,7 @@ relay と hub は、どちらも `mcp-repo-relay` という 1 つのプログラ
 
 ![2 つのリポジトリの構成。リポジトリごとに hub と upstream が 1 つずつあり、セッションごとに relay がある](images/overview.svg)
 
-*図 2: 全体の構成。黒い線は MCP のメッセージ、青い線は token の通り道。*
+*図 2: 全体の構成。黒い線は MCP のメッセージ、青い線は token の通り道。hub から upstream へは、MCP の要求に token を付けて送る。*
 
 - MCP host から見ると、relay は、ふつうの stdio の MCP server です。
 - 同じリポジトリの relay は、同じ hub につながります。Claude Code と Codex のように、MCP host の種類が違っても共有できます。
@@ -47,7 +47,7 @@ upstream は、MCP を HTTP（Streamable HTTP）で話せるものに限りま�
 | 条件 | 補足 |
 |---|---|
 | リポジトリのフォルダ | git worktree は、それぞれ別のフォルダとして扱う |
-| server の名前 | `github` など。設定ファイルの名前で決まる |
+| server の名前 | `github` など。ふつう、設定ファイルの名前と同じ |
 | 設定ファイルの中身 | 書き換えると、次に起動した relay から新しい hub になる |
 
 hub の socket やログは、ふつう、ホームの下の `.local/state/mcp-repo-relay/` に置きます。`XDG_STATE_HOME` を設定していると、置き場所が変わります。MCP host によってこの変数の値が違うと、上の 3 つが同じでも、hub は共有されません。
@@ -74,18 +74,19 @@ hub を前もって起動しておく必要はありません。最初の relay 
 
 ![token のある所とない所。破線の中の 1Password、hub、upstream にはあり、外の MCP host、relay、設定ファイル、ログにはない](images/token.svg)
 
-*図 4: token のある所（破線の中）と、ない所（外）。*
+*図 4: 1Password から読み、ヘッダで渡すときの、token のある所（破線の中）と、ない所（外）。*
 
 - **hub** は、token をメモリにだけ持ちます。ファイル、ログ、コマンドラインには書きません。
 - **upstream** には、要求のたびにヘッダで渡します。
-- **relay と MCP host** は、token を受け取りません。
+- **relay と MCP host** には、hub は token を渡しません。
 - **設定ファイル** に書くのは、1Password の中の場所を示す参照（`op://` で始まる文字列）だけです。
 
 図と違う形になる場合もあります。
 
 - 設定の `[inject.env]` を使うと、token は upstream の環境変数にも入ります。Docker では、`docker inspect` で見えます。
-- upstream が自分で出力した token は、hub がログに書く前に伏せます。ただし、upstream が形を変えて出力した token は、見分けられずに残ることがあります。
-- token は、1Password の代わりに、環境変数から読むこともできます（`env:` で始まる参照）。このとき、1Password の承認はありません。
+- upstream が自分で出力した token は、hub がログに書く前に伏せます。ただし、形を変えた token や、8 バイトより短い token は残ります。
+- upstream が応答に token を入れると、MCP host まで届きます。
+- token は、1Password の代わりに、環境変数から読むこともできます（`env:` で始まる参照）。このとき、1Password の承認はありません。token は、MCP host、relay、hub の環境変数にもあります。
 
 同じユーザーで動くほかのプログラムは、token を読めなくても、hub を通して MCP server を使えます。これは防いでいません。
 
@@ -95,19 +96,21 @@ hub を前もって起動しておく必要はありません。最初の relay 
 
 *図 5: hub の一生。青い文字は、そのときの token の状態。*
 
-**使われなくなったとき。** 要求がない時間が 30 分続くと、hub は upstream を止めて終わります。この長さは設定で変えられます。hub が終わると、メモリの token もなくなります。
+**使われなくなったとき。** 処理中の要求がなく、最後の要求が終わってから 30 分たつと、hub は upstream を止めて終わります。この長さは設定で変えられます。hub が終わると、メモリの token もなくなります。
 
 **自分で止めるとき。** `mcp-repo-relay stop` で止められます。
 
-**落ちたとき。** upstream が落ちると、hub も終わります。hub が強制終了（`kill -9`）された場合だけは、upstream が残ることがあります。残ったものは、`mcp-repo-relay doctor` で確かめられます。
+**落ちたとき。** upstream が落ちると、hub も終わります。ただし、hub が強制終了（`kill -9`）されたときや、後始末に失敗したときは、upstream が残ることがあります。残ったものは、`mcp-repo-relay doctor` で確かめられます。
 
-どの場合も、開いたままのセッションから次の要求が来ると、relay が新しい hub を起動します。token を読み直すので、承認をもう一度求められます。
+ふつうは、開いたままのセッションから次の要求が来ると、relay が新しい hub を起動します。token を読み直すので、承認をもう一度求められることがあります。次の場合は、違います。
 
-- 落ち続ける server のために承認が何度も出ないように、起動し直しは 10 分に 3 回までです。
+- 落ち続ける server のために承認が何度も出ないように、起動し直しは 10 分に 3 回までです。MCP host から server を起動し直したときの起動は、数えません。
 - MCP のセッションを自分で管理する upstream では、relay は起動し直さずに終わります。MCP host から server を起動し直してください。GitHub の MCP server は、これに当たりません。
+- ローカルのコマンドの upstream で、port の持ち主を確かめられなかったときも、relay は起動し直しません。
+- hub が止まる途中に送った要求には、送り直さずに、エラーを返すことがあります。
 
 ## まとめ
 
 - セッションごとの relay と、共有の hub に分けることで、server の起動と承認を 1 つにまとめます。
-- token を持つのは hub で、relay と MCP host には渡しません。
+- token を読んで持つのは hub です。hub は、relay と MCP host に token を渡しません。
 - hub は、必要になると起動し、使われなくなると終わります。
