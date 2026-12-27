@@ -53,7 +53,7 @@ scripts/build-darwin.sh
    mcp-repo-relay init github
    ```
 
-   中身の違う雛形がすでにあると、`init` は書き換えずに止まります。それを使うなら、先に image とコマンドを確かめてください。
+   中身の違う雛形がすでにあると、`init` は書き換えずに止まります。それを使うなら、先に image、コマンド、token の渡し先を確かめてください。
 
 2. `.config/mcp-repo-relay/github.toml.example` を、同じフォルダの `github.toml` にコピーします。コピーしたほうで、仮の値を自分の token の参照に書き換えます。token そのものは、決して書かないでください。
 
@@ -102,9 +102,9 @@ args = ["github"]
 startup_timeout_sec = 150
 ```
 
-- Codex が server の起動を待つのは、既定では 10 秒だけです。relay は、Docker の upstream の起動を、1 回につき最大 140 秒待ちます。承認にかかる時間も、これに含まれます。`startup_timeout_sec` をこの表に書くことは、Codex のドキュメントではまだ確かめていません。
-- 承認する前に host があきらめても、hub は起動を続けます。起動から 90 秒以内に承認してから、host で server を起動し直してください（Claude Code では `/mcp`）。
-- `XDG_STATE_HOME` を設定していると、host によっては、それが relay に渡らないことがあります（Codex と `cursor-agent` は、一部の変数だけを渡します）。この値が違う host どうしは、hub を共有しません。
+- Codex が server の起動を待つのは、既定では 10 秒だけです。relay は、既定の設定では、Docker の upstream の起動を、1 回につき最大 140 秒待ちます。承認にかかる時間も、これに含まれます。`startup_timeout_sec` をこの表に書くことは、Codex のドキュメントではまだ確かめていません。
+- 承認する前に host があきらめても、hub は起動を続けます。hub が secret を読み始めてから 90 秒以内に承認し、その後で、host で server を起動し直してください（Claude Code では `/mcp`）。
+- `XDG_STATE_HOME` を設定していると、host によっては、それが relay に渡らないことがあります（Codex と `cursor-agent` は、一部の変数だけを渡します）。この値が違う host どうしは、hub を共有しないことがあります。
 
 ## コマンド
 
@@ -120,7 +120,7 @@ startup_timeout_sec = 150
 
 ## セキュリティ
 
-- **1Password の token をヘッダで渡す形（GitHub のプリセットなど）では、token を持ち続けるのは hub だけで、メモリに置きます。** hub は、要求のたびに token を upstream に送ります。hub 自身が、ファイル、ログ、コマンドラインに token を書くことはありません。upstream の出力は、secret を伏せて hub のログ（`hub.log`）に書きます。ただし、形を変えた secret と、8 バイトより短い secret は、伏せられません。`env:` や `[inject.env]` を使うと、ほかの場所にも token があります（[セキュリティのページ](docs/security.md)）。
+- **1Password の token をヘッダで渡す形（GitHub のプリセットなど）では、token を持ち続けるのは hub だけで、メモリに置きます。** hub は、要求のたびに token を upstream に送ります。hub 自身が、ファイル、ログ、コマンドラインに token を書くことはありません。upstream の出力は、secret を伏せて hub のログ（`hub.log`）に書きます。ただし、形を変えた secret と、8 バイトより短い secret（複数行の secret では、短い行）は、伏せられません。`env:` や `[inject.env]` を使うときや、upstream が応答に token を入れたときは、ほかの場所にも token があります（[セキュリティのページ](docs/security.md)）。
 - **Docker では、port に短いすき間ができます。** コンテナが終わると、hub が気づく少し前に、Docker が Mac の port を手放します。クラッシュのように、hub が止めたのではない形でコンテナが終わると、その間に同じ Mac の別のプログラムが port を取り、token の付いた要求を受け取ることがあります。別のユーザーのプログラムでも起こりえます。共用の Mac で Docker の upstream を使う前に、このことを考えてください。
 - **エラーの出力に、`op://` の参照が出ることがあります。** `op` が失敗すると、relay のエラー出力と `hub.log` に参照が出ることがあり、vault と item の名前が分かります。secret そのものではありませんが、出力を人に見せる前に確かめてください。
 - **自分のユーザーで動くプログラムは、hub に届きます。** hub を通して MCP server を使えます。

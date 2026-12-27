@@ -12,11 +12,11 @@ mcp-repo-relay logs github
 ```
 
 - `doctor` の `error` の行が、直すところです。
-- `logs` の終わりのほうに、hub が止まった理由があります。`github` は、使っている server の名前に置き換えてください。
+- `logs` の終わりのほうに、たいてい、hub が止まった理由があります。始めに出る `key` が、調べたい hub のものかも見てください。`github` は、使っている server の名前に置き換えてください。
 
 直した後は、MCP host で server を起動し直します。Claude Code では `/mcp` から行えます。
 
-relay のメッセージは、MCP host の側の、MCP server のログに出ます。見方は host によって違います。relay の行は `mcp-repo-relay: ` で始まります。hub の起動に失敗したときは、hub のログの行（`time=` で始まる）も出ます。
+relay のメッセージは、MCP host の側の、MCP server のログに出ます。見方は host によって違います。relay の行は `mcp-repo-relay: ` で始まります。hub の起動に失敗したときは、hub のログの一部（`time=` で始まる行など）も出ることがあります。
 
 **ログを人に見せる前に:** hub のログにも MCP host のログにも、[`op://` の参照や、`op` が書いた失敗の理由が出ることがあります](security.md#op-が失敗したときの表示)。参照は token の値ではありませんが、vault と item の名前が分かります。
 
@@ -64,7 +64,7 @@ mcp-repo-relay: resolving secrets failed: secret "GITHUB_TOKEN": timed out readi
 mcp-repo-relay: resolving secrets failed: secret "GITHUB_TOKEN": reading "op://<VAULT>/<ITEM>/<FIELD>" failed: exit status 1
 ```
 
-1 行目は時間切れです。承認は、hub が token を読み始めてから 90 秒以内に要ります。2 行目は `op` の失敗です。承認を断ったときも、参照が間違っているときも、この形になります。
+1 行目は時間切れです。承認は、hub が secret を読み始めてから 90 秒以内に要ります。secret が 2 つ以上でも、全部合わせて 90 秒です。2 行目は `op` の失敗です。承認を断ったときも、参照が間違っているときも、この形になります。
 
 **すること:** MCP host で server を起動し直し、承認します。2 行目がまた出るなら、設定ファイルの `op://` の参照を確かめます。`op` が書いた理由は、MCP host のログか、`mcp-repo-relay logs github --raw` で読めます。`reading a secret failed` の行の `detail` を見てください。
 
@@ -101,7 +101,7 @@ Codex が server を待つのは、既定で 10 秒です。承認している�
 
 **すること:** `.codex/config.toml` の `startup_timeout_sec` を 150 にします。書き方は README の [MCP host を設定する](../README.ja.md#mcp-host-を設定する) にあります。
 
-Codex があきらめても、hub は起動を続けます。90 秒以内に承認してから、server を起動し直せば、その hub につながります。ほかの host が先にあきらめたときも同じです。
+Codex があきらめても、hub は起動を続けます。hub が secret を読み始めてから 90 秒以内に承認し、その後で server を起動し直せば、その hub につながります。ほかの host が先にあきらめたときも同じです。
 
 ### 設定ファイルが見つからない
 
@@ -137,7 +137,7 @@ starting the upstream failed: the upstream may listen on another port inside the
 
 このメッセージは、Docker の server のときに出ます。コンテナは起動しましたが、使えることを、時間内に確かめられませんでした。
 
-**すること:** 設定の `port` が、コンテナの中の port と同じかを確かめます。`ready_path` を書いているなら、token なしで 200 を返すパスかを確かめます。最後の確認の結果は、メッセージの `last attempt` の後にあります。起動の遅い server なら、`ready_timeout` を延ばします。server が書いた理由は、`mcp-repo-relay logs <名前> --raw` で読めます。
+**すること:** 設定の `port` が、コンテナの中の port と同じかを確かめます。`ready_path` を書いているなら、token なしで 200 を返すパスかを確かめます。メッセージの `last attempt` の後に、手がかりがあります。起動の遅い server なら、`ready_timeout` を延ばします。server が書いた理由は、`mcp-repo-relay logs <名前> --raw` で読めます。
 
 ## つながるが、おかしい
 
@@ -151,7 +151,7 @@ starting the upstream failed: the upstream may listen on another port inside the
 
 動いている hub は、終わるまで古い版のままです。
 
-**すること:** `mcp-repo-relay stop --all` の後に、MCP host で server を起動し直します。`it was not stopped` と出たら、少し後で、もう一度止めます。
+**すること:** `mcp-repo-relay stop --all` の後に、MCP host で server を起動し直します。起動の途中で止められなかった hub があれば、起動が終わってから、もう一度止めます。
 
 ### セッションごとに承認が出る、hub が別になる
 
@@ -180,7 +180,7 @@ the hub for "github" reached the limit of 3 starts within 10m0s after it ended w
 
 hub が短い間に何度も終わっています。承認が出続けないように、relay による起動し直しを、10 分に 3 回で止めています。
 
-**すること:** `mcp-repo-relay logs github` で、終わった理由を見ます。
+**すること:** `mcp-repo-relay logs github` で、終わった理由を見ます。始めに出るログのパスが、上のメッセージの続き（`see` の後）にあるパスと同じかを確かめてください。
 
 - `the upstream exited while the hub was running` なら、server が落ちています。`--raw` を付けて、server の書いたものを読みます。
 - `stopping the hub because it was idle` なら、`idle_timeout` が短すぎます。延ばしてください。
@@ -195,7 +195,7 @@ hub が `kill -9` などで強制終了されたときや、後始末に失敗�
 
 1. hub が使っていた Docker につながる状態で、`mcp-repo-relay doctor` を実行します。
 2. `it is the recorded container, on the current Docker` と出たら、その行にあるコンテナを `docker rm -f <コンテナの名前>` で消します。この文が出ないコンテナは、消さないでください。
-3. `may be left` の行の全部を確かめて片づけ、その server を使うセッションも閉じます。その後で、`once what may be left is dealt with` を含む行の終わりにあるファイル（`leftovers`）を消すと、知らせが出なくなります。確かめられないものが 1 つでもあれば、消さないでください。
+3. `may be left` の行の全部を確かめて片づけ、その server を使うセッションも閉じます。その後で、`once what may be left is dealt with` を含む行の終わりにあるファイル（`leftovers`）を消すと、そのファイルの分の知らせが出なくなります。確かめられないものが 1 つでもあれば、消さないでください。
 
 `exec` の server では、`ps` の行に、残ったプロセスの見分け方が出ます。
 

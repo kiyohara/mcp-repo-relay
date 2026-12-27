@@ -48,7 +48,7 @@ token に要る権限は、雛形のコメントにあります。
 
 ## 設定の項目
 
-知らない項目があると、エラーになります。項目の名前の打ち間違いは、`mcp-repo-relay doctor` で見つかります。
+`[upstream]` や `port` のような決められた名前を打ち間違えると、エラーになります。`mcp-repo-relay doctor` で見つかります。ヘッダや環境変数の名前の打ち間違いは、見つかりません。
 
 ### `[upstream]`
 
@@ -134,7 +134,7 @@ Docker では、`PATH`、`HOME`、`DOCKER_` で始まる名前は書けません
 
 | 時間 | 長さ |
 |---|---|
-| 1Password の承認を含め、secret を読み終えるまで | 90 秒 |
+| hub が secret を読み始めてから、全部を読み終えるまで（1Password の承認を含む） | 90 秒 |
 | relay が hub の起動を待つ時間（`ready_timeout` が既定のとき） | docker で 140 秒、exec で 131 秒 |
 
 ## 設定を変えたとき
@@ -151,11 +151,11 @@ Docker では、`PATH`、`HOME`、`DOCKER_` で始まる名前は書けません
 
 新しい hub は token を読み直すので、`op://` の参照を使っていれば、1Password の承認をもう一度求められます。
 
-token の値だけを替えたときは、設定ファイルが同じなので、動いている hub は古い token を使い続けます。`mcp-repo-relay stop <名前>` で止めてください。`env:` の参照なら、MCP host も、新しい値で起動し直します。
+token の値だけを替えたときは、設定ファイルが同じなので、動いている hub は古い token を使い続けます。`mcp-repo-relay stop <名前>` で止めてください。`env:` の参照なら、先に、古い値で開いた MCP host を全部閉じます。hub を止めてから、新しい値で開き直します。
 
 ### `brew upgrade` をした後
 
-動いている hub と relay は、古い版のままです。`mcp-repo-relay stop --all` で全部の hub を止めてから、MCP host で server を起動し直してください。`it was not stopped` と出たら、少し後で、もう一度止めます。Homebrew での更新は、まだ試していません。
+動いている hub と relay は、古い版のままです。`mcp-repo-relay stop --all` で全部の hub を止めてから、MCP host で server を起動し直してください。起動の途中で止められなかった hub があれば、起動が終わってから、もう一度止めます。Homebrew での更新は、まだ試していません。
 
 ## MCP host の設定の補足
 
@@ -171,7 +171,7 @@ Claude Code、Codex、Cursor に書く設定は、README の [MCP host を設定
 
 ### `ps`
 
-動いている hub と、前の hub が残したかもしれないものを、全部のリポジトリについて並べます。何もなければ、見出しの行だけが出ます。見るのは、いまのターミナルの `XDG_STATE_HOME` で決まる置き場所だけです。`stop --all` も同じです。
+動いている hub と、前の hub が残したかもしれないものを、全部のリポジトリについて並べます。何もなければ、見出しの行だけが出ます。見るのは、いまのターミナルの `XDG_STATE_HOME`（絶対パスのときだけ使います）で決まる置き場所だけです。`stop --all` も同じです。
 
 | 列 | 意味 |
 |---|---|
@@ -199,7 +199,7 @@ Claude Code、Codex、Cursor に書く設定は、README の [MCP host を設定
 
 | フラグ | 意味 |
 |---|---|
-| `--all` | 全部のリポジトリの hub を止める（`XDG_STATE_HOME` が同じもの）。名前や `--root` とは一緒に使えない |
+| `--all` | 全部のリポジトリの hub を止める（置き場所が同じもの）。名前や `--root` とは一緒に使えない |
 | `--root <フォルダ>` | リポジトリのフォルダを指定する |
 
 止まると、次のように出ます。
@@ -208,7 +208,7 @@ Claude Code、Codex、Cursor に書く設定は、README の [MCP host を設定
 mcp-repo-relay: stop: key <key> (server github): stopped: the hub pid 12345 has ended (nobody holds hub.lock)
 ```
 
-動いていなければ、`not running` で始まる文が出ます。起動の途中の hub は、いまの設定のものなら、答えるまで待ってから止めます。2 分以上かかることがあります。`--all` のときと、設定を変える前の hub は、待ちません。`it was not stopped` と出たら、少し後で、もう一度実行します。
+動いていなければ、`not running` で始まる文が出ます。起動の途中の hub は、いまの設定のものなら、答えるのを待ち、時間内に答えれば止めます。2 分以上かかることがあります。`--all` のときと、設定を変える前の hub は、待ちません。起動の途中で止められなかったときは、終了コードが 2 になります。起動が終わってから、もう一度実行します。
 
 止めた後でも、開いているセッションから次の要求が来ると、ふつう、hub はまた起動します。
 
