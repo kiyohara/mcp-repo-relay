@@ -47,10 +47,10 @@ upstream は、MCP を HTTP（Streamable HTTP）で話せるものに限りま�
 | 条件 | 補足 |
 |---|---|
 | リポジトリのフォルダ | git worktree は、それぞれ別のフォルダとして扱う |
-| server の名前 | `github` など。ふつう、設定ファイルの名前と同じ |
+| server の名前 | `github` など。ふつう、設定ファイルの名前から `.toml` を除いたもの |
 | 設定ファイルの中身 | 書き換えると、次に起動した relay から新しい hub になる |
 
-hub の socket やログは、ふつう、ホームの下の `.local/state/mcp-repo-relay/` に置きます。`XDG_STATE_HOME` を設定していると、置き場所が変わります。MCP host によってこの変数の値が違うと、上の 3 つが同じでも、hub は共有されません。
+hub の socket やログは、ふつう、ホームの下の `.local/state/mcp-repo-relay/` に置きます。`XDG_STATE_HOME` を設定していると、置き場所が変わります。MCP host によって置き場所が違うと、上の 3 つが同じでも、hub は共有されません。
 
 ## 最初のセッションが hub を起動する
 
@@ -84,7 +84,7 @@ hub を前もって起動しておく必要はありません。最初の relay 
 図と違う形になる場合もあります。
 
 - 設定の `[inject.env]` を使うと、token は upstream の環境変数にも入ります。Docker では、`docker inspect` で見えます。
-- upstream が自分で出力した token は、hub がログに書く前に伏せます。ただし、形を変えた token や、8 バイトより短い token は残ります。
+- upstream が自分で出力した token は、hub がログに書く前に伏せます。ただし、形を変えた token や、8 バイトより短い token（複数行の token では、短い行）は、伏せられずに残ることがあります。
 - upstream が応答に token を入れると、MCP host まで届きます。
 - token は、1Password の代わりに、環境変数から読むこともできます（`env:` で始まる参照）。このとき、1Password の承認はありません。token は、MCP host、relay、hub の環境変数にもあります。
 
@@ -106,11 +106,11 @@ hub を前もって起動しておく必要はありません。最初の relay 
 
 - 落ち続ける server のために承認が何度も出ないように、起動し直しは 10 分に 3 回までです。MCP host から server を起動し直したときの起動は、数えません。
 - MCP のセッションを自分で管理する upstream では、relay は起動し直さずに終わります。MCP host から server を起動し直してください。GitHub の MCP server は、これに当たりません。
-- ローカルのコマンドの upstream で、port の持ち主を確かめられなかったときも、relay は起動し直しません。
+- ローカルのコマンドの upstream で、port の持ち主を確かめられずに止まった記録がログに残っているときも、relay は起動し直しません。
 - hub が止まる途中に送った要求には、送り直さずに、エラーを返すことがあります。
 
 ## まとめ
 
 - セッションごとの relay と、共有の hub に分けることで、server の起動と承認を 1 つにまとめます。
-- token を読んで持つのは hub です。hub は、relay と MCP host に token を渡しません。
+- token を読んで持つのは hub です。hub は、relay と MCP host に token を渡しません（upstream が応答に入れた token は届きます）。
 - hub は、必要になると起動し、使われなくなると終わります。

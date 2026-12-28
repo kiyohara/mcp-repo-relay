@@ -53,7 +53,7 @@ Then put `bin/mcp-repo-relay` in a folder that is in the `PATH` of your MCP host
    mcp-repo-relay init github
    ```
 
-   If a template with other content is already there, `init` stops and does not replace it. Before you use that one, check its image and command.
+   If a template with other content is already there, `init` stops and does not replace it. Before you use that one, check its image, its command, and where it passes the token.
 
 2. Copy `.config/mcp-repo-relay/github.toml.example` to `github.toml` in the same folder. In the copy, replace the placeholder with the reference to your token. Never write the token itself there.
 
@@ -102,9 +102,9 @@ args = ["github"]
 startup_timeout_sec = 150
 ```
 
-- Codex waits only 10 seconds for a server by default. The relay waits up to 140 seconds for each start of a Docker upstream, including the time that you take to approve. We have not confirmed in the Codex documentation that `startup_timeout_sec` belongs in this table.
-- If a host gives up before you approve, the hub keeps starting. Approve within 90 seconds of the start, then restart the server in the host (in Claude Code, with `/mcp`).
-- If you set `XDG_STATE_HOME`, some hosts may not pass it on (Codex and `cursor-agent` pass only a few variables). Hosts that see different values do not share a hub.
+- Codex waits only 10 seconds for a server by default. With the default settings, the relay waits up to 140 seconds for each start of a Docker upstream, including the time that you take to approve. We have not confirmed in the Codex documentation that `startup_timeout_sec` belongs in this table.
+- If a host gives up before you approve, the hub keeps starting. Approve within 90 seconds after the hub starts to read the secrets, then restart the server in the host (in Claude Code, with `/mcp`).
+- If you set `XDG_STATE_HOME`, some hosts may not pass it on (Codex and `cursor-agent` pass only a few variables). Hosts that see different values may not share a hub.
 
 ## Commands
 
@@ -120,7 +120,7 @@ startup_timeout_sec = 150
 
 ## Security
 
-- **With a 1Password token sent in a header (as in the GitHub preset), only the hub keeps the token, in its memory.** It sends the token to the upstream with each request. The hub itself does not write it to a file, a log or a command line. The output of the upstream goes to the hub's log (`hub.log`) with the secrets masked, but a secret in another form, or shorter than 8 bytes, is not masked. With `env:` or `[inject.env]`, the token is in other places too: see [docs/security.md](docs/security.md) (in Japanese).
+- **With a 1Password token sent in a header (as in the GitHub preset), only the hub keeps the token, in its memory.** It sends the token to the upstream with each request. The hub itself does not write it to a file, a log or a command line. The output of the upstream goes to the hub's log (`hub.log`) with the secrets masked, but a secret in another form, or shorter than 8 bytes (in a secret of several lines, a short line), is not masked. With `env:` or `[inject.env]`, or when the upstream puts the token in a response, the token is in other places too: see [docs/security.md](docs/security.md) (in Japanese).
 - **Docker leaves a short gap on the port.** When a container ends, Docker frees its port on the Mac shortly before the hub notices. If the container ends without the hub stopping it, such as in a crash, another program on the same Mac can take the port in that time and receive a request with your token. That program can belong to another user, so think about this before you use a Docker upstream on a shared Mac.
 - **Error output can show `op://` references.** When `op` fails, the relay's error output and `hub.log` can contain the reference, which names your vault and item. It is not the secret itself, but check before you share the output.
 - **Programs that run as your user can reach the hub**, and use the MCP server through it.
